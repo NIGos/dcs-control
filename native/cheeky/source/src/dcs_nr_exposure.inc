@@ -1,5 +1,5 @@
 // DCS Control: the evaluator's half of the game's exposure for DLSS 5 (dcs_nr_exposure.hpp). Included by dlss_nr.cpp
-// inside its anonymous namespace, after dispatch_codec (scripts/patch-cheeky.py); runs under nr_mutex.
+// inside its anonymous namespace, after dispatch_codec; runs under nr_mutex.
 
 // The buffer of a new codec: the one the other codecs of this device use, so every view reads the same value.
 void dcs_attach_nr_exposure(ID3D12Device* const device, GpuResources& gpu) noexcept {

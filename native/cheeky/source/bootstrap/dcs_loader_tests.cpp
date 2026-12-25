@@ -1,4 +1,4 @@
-// DCS Control: tests of the Cheeky DXGI loader's GitHub #80 changes (patches/cheeky/dcs_dxgi_proxy.cpp). Each mode runs
+// DCS Control: tests of the Cheeky DXGI loader's GitHub #80 changes (bootstrap/dxgi_proxy.cpp). Each mode runs
 // in a fresh process (one ctest each): the loader is copied into its own folder as dxgi.dll, with the fake host beside it,
 // and Windows' own dxgi.dll is not loaded before the loader loads it. CPU only: factories, no device.
 //   race            16 threads make the first DXGI calls at once (shipping loader)

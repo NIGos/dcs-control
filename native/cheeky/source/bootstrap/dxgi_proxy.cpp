@@ -1,6 +1,6 @@
 // DCS Control build of CheekyFoveatedDLSS's DXGI proxy loader: bootstrap/dxgi_proxy.cpp of Cheeky v0.5.4 (d6c18b2),
 // by the CheekyFoveatedDLSS authors, with changes by DCS Control. GPL-3.0 like the rest of Cheeky (LICENSE).
-// scripts/patch-cheeky.py copies this file over the upstream one; everything not listed here behaves as upstream.
+// This file takes the place of the upstream one; everything not listed here behaves as upstream.
 //
 // Changes (GitHub #80: DCS ended in a fail-fast in this file a tenth of a second after starting, on one PC):
 // - Windows' own dxgi.dll is loaded by whichever call needs it first, on any thread, also when that call runs inside

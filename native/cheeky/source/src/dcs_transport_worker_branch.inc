@@ -1,5 +1,5 @@
     // DCS Control (A1): the render thread's half of a frame whose private D3D12 work runs on the transport worker
-    // (dcs_transport_worker.inc). Included inside evaluate_d3d11_via_d3d12 (scripts/patch-cheeky.py).
+    // (dcs_transport_worker.inc). Included inside evaluate_d3d11_via_d3d12.
     // Start-up stall review: the shared fence is always below the next value handed out (every value comes from this
     // counter). If it is not, never queue on the worker (its Wait(done) on DCS's queue could wait for a value the fence
     // has to move back to): the worker stops for the session, the counter moves past the fence, the frame runs inline.

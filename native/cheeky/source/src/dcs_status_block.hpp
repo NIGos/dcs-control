@@ -3,11 +3,11 @@
 //
 // The Cheeky runtime publishes one small versioned block in named shared memory,
 // Local\DcsVrControlStatus-<pid>, at most every 100 ms from the game's Present. The OFXR
-// fork patch (patches/ofxr-djules75) reads it in the same process and draws it; DCS VR Control
+// layer (native/ofxr/source) reads it in the same process and draws it; DCS VR Control
 // may read it from outside. Pure data: one writer, readers copy it under a sequence counter
 // (odd while a write is in progress) and retry. No lock is ever shared across processes.
 //
-// The layout is an ABI shared with patches/ofxr-djules75 (include/xrfg/dcsvr_status.hpp).
+// The layout is an ABI shared with native/ofxr/source (include/xrfg/diagnostic_overlay_model.hpp).
 // Both sides pin it with the same static_asserts; change both or bump status_version.
 #include <windows.h>
 #include <array>

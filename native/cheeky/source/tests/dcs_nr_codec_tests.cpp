@@ -1,6 +1,6 @@
 // DCS Control: the DLSS-NR codec (nr_codec_shader.hpp) as DCS Control ships it, on WARP and on the hardware adapter.
 // 1. The embedded bytecode (d3d_shaders.hpp, which the build uses; it never compiles HLSL) is compiled from the
-//    current, patched codec source: patch-cheeky.py regenerates it.
+//    current codec source: scripts/cheeky-source.ps1 regenerates it.
 // 2. The shipped encode and decode (one load at working scale 1, where the bilinear weights are 1, 0, 0, 0) are
 //    bit-identical to upstream's unconditional four-load lerp (the same source with the early-out removed) on random
 //    and edge-case inputs: HDR and SDR, the default 0.75 (exact and inexact ratios), the 32-texel floor, with and
@@ -1439,7 +1439,7 @@ int run_exposure_tests(Gpu& gpu) {
     return failures;
 }
 
-// The build embeds d3d_shaders.hpp; it must be the current codec source compiled (patch-cheeky.py regenerates it).
+// The build embeds d3d_shaders.hpp; it must be the current codec source compiled (scripts/cheeky-source.ps1 regenerates it).
 // ---- The runtime of the profiles without Quad Views: Cheeky's release file with DCS Control's decode shader in it.
 std::vector<std::uint8_t> stereo_decode(const std::wstring& path) {
     std::vector<std::uint8_t> file;

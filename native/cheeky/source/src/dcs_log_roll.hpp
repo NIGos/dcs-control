@@ -1,4 +1,4 @@
-// DCS VR Control: rotation of Cheeky's append-only logs (scripts/patch-cheeky.py).
+// DCS VR Control: rotation of Cheeky's append-only logs.
 // - The crash log (%TEMP%\CheekyFoveatedDLSS_crash.log) stopped taking lines at 8 MiB for good: a fault storm of one
 //   session (first-chance HOOKDBG lines) left no room for a later real crash. The first write of each process rolls
 //   a log above 1 MiB to CheekyFoveatedDLSS_crash.prev.log and starts with a header line (time, process id, exe).

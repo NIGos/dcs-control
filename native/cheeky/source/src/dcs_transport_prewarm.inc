@@ -1,6 +1,6 @@
 // DCS Control (final audit Q_LOAD3D_BURST #1): the private D3D12 device, its NGX Init_Ext and the DLSS-NR runtime
 // made when DCS creates a deferred focus feature (mission load, session start), not at the first focus evaluation.
-// Included by d3d11_d3d12_transport.cpp after its anonymous namespace (scripts/patch-cheeky.py).
+// Included by d3d11_d3d12_transport.cpp after its anonymous namespace.
 //
 // Upstream created them inside the first 3D frame, on DCS's render thread: ~2 s (device, queue, fences, depth
 // converter, NGX Init_Ext mapping the 266 MB DLSS-NR runtime) of a first frame that lasted 2.5-3.7 s. The objects are

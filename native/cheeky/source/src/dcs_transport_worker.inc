@@ -1,5 +1,5 @@
 // DCS Control (A1, Fable audit 2026-12-07): the private D3D12 part of a transport frame on a Cheeky worker thread.
-// Included by d3d11_d3d12_transport.cpp after its anonymous namespace (scripts/patch-cheeky.py).
+// Included by d3d11_d3d12_transport.cpp after its anonymous namespace.
 //
 // With DcsTransportWorker=1 a focus view's frame is split in two:
 //   render thread: everything it did before up to and including the D3D11 Signal of the "inputs ready" fence value

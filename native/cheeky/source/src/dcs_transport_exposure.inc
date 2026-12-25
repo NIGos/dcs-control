@@ -1,5 +1,5 @@
 // DCS Control: the game's exposure on the D3D11 -> D3D12 transport (included by d3d11_d3d12_transport.cpp, inside its
-// anonymous namespace, by scripts/patch-cheeky.py).
+// anonymous namespace).
 //
 // Upstream mirrors the frame onto the private D3D12 parameter block with ExposureTexture = null and writes the
 // pre-exposure under "Pre.Exposure" / "Exposure.Scale", which are not NGX names (NGX reads "DLSS.Pre.Exposure",
