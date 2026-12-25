@@ -1889,7 +1889,7 @@ Test("The diagnostic overlay key reaches OFXR only with framegen and never clash
 {
     Require(new VrProfile().DiagnosticOverlayKey == "Alt+Shift+F12" && NeuralHotkeys.Environment("Alt+Shift+F12") == "123:6");
     Require(NeuralHotkeys.Environment(null, NeuralHotkeys.DiagnosticDefault) == "123:6");
-    Require(ProfileValidation.Validate(new VrProfile { NeuralRendering = true, FrameGen = FrameGeneration.Nvidia, NeuralToggleKey = "Alt+Shift+F12" }).Any(i => i.Code == "hotkey-conflict"));
+    Require(ProfileValidation.Validate(new VrProfile { NeuralRendering = true, QuadViews = QuadProvider.QuadViewsFoveated, FrameGen = FrameGeneration.Nvidia, NeuralToggleKey = "Alt+Shift+F12" }).Any(i => i.Code == "hotkey-conflict"));
     Require(ProfileValidation.Validate(new VrProfile { DiagnosticOverlayKey = "Scroll" }).Any(i => i.Code == "diagnostic-hotkey"));
     Require(ProfileValidation.Validate(new VrProfile()).All(i => i.Code is not ("hotkey-conflict" or "diagnostic-hotkey")));
 });
@@ -1971,11 +1971,11 @@ Test("Recorded hotkeys: any key with modifiers as virtual-key:modifiers, legacy 
     // Layout-independent keys (F-keys, navigation, numpad) stay as they are; unmapped keys are dropped.
     Require(fr.Contains("112:0") && fr.Contains("33:1") && fr.Contains("96:0") && fr.All(c => int.Parse(c.Split(':')[0]) < 0xFF));
     Require(NeuralHotkeys.DcsDefaultsForCurrentLayout().Contains("112:0"), "The current layout's list keeps F1");
-    var dcsKey = new VrProfile { NeuralRendering = true, NeuralToggleKey = "112:0" };
+    var dcsKey = new VrProfile { NeuralRendering = true, QuadViews = QuadProvider.QuadViewsFoveated, NeuralToggleKey = "112:0" };
     Require(ProfileValidation.Validate(dcsKey).Any(i => i.Code == "neural-hotkey-dcs" && i.Severity == IssueSeverity.Warning && i.Message.StartsWith("F1 ")));
     Require(ProfileValidation.Validate(dcsKey with { NeuralRendering = false }).All(i => i.Code != "neural-hotkey-dcs"));
     // The same key in either spelling clashes; DeploymentPlanner passes recorded keys through unchanged.
-    Require(ProfileValidation.Validate(new VrProfile { NeuralRendering = true, FrameGen = FrameGeneration.Nvidia, NeuralToggleKey = "123:6" }).Any(i => i.Code == "hotkey-conflict"));
+    Require(ProfileValidation.Validate(new VrProfile { NeuralRendering = true, QuadViews = QuadProvider.QuadViewsFoveated, FrameGen = FrameGeneration.Nvidia, NeuralToggleKey = "123:6" }).Any(i => i.Code == "hotkey-conflict"));
     Require(ProfileValidation.Validate(new VrProfile { NeuralRendering = true, FrameGen = FrameGeneration.Nvidia, NeuralToggleKey = "Off", DiagnosticOverlayKey = "Off" }).All(i => i.Code != "hotkey-conflict"));
 });
 Test("OFXR's lead at a fixed 2X (leader_lead_fixed, patch 0133) is written 0 by default, as 0.7.2 behaved, and 1 only from the profile file", () =>
@@ -13663,7 +13663,8 @@ Test("Live phase 2: the key lists match the components, and the tags follow the 
     // Tags: Quad Views, OFXR and Cheeky only for a profile a current app applied; OFXR only with NVIDIA frame generation;
     // Diagnostic hooks only while off; an older install keeps phase 1.
     TransactionJournal Journal(string? version, params string[] files) => new() { Id = "j", ProfileId = "p", AppVersion = version, Entries = [.. files.Select(n => new JournalEntry { Path = Path.Combine(root, "x", n), InstalledSha256 = "0" })] };
-    string[] all = [LiveSettings.EngineFile, LiveSettings.QuadFile, LiveSettings.FlowFile, LiveSettings.NeuralFile];
+    string[] all = [LiveSettings.EngineFile, LiveSettings.QuadFile, LiveSettings.FlowFile, LiveSettings.NeuralFile, "CheekyFoveatedDLSSRuntime.dll"];
+    Make("x/CheekyFoveatedDLSSRuntime.dll", "MZ runtime (fixture) " + CheekyReloads());  // DCS Control's own build of Cheeky
     var nvidia = new VrProfile { EngineOptimizations = true, FrameGen = FrameGeneration.Nvidia, QuadViews = QuadProvider.QuadViewsFoveated };
     var tags = LiveSettings.AvailableFields(nvidia, Journal(ProductInfo.Version, all));
     Require(new[] { "quadSharpening", "quadEdgeBlend", "peripheryStabilityStrength", "nvidiaFlowScale", "bidirectionalFlow", "neuralIntensity", "neuralStyle", "neuralMotionScaleX", "engineDiagnosticHooks", "engineModelAllocator" }.All(tags.Contains) && !tags.Contains("flowPreset"), string.Join(", ", tags));
