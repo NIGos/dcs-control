@@ -237,17 +237,8 @@ def ofxr_keys(root):
     return {(s, k) for s, k in keys if k not in OFXR_VALUES}
 
 
-def cheeky_before_the_move(root):
-    """UNTIL THE JOIN of 2026-12-25 only (delete this and its two callers): Cheeky's changes are still patches/cheeky and
-    scripts/patch-cheeky.py where native/cheeky/source is not there yet."""
-    if os.path.isdir(os.path.join(root, *LAYER_SOURCES['Cheeky'].split('/'))):
-        return ''
-    script = os.path.join(root, 'scripts', 'patch-cheeky.py')
-    return folder_text(root, 'patches/cheeky') + '\n' + (read(script) if os.path.exists(script) else '')
-
-
 def cheeky_keys(root):
-    text = folder_text(root, LAYER_SOURCES['Cheeky']) or cheeky_before_the_move(root)
+    text = folder_text(root, LAYER_SOURCES['Cheeky'])
     return {('Cheeky', k) for pattern in (r'CHEEKY_SETTING\(\s*"(\w+)"', r'get_config_value\(\s*\w+\s*,\s*\w+\s*,\s*"(\w+)"')
             for k in re.findall(pattern, text)}
 
@@ -258,8 +249,7 @@ def quadviews_keys(root):
 
 def missing_layers(root):
     """The layer source folders that are not here, or hold no source file: their keys would go unseen."""
-    return [rel for name, rel in LAYER_SOURCES.items() if not any(source_files(os.path.join(root, *rel.split('/'))))
-            and not (name == 'Cheeky' and cheeky_before_the_move(root).strip())]
+    return [rel for rel in LAYER_SOURCES.values() if not any(source_files(os.path.join(root, *rel.split('/'))))]
 
 
 def all_keys(root):
