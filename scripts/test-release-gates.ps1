@@ -242,7 +242,7 @@ Intro text | not a table.
     $ws = Join-Path $scratch 'ws'
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'build-stamp.ps1') -Destination (New-Item -ItemType Directory -Path (Join-Path $ws 'scripts') -Force)
     Write-File (Join-Path $ws 'scripts/build-ofxr-djules75.ps1') '# fake'
-    Write-File (Join-Path $ws 'patches/ofxr-djules75/0001.patch') 'fake'
+    Write-File (Join-Path $ws 'native/ofxr/source/a.cpp') 'fake'
     $dll = Join-Path $ws 'artifacts/native/ofxr-djules75/XR_APILAYER_XRFrameBridge_diagnostic.dll'
     Write-File $dll 'dll one'
     . (Join-Path $ws 'scripts/build-stamp.ps1')
@@ -270,6 +270,9 @@ Intro text | not a table.
     $quadBefore = Get-BuildInputsFingerprint 'quadviews'
     Write-File (Join-Path $ws 'tests/quadviews-live/b.cpp') 'a new test'
     Check 'stamp: a new Quad Views test is an input of its stamp' ((Get-BuildInputsFingerprint 'quadviews') -ne $quadBefore)
+    $quadBefore = Get-BuildInputsFingerprint 'quadviews'
+    Write-File (Join-Path $ws 'native/quadviews/HISTORY.md') 'a new wording'
+    Check 'stamp: a document is no input' ((Get-BuildInputsFingerprint 'quadviews') -eq $quadBefore)
     # Every test folder build-quadviews.ps1 compiles is one of those inputs.
     $quadTests = @([regex]::Matches((Get-Content -LiteralPath (Join-Path $PSScriptRoot 'build-quadviews.ps1') -Raw), "Source = '(tests/[\w-]+)'") | ForEach-Object { $_.Groups[1].Value } | Select-Object -Unique)
     $unstamped = @($quadTests | Where-Object { $BuildStampInputs.quadviews -notcontains $_ })

@@ -1,4 +1,4 @@
-# Records which sources and patches a prebuilt component was built from, so build-release.ps1 refuses a DLL that is
+# Records which sources a prebuilt component was built from, so build-release.ps1 refuses a DLL that is
 # older than them (it copies Quad Views, OFXR and Cheeky as built, without rebuilding them).
 #   . (Join-Path $PSScriptRoot 'build-stamp.ps1')
 #   Save-BuildStamp 'quadviews'                       # at the end of a successful build
@@ -6,9 +6,10 @@
 #   Save-BuildStamp 'ofxr' -LocalOnly 'why'           # a build for this machine only (see below)
 $BuildStampInputs = @{
     # Its tests too: a test added after the build means the DLL has not passed it (build-quadviews.ps1 then only tests).
-    quadviews = @('scripts/build-quadviews.ps1', 'scripts/build-depthwarp-test.ps1', 'native/quadviews', 'patches/quadviews', 'tests/quadviews-composition',
+    # OFXR's foveated_compose.hlsl: the composition test compares with it.
+    quadviews = @('scripts/build-quadviews.ps1', 'scripts/layer-source.ps1', 'scripts/build-depthwarp-test.ps1', 'native/quadviews', 'native/ofxr/source/src/d3d12/foveated_compose.hlsl', 'tests/quadviews-composition',
         'tests/quadviews-gaze', 'tests/quadviews-locate', 'tests/quadviews-frame', 'tests/quadviews-turbo', 'tests/quadviews-live', 'tests/quadviews-paths', 'tests/perception', 'tests/threeviews', 'tests/depthwarp')
-    ofxr      = @('scripts/build-ofxr-djules75.ps1', 'patches/ofxr-djules75')
+    ofxr      = @('scripts/build-ofxr-djules75.ps1', 'scripts/layer-source.ps1', 'native/ofxr/source')
     cheeky    = @('scripts/build-upstream.ps1', 'scripts/cheeky-source.ps1', 'scripts/layer-source.ps1', 'scripts/cheeky-stereo-runtime.py', 'native/cheeky/source')
 }
 $BuildStampInputs['dcsqvcull'] = @('scripts/build-dcsqvcull.ps1', 'native/dcsqvcull', 'native/binaural/src', 'native/binaural/include')
@@ -36,7 +37,8 @@ function Get-BuildInputsFingerprint([string]$Name) {
     $files = foreach ($item in $BuildStampInputs[$Name]) {
         $path = Join-Path $root $item
         if (Test-Path -LiteralPath $path -PathType Leaf) { Get-Item -LiteralPath $path }
-        elseif (Test-Path -LiteralPath $path) { Get-ChildItem -LiteralPath $path -Recurse -File | Where-Object { $_.FullName -notmatch '\\__pycache__\\' } }
+        # A document (HISTORY.md, notes) is no input: rewording one asks for no rebuild.
+        elseif (Test-Path -LiteralPath $path) { Get-ChildItem -LiteralPath $path -Recurse -File | Where-Object { $_.FullName -notmatch '\\__pycache__\\' -and $_.Extension -ne '.md' } }
     }
     # Line endings do not count: a checkout with core.autocrlf builds the same component.
     $lines = foreach ($file in ($files | Sort-Object FullName)) {
@@ -156,19 +158,4 @@ function Assert-StampedOutput([string]$Name, [string]$Output, [string]$Packaged,
         throw $why
     }
     return $true
-}
-# The OFXR fork's patch set as one hash: every patch in patches/ofxr-djules75 by name, with LF line endings (a checkout
-# with core.autocrlf gives the same hash). scripts/build-ofxr-djules75.ps1 records it in the fork's .git folder when it
-# has applied the patches (Get-OfxrPatchMarkerPath); scripts/assert-components-current.ps1 compares the two before the
-# sources are packed. One function, so the two can never disagree about what "this patch set" is.
-function Get-OfxrPatchSetHash {
-    $patches = @(Get-ChildItem -LiteralPath (Join-Path (Split-Path -Parent $PSScriptRoot) 'patches/ofxr-djules75') -Filter '*.patch' -File | Sort-Object Name)
-    $text = ($patches | ForEach-Object { $_.Name + "`n" + [IO.File]::ReadAllText($_.FullName).Replace("`r`n", "`n") }) -join "`n"
-    return [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($text)))
-}
-# Where the applied patch set is recorded: a file in the fork checkout's .git folder (never in its work tree).
-function Get-OfxrPatchMarkerPath([string]$ForkRoot) {
-    $gitDir = & git -C $ForkRoot rev-parse --absolute-git-dir
-    if ($LASTEXITCODE -ne 0 -or -not $gitDir) { throw "$ForkRoot is not a git checkout." }
-    return Join-Path $gitDir 'dcs-control-patches'
 }

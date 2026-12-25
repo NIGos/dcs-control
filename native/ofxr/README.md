@@ -8,7 +8,7 @@ The frame generation layer is the djules75 fork of OFXR Bridge, tag 0.2.9.1 (com
   `external/ofxr-djules75` and writes these over it (`scripts/layer-source.ps1`). To change a file of the fork that is not
   here yet, commit it first as the fork has it, then change it.
 - Edit here, never in `external/`: a build stops when a file there was edited by hand.
-- What DCS Control changed, against the fork (the first commit of this folder holds the fork's own files):
-  `git diff "$(git log --format=%H --grep "^OFXR: the upstream files" -1)" HEAD -- native/ofxr/source`
-  (add `--relative=native/ofxr/source` for a patch that applies to the fork, as for a proposal to its author).
+- What DCS Control changed, against the fork: after a build `git -C external/ofxr-djules75 diff HEAD`, and the new files
+  `git -C external/ofxr-djules75 ls-files --others --exclude-standard` names. One change as a patch for the fork's
+  author: `git format-patch --relative=native/ofxr/source -1 <commit>`.
 - [HISTORY.md](HISTORY.md): the old patch numbers.
