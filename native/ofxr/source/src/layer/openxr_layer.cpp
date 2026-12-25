@@ -681,7 +681,7 @@ struct PendingApplicationFrame {
 };
 
 enum class GenerationQuarantineReason : std::int64_t {
-    swapchain_created = 1,
+    // 1 was swapchain_created: no creation pauses generation since 0289.
     swapchain_destroyed = 2,
     d3d11_images_changed = 3,
     d3d12_images_changed = 4,
@@ -10279,11 +10279,11 @@ XrResult layer_create_swapchain_impl(
     }
 
     PresenterResourceLifetimeGuard presenter_guard(state);
-    const bool active_color_reconfiguration =
-        state->generation_steady_state_established &&
-        (create_info->usageFlags & XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT) != 0 &&
-        (create_info->usageFlags &
-         XR_SWAPCHAIN_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT) == 0;
+    // DCS Control (0289), after upstream V443: a colour swapchain made while
+    // generation runs quarantines nothing. It may be an overlay's or a panel's,
+    // which no projection layer ever names; and one that replaces a projection
+    // swapchain is armed by the first frame that names it
+    // (projection_frame_generation_pending), which clears the continuity then.
     // Bridged and multisampled: the runtime gets a single-sample swapchain
     // and the application a multisampled texture of its own, resolved at
     // release (D3D11BridgePath::resolve). Every path below sees the
@@ -10507,12 +10507,6 @@ XrResult layer_create_swapchain_impl(
         swapchain_state->bridge = std::move(bridge);
     }
     *swapchain = created_swapchain;
-    if (active_color_reconfiguration) {
-        schedule_generation_quarantine(
-            state,
-            GenerationQuarantineReason::swapchain_created,
-            handle_value(created_swapchain));
-    }
     return result;
 }
 

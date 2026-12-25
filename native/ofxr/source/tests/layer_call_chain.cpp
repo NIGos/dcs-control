@@ -381,6 +381,11 @@ bool g_bridge_prime_busy = false;
 // numbering, as g_application_unused_swapchain in d3d11-bridge-fallback
 // (layer_manual_disarm_tests' live-ini mode).
 bool g_unused_swapchain_mode = false;
+// DCS Control (0289): XRFG_TEST_LIVE_SWAPCHAINS=1, in d3d11-bridge and in
+// two:dcs-async-arm: while pairs go out the application makes a swapchain no
+// projection layer names (an overlay's), gives it back, and replaces the ones
+// it submits.
+bool g_live_swapchains = false;
 [[nodiscard]] bool d3d12_image_first_red(ID3D12Resource* image, std::uint8_t* red);
 [[nodiscard]] bool create_fake_d3d12_images();
 // vulkan: the application binds a real Vulkan device, so the layer's Vulkan
@@ -2213,7 +2218,7 @@ XRAPI_ATTR XrResult XRAPI_CALL fake_create_swapchain(
     }
     // DCS Control (0099): the composed swapchain, outside every numbering.
     if (g_two_layer_mode && g_two_layer_composed && create_info != nullptr &&
-        create_info->width != 4 && create_info->width != 8 &&
+        create_info->width != 4 && create_info->width != 8 && create_info->width != 6 && // 0289
         (create_info->usageFlags & XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT) != 0) {
         D3D12_HEAP_PROPERTIES heap{};
         heap.Type = D3D12_HEAP_TYPE_DEFAULT;
@@ -4560,6 +4565,8 @@ int call_chain_main(int argc, char** argv) {
     g_d3d11_bridge_mode = g_acquire_ahead_mode || g_unsubmitted_mode ||
         g_bridge_fallback_mode || g_bridge_busy_mode ||
         (argc == 4 && std::strcmp(argv[3], "d3d11-bridge") == 0);
+    g_live_swapchains = GetEnvironmentVariableA("XRFG_TEST_LIVE_SWAPCHAINS", nullptr, 0) != 0; // 0289
+    g_unused_swapchain_mode = g_live_swapchains;
     g_adaptive_latency_mode =
         argc == 4 && std::strcmp(argv[3], "dcs-adaptive") == 0;
     g_late_skip_mode = argc == 4 && std::strcmp(argv[3], "dcs-late-skip") == 0;
@@ -6143,7 +6150,68 @@ int call_chain_main(int argc, char** argv) {
         constexpr int kFallbackResume = 9;
         const int frame_count = g_unsubmitted_mode
             ? kUnsubmittedBefore + kUnsubmittedGap + kUnsubmittedAfter
-            : g_bridge_fallback_mode ? 16 : g_bridge_busy_mode ? 12 : 10;
+            : g_bridge_fallback_mode ? 16 : g_bridge_busy_mode ? 12 : g_live_swapchains ? 20 : 10;
+        // DCS Control (0289): which frames went out as a pair. An overlay's
+        // swapchain made before frames 5 and 7 and given back before 6 and 8,
+        // the projection's replacement made before 12 and named from 13 on,
+        // where the old one goes. Making one costs nothing; giving one back
+        // costs the prime after it; a swapchain named for the first time arms
+        // with its first frame, primes with the second and pairs from the third.
+        // The replacement needs handles of the layer's own (lazy): the fake has
+        // one for the application's.
+        const std::string live_expected = g_bridge_lazy ? "..PPPP.P.PPPP..PPPPP" : "..PPPP.P.PPPPPPPPPPP";
+        std::string live_pairs;
+        XrSwapchain live_overlay = XR_NULL_HANDLE;
+        XrSwapchain live_replacement = XR_NULL_HANDLE;
+        const auto make_live = [&](std::uint32_t width, XrSwapchain& made) {
+            XrSwapchainCreateInfo info = swapchain_info;
+            info.width = width;
+            std::array<XrSwapchainImageD3D11KHR, 3> made_images{};
+            for (auto& image : made_images) {
+                image.type = XR_TYPE_SWAPCHAIN_IMAGE_D3D11_KHR;
+            }
+            std::uint32_t made_count = 0;
+            if (XR_FAILED(create_swapchain(session, &info, &made)) ||
+                XR_FAILED(enumerate_images(made, 3, &made_count,
+                    reinterpret_cast<XrSwapchainImageBaseHeader*>(made_images.data()))) ||
+                made_count != 3) {
+                return false;
+            }
+            if (width != 6) {
+                d3d11_swapchain_images = made_images;
+            }
+            return true;
+        };
+        const auto change_live_swapchains = [&](int index) {
+            if (index == 5 || index == 7) {
+                return make_live(6, live_overlay);
+            }
+            if (index == 6 || index == 8) {
+                return XR_SUCCEEDED(destroy_swapchain(std::exchange(live_overlay, XR_NULL_HANDLE)));
+            }
+            if (!g_bridge_lazy) {
+                return true;
+            }
+            const auto old_images = d3d11_swapchain_images;
+            static std::array<XrSwapchainImageD3D11KHR, 3> new_images{};
+            if (index == 12) {
+                const bool made = make_live(swapchain_info.width, live_replacement);
+                new_images = std::exchange(d3d11_swapchain_images, old_images);
+                return made;
+            }
+            if (index == 13) {
+                const bool gone = XR_SUCCEEDED(destroy_swapchain(swapchain));
+                // The private slots went with it; the fake numbers them by call.
+                g_create_swapchain_calls.store(0, std::memory_order_relaxed);
+                swapchain = std::exchange(live_replacement, XR_NULL_HANDLE);
+                d3d11_swapchain_images = new_images;
+                for (auto& view : projection_views) {
+                    view.subImage.swapchain = swapchain;
+                }
+                return gone;
+            }
+            return true;
+        };
         std::uint32_t synthetic_at_resume = 0;
         int stale_checks = 0;
         // DCS VR Control (0006): frames generated with the runtime's image
@@ -6201,7 +6269,10 @@ int call_chain_main(int argc, char** argv) {
                 std::scoped_lock lock(g_end_records_mutex);
                 records_before = g_end_records.size();
             }
+            const std::uint32_t synthetic_before = // 0289
+                g_synthetic_acquire_calls.load(std::memory_order_relaxed);
             frame_sequence_succeeded = frame_sequence_succeeded &&
+                (!g_live_swapchains || change_live_swapchains(index)) && // 0289
                 XR_SUCCEEDED(wait_frame(
                     session, &frame_wait_info, &application_frame)) &&
                 application_frame.predictedDisplayPeriod == kFakeDisplayPeriod &&
@@ -6216,6 +6287,8 @@ int call_chain_main(int argc, char** argv) {
                 XR_SUCCEEDED(release_image(swapchain, &release_info)) &&
                 submit_frame(application_frame.predictedDisplayTime) &&
                 wait_for_queue_idle();
+            live_pairs += g_synthetic_acquire_calls.load(std::memory_order_relaxed) != synthetic_before
+                ? 'P' : '.'; // 0289
             // The first frame arms and passes through, the second primes.
             if (g_vulkan_mode && frame_sequence_succeeded && index >= 2 &&
                 !vulkan_current_images_contain(red)) {
@@ -6360,7 +6433,11 @@ int call_chain_main(int argc, char** argv) {
              current_hits + 2 >= generated_frames && current_hits >= 3 &&
              (!g_bridge_fallback_mode ||
               (passthrough_frames + resident_lost >= 4 && static_cast<int>(named_checks) + resident_lost >= 4)));
+        if (g_live_swapchains) {
+            std::cout << "LIVE_SWAPCHAINS pairs=" << live_pairs << " expected=" << live_expected << '\n';
+        }
         const bool valid = frame_sequence_succeeded && teardown_succeeded &&
+            (!g_live_swapchains || live_pairs == live_expected) && // 0289
             (off_thread == 0 || g_vulkan_mode) && pixel_failures == 0 &&
             budget_valid && unsubmitted_valid && deferral_valid &&
             (!g_d3d11_bridge_mode ||
@@ -7712,6 +7789,63 @@ int call_chain_main(int argc, char** argv) {
             std::this_thread::sleep_for(std::chrono::milliseconds(60));
             g_simulated_render_us = 0;
         }
+        // DCS Control (0289): XRFG_TEST_LIVE_SWAPCHAINS=1 on two layers: the
+        // overlay's swapchain made and given back, then both projection
+        // swapchains replaced between two frames, each private one of the new
+        // pair taking the runtime 80 ms again.
+        if (g_async_arm_mode && g_live_swapchains && g_two_layer_mode) {
+            const auto synthetics = [&] {
+                std::scoped_lock lock(g_end_records_mutex);
+                return std::count_if(g_end_records.begin(), g_end_records.end(), [](const EndFrameRecord& record) {
+                    return record.target == SubmittedTarget::synthetic;
+                });
+            };
+            const auto pairs_of = [&](int frames) {
+                const auto before = synthetics();
+                for (int index = 0; sequence_succeeded && index < frames; ++index) {
+                    sequence_succeeded = run_frame(true);
+                }
+                return synthetics() - before;
+            };
+            const auto make = [&](std::uint32_t size, XrSwapchain& made) {
+                XrSwapchainCreateInfo info = swapchain_info;
+                info.width = size;
+                info.height = size;
+                std::array<XrSwapchainImageD3D12KHR, 3> images{};
+                for (auto& image : images) {
+                    image.type = XR_TYPE_SWAPCHAIN_IMAGE_D3D12_KHR;
+                }
+                std::uint32_t count = 0;
+                return XR_SUCCEEDED(create_swapchain(session, &info, &made)) &&
+                    XR_SUCCEEDED(enumerate_images(made, 3, &count,
+                        reinterpret_cast<XrSwapchainImageBaseHeader*>(images.data()))) && count == 3;
+            };
+            g_simulated_render_us = 12'000;
+            const auto started = pairs_of(150);
+            XrSwapchain overlay = XR_NULL_HANDLE;
+            sequence_succeeded = sequence_succeeded && make(6, overlay);
+            const auto beside = pairs_of(40);
+            sequence_succeeded = sequence_succeeded && XR_SUCCEEDED(destroy_swapchain(overlay));
+            const auto without = pairs_of(40);
+            sequence_succeeded = sequence_succeeded && XR_SUCCEEDED(destroy_swapchain(swapchain)) &&
+                XR_SUCCEEDED(destroy_swapchain(two_layer_focus)) &&
+                make(4, swapchain) && make(8, two_layer_focus);
+            const auto replaced = std::chrono::steady_clock::now();
+            int frames = 0;
+            while (sequence_succeeded && frames < 150 && pairs_of(1) == 0) {
+                ++frames;
+            }
+            const auto back_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::steady_clock::now() - replaced).count();
+            const auto after = pairs_of(40);
+            std::cout << "LIVE_SWAPCHAINS started=" << started << " beside-overlay=" << beside << " after-overlay="
+                      << without << " replaced: first pair after " << frames << " frames, " << back_ms
+                      << " ms, then " << after << " in 40 frames\n";
+            if (started < 60 || beside < 30 || without < 30 || frames >= 150 || back_ms >= 1000 || after < 30) {
+                std::cerr << "live swapchains: generation paused\n";
+                sequence_succeeded = false;
+            }
+        }
         // dcs-async-arm (0050): long enough for generation to start after
         // the slow arming, and to run for a while.
         if (g_async_arm_mode) {
@@ -7864,7 +7998,7 @@ int call_chain_main(int argc, char** argv) {
                     }
                 }
             }
-            const bool arm_bound_kept = !g_async_arm_mode ||
+            const bool arm_bound_kept = !g_async_arm_mode || g_live_swapchains || // 0289: judged above
                 (g_async_arm_expected ? g_longest_end_frame_ms <= 20.0
                                       : g_longest_end_frame_ms >= 80.0);
             valid = sequence_succeeded && teardown_succeeded && presenter_seen &&

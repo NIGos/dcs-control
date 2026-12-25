@@ -1783,6 +1783,22 @@ if(WIN32 AND XRFG_BUILD_LAYER)
                     -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/layer_two_layers.cmake")
             set_tests_properties(${two_layer_test} PROPERTIES TIMEOUT 180)
         endforeach()
+        # DCS Control (0289): an overlay's swapchain made and given back, then
+        # both layers' swapchains replaced, with the foveated single layer and
+        # the new ones armed on threads of their own.
+        add_test(
+            NAME xrfg_layer_two_layers_deep_hold_live_swapchains
+            COMMAND "${CMAKE_COMMAND}"
+                "-DLAYER_DLL=$<TARGET_FILE:XR_APILAYER_XRFrameBridge_diagnostic>"
+                "-DCALL_CHAIN=$<TARGET_FILE:xrfg_layer_call_chain>"
+                "-DBASE_INI=${CMAKE_CURRENT_SOURCE_DIR}/tests/ofxr_bridge_async_arm.ini"
+                "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/xrfg_layer_two_layers_deep_hold_live_swapchains"
+                "-DMODE=dcs-async-arm"
+                "-DTWO=1"
+                "-DCOMPOSED=1"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/layer_two_layers.cmake")
+        set_tests_properties(xrfg_layer_two_layers_deep_hold_live_swapchains PROPERTIES TIMEOUT 180
+            ENVIRONMENT "XRFG_TEST_LIVE_SWAPCHAINS=1;XRFG_TEST_OWN_BINDING_QUEUE=1")
         # DCS Control (0258): `[ofxr] private_ring_textures`: every image shown
         # has its own frame's colour, with the key off (the judge itself) and
         # on: 2X, 3X, adaptive (1X to 3X and back), the shallow depth, and
@@ -2258,6 +2274,31 @@ if(WIN32 AND XRFG_BUILD_LAYER)
                 "-DMODE=d3d11-bridge"
                 -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/layer_call_chain_depth.cmake")
         set_tests_properties(xrfg_layer_d3d11_bridge PROPERTIES TIMEOUT 60)
+
+        # DCS Control (0289): the same bridge, an overlay's swapchain made and
+        # given back twice while pairs go out, then the projection's replaced:
+        # generation pauses for none of the creations. With the lazy runtime
+        # swapchains (0008), and without them the overlay's part.
+        file(READ "${CMAKE_CURRENT_SOURCE_DIR}/tests/ofxr_bridge_d3d11_bridge.ini" live_swapchains_ini)
+        string(REPLACE "[ofxr]" "[ofxr]\nlazy_runtime_swapchains=0" live_swapchains_ini "${live_swapchains_ini}")
+        file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/ofxr_bridge_d3d11_bridge_not_lazy.ini" "${live_swapchains_ini}")
+        foreach(live_swapchains_case IN ITEMS lazy not_lazy)
+            set(live_swapchains_ini "${CMAKE_CURRENT_SOURCE_DIR}/tests/ofxr_bridge_d3d11_bridge.ini")
+            if(live_swapchains_case STREQUAL "not_lazy")
+                set(live_swapchains_ini "${CMAKE_CURRENT_BINARY_DIR}/ofxr_bridge_d3d11_bridge_not_lazy.ini")
+            endif()
+            add_test(
+                NAME xrfg_layer_d3d11_bridge_live_swapchains_${live_swapchains_case}
+                COMMAND "${CMAKE_COMMAND}"
+                    "-DLAYER_DLL=$<TARGET_FILE:XR_APILAYER_XRFrameBridge_diagnostic>"
+                    "-DCALL_CHAIN=$<TARGET_FILE:xrfg_layer_call_chain>"
+                    "-DPIPELINE_INI=${live_swapchains_ini}"
+                    "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/d3d11-bridge-live-swapchains-${live_swapchains_case}"
+                    "-DMODE=d3d11-bridge"
+                    -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/layer_call_chain_depth.cmake")
+            set_tests_properties(xrfg_layer_d3d11_bridge_live_swapchains_${live_swapchains_case} PROPERTIES
+                TIMEOUT 60 ENVIRONMENT "XRFG_TEST_LIVE_SWAPCHAINS=1")
+        endforeach()
 
         # The same bridge with an application that keeps one image acquired
         # ahead and restarts the session with it outstanding: the runtime
