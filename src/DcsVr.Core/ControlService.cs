@@ -281,10 +281,11 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
             string? ofxr = null, cheeky = null, layer = null;
             if (profile.UsesCheeky)
             {
-                if (!profile.UsesQuadFocus)
+                if (!profile.UsesOwnCheeky)
                 {
-                    // Upstream Cheeky 0.5.4's host, extracted at build time from the pinned archive, its runtime with one shader
-                    // corrected (scripts/cheeky-stereo-runtime.py), and DCS Control's build of its dxgi.dll loader (GitHub #80).
+                    // Foveated Super Resolution alone: upstream Cheeky 0.5.4's host, extracted at build time from the pinned
+                    // archive, its runtime with one shader corrected (scripts/cheeky-stereo-runtime.py), and DCS Control's
+                    // build of its dxgi.dll loader (GitHub #80).
                     cheeky = Path.Combine(DistributionRoot, "components/cheeky");
                     foreach (var filename in new[] { "dxgi.dll", "CheekyFoveatedDLSS/CheekyFoveatedDLSSHost.dll", "CheekyFoveatedDLSS/CheekyFoveatedDLSSRuntime.dll" })
                     {
@@ -306,14 +307,14 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
                 }
             }
             string? focus = null;
-            if (profile.UsesQuadFocus)
+            if (profile.UsesOwnCheeky)
             {
                 focus = Path.Combine(DistributionRoot, "components/cheeky-focus");
                 foreach (var filename in new[] { "dxgi.dll", "CheekyFoveatedDLSS/CheekyFoveatedDLSSHost.dll", "CheekyFoveatedDLSS/CheekyFoveatedDLSSRuntime.dll" })
                 {
                     var path = PathPolicy.UnderRoot(focus, filename);
                     if (!Matches(path))
-                        throw new InvalidDataException("The focus adapter is modified or incomplete.");
+                        throw new InvalidDataException("The DLSS 5 components are modified or incomplete.");
                 }
             }
             string? ofxrLayer = null;

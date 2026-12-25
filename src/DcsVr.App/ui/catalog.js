@@ -258,7 +258,7 @@ window.UI = (() => {
     neuralColorStrength: {name:'Color strength'},
     neuralTransferStrength: {name:'Transfer strength'},
     neuralPaperWhiteScale: {name:'White level', was:'Paper white scale'},
-    neuralBrightnessMatch: {name:'Match brightness', lead:'Keeps the focus area as bright as the periphery.'},
+    neuralBrightnessMatch: {name:'Match brightness', lead:'Keeps the focus area as bright as the periphery.', needs:['neuralRendering']},
     neuralDepth: {name:'Depth direction', was:'Depth convention', choices:[['Game','Game','As DCS sends it.','Default'],['Normal','Normal'],['Reversed','Reversed']]},
     neuralMotionScaleX: {name:'Horizontal motion scale', was:'Motion scale X'},
     neuralMotionScaleY: {name:'Vertical motion scale', was:'Motion scale Y'},

@@ -37,13 +37,17 @@ City lights, stars and sun glare fixed with Quad Views, and cleaner frame genera
 - 3× could stay off for the rest of the flight after one failed start.
 - Foveated frame generation could lose its video memory savings for the rest of the flight after one late image.
 - Foveated frame generation drew the right eye too soft when its image is larger than the left one.
+- Changing **Motion resolution** or **Motion in both directions** in flight could freeze the picture.
+- Frame generation paused for a second whenever a kneeboard or another overlay opened.
+- The **Smoothness buffer** keeps working with a kneeboard or panel open.
+- Fixed 2× and 3× stay steadier after a missed frame on SteamVR and Virtual Desktop.
 
 **DLSS 5:**
 
 - Bright colours keep their hue. The sky turned pale and greenish, and green HUD symbols turned white.
-- With Quad Views, DLSS 5 now sees dusk and night at DCS's own brightness, for a steadier picture.
-- Without Quad Views, changes to DLSS 5 settings in flight were reported as applied but did nothing. The app now says they
-  apply at the next DCS start, and shows that the DLSS 5 key and **Match brightness** need Quad Views.
+- DLSS 5 now sees dusk and night at DCS's own brightness, for a steadier picture.
+- Without Quad Views, changes to DLSS 5 settings in flight were reported as applied but did nothing. They now apply at once,
+  and the DLSS 5 key and **Match brightness** work there too.
 - DLSS 5 starts up to a quarter of a second faster.
 
 **Quad Views and picture:**

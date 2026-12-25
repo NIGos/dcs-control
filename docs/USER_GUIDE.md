@@ -456,8 +456,7 @@ NVIDIA's neural rendering of light and materials. With Quad Views it works on th
 - **Fade at the focus edge** and **Match brightness**: for a focus area that stands out from the periphery.
 - **Local contrast**, **Fine detail**, **Skin detail**, **Automatic mask**, **Text correction**, **Color strength**, **Transfer strength** and **White level** correct one thing each. Change one only for something you can see.
 - **Keep existing dxgi.dll** (on): see [ReShade with DLSS 5](#reshade-or-another-dxgidll-mod-with-dlss-5).
-- The key in flight is **Ctrl+Shift+F12**, to compare (with Quad Views).
-- Without Quad Views, changes on this page apply at the next DCS start.
+- The key in flight is **Ctrl+Shift+F12**, to compare.
 
 For a sharp HUD and sharp MFDs with DLSS 5, add `HUD_MFD_after_DLSS = true` to `Saved Games\DCS\Config\autoexec.cfg`. DCS Control never edits that file; Checks reminds you.
 
@@ -557,7 +556,7 @@ Launch DCS sets DCS's **Speaker layout** to **Stereo** while it is on. Don't use
 | **Alt+Shift+F12** | Headset panel on or off |
 | *(none)* | Frame generation: Native, Auto, 2× in turn |
 | **Alt+Shift+F11** | Engine Optimizations: one beep for off, two for on |
-| **Ctrl+Shift+F12** | DLSS 5 (with Quad Views) |
+| **Ctrl+Shift+F12** | DLSS 5 |
 | **Ctrl+Shift+F10** | Pupil shift: a low beep for off, a high one for on |
 | **Alt+Shift+F8** | Far depth: one low beep for off, two high for on |
 | **Alt+Shift+F10** | Depth boost: a low beep for off, a high one for on |

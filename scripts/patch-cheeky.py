@@ -2714,10 +2714,12 @@ replace('standalone/host.cpp', '''        if (host_log==INVALID_HANDLE_VALUE) ho
 # "Exposure.Scale", names NGX never reads ("DLSS.Pre.Exposure" / "DLSS.Exposure.Scale"). With DLSS auto exposure off
 # DLSS saw DCS's night scene unexposed. Now, with auto exposure off only, the game's exposure texture is copied into a
 # shared texture like the other inputs and passed with the game's pre-exposure and scale; with auto exposure on the
-# private parameter block gets exactly what it got before (dcs_transport_exposure.inc). DLSS 5 gets the copy in both
-# cases (NrGameExposure, below). One log line per view when
-# that changes: "DCS transport exposure view=...". Fixture: --transport-dcs-exposure (dcs_transport_exposure_tests.inc).
+# private parameter block gets exactly what it got before (dcs_transport_exposure.inc), and so it does without bundled
+# Quad Views whatever the option: those profiles ran the released runtime. DLSS 5 gets the copy in every case
+# (NrGameExposure, below). One log line per view when that changes: "DCS transport exposure view=...". Fixtures:
+# --transport-dcs-exposure and, with Quad Views, --transport-dcs-exposure-focus (dcs_transport_exposure_tests.inc).
 shutil.copyfile(root / 'patches/cheeky/dcs_transport_exposure.inc', source / 'src/dcs_transport_exposure.inc')
+replace(transport, '#include "dcs_vram_probe.hpp"\n', '#include "dcs_vram_probe.hpp"\n#include "dcs_quad_focus_env.hpp"\n')
 replace(transport, '''    SharedTexture nr_motion_vectors;
     bool native_sr{};''', '''    SharedTexture nr_motion_vectors;
     SharedTexture dcs_exposure; // DCS Control: the game's ExposureTexture (auto exposure off, or for DLSS 5).
@@ -2821,6 +2823,7 @@ replace('tests/runtime_host_tests.cpp', '#include "dcs_live_reload_host_tests.in
     '#include "dcs_live_reload_host_tests.inc"\n#include "dcs_transport_exposure_tests.inc"\n')
 replace('tests/runtime_host_tests.cpp', '''            else if (arg == "--transport-dcs-deferred-transport-fail") { transport = dx11 = dcs_deferred_mode = true; dcs_deferred_scenario = 4; }
 ''', '''            else if (arg == "--transport-dcs-deferred-transport-fail") { transport = dx11 = dcs_deferred_mode = true; dcs_deferred_scenario = 4; }
+            else if (arg == "--transport-dcs-exposure-focus") transport = dx11 = dcs_exposure_mode = dcs_exposure_focus = true;
             else if (arg == "--transport-dcs-exposure") {
                 transport = dx11 = dcs_exposure_mode = true;
                 // The transport worker takes over at once (its warm-start gate has its own fixture).
@@ -2831,15 +2834,18 @@ replace('tests/runtime_host_tests.cpp', '''            else if (arg == "--transp
 ''')
 replace('tests/runtime_host_tests.cpp', '''        if (dcs_deferred_mode && dcs_deferred_scenario == 4) {''', '''        if (dcs_exposure_mode) { // DCS Control: the game's exposure on the transport (dcs_transport_exposure.inc)
             verify_dcs_transport_exposure(command, attachment, get, device11.Get(), context11.Get(), fake_ngx,
-                directory / "CheekyFoveatedDLSS-Standalone.log");
+                directory / "CheekyFoveatedDLSS-Standalone.log", bin);
             detach(attachment);
-            puts("PASS: DCS transport exposure: auto exposure off passes the game's texture and DLSS.Pre.Exposure, on passes exactly what upstream did");
+            puts(dcs_exposure_focus
+                ? "PASS: DCS transport exposure: auto exposure off passes the game's texture and DLSS.Pre.Exposure, on passes exactly what upstream did"
+                : "PASS: DCS transport exposure without Quad Views: DLSS gets exactly what upstream gave it, DLSS 5 the game's exposure");
             return 0;
         }
         if (dcs_deferred_mode && dcs_deferred_scenario == 4) {''')
 replace('cmake/Standalone.cmake', '''    add_test(NAME CheekyRuntimeStandalone-TransportDcsDeferredTransportFail COMMAND CheekyRuntimeHostTests --transport-dcs-deferred-transport-fail)
 ''', '''    add_test(NAME CheekyRuntimeStandalone-TransportDcsDeferredTransportFail COMMAND CheekyRuntimeHostTests --transport-dcs-deferred-transport-fail)
     add_test(NAME CheekyRuntimeStandalone-TransportDcsExposure COMMAND CheekyRuntimeHostTests --transport-dcs-exposure)
+    add_test(NAME CheekyRuntimeStandalone-TransportDcsExposureFocus COMMAND CheekyRuntimeHostTests --transport-dcs-exposure-focus)
 ''')
 
 # P1 (final audit P_EFFICIENCY, 2026-12-07): the interception worker rescanned every loaded module every 250 ms for the
@@ -4229,7 +4235,8 @@ replace('tests/runtime_host_tests.cpp', '''                std::ifstream log(dir
                 const std::string value(''')
 replace('tests/runtime_host_tests.cpp', '''        const auto get = proc<CheekyRuntimeSnapshotFn>(runtime, "CheekyRuntime_Snapshot");
 ''', '''        const auto get = proc<CheekyRuntimeSnapshotFn>(runtime, "CheekyRuntime_Snapshot");
-        dcs_runtime_flush_log = proc<void (*)()>(runtime, "CheekyRuntime_FlushLog");
+        if (!dcs_stereo_record || GetProcAddress(runtime, "CheekyRuntime_FlushLog"))
+            dcs_runtime_flush_log = proc<void (*)()>(runtime, "CheekyRuntime_FlushLog");
 ''')
 # CheekyTests --dcs-trace-ring: the ring keeps every line, in append order, through overflows, lines longer than the ring,
 # concurrent appends from several threads with flushes and no-wait flushes in between, and a no-wait flush refused while
@@ -4633,6 +4640,88 @@ replace('cmake/Standalone.cmake', '''    add_test(NAME CheekyRuntimeStandalone-T
         add_test(NAME DcsLayerFix-${name} COMMAND CheekyRuntimeHostTests --transport-dcs-layer-${name})
     endforeach()
 ''')
+# The profiles without Quad Views: DCS Control's runtime against the release's (tests/dcs_stereo_tests.inc). The record's
+# child process loads the runtime DCSC_TEST_RUNTIME names; the release's has no CheekyRuntime_FlushLog.
+shutil.copyfile(root / 'patches/cheeky/dcs_stereo_tests.inc', source / 'tests/dcs_stereo_tests.inc')
+replace('tests/runtime_host_tests.cpp', '#include "dcs_layer_fix_tests.inc"\n',
+    '#include "dcs_layer_fix_tests.inc"\n#include "dcs_stereo_tests.inc"\n')
+replace('tests/runtime_host_tests.cpp', '#include <stdexcept>\n', '#include <sstream>\n#include <stdexcept>\n')
+replace('cmake/Standalone.cmake', '''    add_test(NAME CheekyRuntimeStandalone-TransportDcsReuse COMMAND CheekyRuntimeHostTests --transport-dcs-reuse)
+''', '''    add_test(NAME CheekyRuntimeStandalone-TransportDcsReuse COMMAND CheekyRuntimeHostTests --transport-dcs-reuse)
+    add_test(NAME DcsStereoParity COMMAND CheekyRuntimeHostTests --dcs-stereo-parity)
+    set_tests_properties(DcsStereoParity PROPERTIES TIMEOUT 1300)
+''')
+replace('tests/runtime_host_tests.cpp', '''            else if (arg.starts_with("--transport-dcs-layer-")) {''',
+'''            else if (arg == "--dcs-stereo-parity") dcs_stereo_parity = true; // DCS Control: dcs_stereo_tests.inc
+            else if (arg == "--transport-dcs-stereo-record") transport = dx11 = dcs_stereo_record = true;
+            else if (arg.starts_with("--transport-dcs-layer-")) {''')
+replace('tests/runtime_host_tests.cpp', '''        const auto directory = bin / "runtime-host-test-data" /
+''', '''        if (dcs_stereo_parity) return run_dcs_stereo_parity(bin);
+        const auto directory = bin / "runtime-host-test-data" /
+''')
+replace('tests/runtime_host_tests.cpp', '''        auto runtime_path = bin / "CheekyFoveatedDLSS" / "CheekyFoveatedDLSSRuntime.dll";
+''', '''        auto runtime_path = bin / "CheekyFoveatedDLSS" / "CheekyFoveatedDLSSRuntime.dll";
+        if (dcs_stereo_record) runtime_path = dcs_stereo_environment(L"DCSC_TEST_RUNTIME");
+''')
+replace('tests/runtime_host_tests.cpp', '''        if (dcs_layer_fix_scenario) { // DCS Control: dcs_layer_fix_tests.inc
+''', '''        if (dcs_stereo_record) { // DCS Control: dcs_stereo_tests.inc
+            record_dcs_stereo(command, get, attachment, device11.Get(), context11.Get(), fake_ngx, bin,
+                dcs_stereo_environment(L"DCSC_TEST_RECORD"));
+            detach(attachment);
+            return 0;
+        }
+        if (dcs_layer_fix_scenario) { // DCS Control: dcs_layer_fix_tests.inc
+''')
+# The calibration tests wait 3 to 10 s of wall clock for readbacks to finish, and end the wait as soon as they have. Beside
+# other work on the PC that was too short (CheekyGazeTests, "All submitted D3D12 captures must finish verification",
+# 2026-12-25): up to a minute now, the checks after the waits unchanged.
+for name, count in (('eye_calibration_tests.cpp', 9), ('openxr_calibration_tests.cpp', 10)):
+    path = source / 'tests' / name
+    value, found = re.subn(r'GetTickCount64\(\) \+ (?:3000|5000|10000);', 'GetTickCount64() + 60000;', path.read_text(encoding='utf-8'))
+    if found != count:
+        raise RuntimeError(f'tests/{name}: expected {count} waits, found {found}')
+    path.write_text(value, encoding='utf-8', newline='\n')
+# The DLSS 5 key without Quad Views and without foveated DLSS: the view goes from the private DX12 DLSS to the game's own
+# and back, and either starts its history again (dcs_key_handover.hpp). Fixture: --transport-dcs-exposure.
+shutil.copyfile(root / 'patches/cheeky/dcs_key_handover.hpp', source / 'src/dcs_key_handover.hpp')
+replace('src/hooks.cpp', '#include "dcs_quad_focus_env.hpp"\n', '#include "dcs_quad_focus_env.hpp"\n#include "dcs_key_handover.hpp"\n')
+replace('src/hooks.cpp', '''NgxResult evaluate_d3d11_impl(const D3D11RuntimeCallbacks& runtime,
+''', '''cheeky::dcsvr::DcsKeyHandover dcs_key_handover; // DCS Control
+
+// DCS Control: the game's own DLSS draws this frame; see dcs_key_handover.hpp.
+struct DcsKeyHandoverScope {
+    NgxParameters* bag{};
+    unsigned saved{};
+    DcsKeyHandoverScope(const NgxHandle* const handle, const NgxParameters* const parameters) noexcept {
+        const auto taken = dcs_key_handover.game_frame(handle);
+        if (!taken.from_transport) return;
+        const auto view = static_cast<DlssViewId>(reinterpret_cast<std::uintptr_t>(handle));
+        skip_dlss_nr_history(view);
+        skip_d3d12_history(view);
+        skip_d3d12_history(peripheral_dlaa_view_id(view));
+        if (taken.reset_game && parameters != nullptr && ngx_succeeded(parameters->Get("Reset", &saved))) {
+            bag = const_cast<NgxParameters*>(parameters);
+            bag->Set("Reset", 1U);
+        }
+    }
+    ~DcsKeyHandoverScope() { if (bag != nullptr) bag->Set("Reset", saved); }
+};
+
+NgxResult evaluate_d3d11_impl(const D3D11RuntimeCallbacks& runtime,
+''')
+replace('src/hooks.cpp', '''        if (NgxResult kept{}; dcs_deferred_keep_transport(runtime, context, handle, parameters, settings, kept)) return kept;
+''', '''        if (NgxResult kept{}; dcs_deferred_keep_transport(runtime, context, handle, parameters, settings, kept)) return kept;
+        DcsKeyHandoverScope dcs_handover{handle, parameters}; // DCS Control
+''', count=2)
+replace('src/hooks.cpp', '''        auto native_sr = [&]() noexcept { return original(context, handle, parameters, callback); };
+''', '''        bool dcs_game_drew{};
+        auto native_sr = [&]() noexcept { dcs_game_drew = true; return original(context, handle, parameters, callback); };
+''', count=2)
+replace('src/hooks.cpp', '''            dcs_deferred_transport_ok(handle); // DCS VR Control: ends a run of transport failures.
+''', '''            dcs_deferred_transport_ok(handle); // DCS VR Control: ends a run of transport failures.
+            if (!settings.enabled && !cheeky::dcsvr::dcs_quad_focus_env())
+                dcs_key_handover.transport_frame(handle, dcs_game_drew); // DCS Control
+''', count=2)
 # A create that fails on demand (0xBAD00009), and every create asked for.
 replace('tests/fake_ngx.cpp', '''bool require_feature_path{};
 ''', '''bool require_feature_path{};

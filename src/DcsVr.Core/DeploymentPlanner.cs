@@ -207,8 +207,8 @@ public sealed class DeploymentPlanner(ComponentLocations components)
 
         if (profile.UsesCheeky)
         {
-            var cheeky = RequireDirectory(profile.UsesQuadFocus ? components.QuadFocusDirectory : components.CheekyDirectory,
-                profile.UsesQuadFocus ? "Verified focus adapter binaries are unavailable." : "Cheeky package has not been imported.");
+            var cheeky = RequireDirectory(profile.UsesOwnCheeky ? components.QuadFocusDirectory : components.CheekyDirectory,
+                profile.UsesOwnCheeky ? "DCS Control's DLSS 5 components are unavailable." : "Cheeky package has not been imported.");
             AddLoader(cheeky);
             foreach (var file in new[] { "CheekyFoveatedDLSSHost.dll", "CheekyFoveatedDLSSRuntime.dll" })
                 Add(PathPolicy.UnderRoot(bin, "CheekyFoveatedDLSS/" + file), Comp(PathPolicy.UnderRoot(cheeky, "CheekyFoveatedDLSS/" + file)), "Cheeky runtime", ownHashes: Variants("CheekyFoveatedDLSS/" + file));
