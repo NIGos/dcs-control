@@ -10,6 +10,7 @@ Historical records, kept as they were written. They no longer describe the app; 
   [QUAD_FOCUS_ADAPTER.md](../QUAD_FOCUS_ADAPTER.md).
 - [VALIDATION.md](VALIDATION.md): offline validation evidence of the 0.2-0.4 releases; today's checks are
   `scripts/test-release.ps1` and the verdict ledger [MEASUREMENTS.md](../MEASUREMENTS.md).
-- [ihadss-evidence/](ihadss-evidence/): the agent briefs (PHASE11-16) and their reports from the helmet symbols work of
-  2026-12-17/18 (was `artifacts/ihadss-evidence/`, force-added into the git-ignored tree); the feature's state is in
-  [IHADSS.md](../IHADSS.md). The flight images they cite stay local (`artifacts/ihadss-evidence/flight-1218*`).
+- The agent briefs (PHASE11-16) and their reports from the helmet symbols work of 2026-12-17/18 left this folder on
+  2026-12-25: they are in commit eda6a1d2, `docs/archive/ihadss-evidence/` (tag `archive/2026-12-25/closed-studies`). The
+  feature's state is in [IHADSS.md](../IHADSS.md); the flight images they cite stay local
+  (`artifacts/ihadss-evidence/flight-1218*`).

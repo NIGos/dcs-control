@@ -42,7 +42,6 @@ Every document in the repository, grouped by who reads it. One line each. The pr
 - [ROBUSTNESS.md](ROBUSTNESS.md): how the engine module keeps working, or stands down safely, when DCS is updated.
 - [FRAME_PACING.md](FRAME_PACING.md): frame-generation pacing and FPS caps.
 - [OFXR_LIMITS.md](OFXR_LIMITS.md): what the frame-generation layer is known not to do well, with numbers.
-- [performance-results.json](performance-results.json): stage-cost benchmark results (DLSS and Quad Views stages).
 
 ## Development
 
