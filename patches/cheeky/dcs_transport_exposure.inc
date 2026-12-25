@@ -12,12 +12,19 @@
 // Auto exposure on: nothing changes against upstream. No texture is copied or passed (DLSS computes its own exposure),
 //   and the DLSS.* exposure names are never written; after an auto-exposure-off feature on the same device (a
 //   mission loaded with the option the other way) they are put back to NGX's defaults, 1.
-// DLSS 5 (NrGameExposure, dcs_nr_exposure.hpp) needs the game's exposure whatever DLSS's auto exposure does: the texture
-//   is then copied with auto exposure on too, and only the DLSS 5 evaluation gets it (dcs_sr_exposure).
+// Without bundled Quad Views (DCSVR_QUAD_FOCUS not 1) DLSS gets what upstream gives it, auto exposure on or off: those
+//   profiles ran Cheeky's released runtime, and foveated DLSS keeps the picture it had there.
+// DLSS 5 (NrGameExposure, dcs_nr_exposure.hpp) needs the game's exposure whatever DLSS gets: the texture is then copied
+//   in every case, and only the DLSS 5 evaluation reads it (dcs_sr_exposure).
 constexpr std::uint32_t dcs_dlss_feature_flag_auto_exposure = 1U << 6U;
 
 [[nodiscard]] constexpr bool dcs_transport_auto_exposure(const std::uint32_t create_flags) noexcept {
     return (create_flags & dcs_dlss_feature_flag_auto_exposure) != 0U;
+}
+
+// The private DLSS evaluates with the game's exposure: auto exposure off, with bundled Quad Views.
+[[nodiscard]] bool dcs_sr_takes_game_exposure(const DlssFrameContract& contract) noexcept {
+    return !dcs_transport_auto_exposure(contract.create_flags) && cheeky::dcsvr::dcs_quad_focus_env();
 }
 
 // The game's value under the NGX name; an older integration's unprefixed name next; NGX's default 1 otherwise.
@@ -28,9 +35,9 @@ constexpr std::uint32_t dcs_dlss_feature_flag_auto_exposure = 1U << 6U;
     return get_float(parameters, legacy_name, 1.0F);
 }
 
-// The copied exposure as the private DLSS may see it: not with auto exposure on.
+// The copied exposure as the private DLSS may see it.
 [[nodiscard]] ID3D12Resource* dcs_sr_exposure(const DlssFrameContract& contract, ID3D12Resource* const exposure) noexcept {
-    return dcs_transport_auto_exposure(contract.create_flags) ? nullptr : exposure;
+    return dcs_sr_takes_game_exposure(contract) ? exposure : nullptr;
 }
 
 // What NGX divides an exposed colour by besides the texture: colour x texture x scale / pre-exposure is on display.
@@ -39,15 +46,16 @@ constexpr std::uint32_t dcs_dlss_feature_flag_auto_exposure = 1U << 6U;
 }
 
 // Copies the game's exposure texture into the view's shared texture on the D3D11 context (before the fence signal
-// that the private D3D12 queue waits on, like the other inputs). Returns the D3D12 side, or null: nobody takes it (auto
-// exposure on and not `for_nr`), no or an unusable game texture, or a shared texture that could not be made (the frame
+// that the private D3D12 queue waits on, like the other inputs). Returns the D3D12 side, or null: nobody takes it
+// (neither DLSS nor `for_nr`), no or an unusable game texture, or a shared texture that could not be made (the frame
 // then runs as upstream did). `private_sr`: the transport evaluates DLSS itself, so the log line says what it gets.
 [[nodiscard]] ID3D12Resource* dcs_copy_transport_exposure(TransportDevice& device, TransportView& view,
     ID3D11DeviceContext* const context, const NgxParameters* const parameters, const DlssFrameContract& contract,
     const bool private_sr, const bool for_nr) noexcept {
     auto& texture = view.textures.dcs_exposure;
     const bool auto_exposure = dcs_transport_auto_exposure(contract.create_flags);
-    auto* const source = auto_exposure && !for_nr ? nullptr : get_resource(parameters, "ExposureTexture");
+    const bool for_sr = dcs_sr_takes_game_exposure(contract);
+    auto* const source = for_sr || for_nr ? get_resource(parameters, "ExposureTexture") : nullptr;
     D3D11_TEXTURE2D_DESC desc{};
     if (source != nullptr) {
         ID3D11Texture2D* source_texture{};
@@ -67,11 +75,12 @@ constexpr std::uint32_t dcs_dlss_feature_flag_auto_exposure = 1U << 6U;
         view.dcs_exposure_logged = state;
         view.dcs_exposure_logged_pre = contract.pre_exposure;
         view.dcs_exposure_logged_scale = contract.exposure_scale;
-        // The game's pre-exposure and scale; DLSS gets them only with autoExposure=0.
+        // The game's pre-exposure and scale; DLSS gets them only where it takes the texture.
         trace_event("DCS transport exposure view=%llu autoExposure=%u flags=0x%X ExposureTexture=%s format=%u size=%ux%u "
             "gamePreExposure=%.6g gameExposureScale=%.6g",
             static_cast<unsigned long long>(view.view_id), auto_exposure ? 1U : 0U, contract.create_flags,
-            auto_exposure ? "ignored (auto exposure)" : source == nullptr ? "none from the game"
+            auto_exposure ? "ignored (auto exposure)" : !for_sr ? "ignored (no Quad Views)"
+                : source == nullptr ? "none from the game"
                 : usable ? "passed" : "unusable", static_cast<unsigned>(desc.Format), desc.Width, desc.Height,
             static_cast<double>(contract.pre_exposure), static_cast<double>(contract.exposure_scale));
     }
@@ -100,7 +109,7 @@ void dcs_mirror_transport_exposure(TransportDevice& device, const DlssFrameContr
     ID3D12Resource* const exposure) noexcept {
     auto* const destination = device.ngx_parameters;
     if (destination == nullptr) return;
-    if (!dcs_transport_auto_exposure(contract.create_flags)) {
+    if (dcs_sr_takes_game_exposure(contract)) {
         destination->Set("ExposureTexture", exposure);
         destination->Set("DLSS.Pre.Exposure", contract.pre_exposure);
         destination->Set("DLSS.Exposure.Scale", contract.exposure_scale);
