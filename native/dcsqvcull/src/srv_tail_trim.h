@@ -90,7 +90,7 @@ inline Range Update(void** cache, uint32_t* countSlot, uint32_t count, void* con
   while (i < count && cache[i] == views[i]) ++i;
   const uint32_t first = i;
   // The identical tail from the back, then a plain copy: 31-47 us a frame less than comparing every slot forwards
-  // (test/srv_update_bench.cpp, 2026-12-15; SSE2 compares lose to it on most orders of calls).
+  // (srv_update_bench.cpp at tag archive/2026-12-25/before-cleanup; SSE2 compares lose to it on most orders of calls).
   uint32_t end = count;
   while (end > first && cache[end - 1] == views[end - 1]) --end;
   for (; i < end; ++i) cache[i] = views[i];

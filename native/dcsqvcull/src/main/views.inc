@@ -19,7 +19,6 @@ std::atomic<uint64_t> g_quadFrame{0};
 std::atomic<DWORD> g_quadTid{0};
 #include "pass_timing.h"
 #include "pass_ident.h"  // audit 2026-12-14: pass identity captured at execute time, for the pass reports' names
-#include "thread_tuning.h"
 #include <condition_variable>
 #include <functional>
 #include <thread>
@@ -85,7 +84,6 @@ std::atomic<uint32_t> g_defaultThreadsMax{0};
 // takes min(it, its last argument) (scenecheck::FindThreadsMaxUse, checked by
 // Install); -1 = it does not: nothing writes +0x40 or raises the argument.
 std::atomic<int> g_sceneLayout{0};
-std::atomic<bool> g_threadsApplied{false};
 
 struct ViewInfo {
   int index;

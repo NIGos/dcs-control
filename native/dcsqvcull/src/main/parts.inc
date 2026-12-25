@@ -34,8 +34,6 @@ const EnginePart kEngineParts[] = {
     QV_PART("texture stream dedupe", "[Texture] StreamDedupe", c.texDedupe, QV_REQ(g_texDedupeOn.load()), kGateApplied),
     QV_PART("effect constant buffer skip", "[Effects] SkipSameConstantBuffer", c.cbSkip, QV_REQ(g_cbSkipOn.load()),
             kGateApplied),
-    QV_PART("effect constant upload skip", "[Effects] SkipSameConstantUpload", c.cbUploadSkip,
-            QV_REQ(g_cbUploadSkipOn.load()), kGateApplied),
     QV_PART("culling cost weights", "[Scene] CostWeights", c.costWeights, QV_REQ(g_costWeightsOn.load()), kGateApplied),
     QV_PART("culling partition boost", "[Scene] PartitionBoost", c.partitionBoost, QV_REQ(g_partitionBoost.load()),
             kGateApplied),
@@ -93,12 +91,8 @@ const EnginePart kEngineParts[] = {
     // outside the kill switch, with their own kill input: worker.inc TickDlssParts, toggle_dlss.flag.)
     QV_PART("worker placement", "[Threads] WorkerPlacement", c.workerPlacement != 0, nullptr, kGateWorkerLoop),
     QV_PART("three views", "[Views] ThreeViews", c.threeViews, nullptr, kGateWorkerLoop),
-    // Research experiments from before the kill switch (no app option; written 0 only in developer mode).
+    // Research from before the kill switch (no app option; written 0 only in developer mode).
     QV_PART("peripheral exclusion", "[Cull] Enabled", c.enabled, QV_REQ(g_enabled.load()), kGateNone),
-    QV_PART("collect threads max", "[Scene] CollectThreadsMax", c.collectThreadsMax > 0, nullptr, kGateNone),
-    QV_PART("tight shadow casters", "[Shadow] TightCasters", c.shadowTight, QV_REQ(g_shadowTight.load()), kGateNone),
-    QV_PART("D3D state filter (old)", "[D3D] Filter", c.d3dFilter, QV_REQ(g_d3dMode.load() != 0), kGateNone),
-    QV_PART("fine timer resolution", "[Scene] FineTimerResolution", c.fineTimer, nullptr, kGateNone),
 };
 #undef QV_REQ
 #undef QV_PART

@@ -465,7 +465,6 @@ bool __fastcall Hook(uint8_t* cb, const void* data, int size) {
     g_calls.fetch_add(1, std::memory_order_relaxed);
     if (same) g_same.fetch_add(1, std::memory_order_relaxed);
   }
-  if (same && g_cbUploadSkipOn.load(std::memory_order_relaxed)) return true;
   bool r = g_orig(cb, data, size);
   if (r) {
     e.cb = cb;

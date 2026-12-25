@@ -6,7 +6,7 @@ copies live under `artifacts\` (git-ignored); this folder keeps them under versi
 **The originals in `artifacts\` are still the working copies the rig uses today.** The absolute paths inside the
 scripts (`E:\Storage\Code Projects\DCSControl\artifacts\...`, worktree paths, playlists naming
 `artifacts\fable-audit-2026-12-07\live\...`) are NOT rewritten in this step, so most scripts do not run from here as is.
-The only change against the originals: in `rig\blocks\a6-repeat.ps1` the user temp folder is `$env:TEMP`.
+The only change against the originals: a user temp folder in them is written `$env:TEMP`.
 
 ## readers/ (from artifacts\fable-audit-2026-12-07\live)
 
@@ -84,7 +84,6 @@ file) shows here as a diff in the next sync commit, so the amendment has a date 
 | `run-block1..3.ps1` | Fly a block (dry run or live) via `go-fgdiag.ps1`, then read it out. |
 | `readout-block1.ps1` | Wrapper that runs the block-1 reader on a filled round. |
 | `pc-free-backlog.ps1` | Offline benches run while the PC is free (no DCS). |
-| `a6-repeat.ps1` | The A6 cb_upload_bench repeat. |
 | `plan.json`, `plan2.json`, `plan3.json`, `template.json` | Block plans and the scenario template. |
 | `block1\`, `block2\`, `block3\`, `night\` | Scenario files and playlists of each block. |
 

@@ -208,7 +208,7 @@ void PassThroughAfterStop() {
   // worker's fault handler).
   LeftoverHooksPassThrough();
   // DCS's stock collect-thread limit goes back now, so the next payload records the stock value as DCS's default
-  // (not our boosted 8 or a CollectThreadsMax override).
+  // (not our boosted 8).
   const uint32_t def = g_defaultThreadsMax.load();
   if (void* scene = g_scene.load(); scene && g_sceneLayout.load() == 1 && def >= 1 && def <= 32)
     SehRestoreThreadsMax(scene, def);
@@ -232,7 +232,6 @@ extern "C" __declspec(dllexport) void DcsQvPayload_Stop() {
   pffix::Uninstall(2000);
   d3dproxy::ModNotifyStop();  // the module scan's load notification out (its callback is in this module), not again
   resolve::unload::Stop();    // the resolver's unload notification out (its callback is in this module), not again
-  threadtune::Restore();
   allocslab::Invalidate();
   posesweep::Release();  // hold and sweep off, xrLocateViews back to pass-through
   dlssv::Stop();         // R122: CreateFeature (and GetSetting) hooks back to pass-through (no-op unless used)

@@ -65,14 +65,14 @@ void WriteIni(const char* text) {
 // Every engine key on, the perception keys of option 3 with ownship stage 2.
 const char kEngineAndPerception[] =
     "[Cull]\nEnabled=1\nDebugHole=1\n"
-    "[Scene]\nPartitionBoost=1\nCostWeights=1\nCollectThreadsMax=8\nFineTimerResolution=1\n"
+    "[Scene]\nPartitionBoost=1\nCostWeights=1\n"
     "[Model]\nAllocSlabs=1\nBigModelPages=1\nFrameHeapSlabs=1\nShadowInstancing=1\nShadowBatching=1\n"
     "ShadowPlanAsync=1\nShadowRecorder=1\nGBufferRecorder=1\nGBufferBatching=1\nShadowTextureSkip=1\n"
     "ParallelUpload=1\nDirectUpload=1\nPlainTriangleCounter=1\nSrvTailTrim=1\nPassFlush=0xff\n"
     "PeripheralLodScale=50\n"
-    "[Texture]\nStreamDedupe=1\n[Effects]\nSkipSameConstantBuffer=1\nSkipSameConstantUpload=1\n"
-    "[Timing]\nShaderTimeCache=1\nTaskQueueClock=1\n[D3D]\nSplitFilter=1\nFilter=1\nMeter=1\n"
-    "[Shadow]\nTightCasters=1\n[Prefetch]\nMode=skip\n[Governor]\nEnabled=1\n"
+    "[Texture]\nStreamDedupe=1\n[Effects]\nSkipSameConstantBuffer=1\n"
+    "[Timing]\nShaderTimeCache=1\nTaskQueueClock=1\n[D3D]\nSplitFilter=1\nMeter=1\n"
+    "[Prefetch]\nMode=skip\n[Governor]\nEnabled=1\n"
     "[Hotkeys]\nToggle=122:6\nDeveloperKeys=1\n[Bench]\nAutoStartSec=5\n"
     "[Suite]\nBenchEngine=1\nGBufferRecVerifyLive=1\nHoldYawDeg=90\nGpuPassTiming=1\nProfile=1\n"
     "[Perception]\nFixationDepth=1\nDepthGrid=1\nFarDepthExport=1\nCockpitTrueIpd=1\nCockpitTrueIpdOwnship=2\n"
@@ -88,7 +88,7 @@ HeldKeys Press(std::initializer_list<int> keys, const Config& c, bool po) {
   return k;
 }
 bool AnyEngineKey(const HeldKeys& k) {
-  return k.toggle || k.f8 || k.f9 || k.f10 || k.f11 || k.f12 || k.up || k.down;
+  return k.toggle || k.f9 || k.f10 || k.f11 || k.f12 || k.up || k.down;
 }
 
 // The collect hook's original: what DCS received.
@@ -114,12 +114,12 @@ void Config_() {
   LoadConfig(true);
   const Config& c = g_cfg;
   Check(g_perceptionOnly.load() && c.perceptionOnly, "perception only: [General] PerceptionOnly=1 latched by the initial read");
-  Check(!c.enabled && !c.debugHole && !c.partitionBoost && !c.costWeights && c.collectThreadsMax == 0 && !c.fineTimer &&
+  Check(!c.enabled && !c.debugHole && !c.partitionBoost && !c.costWeights &&
             !c.allocSlabs && !c.bigPages && !c.frameHeapSlabs && !c.shadowInst && !c.shadowBatch && !c.shadowPlanAsync &&
             !c.shadowRecorder && !c.gbufferRecorder && !c.gbufferBatch && !c.shadowTexSkip && !c.parUpload &&
             !c.directUpload && !c.triPlain && !c.srvTailTrim && c.passFlush == 0 && c.peripheralLodScale == 0 &&
-            !c.texDedupe && !c.cbSkip && !c.cbUploadSkip && !c.shaderTimeCache && !c.taskClock && !c.splitFilter &&
-            !c.d3dFilter && !c.d3dMeter && !c.shadowTight && c.prefetchMode == 0 && !c.pacerLowPower && !c.diagnostics,
+            !c.texDedupe && !c.cbSkip && !c.shaderTimeCache && !c.taskClock && !c.splitFilter &&
+            !c.d3dMeter && c.prefetchMode == 0 && !c.pacerLowPower && !c.diagnostics,
         "perception only: every engine optimization and diagnostics hook of the ini is off in the applied config");
   Check(!c.govEnabled && c.toggleVk == 0 && !c.developerKeys && c.benchAutoStartSec == 0 && !c.suiteBenchEngine &&
             !c.suiteGBufferRecVerifyLive && c.holdYawDeg == -1 && !c.suiteGpuPassTiming &&
@@ -131,8 +131,8 @@ void Config_() {
         "perception only: the [Perception] keys (fixation depth, DepthGrid, far depth, option 3, ownship) are kept");
   Check(!g_enabled.load() && !g_debugHole.load() && !g_partitionBoost.load() && !g_allocSlabsOn.load() &&
             !g_texDedupeOn.load() && !g_triPlainOn.load() && !g_cbSkipOn.load() && !g_costWeightsOn.load() &&
-            !g_cbUploadSkipOn.load() && !g_pacerLowPowerOn.load() && !g_taskClockOn.load() && !g_frameHeapOn.load() &&
-            !g_shadowTexSkipOn.load() && !g_shadowTight.load() && g_d3dMode.load() == 0 && !g_engineOff.load(),
+            !g_pacerLowPowerOn.load() && !g_taskClockOn.load() && !g_frameHeapOn.load() &&
+            !g_shadowTexSkipOn.load() && g_d3dMode.load() == 0 && !g_engineOff.load(),
         "perception only: every engine runtime flag off");
   Check(Take() == before, "perception only: the config read installs or attaches no engine module");
   // A re-read (the worker's each second) keeps it; switching the key off takes effect at the next start.
@@ -256,7 +256,6 @@ void Collect() {
   g_enabled = true;
   g_debugHole = true;
   g_partitionBoost = true;
-  g_shadowTight = true;
   fixdepth::ckipd::g_on = true;  // option 3 running: the hook notes the eye separation
   const int lv0 = layout::g_verified.load();
   layout::g_verified = 1;  // S6: a Scene.dll whose CollectionInfo / ClippingVolume layout was learnt and matched
@@ -309,7 +308,6 @@ void Collect() {
   g_enabled = false;
   g_debugHole = false;
   g_partitionBoost = false;
-  g_shadowTight = false;
   g_defaultThreadsMax = def0;
   g_scene = scene0;
   g_origCollect = orig0;

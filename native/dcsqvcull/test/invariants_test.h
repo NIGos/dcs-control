@@ -65,7 +65,7 @@ struct NotParts {
 const NotParts kNotParts[] = {
     {"tuning of a part: acts only while that part is on",
      "keepFraction safetyNdc nativeKeepFraction saccadeDeg saccadeHoldFrames focusRatio apexTolerance debugHole "
-     "shadowMarginFrac shadowMarginMin shadowFloorY slabBytes pacerTimeoutUs "
+     "slabBytes pacerTimeoutUs "
      "cascadeCacheMask cascadeCacheMaxAge cascadeCacheMarginPct cascadeCacheVerify cascadeCacheNear "
      "threeViewsStripNdc threeViewsIsolate threeViewsKeyVk threeViewsKeyMods splitFilterOps shadowRecorderScope "
      "shadowRecorderWaitUs shadowRecorderPriority shadowRecorderSplit shadowRecorderHelpers shadowRecorderInstancing "
@@ -118,11 +118,11 @@ const NotParts kNotParts[] = {
      "govDwellSec govMinGainPct govTrialSec govRecheckSec govRevertBackoffSec govCadenceGpuPct govCadenceFreePct "
      "govCadenceRenderPct govCadenceReachPct"},
     {"measurement, test or log only: acts while a suite, benchmark, probe or dump runs (dev ini), or only logs",
-     "cubeOverlapLogSec statsIntervalSec dumpViews benchBlocks benchBlockSec benchSettleSec benchAutoStartSec benchThreadsB "
-     "profileSeconds profileThreads profilePeriodMs profilePayload suiteProfile suiteSelfTest suiteBenchPartition suiteBenchIsolation "
-     "suiteBenchTimerRes diagnostics suiteBenchShadow suiteBenchAllocSlabs suiteBenchTexDedupe suiteBenchEngine "
+     "cubeOverlapLogSec statsIntervalSec dumpViews benchBlocks benchBlockSec benchSettleSec benchAutoStartSec "
+     "profileSeconds profileThreads profilePeriodMs profilePayload suiteProfile suiteSelfTest suiteBenchPartition "
+     "diagnostics suiteBenchAllocSlabs suiteBenchTexDedupe suiteBenchEngine "
      "motionSeconds suiteQuick suiteBenchTriPlain suiteBenchCbSkip suiteBenchMicro suiteBenchCostWeights suiteTerrain "
-     "suiteBenchCbUpload suiteBenchPacer motionSweep motionProfile motionTaxi suiteBenchShadowTex suiteBenchTexTable "
+     "suiteBenchPacer motionSweep motionProfile motionTaxi suiteBenchShadowTex suiteBenchTexTable "
      "suiteBenchBigPages suiteBenchParUpload suiteDirectUploadVerify suiteBenchDirectUpload motionCounters "
      "suiteShadowInstCompile suiteGBufferInstCompile suiteGBufferTexCount suiteFxApplyCount suiteCbShareCount terrainPrefetchSpanSec suitePerEyePassCensus "
      "suiteDirectUploadCount suiteSrvSpanCount suiteJoinTailCount suiteShadowRecCount suiteGBufferRecCount "
@@ -152,8 +152,8 @@ const NotParts kNotParts[] = {
      "suiteCheckBoundCacheVerify rtmLightDiag rtmEmptyIndirect rtmEmptyEvery rtmEmptyOracle rtmEmptyOracleEvery rtmEmptyOracleDump rtmEmptyItemsCount rtmEmptyItemsCountDir rtmEmptyItemsSkip rtmEmptyItemsSkipList rtmEmptyItemSkipSplit rtmEmptyItemSkipVertSplit rtmEmptyItemSkipLeanSplit rtmEmptyItemSkipCascadeSplit rtmTerrainRt "
      "rtmLogSec rtmBlock ownCensusOn ownCensusLogSec ownCensusBlock "
       "tcenOn tcenSec tcenEvery tcenBlock trecObserve trecReplay trecVerify trecVerifySec trecAlternate trecLogSec trecBlock tholdOn tholdWithSkip tholdSample tholdLogSec tholdBlock "
-     "suiteBenchFilter suiteBenchCull suiteBenchThreads suiteBenchTimer d3dMeter recorderDetail logCensus costTiming maskReplayCensus perfIntervalSec "
-     "reloadFrameTimes vramIntervalSec devTrimAfterFlySec devOffPartsTest shadowDebugInvert waterFrustumLog logicWait "
+     "suiteBenchCull suiteBenchTimer d3dMeter recorderDetail logCensus costTiming maskReplayCensus perfIntervalSec "
+     "reloadFrameTimes vramIntervalSec devTrimAfterFlySec devOffPartsTest waterFrustumLog logicWait "
      "frameBudget frameBudgetMaxUs treeCullLogSec treeCullCheck computeCullLogSec stereoTerrain stereoTerrainArm computeCullCheck"},
     {"perception / visual feature (Depth boost, far depth, Framegen exports, night tone): not an engine "
      "optimization, outside the kill switch by design",
@@ -245,15 +245,13 @@ void Registration() {
          inParts.size(), kEnginePartCount, classified.size());
   Check(fields.size() > 250 && inParts.size() > 30 && unclassified == 0 && both == 0 && twice == 0 && unknown == 0,
         "invariants: every Config field is an engine part (parts.inc kEngineParts) or classified as not one, once");
-  // The parts that may stay on under the kill switch: exactly the pre-kill-switch research experiments (a new part
-  // cannot join them silently).
+  // The parts that may stay on under the kill switch: exactly the pre-kill-switch research part (a new part
+  // cannot join it silently).
   std::set<std::string> none;
   for (const EnginePart& p : kEngineParts)
     if (p.gate == kGateNone) none.insert(p.name);
-  Check(none == std::set<std::string>{"peripheral exclusion", "collect threads max", "tight shadow casters",
-                                      "D3D state filter (old)", "fine timer resolution"},
-        "invariants: only the five research experiments ([Cull] Enabled, CollectThreadsMax, TightCasters, [D3D] "
-        "Filter, FineTimerResolution) are outside the kill switch");
+  Check(none == std::set<std::string>{"peripheral exclusion"},
+        "invariants: only the peripheral exclusion ([Cull] Enabled) is outside the kill switch");
 }
 
 // ---- helpers for the config passes -----------------------------------------------------------------------------
@@ -261,7 +259,7 @@ struct Saved {
   Config cfg = g_cfg;
   std::wstring dir = g_dir;
   bool engineOff = g_engineOff.load(), po = g_perceptionOnly.load(), startDone = g_startInstallsDone.load();
-  bool enabled = g_enabled.load(), hole = g_debugHole.load(), tight = g_shadowTight.load(), beeps = g_beeps.load();
+  bool enabled = g_enabled.load(), hole = g_debugHole.load(), beeps = g_beeps.load();
   bool wantDof = vrfx::g_wantDof.load(), wantGv = vrfx::g_wantGv.load();
   int d3d = g_d3dMode.load(), colorKeyVk = g_colorKeyVk, colorKeyMods = g_colorKeyMods;
   cpass::Cfg color = g_colorCfg;
@@ -273,7 +271,6 @@ struct Saved {
     g_startInstallsDone = startDone;
     g_enabled = enabled;
     g_debugHole = hole;
-    g_shadowTight = tight;
     g_beeps = beeps;
     vrfx::g_wantDof = wantDof;
     vrfx::g_wantGv = wantGv;
@@ -281,7 +278,6 @@ struct Saved {
     g_colorKeyVk = colorKeyVk;
     g_colorKeyMods = colorKeyMods;
     g_colorCfg = color;
-    SetTimerResolution(false);
   }
 };
 
@@ -534,17 +530,16 @@ struct KeyVal {
 const KeyVal kModuleOnlyOn[] = {
     {L"Model", L"ParallelUpload", L"1"},  {L"Model", L"DirectUpload", L"1"},     {L"Model", L"SrvTailTrim", L"1"},
     {L"Model", L"PassFlush", L"0xff"},    {L"Model", L"PeripheralLodScale", L"50"}, {L"Model", L"FocusTwin", L"1"},
-    {L"Effects", L"SkipSameConstantUpload", L"1"}, {L"General", L"LowPowerPacer", L"1"}, {L"D3D", L"FxApplySkip", L"2"},
+    {L"General", L"LowPowerPacer", L"1"}, {L"D3D", L"FxApplySkip", L"2"},
     {L"Views", L"LampLight", L"1"}, {L"Views", L"FarGroundShade", L"1"}, {L"Views", L"SunGlare", L"1"},  // view_fix.h (default 0)
     {L"Views", L"ThreeViews", L"1"},       {L"Cull", L"Enabled", L"1"},
-    {L"Scene", L"CollectThreadsMax", L"8"}, {L"Scene", L"FineTimerResolution", L"1"}, {L"Shadow", L"TightCasters", L"1"},
-    {L"D3D", L"Filter", L"1"},            {L"General", L"Diagnostics", L"0"},
+    {L"General", L"Diagnostics", L"0"},
     {L"D3D", L"BillboardPinAtCreation", L"1"}, {L"Water", L"MergeWaterSample", L"1"},  // F9 (module only, default 0)
     {L"RtMeasure", L"EmptySkip", L"1"}, {L"Dev", L"EmptySkipResearch", L"1"}, {L"RtMeasure", L"EmptySkip2", L"1"},  // audit I3
 };
 // "On" by hand where the off path is a plain assignment, so the kill switch must clear it (offline nothing installs).
 void PresetRequested() {
-  g_allocSlabsOn = g_frameHeapOn = g_triPlainOn = g_taskClockOn = g_texDedupeOn = g_cbSkipOn = g_cbUploadSkipOn = true;
+  g_allocSlabsOn = g_frameHeapOn = g_triPlainOn = g_taskClockOn = g_texDedupeOn = g_cbSkipOn = true;
   g_costWeightsOn = g_partitionBoost = g_pacerLowPowerOn = g_shadowTexSkipOn = true;
   timercache::g_on = true;
   shadowbatch::g_on = gbbatch::g_on = shrec::g_on = gbrec::g_on = parupload::g_on = directupload::g_on = true;

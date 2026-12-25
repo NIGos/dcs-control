@@ -27,7 +27,7 @@ $set = @(
     @($audit, @('fly-r9-*.ps1', 'fly-r10-*.ps1', 'fly-r11-*.ps1', 'gen-a2v2.ps1', 'gen-factorial.ps1', 'gen-lrp*.ps1', 'gen-refly.ps1',
                 'gen-smoke.ps1', 'gen-vbgate.ps1', 'gen-water.ps1', 'gen-block4.ps1', 'gen-block5.ps1', 'run-lrp*.ps1', 'run-refly.ps1',
                 'run-vbgate*.ps1', 'run-block4.ps1', 'run-block5.ps1', 'preflight-cum2.ps1', 'test_preflight_cum2.ps1'), 'rig\flights\archive'),
-    @($audit, @('gen-block*.ps1', 'run-block*.ps1', 'readout-block*.ps1', 'pc-free-backlog.ps1', 'a6-repeat.ps1', 'plan*.json', 'template.json'), 'rig\blocks'),
+    @($audit, @('gen-block*.ps1', 'run-block*.ps1', 'readout-block*.ps1', 'pc-free-backlog.ps1', 'plan*.json', 'template.json'), 'rig\blocks'),
     @((Join-Path $audit 'block1'), @('*.json'), 'rig\blocks\block1'),
     @((Join-Path $audit 'block2'), @('*.json'), 'rig\blocks\block2'),
     @((Join-Path $audit 'block3'), @('*.json'), 'rig\blocks\block3'),

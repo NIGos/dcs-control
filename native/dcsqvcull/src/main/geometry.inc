@@ -263,6 +263,10 @@ struct Stats {
   std::atomic<uint64_t> maxViews{0};
 };
 Stats g_stats;
+struct ShadowStats {
+  std::atomic<uint64_t> shadowRend{0};   // cascade renderables, summed (quad frames)
+};
+ShadowStats g_shadowStats;
 std::atomic<int> g_dumpsLeft{0};
 double g_qpcToUs = 0;
 std::atomic<int64_t> g_firstQuadQpc{0};
