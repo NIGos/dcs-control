@@ -434,11 +434,6 @@ void Summarize(const std::vector<BenchBlock>& blocks, double tscHz, const char* 
 }
 
 std::atomic<int> g_benchActiveMode{0};  // read by SetBenchVariant
-// Optional per-block callbacks (suite thread), set by a mode's phase around
-// RunBenchmark: after the settle time, right before a block records; after it
-// recorded (valid = not discarded).
-void (*g_benchBlockBegin)(bool on) = nullptr;
-void (*g_benchBlockEnd)(bool on, bool valid) = nullptr;
 // The engine shader cache prewarm held for the whole A/B, both arms (set by main/wiring.inc, after shadow_inst.h):
 // its compiles would otherwise run in the ON blocks only (the kill switch parks them), and read as the engine's cost.
 void (*g_benchHoldPrewarm)(bool hold) = nullptr;
@@ -513,7 +508,6 @@ bool RunBenchmark(int mode, bool beeps) {
     bool on = (i % 2) == 1;
     SetBenchVariant(on);
     Sleep(settleMs);
-    if (g_benchBlockBegin) g_benchBlockBegin(on);
     uint64_t losses0 = g_focusLosses.load();
     bool focusedAtStart = g_xrFocused.load();
     LARGE_INTEGER a, b;
@@ -586,7 +580,6 @@ bool RunBenchmark(int mode, bool beeps) {
     } else if (blk.frames) {
       zeroQuad = 0;
     }
-    if (g_benchBlockEnd) g_benchBlockEnd(on, blk.frames != 0);
     Log("bench: block %d/%d %s frames=%llu", i + 1, blocks, on ? "ON " : "OFF",
         static_cast<unsigned long long>(blk.frames));
     done.push_back(std::move(blk));

@@ -121,18 +121,6 @@ inline SlotHook VtableSlot(const uint8_t* vis, uint16_t lever, uint16_t vtDep, u
   return h;
 }
 
-// [off, off + len) of dependency `dep` as a grant when `lever` is ready on `vis`; empty otherwise.
-inline resolve::Grant LeverGrant(const uint8_t* vis, uint16_t lever, uint16_t dep, uint32_t off, uint32_t len,
-                                 std::string* why) {
-  if (!vis) {
-    if (why) *why = "Visualizer.dll not loaded";
-    return resolve::Grant();
-  }
-  std::lock_guard<std::mutex> lock(resolve::payload::Mu());
-  if (!ReadyLocked(vis, lever, why)) return resolve::Grant();
-  return resolve::payload::Get().GrantFor(dep, off, len);
-}
-
 // The analysed RVA of the instance static on this Visualizer.dll (0: not resolved), for log lines.
 inline uint32_t InstanceStaticRva() {
   std::lock_guard<std::mutex> lock(resolve::payload::Mu());
