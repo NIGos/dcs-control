@@ -39,6 +39,7 @@ static const bool g_resolveWired = (resolve::ledger::g_hookSlot = &HookSlot, res
 #include "gap_attrib.h"  // GPU map: between-pass gap attribution ([Suite] GapAttrib, measure only, default 0)
 #include "part_status.h"  // the "<part> status:" line the Engine page reads (chain fast, shader fast, early shaders, water skip)
 #include "w1_water.h"  // W1 ([Water] SkipHiddenWater, default 0): water mask / refraction / water passes only for views with water
+#include "pass_kind.h"  // DCS's render passes by kind, the boundary probe
 #include "periph_lod.h"
 #include "cascade_cache.h"  // R33: far shadow cascade static depth cache ([Shadows] CascadeCache, prototype)
 #include "chain_fast.h"  // R34: shorter terrain/forest culling chains ([D3D] ChainFast, default 7)
@@ -85,6 +86,7 @@ static const bool g_resolveWired = (resolve::ledger::g_hookSlot = &HookSlot, res
 #include "shcat_capture.h"  // f7 [Diag] ShaderCatalog (measure only, default 0): every shader DCS creates, written once
 #include "small_exact.h"  // small exact levers' A/B: [D3D] SmallExactOff / SmallExactLogSec / SmallExactBlock (measure only, default 0)
 #include "small_rt2.h"  // small RT 2's scope line: [D3D] SmallRt2Timing (measure only, default 0) with SmallExactLogSec / Block
+#include "dxbc_container.h"  // DXBC containers read and built, their checksum
 #include "per_eye_pass.h"  // One geometry pass per eye, stage 0 (PER_EYE_PASS_DESIGN.md): pure parts, [Suite] PerEyePassCensus (default 0)
 #include "bb_pack.h"  // billboard packing, "Packed distant trees", on vb_spread.h's hook ([D3D] BillboardPack; the app writes 16 on, 0 off; module default 0; uses pep)
 #include "per_eye_live.h"  // ... stage 2: live captures C2 / C4 / C5 / C7 ([Suite] PerEyeC2 / C4 / C5 / C7 seconds, measure only, default 0)

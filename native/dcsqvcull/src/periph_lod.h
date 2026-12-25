@@ -63,8 +63,6 @@ std::atomic<uint64_t> g_calls{0}, g_captures{0}, g_swaps{0}, g_restores{0}, g_or
     g_offThread{0}, g_capFail{0};
 std::atomic<DWORD> g_hookTid{0};
 
-ID3D11Device* g_dev = nullptr;
-ID3D11DeviceContext* g_ctx = nullptr;
 ID3D11Buffer* g_dcs[3] = {};     // DCS's buffers (AddRef'd)
 ID3D11Buffer* g_stock[3] = {};   // our copies
 ID3D11Buffer* g_scaled[3] = {};
@@ -72,40 +70,11 @@ bool g_dynamic[3] = {};          // DCS's buffer is DYNAMIC: written by Map + me
 std::vector<uint8_t> g_cpuStock[3], g_cpuScaled[3];
 double g_capKey[5] = {};         // DCS's +0x00, +0x10, +0x48, +0x4c, +0x50 at the capture
 void* g_capSelf = nullptr;
-void* g_bufVt = nullptr;         // d3d11's ID3D11Buffer vtable
 
 // Render-thread state.
 int g_state = 0;    // 0 = DCS's buffers hold stock tables, 1 = scaled
 int g_lbOrd = 0;    // LightsBuffersPass ordinal in the frame
 int g_hmdOrd = 0;   // CopyToHMDPass ordinal in the frame
-std::unordered_map<void*, int> g_kind;
-
-enum Kind { kOther, kLights, kHeight, kCascade, kHmd, kGBuffer };
-
-int KindRaw(void* pass) {
-  __try {
-    const uint8_t* b = static_cast<const uint8_t*>(pass);
-    const uint64_t n = *reinterpret_cast<const uint64_t*>(b + 8);
-    if (n == 0 || n > 32) return kOther;
-    const char* s = reinterpret_cast<const char*>(b + 0x10);
-    auto is = [&](const char* w) { return n == strlen(w) && memcmp(s, w, n) == 0; };
-    if (is("LightsBuffersPass")) return kLights;
-    if (is("HeightMapPass")) return kHeight;
-    if (is("CopyToHMDPass")) return kHmd;
-    if (is("GBufferPass")) return kGBuffer;
-    if (n == 18 && memcmp(s, "CascadeShadowPass", 17) == 0) return kCascade;
-  } __except (EXCEPTION_EXECUTE_HANDLER) {
-  }
-  return kOther;
-}
-int KindOf(void* pass) {
-  auto it = g_kind.find(pass);
-  if (it != g_kind.end()) return it->second;
-  const int k = KindRaw(pass);
-  if (g_kind.size() < 4096) g_kind.emplace(pass, k);
-  return k;
-}
-
 // ---------------------------------------------------------------------------
 // Capture
 // ---------------------------------------------------------------------------
@@ -212,25 +181,6 @@ void ReleaseCopies() {
     g_cpuScaled[i].clear();
   }
   g_ready = false;
-}
-
-bool EnsureDevice() {
-  if (g_ctx) return true;
-  ID3D11Device* dev = shadowinst::g_device;
-  if (!dev) return false;
-  dev->AddRef();
-  g_dev = dev;
-  dev->GetImmediateContext(&g_ctx);
-  D3D11_BUFFER_DESC d{};
-  d.ByteWidth = 16;
-  d.Usage = D3D11_USAGE_DEFAULT;
-  d.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-  ID3D11Buffer* b = nullptr;
-  if (SUCCEEDED(dev->CreateBuffer(&d, nullptr, &b)) && b) {
-    g_bufVt = *reinterpret_cast<void**>(b);
-    b->Release();
-  }
-  return g_ctx != nullptr;
 }
 
 // Reads a buffer through a staging copy (blocking; capture only).
@@ -515,10 +465,6 @@ void CaptureTarget(int view) {
 // ---------------------------------------------------------------------------
 // View boundary (render thread)
 // ---------------------------------------------------------------------------
-
-using BFn = void (*)(void*, bool, int);
-std::atomic<BFn> g_probe{nullptr};  // uav_overlap.h's callback, chained here
-std::atomic<bool> g_installedCb{false};
 
 void SetState(int s) {
   if (s == g_state) return;
