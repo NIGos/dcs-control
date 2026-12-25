@@ -550,9 +550,7 @@ struct NgBuildPin {
 #include "empty_item_late_test.h"  // ... its images read back without a wait, and a new list checked beside the one in use
 #include "empty_item_skip_bench_test.h"  // QV_EIF_BENCH
 #include "terrain_hold_ride_test.h"  // [TerrainHold] WithSkip: the census beside [D3D] EmptyItemSkip (in QV_EMPTYSKIP_ONLY)
-#include "fx_skip_test.h"  // A3: FX pass Apply repeat counter and lean Apply (pure parts; real dx11backend Apply vs lean)
 #include "cube_overlap_test.h"  // [D3D] CubeOverlap: the run, every refusal, the overlap never left open
-#include "late_run_test.h"  // [D3D] LateDrawRuns: real dx11backend Apply vs the short one, WARP images with planted leaks
 #include "status_word_test.h"
 #include "prefetch_fix_test.h"
 #include "periph_lod_test.h"
@@ -1262,21 +1260,9 @@ int main(int argc, char** argv) {
     PrintSummary();
     return g_fail ? 1 : 0;
   }
-  // QV_FXSKIP_ONLY=1: only the FX Apply repeat / lean Apply tests (A3).
-  if (getenv("QV_FXSKIP_ONLY")) {
-    fxstest::Run();
-    PrintSummary();
-    return g_fail ? 1 : 0;
-  }
   // QV_CUBE_ONLY=1: only the cube overlap tests ([D3D] CubeOverlap; QV_CUBE_HW=1: with NvAPI on the PC's GPU).
   if (getenv("QV_CUBE_ONLY")) {
     cubetest::Run();
-    PrintSummary();
-    return g_fail ? 1 : 0;
-  }
-  // QV_LATERUN_ONLY=1: only the late draw run tests ([D3D] LateDrawRuns).
-  if (getenv("QV_LATERUN_ONLY")) {
-    lrtest::Run();
     PrintSummary();
     return g_fail ? 1 : 0;
   }
@@ -2973,11 +2959,7 @@ int main(int argc, char** argv) {
 #if DCSQV_DEV_SRVTRIM
   if (QvGpuGroup("strtest")) strtest::Run();
 #endif
-  // FX pass Apply repeat counter and lean Apply (A3): refusal reasons, compares, real dx11backend Apply vs lean.
-  if (QvGroup("fxstest")) fxstest::Run();
-  // Late draw runs: DCS's Apply vs the short one, WARP images.
   if (QvGpuGroup("cubetest")) cubetest::Run();
-  if (QvGpuGroup("lrtest")) lrtest::Run();
   // DcsQvCull_Status word (status_word.h): bit layout, feature counting, loader/payload handover.
   if (QvGroup("swtest")) swtest::Run();
   // Terrain prefetch fix: modes, window, spin guard, unload/reload safety, old dxgi2 fix take-over, log line.

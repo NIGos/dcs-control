@@ -307,11 +307,6 @@ struct Config {
   bool suiteSrvTailTrimVerify = false;     // [Suite] SrvTailTrimVerify
   int suiteSrvTailTrimVerifySec = 10;      // [Suite] SrvTailTrimVerifySec
   bool suiteBenchSrvTailTrim = false;      // [Suite] BenchSrvTailTrim (bench mode 31)
-  int fxApplySkip = 0;                     // [D3D] FxApplySkip (fx_skip.h, A3): 0 off, 1 count, 2 lean on identical repeats, 3 lean on all eligible
-  bool fxApplySkipVerify = false;          // [D3D] FxApplySkipVerify: stock Apply on every N-th lean decision, compared
-  int fxApplySkipVerifyEvery = 64;         // [D3D] FxApplySkipVerifyEvery (1-100000)
-  int fxApplySkipLogSec = 10;              // [D3D] FxApplySkipLogSec: the "fx repeat:" line period (1-600)
-  bool suiteBenchFxApplySkip = false;      // [Suite] BenchFxApplySkip (bench mode 36)
   int waterSkip = 0;                       // [Water] SkipHiddenWater (w1_water.h, W1): 0 off, 1 on (a view's water mask, refraction and water passes drawn only when its same-frame water test sees water), 2 verify (nothing skipped; test and real water logged per view and frame to DcsQvCull_water.csv), 3 no-submit (a view found dry in earlier frames is not submitted while its camera stays inside the directions proven dry, probed one frame in NoSubmitProbe; a camera that moved out of them is drawn), 4 verify of 3; other values off
   int waterProbe = 4;                      // [Water] NoSubmitProbe (modes 3 / 4): a dry view is probed one frame in N (1-16)
   int suiteWaterSkipTiming = 0;            // [Suite] WaterSkipTiming: OFF/ON pairs (1-60, 0 = off) of GPU frame period and render-thread time, ON = SkipHiddenWater (1 when 0)
@@ -379,12 +374,6 @@ struct Config {
   // (every second run DCS's way, both timed), 3 / 4 = 1 / 2 with the one dispatch on NVIDIA too. CubeOverlapLogSec (2-600, 10).
   int cubeOverlap = 0;
   int cubeOverlapLogSec = 10;
-  // [D3D] LateDrawRuns (late_run.h, live): model and glass draws of the transparent passes without the state calls that
-  // repeat the last draw's (same image): 0 = nothing installed, 1 = on, 2 = count only. LateDrawRunsVerify: one short Apply
-  // in N compared with DCS's (0 = never, else 1-100000, 1024). LateDrawRunsLogSec (2-600, 10).
-  int lateDrawRuns = 0;
-  int lateDrawRunsVerify = 1024;
-  int lateDrawRunsLogSec = 10;
   // [D3D] ComputeCull (compute_cull_observe.h, live): 1 = the observer (measure only: nothing drawn differently), 0 = nothing
   // installed; ComputeCullLogSec (2-600, 10).
   int computeCull = 0;
@@ -784,10 +773,8 @@ void ApplyShadowRecorder();
 void ApplyGBufferRecorder();
 void ApplyPassFlush();
 void ApplySrvTailTrim(bool on);
-void ApplyFxApplySkip(int mode, bool verify, int verifyEvery);
 void ApplyWaterSkip(bool engineOff);  // W1 (wiring.inc)
 void ApplyWaterMerge(bool engineOff);  // F9 (wiring.inc)
-void FxApplySkipBenchEnd();
 void ApplyPrefetch();
 void ApplyHoldYaw(int deg);
 void ApplyPoseTest(double pitchDeg, double rateDps, bool holdPose, bool wallClock);
@@ -1125,6 +1112,7 @@ constexpr const char* kRetFbc = "R53 / R38 rank 2 focus broadcast, research_arch
 constexpr const char* kRetPif = "R38 rank 1 periph inst filter, research_archive\\R38_periph_inst_filter";
 constexpr const char* kRetR40 = "R40 [Color] grading (superseded by R42 Mode), research_archive\\R40_color_grading";
 constexpr const char* kRetGpu = "R26-R29 closed GPU probes, research_archive\\R26_R29_closed_gpu_probes";
+constexpr const char* kRetFwd = "closed forward pass, FX Apply and counter experiments, tag archive/2026-12-25/before-cleanup";
 constexpr const char* kRetOvl = "R74b cockpit mask overlay (value 128, producer retired in R107; 128 stays reserved)";
 constexpr const char* kRetSig = "S6 hook_sigs.h signature scan (DCS code is always found by content: src/resolve)";
 const RetiredKey kRetiredKeys[] = {
@@ -1159,6 +1147,9 @@ const RetiredKey kRetiredKeys[] = {
     {L"Suite", L"GpuDedupHashCap", kRetGpu, kTuning},
     {L"Suite", L"GpuDedupSnap", kRetGpu, kSwitch},
     {L"Suite", L"UavOverlap", kRetGpu, kSwitch},
+    {L"D3D", L"LateDrawRuns", kRetFwd, kSwitch},
+    {L"D3D", L"FxApplySkip", kRetFwd, kSwitch},
+    {L"Suite", L"BenchFxApplySkip", kRetFwd, kSwitch},
     {L"Perception", L"CockpitMaskOverlay", kRetOvl, kSwitch},
     {L"General", L"SigScan", kRetSig, kTuning},  // the dev ini wrote 1 (the old default): never logged
 };

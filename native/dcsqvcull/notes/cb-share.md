@@ -63,7 +63,7 @@ by the engine and are the ones the recorders, the fixation depth and the cockpit
 - Of 16 frames two are hashed (repeats of bytes already sent in the frame, any buffer) and one is timed (clock around each
   UpdateSubresource, the clock's cost removed). Its own time in a hashed frame is printed (`self_ms`).
 - The terrain census hooks the same slot and needs it untouched: run the rider after the census's last block, with
-  `[TerrainHold] On=0`. Whoever comes second waits and says so in the log. The same holds for `[D3D] FxApplySkip`.
+  `[TerrainHold] On=0`. Whoever comes second waits and says so in the log.
 - Lines every 10 s: `cb share: ...` and `cb share time: ... net_ms=`, net = repeats a frame x (mean ns - 22).
 - Reader rule (Q62): INVALID under 200 hashed or 100 timed frames, with `table_full` or `unread` above 1 % of the uploads,
   `lost` + `armed` above 20 % of the uploads of the timed frames, or uploads a frame more than 20 % apart between hashed and
