@@ -1396,6 +1396,25 @@ bool realvr_present() noexcept {
     return detected;
 }
 
+// DCS Control (upstream 303c30a5): called under state_mutex once the action sets are attached.
+void create_attached_spaces_locked(const InstanceState& instance, SessionState& state) noexcept {
+    const auto create = instance.dispatch.create_action_space;
+    if (create == nullptr) return;
+    XrActionSpaceCreateInfo space_info{XR_TYPE_ACTION_SPACE_CREATE_INFO};
+    space_info.poseInActionSpace.orientation.w = 1.0F;
+    if (state.gaze_space == XR_NULL_HANDLE && state.system_supported && instance.gaze_action != XR_NULL_HANDLE) {
+        space_info.action = instance.gaze_action;
+        state.input.space_result = create(state.session, &space_info, &state.gaze_space);
+    }
+    if (instance.menu_aim_action == XR_NULL_HANDLE) return;
+    space_info.action = instance.menu_aim_action;
+    for (std::size_t hand{}; hand < state.menu_aim_spaces.size(); ++hand) {
+        if (state.menu_aim_spaces[hand] != XR_NULL_HANDLE) continue;
+        space_info.subactionPath = instance.menu_hand_paths[hand];
+        static_cast<void>(create(state.session, &space_info, &state.menu_aim_spaces[hand]));
+    }
+}
+
 // Called under state_mutex before reading gaze, once per distinct display time.
 // Once a host has synchronized input, it owns synchronization for that session:
 // an extra gaze-only sync could deactivate controllers or consume input changes.
@@ -1404,8 +1423,7 @@ void poll_realvr_gaze_locked(InstanceState& instance, SessionState& state, XrTim
     if (!state.input.realvr_detected || !state.running ||
         state.state != XR_SESSION_STATE_FOCUSED ||
         state.input.host_sync_calls || time <= 0) return;
-    const bool gaze_available = state.system_supported && instance.gaze_action != XR_NULL_HANDLE &&
-        state.gaze_space != XR_NULL_HANDLE;
+    const bool gaze_available = state.system_supported && instance.gaze_action != XR_NULL_HANDLE;
     const bool menu_available = instance.menu_graphics_enabled && instance.menu_action_set != XR_NULL_HANDLE &&
         instance.menu_aim_action != XR_NULL_HANDLE && instance.menu_click_action != XR_NULL_HANDLE;
     if (!gaze_available && !menu_available) return;
@@ -1429,6 +1447,7 @@ void poll_realvr_gaze_locked(InstanceState& instance, SessionState& state, XrTim
         ++state.input.fallback_attach_calls;
         state.input.attach_result = d.attach_action_sets(state.session, &info);
         state.action_attached = XR_SUCCEEDED(state.input.attach_result);
+        if (state.action_attached) create_attached_spaces_locked(instance, state);
         if (menu_available) report_menu_diagnostic(state.action_attached ?
             "OpenXR menu: RealVR controller actions attached" : "OpenXR menu: RealVR controller action attachment failed");
     }
@@ -1436,8 +1455,10 @@ void poll_realvr_gaze_locked(InstanceState& instance, SessionState& state, XrTim
     state.last_fallback_sync_time = time;
     std::array<XrActiveActionSet, 2> active{};
     unsigned count{};
-    if (gaze_available && instance.gaze_binding_submitted) active[count++] = {instance.action_set, XR_NULL_PATH};
+    if (gaze_available && instance.gaze_binding_submitted && state.gaze_space != XR_NULL_HANDLE)
+        active[count++] = {instance.action_set, XR_NULL_PATH};
     if (menu_available) active[count++] = {instance.menu_action_set, XR_NULL_PATH};
+    if (!count) return;
     XrActionsSyncInfo info{XR_TYPE_ACTIONS_SYNC_INFO};
     info.countActiveActionSets = count;
     info.activeActionSets = active.data();
@@ -1960,31 +1981,10 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrCreateSession(
                 gaze_properties.supportsEyeGazeInteraction == XR_TRUE;
         }
     }
-    if (session_state.system_supported &&
-        instance_state->gaze_action != XR_NULL_HANDLE &&
-        instance_state->dispatch.create_action_space != nullptr) {
-        XrActionSpaceCreateInfo space_info{XR_TYPE_ACTION_SPACE_CREATE_INFO};
-        space_info.action = instance_state->gaze_action;
-        space_info.poseInActionSpace.orientation.w = 1.0F;
-        session_state.input.space_result = instance_state->dispatch.create_action_space(
-            *session, &space_info, &session_state.gaze_space
-        );
-    }
     if (session_state.graphics_api == 11 || session_state.graphics_api == 12) {
         std::lock_guard lock(state_mutex);
         const auto found = instances.find(instance);
         if (found != instances.end()) found->second.menu_graphics_enabled = true;
-    }
-    if (instance_state->menu_aim_action != XR_NULL_HANDLE &&
-        instance_state->dispatch.create_action_space) {
-        for (std::size_t hand{}; hand < 2; ++hand) {
-            XrActionSpaceCreateInfo space_info{XR_TYPE_ACTION_SPACE_CREATE_INFO};
-            space_info.action = instance_state->menu_aim_action;
-            space_info.subactionPath = instance_state->menu_hand_paths[hand];
-            space_info.poseInActionSpace.orientation.w = 1.F;
-            static_cast<void>(instance_state->dispatch.create_action_space(
-                *session, &space_info, &session_state.menu_aim_spaces[hand]));
-        }
     }
 
     {
@@ -2256,7 +2256,10 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrAttachSessionActionSets(
         const auto iterator = sessions.find(session);
         if (iterator != sessions.end()) {
             iterator->second.input.attach_result = result;
-            if (XR_SUCCEEDED(result)) iterator->second.action_attached = true;
+            if (XR_SUCCEEDED(result)) {
+                iterator->second.action_attached = true;
+                if (const auto* instance = find_instance_for_session_locked(session)) create_attached_spaces_locked(*instance, iterator->second);
+            }
             publish_snapshot_locked(&iterator->second);
         }
     }

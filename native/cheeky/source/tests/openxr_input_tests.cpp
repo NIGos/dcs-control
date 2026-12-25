@@ -19,6 +19,8 @@ template<class T> T handle(std::uintptr_t n) { return reinterpret_cast<T>(n); }
 struct Runtime {
     inline static bool extension = true, supported = true, focused = true, active = true;
     inline static bool attached{}, synced{}, injected{};
+    inline static bool strict{}; // DCS Control: VDXR, no action space before the attach
+    inline static unsigned early_spaces{}, spaces{};
     inline static unsigned probe_failure{}; // 1: lookup, 2: count, 3: list
     inline static bool cylinder{};
     inline static XrResult create_result = XR_SUCCESS;
@@ -30,7 +32,7 @@ struct Runtime {
     inline static std::vector<XrActiveActionSet> active_sets;
     static void reset() {
         extension = supported = focused = active = true;
-        attached = synced = injected = false;
+        attached = synced = injected = strict = false; early_spaces = spaces = 0;
         probe_failure = 0; cylinder = false; create_result = XR_SUCCESS; create_requests.clear();
         attach_result = sync_result = binding_result = locate_result = space_result = XR_SUCCESS;
         attaches = syncs = bindings = locates = created = 0;
@@ -91,6 +93,8 @@ struct Runtime {
             return binding_result;
         });
         FN("xrCreateActionSpace", [](XrSession, const XrActionSpaceCreateInfo*, XrSpace* space) {
+            early_spaces += !attached; if (strict && !attached) return XR_ERROR_CALL_ORDER_INVALID;
+            ++spaces;
             if (XR_SUCCEEDED(space_result)) *space = handle<XrSpace>(40); return space_result;
         });
         FN("xrDestroySpace", [](XrSpace) { return XR_SUCCESS; });
@@ -398,6 +402,17 @@ int run_openxr_input_tests() {
             require(!layer.diagnostics().realvr_detected && !layer.diagnostics().fallback_sync_calls,
                 "Ordinary host must not enable RealVR fallback");
         }
+        // DCS Control (upstream 303c30a5): a runtime that refuses a space before the attach (Virtual Desktop's).
+        for (bool strict : {true, false}) {
+            Runtime::reset(); Runtime::strict = strict;
+            Layer layer; const auto host = layer.create_host_set();
+            require(!Runtime::early_spaces && !Runtime::spaces, "No action space before the action sets are attached");
+            require(layer.attach(host) == XR_SUCCESS && Runtime::spaces >= 1, "The gaze space comes with the attach");
+            layer.sync(host);
+            require(valid(layer.locate(1)) && layer.diagnostics().space_result == XR_SUCCESS, "Gaze after the host's attach");
+            const auto made = Runtime::spaces;
+            require(layer.attach(host) == XR_ERROR_ACTIONSETS_ALREADY_ATTACHED && Runtime::spaces == made, "Made once");
+        }
         // Load the existing version-resource fixture under a supported proxy name.
         wchar_t executable[32768]{}; GetModuleFileNameW(nullptr, executable, 32768);
         const auto bin = std::filesystem::path(executable).parent_path();
@@ -417,7 +432,7 @@ int run_openxr_input_tests() {
             require(Runtime::attaches == 1 && Runtime::syncs == 2,
                 "RealVR menu actions must attach once and update each frame");
         }
-        Runtime::reset();
+        Runtime::reset(); Runtime::strict = true;
         {
             Layer layer;
             require(Runtime::injected, "Layer must enable gaze extension when app did not request it");
