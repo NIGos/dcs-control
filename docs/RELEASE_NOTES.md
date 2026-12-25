@@ -58,6 +58,9 @@ City lights, stars and sun glare fixed with Quad Views, and cleaner frame genera
   Pimax Play (GitHub #78), or with a focus area of about 60% or more.
 - With eyes of different image sizes, both eyes now get the same focus area, and Far depth works (GitHub #78).
 - Turbo mode could freeze DCS for a second or hang it.
+- DCS could hang at the start while the headset was not tracked yet.
+- The focus area could jump for a moment after a faulty reading from the eye tracker.
+- If your headset changes its field of view while DCS runs, the picture and the focus area now follow.
 - Cull hidden distant trees kept turning itself on and off on slower graphics cards.
 
 **App:**
