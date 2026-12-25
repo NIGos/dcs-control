@@ -7,7 +7,7 @@ folder's history. Comments, documents, flight scripts and the settings file stil
 
 - `git log --grep "OFXR 0258"` finds its commit; the message holds the text from the head of the patch, `git show` the change.
 - `git blame native/ofxr/source/<file>` names the patch each line came from.
-- The patch files themselves: `git show archive/ofxr-patches-211:patches/ofxr-djules75/<name>.patch`.
+- The patch files themselves: `git show archive/2026-12-25/before-cleanup:patches/ofxr-djules75/<name>.patch`.
 
 A change made after that has no number: it is an ordinary commit on [source](source). Numbers missing here were never
 used, except 0237 (went in as 0247) and 0238 to 0240, which are on research branches. To bring in a patch from such a

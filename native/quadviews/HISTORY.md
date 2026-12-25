@@ -3,8 +3,9 @@
 Until December 2026 DCS Control's changes to Quad Views' own files were 55 patch files, `patches/quadviews/0001` to
 `0055`. They are now the files of [source](source), and each patch is one commit of this folder's history. Comments and
 documents still name them by number ("Quad Views 0049"). `git log --grep "Quad Views 0049"` finds the commit, `git blame`
-the patch a line came from, `git show archive/ofxr-patches-211:patches/quadviews/<name>.patch` the file. A later change has
-no number: it is an ordinary commit. The numbers of the OFXR patches are another series ([native/ofxr](../ofxr/HISTORY.md)).
+the patch a line came from, `git show archive/2026-12-25/before-cleanup:patches/quadviews/<name>.patch` the file. A later
+change has no number: it is an ordinary commit. The numbers of the OFXR patches are another series
+([native/ofxr](../ofxr/HISTORY.md)).
 
 ## Composition and sharpening
 
