@@ -51,8 +51,8 @@ const Cost kCosts[] = {
     {"bsgate", 0}, {"gatest", 0}, {"gaptest", 95}, {"estest", 2200}, {"vfixtest", 4500}, {"vbsptest", 610}, {"vbpintest", 4300},
     {"vbpinhw", 0}, {"eskiptest", 150}, {"eskiplivetest", 8}, {"sx2test", 1700}, {"bbpktest", 10000}, {"bbflattest", 1600}, {"eotest", 32000},
     {"shcattest", 9}, {"rtmtest", 92}, {"invtest", 880}, {"suite", 7900}, {"tculltest small", 200000}, {"tculltest lever", 182000}, {"tculltest", 17000}, {"eiskiptest", 19000},
-    {"tholdtest", 12000}, {"towntest", 6300}, {"startest", 3600}, {"verttest", 3400}, {"scopetest", 2300}, {"trectest", 1600}, {"tslotstest", 1400},
-    {"zerotiles", 1400}, {"cliptiles", 520}, {"trecq23", 440}, {"clipwatch", 120}, {"grtex", 13}, {"cbsharetest", 2}, {"tcentest", 2},
+    {"tholdtest", 12000}, {"towntest", 6300}, {"startest", 3600}, {"verttest", 3400}, {"scopetest", 2300}, {"tslotstest", 1400},
+    {"zerotiles", 1400}, {"cliptiles", 520}, {"clipwatch", 120}, {"grtex", 13}, {"cbsharetest", 2}, {"tplantest", 2},
 };
 // No device for the submission thread, and worth leaving out of the second run (about 50 ms or more); checked as above.
 // The NoWrap groups (their devices run direct in both variants) are here too.

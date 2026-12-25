@@ -109,16 +109,16 @@ struct Plan {
   std::vector<Geo> geo;
   size_t subs = 0;  // binders: an item has a sub-item for each, or DCS's setupParams (metaShader 0x723a0) may give up on it
 };
-trec::Env g_env;
+tplan::Env g_env;
 const void* g_vtMgr = nullptr;
 std::unordered_map<const void*, Plan> g_plans;  // by shader (MetaShaderImpl2)
 std::atomic<bool> g_readFault{false};  // a read of DCS's objects faulted where the measurement only refuses: the lever ends for the session (Codex review 2026-12-21)
-int PlanRaw(uint8_t* impl, trec::ShaderPlan& p) {
+int PlanRaw(uint8_t* impl, tplan::ShaderPlan& p) {
   __try {
-    return trec::BuildShaderPlanRaw(g_env, impl, p);
+    return tplan::BuildShaderPlanRaw(g_env, impl, p);
   } __except (EXCEPTION_EXECUTE_HANDLER) {
     g_readFault = true;
-    return trec::kGFault;
+    return tplan::kGFault;
   }
 }
 // [D3D] EmptyItemSkipLean: the same decisions for less. g_lean: the key (worker); g_leanNow: of the frame that runs (render thread; the split's other arm is without).
@@ -132,12 +132,12 @@ const Plan& PlanOf(uint8_t* impl, const uint8_t* head, const uint8_t* first) {
   if (p.head == head && p.first == first) return p;
   p = Plan{};
   p.head = head, p.first = first;
-  trec::ShaderPlan sp;
-  if (PlanRaw(impl, sp) != trec::kGOk) return p;
+  tplan::ShaderPlan sp;
+  if (PlanRaw(impl, sp) != tplan::kGOk) return p;
   p.subs = sp.b.size();
   for (uint32_t i = 0; i < sp.b.size(); ++i) {
-    if (sp.b[i].kind == trec::kBkGeo) p.geo.push_back({i, sp.b[i].n50, sp.b[i].n68});
-    for (const trec::ParamPlan& q : sp.b[i].params)
+    if (sp.b[i].kind == tplan::kBkGeo) p.geo.push_back({i, sp.b[i].n50, sp.b[i].n68});
+    for (const tplan::ParamPlan& q : sp.b[i].params)
       if (q.kind >= 2) p.req.push_back(Req{i, q.off, static_cast<uint32_t>(q.idx) * q.size, q.kind == 2});
   }
   p.ok = p.req.size() <= static_cast<size_t>(kMaxTex);
@@ -2634,7 +2634,7 @@ bool (*g_terrainThere)() = &ModulesThere;  // the tests put their own in
 inline bool TerrainThere() { return g_terrainThere(); }
 std::string Classes() {
   auto* etg = reinterpret_cast<uint8_t*>(GetModuleHandleW(L"edterrainGraphics41.dll"));
-  if (!etg || !trec::InitEnv(g_env) || !g_env.texOk) return "DCS's classes are not where this build knows them";
+  if (!etg || !tplan::InitEnv(g_env) || !g_env.texOk) return "DCS's classes are not where this build knows them";
   constexpr uint32_t kMgrVt = 0x14f4f8;  // edtg41::InstanceManager2, 2.9.33
   if (!allocslab::RttiIs(etg, reinterpret_cast<void**>(etg + kMgrVt), ".?AVInstanceManager2@edtg41@@")) return "the instance manager is another class";
   g_vtMgr = etg + kMgrVt;

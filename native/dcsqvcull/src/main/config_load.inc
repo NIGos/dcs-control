@@ -331,19 +331,6 @@ void LoadConfig(bool initial) {
   c.ownCensusOn = GetPrivateProfileIntW(L"OwnCensus", L"On", 0, ini.c_str()) != 0;
   c.ownCensusLogSec = (std::max)(2, (std::min)(3600, static_cast<int>(GetPrivateProfileIntW(L"OwnCensus", L"LogSec", 10, ini.c_str()))));
   c.ownCensusBlock = static_cast<int>(GetPrivateProfileIntW(L"OwnCensus", L"Block", 0, ini.c_str()));
-  // Terrain binder census (terrain_census.h): [TerrainCensus], a section the app never writes; all live.
-  c.tcenOn = GetPrivateProfileIntW(L"TerrainCensus", L"On", 0, ini.c_str()) != 0;
-  c.tcenSec = (std::max)(5, (std::min)(300, static_cast<int>(GetPrivateProfileIntW(L"TerrainCensus", L"Sec", 30, ini.c_str()))));
-  c.tcenEvery = (std::max)(2, (std::min)(1000, static_cast<int>(GetPrivateProfileIntW(L"TerrainCensus", L"Every", 30, ini.c_str()))));
-  c.tcenBlock = static_cast<int>(GetPrivateProfileIntW(L"TerrainCensus", L"Block", 0, ini.c_str()));
-  // Terrain shadow recorder, observe mode (terrain_rec.h): [TerrainRec], a section the app never writes; all live.
-  c.trecObserve = GetPrivateProfileIntW(L"TerrainRec", L"Observe", 0, ini.c_str()) != 0;
-  c.trecReplay = GetPrivateProfileIntW(L"TerrainRec", L"Replay", 0, ini.c_str()) != 0;
-  c.trecVerify = GetPrivateProfileIntW(L"TerrainRec", L"Verify", 0, ini.c_str()) != 0;
-  c.trecVerifySec = (std::max)(0, (std::min)(3600, static_cast<int>(GetPrivateProfileIntW(L"TerrainRec", L"VerifySec", 2, ini.c_str()))));
-  c.trecAlternate = GetPrivateProfileIntW(L"TerrainRec", L"Alternate", 0, ini.c_str()) != 0;
-  c.trecLogSec = (std::max)(2, (std::min)(3600, static_cast<int>(GetPrivateProfileIntW(L"TerrainRec", L"LogSec", 10, ini.c_str()))));
-  c.trecBlock = static_cast<int>(GetPrivateProfileIntW(L"TerrainRec", L"Block", 0, ini.c_str()));
   // Terrain items across the views of a frame, the census (terrain_hold.h): [TerrainHold], a section the app never writes; all live.
   c.tholdOn = GetPrivateProfileIntW(L"TerrainHold", L"On", 0, ini.c_str()) != 0;
   c.tholdWithSkip = GetPrivateProfileIntW(L"TerrainHold", L"WithSkip", 0, ini.c_str()) == 1;

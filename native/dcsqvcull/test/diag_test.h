@@ -825,8 +825,8 @@ void KeysAtZero() {
     }
     return StopReportCapture();
   };
-  const bool zero = !g_cfg.terrainPrefetch && !g_cfg.terrainPrefetchSpanSec && !g_cfg.ownCensusOn && !g_cfg.tholdOn && !g_cfg.tcenOn && !g_cfg.trecObserve &&
-                    !g_cfg.trecReplay && !g_cfg.suiteCbShareCount && !g_cfg.diagTerrainItems;
+  const bool zero = !g_cfg.terrainPrefetch && !g_cfg.terrainPrefetchSpanSec && !g_cfg.ownCensusOn && !g_cfg.tholdOn &&
+                    !g_cfg.suiteCbShareCount && !g_cfg.diagTerrainItems;
   const uint64_t before = look();
   const std::string said = ticks();
   const bool same = look() == before;
