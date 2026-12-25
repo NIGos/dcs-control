@@ -51,7 +51,6 @@ int g_afterEclCalls = 0;
 void CountEcl(void*) { ++g_afterEclCalls; }
 
 void Run() {
-  subvar::NoWrap noWrap;  // d3d11's own table: the submit variant's private table is never rewritten
   ID3D11Device* dev = nullptr;
   ID3D11DeviceContext* ic = nullptr;
   D3D_FEATURE_LEVEL fl = D3D_FEATURE_LEVEL_11_0;
@@ -675,7 +674,6 @@ void ForeignRearmTests() {
 // whatever it found there) beside the split filter's hooks, on a real WARP context with d3d11's own rewrites. Wherever
 // it goes in, every chain must end in d3d11: a cycle runs the stack out.
 void ForeignHookerTests() {
-  subvar::NoWrap noWrap;
   ID3D11Device* dev = nullptr;
   ID3D11DeviceContext* ic = nullptr;
   D3D_FEATURE_LEVEL fl = D3D_FEATURE_LEVEL_11_0;
@@ -1113,7 +1111,6 @@ void WaterBlocks(void* p) {
 }
 void InPassForeignTests() {
   namespace fd = fixdepth;
-  subvar::NoWrap noWrap;
   PassRig r;
   D3D_FEATURE_LEVEL fl = D3D_FEATURE_LEVEL_11_0;
   if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, &fl, 1, D3D11_SDK_VERSION, &r.dev, nullptr, &r.c))) {

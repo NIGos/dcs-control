@@ -67,9 +67,8 @@ void Pure() {
     const void* l[kRenderPathStarts];
     RenderPathStarts(l);
     ResolveOurs();
-    Check(l[0] && l[1] && l[2] && l[0] != l[1] && l[1] != l[2] && l[0] != l[2] && IsOurs(l[0]) && IsOurs(l[1]) &&
-              IsOurs(l[2]),
-          "threads: render-path starts (recorder pool, planners, upload helpers) are distinct and ours");
+    Check(l[0] && l[1] && l[0] != l[1] && IsOurs(l[0]) && IsOurs(l[1]) && !l[2],
+          "threads: render-path starts (recorder pool, planners) are distinct and ours");
     Check(IsRenderPath(defrec::Pool::ThreadStart()) &&
               !IsRenderPath(reinterpret_cast<const void*>(&qvexit::Thread<&timercache::Updater>)) &&
               !IsRenderPath(reinterpret_cast<const void*>(&qvexit::Thread<&shadowinst::Worker>)) &&

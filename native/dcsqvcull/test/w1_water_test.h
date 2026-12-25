@@ -786,24 +786,12 @@ void Device() {
     const float want2 = (r.tag & 0xff) / 255.0f;
     printf("     W1 flush in M: %llu blocks lost their upload hook; cbM after a guarded frame %.4f (want %.4f)\n",
            static_cast<unsigned long long>(w1::g_cUpdLost.load() - lost0), m2[1], want2);
-    printf("     W1 flush in M: testing %d, read-back %d, mask tag %04x want %04x, installed %d, vt==own %d\n", testing, rb,
-           MaskTag(ReadTexel(r.mask)), r.tag & 0xffff, d3dsub::Installed(), vt == d3dsub::g_own);
-    if (d3dsub::Installed() && vt == d3dsub::g_own) {
-      // Submit variant (DCSQV_TEST_SUBMIT): the premise of this check (d3d11 rewrites the context's in-object table on
-      // Flush and the payload's upload hook falls out of it) cannot happen under the private table: d3d11 never
-      // rewrites the vptr, so the hook is never lost and no block is counted lost. What still must hold is checked:
-      // the buffer ends with DCS's last upload and no block was lost (the gate stays testing, so the next frames skip the view
-      // and the mask keeps the start-guard frame's tag: the mask redraw in the plain check comes from the gate going stock).
-      Check(testing && rb && fabsf(m2[1] - want2) < 1e-6f && w1::g_cUpdLost.load() == lost0 && !w1::g_gate.stock,
-            "W1 device (submit variant): a Flush inside a tested view's mask pass: the buffer holds DCS's last upload, "
-            "no block lost its upload hook (the lost-hook count and the stock table are d3d11's table switch: not reachable here)");
-      (void)lost;
-    } else {
-      Check(testing && lost && rb && fabsf(m2[1] - want2) < 1e-6f && MaskTag(ReadTexel(r.mask)) == (r.tag & 0xffff) &&
-                tableStock(),
-            "W1 device: a Flush inside a tested view's mask pass: the lost upload hook is counted, the start guard runs "
-            "(mask drawn, the buffer holds DCS's last upload), the table is stock after the block");
-    }
+    printf("     W1 flush in M: testing %d, read-back %d, mask tag %04x want %04x\n", testing, rb,
+           MaskTag(ReadTexel(r.mask)), r.tag & 0xffff);
+    Check(testing && lost && rb && fabsf(m2[1] - want2) < 1e-6f && MaskTag(ReadTexel(r.mask)) == (r.tag & 0xffff) &&
+              tableStock(),
+          "W1 device: a Flush inside a tested view's mask pass: the lost upload hook is counted, the start guard runs "
+          "(mask drawn, the buffer holds DCS's last upload), the table is stock after the block");
     for (int i = 0; i < 4; ++i) Frame();  // the guard ends: tested again for the verify part
   }
 
@@ -987,11 +975,10 @@ void Device() {
           float m[4] = {};
           right += ReadBuffer(r.cbM, m) && fabsf(m[1] - (r.tag & 0xff) / 255.0f) < 1e-6f;
         }
-        const bool own = d3dsub::Installed() && vt == d3dsub::g_own;  // the private table never switches
         const uint64_t s = sum(w1::g_cUpSaved) - saved;
         const std::string guard = capture ? eiguard::Broken() : "";
         const bool ok = right == 8 && sum(w1::g_cUpMissed) == missed && sum(w1::g_cUpOld) == old && w1::g_cUpdLost.load() == lost && Sum(w1::g_cTested) > probes &&
-                        w1::g_cMaskReal.load() == real && (own || !inside || s >= 8) && guard.empty() && (!capture || eiguard::c_again.load() > again);
+                        w1::g_cMaskReal.load() == real && (!inside || s >= 8) && guard.empty() && (!capture || eiguard::c_again.load() > again);
         char what[256];
         snprintf(what, sizeof(what), "W1 device: d3d11 switches its table %s the mask pass%s: DCS's last upload is in the buffer, no block is lost%s", inside ? "inside" : "just before",
                  capture ? " (beside the empty items' capture)" : "", capture ? ", and the empty items' guard stands" : "");

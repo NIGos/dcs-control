@@ -4721,8 +4721,8 @@ void GbBegin(void* pass, void* ctx) {
   t_helmetSrc.valid = false;
   HelmetSwap(vec);
 }
-// Trace: a forward cockpit pass's items (SimplePassData: vector [[ctx]+0x438] + word[[pass+0x68]+0x38] * 24,
-// fwd_rec_count.h), with the base of the frame's G-buffer execution.
+// Trace: a forward cockpit pass's items (SimplePassData: vector [[ctx]+0x438] + word[[pass+0x68]+0x38] * 24),
+// with the base of the frame's G-buffer execution.
 void FwdItemTraceRaw(void* pass, int t) {
   if (!g_itemBase || g_fwdItemDumps >= 8) return;
   const uint8_t* node = *reinterpret_cast<uint8_t* const*>(static_cast<uint8_t*>(pass) + 0x68);
@@ -4734,7 +4734,7 @@ void FwdItemTraceRaw(void* pass, int t) {
   Log("cockpit ipd item trace: the next list is a forward cockpit pass's");
   ItemLog(g_f.v[t]);
 }
-// A forward cockpit pass's item vector (SimplePassData, fwd_rec_count.h: [[ctx]+0x438] + word[[pass+0x68]+0x38] *
+// A forward cockpit pass's item vector (SimplePassData: [[ctx]+0x438] + word[[pass+0x68]+0x38] *
 // 24), with the base of this frame's cockpit G-buffer execution (the same render context); nullptr when unknown.
 void** FwdItemVectorRaw(void* pass) {
   if (!g_itemBase || !g_itemRg) return nullptr;

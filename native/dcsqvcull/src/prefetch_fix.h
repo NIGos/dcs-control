@@ -186,7 +186,7 @@ inline bool IsStreaming(uint32_t skips, uint32_t passes) {
 // Test hook: the 0.7.0-0.7.2 behaviour (Sleep(1), no streaming exemption), for the before/after test only.
 std::atomic<bool> g_testLegacyCap{false};
 
-// A real ~1 ms sleep. DCS runs at the default 15.6 ms timer resolution ([Scene] FineTimerResolution=0, config.inc),
+// A real ~1 ms sleep. DCS runs at the default 15.6 ms timer resolution,
 // where Sleep(1) lasts up to a full tick: the cap's "1 ms" was up to 15.6 ms per sleep, so a terrain worker going
 // through many ranges per cycle was held ~0.5 s (#52). A high-resolution waitable timer per thread (timer_cache.h,
 // profiler.h), closed when the thread exits; Sleep(1) when it cannot be created.

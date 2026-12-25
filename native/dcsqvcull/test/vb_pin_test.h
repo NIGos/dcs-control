@@ -532,7 +532,7 @@ void WarpTests() {
   Check(one && g_prepared.failed && g_prepared.made == 0 && g_lostCalls == 2 && g_fakeQueries == 0,
         "vbpin warp: device lost: DCS gets DEVICE_REMOVED after one call, no query, the preparation gives up");
 
-  // refused: a single-threaded device, [D3D] SubmitThread
+  // refused: a single-threaded device
   fresh();
   ID3D11Device* sd = nullptr;
   ID3D11DeviceContext* sc = nullptr;
@@ -548,10 +548,6 @@ void WarpTests() {
   Check(alone && g_refusal.load() == 1 && g_prepares.load() == 0 && g_fakeQueries == 0 && !g_installed.load(),
         "vbpin warp: a single-threaded device: its buffers untouched, the pin off for the session");
   Rel(b), Rel(sc), Rel(sd);
-  fresh();
-  Check(!AtStart(1, 0, true) && !g_installed.load() && g_refusal.load() == 2 && g_fakeInits == 0, "vbpin warp: [D3D] SubmitThread on: refused");
-  Tick(1, 0, false, true);
-  Check(!g_installed.load() && vt[kSlotCreateBuffer] == d3d11Entry, "vbpin warp: ... also later");
   // a VB of another device than the renderer's is let go unqueried
   {
     estest::Warp o;

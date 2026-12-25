@@ -370,7 +370,6 @@ DWORD WINAPI SuiteThread(void*) {
     }
     Chime(1000, 60);
   }
-  bool filterSafe = false;
   if (d3ds::g_vtblCount.load() > 0) {
     const int savedMode = g_d3dMode.load();
     g_d3dMode = 0;
@@ -379,9 +378,9 @@ DWORD WINAPI SuiteThread(void*) {
     uint64_t f0 = g_quadFrame.load();
     Sleep(5000);
     d3ds::Report(a, d3ds::Snapshot(), g_quadFrame.load() - f0);
-    // Verification: every call the filter would skip is checked against the
-    // binding d3d11 really has. Any mismatch means skipping is not safe.
-    Log("-- D3D11 filter verification (10 s): would-be-skipped calls checked against d3d11 --");
+    // Verification: every call the meter counts as redundant is checked against
+    // the binding d3d11 really has.
+    Log("-- D3D11 meter verification (10 s): calls counted as redundant checked against d3d11 --");
     g_d3dMode = 2;
     a = d3ds::Snapshot();
     f0 = g_quadFrame.load();
@@ -389,10 +388,7 @@ DWORD WINAPI SuiteThread(void*) {
     d3ds::Totals b = d3ds::Snapshot();
     g_d3dMode = savedMode;
     d3ds::Report(a, b, g_quadFrame.load() - f0);
-    uint64_t mm = d3ds::Mismatches(a, b);
-    filterSafe = mm == 0;
-    Log("  verification: %llu mismatches -> filter %s", static_cast<unsigned long long>(mm),
-        filterSafe ? "SAFE" : "NOT SAFE (A/B skipped)");
+    Log("  verification: %llu mismatches", static_cast<unsigned long long>(d3ds::Mismatches(a, b)));
     Chime(1000, 60);
   }
   if (ok && g_cfg.suiteBenchTimer && timercache::g_orig && !g_benchAbort) {
@@ -460,20 +456,7 @@ DWORD WINAPI SuiteThread(void*) {
     shadowinst::SuitePhaseGbTex(1000, 5000, g_benchAbort, &g_quadFrame);
     Chime(1000, 60);
   }
-  if (ok && g_cfg.suiteDirectUploadCount && !g_benchAbort) {
-    Log("-- direct upload gates: draws and allocations around the mapped-page window (R16 G1-G3, 5 s) --");
-    ducount::Measure(5000, g_quadFrame, g_tscHz, g_benchAbort);
-    Chime(1000, 60);
-  }
-  if (ok && g_cfg.suitePerEyePassCensus && !g_benchAbort) {  // per_eye_pass.h: file reads and CPU only, nothing installed
-    Log("-- per-eye pass: which vertex shaders of DCS's shader cache can carry a second (focus) position --");
-    pep::SuitePhase(g_benchAbort);
-  }
-  if (ok && !g_benchAbort) pepl::SuitePhase(g_quadFrame);  // per_eye_live.h: returns at once unless a PerEyeC* key is set
-  if (ok && g_cfg.suiteFxApplyCount && !g_benchAbort && fxskip::Hooked()) {
-    Log("-- FX pass Apply counter skipped: [D3D] FxApplySkip holds the same vtable slot (its \"fx repeat:\" line "
-        "reports the repeats every FxApplySkipLogSec) --");
-  } else if (ok && g_cfg.suiteFxApplyCount && !g_benchAbort) {
+  if (ok && g_cfg.suiteFxApplyCount && !g_benchAbort) {
     Log("-- FX pass Apply: same pass again (R14 lead 4 counter, 5 s) --");
     srvtrim::Detach();  // its code check covers the trim's call sites: measured on stock
     fxapply::Measure(5000, g_quadFrame, g_tscHz);
@@ -487,11 +470,6 @@ DWORD WINAPI SuiteThread(void*) {
     ApplySrvTailTrim(g_cfg.srvTailTrim && !g_engineOff.load());
     Chime(1000, 60);
   }
-  if (ok && g_cfg.suiteJoinTailCount && !g_benchAbort) {
-    Log("-- culling join: render-thread chunk tail after the last worker chunk (R15 F3 counter, 5 s) --");
-    jointail::Measure(5000, g_quadFrame, g_qpcToUs);
-    Chime(1000, 60);
-  }
   if (ok && g_cfg.suiteShadowRecCount && !g_benchAbort) {
     Log("-- shadow recorder S0 counters: caster mix and loop time per cascade, pass setup stability, material and "
         "texture checks, driver support (R17, 1 s discovery + 5 s) --");
@@ -503,13 +481,6 @@ DWORD WINAPI SuiteThread(void*) {
         "island, RDEF census, pass setup stability, material bytes, Execute(TRUE) cost, textures (R18, 1 s discovery, "
         "key compiles, 5 s) --");
     gbreccount::Measure(5000, g_quadFrame, g_tscHz, g_benchAbort);
-    Chime(1000, 60);
-  }
-  if (ok && g_cfg.suiteForwardRecCount && !g_benchAbort) {
-    Log("-- forward recorder S0 counters: SimplePassData calls by pass name, item mix and loop time, gb_rec rules per "
-        "model draw, segments per island, blended share, RDEF census, pass setup stability, material bytes (R21, 1 s "
-        "discovery, key compiles, 5 s) --");
-    fwdreccount::Measure(5000, g_quadFrame, g_tscHz, g_benchAbort);
     Chime(1000, 60);
   }
   if (ok && g_cfg.suiteGpuPassTiming && !g_benchAbort) {
@@ -535,19 +506,6 @@ DWORD WINAPI SuiteThread(void*) {
     gapat::g_dumpPath = g_cfg.suiteGapAttribDump && !g_devDir.empty() ? g_devDir + L"gap_passes.csv" : std::wstring();
     gpt::g_statsWanted = g_cfg.suiteGpuPassStats;
     gapat::Measure(g_cfg.suiteGapAttrib * 1000, g_cfg.suiteGapAttribCalEvery, g_quadFrame);
-    gpt::g_statsWanted = false;
-    Chime(1000, 60);
-  }
-  if (ok && vrsp::g_keyBlock.load() > 0 && !g_benchAbort) {  // R139: measure-only VRS probe ([Suite] VrsProbe)
-    vrsp::SuitePhase(g_quadFrame);
-    Chime(1000, 60);
-  }
-  if (ok && g_cfg.suitePeriphLodTiming > 0 && !g_benchAbort) {
-    Log("-- LOSSY prototype: periphery-only instancer LOD tables x %.2f, GPU timing OFF/ON/OFF/ON/OFF (periph_lod.h, "
-        "5 x 5 s) --",
-        g_cfg.suitePeriphLodTiming / 100.0);
-    gpt::g_statsWanted = g_cfg.suiteGpuPassStats;
-    plod::TimingPhase(g_cfg.suitePeriphLodTiming, g_engineOff.load() ? 0 : g_cfg.peripheralLodScale, g_quadFrame);
     gpt::g_statsWanted = false;
     Chime(1000, 60);
   }
@@ -594,14 +552,6 @@ DWORD WINAPI SuiteThread(void*) {
                     g_devDir.empty() ? g_dir : g_devDir);
     Chime(1000, 60);
   }
-  if (ok && g_cfg.suiteThreeViewsTiming > 0 && !g_benchAbort) {  // 0.7 three views
-    Log("-- three views: OFF / ON blocks (ON = right periphery strip + cockpit, Quad Views' fill included), %d pairs, %d "
-        "frames per block --",
-        g_cfg.suiteThreeViewsTiming, g_cfg.suiteWaterSkipTimingFrames);
-    tviews::TimingPhase(g_cfg.suiteThreeViewsTiming, g_cfg.suiteWaterSkipTimingFrames, g_quadFrame, g_tscHz,
-                        g_devDir.empty() ? g_dir : g_devDir);
-    Chime(1000, 60);
-  }
   if (ok && g_cfg.suiteShaderFastVerify > 0 && !g_benchAbort) {
     Log("-- PROTOTYPE: wider grids for single-SM kernels, same-frame check against the stock kernels (shader_fast.h, "
         "mask 0x%x, %d s) --",
@@ -623,29 +573,6 @@ DWORD WINAPI SuiteThread(void*) {
     gpt::g_statsWanted = g_cfg.suiteGpuPassStats;
     mkit::GpuBundlePhase(g_cfg.suiteGpuBundleTiming, g_cfg.suiteGpuBundlePairs, g_quadFrame);
     gpt::g_statsWanted = false;
-    Chime(1000, 60);
-  }
-  if (ok && g_cfg.suitePeriphLodImage > 0 && !g_benchAbort && !g_devDir.empty()) {
-    const int pct = g_cfg.suitePeriphLodTiming > 0 ? g_cfg.suitePeriphLodTiming : 50;
-    Log("-- LOSSY prototype: final per-view images (CopyToHMDPass targets), periphery LOD x %.2f, OFF/ON/OFF, %d "
-        "frames each, raw files in the dev folder's plod folder (periph_lod.h) --",
-        pct / 100.0, g_cfg.suitePeriphLodImage);
-    plod::ImagePhase(pct, g_engineOff.load() ? 0 : g_cfg.peripheralLodScale, g_cfg.suitePeriphLodImage, g_devDir);
-    Chime(1000, 60);
-  }
-  if (ok && g_cfg.suiteBenchPeripheralLod && !g_benchAbort) {
-    const int pct = g_cfg.suitePeriphLodTiming > 0 ? g_cfg.suitePeriphLodTiming : 50;
-    Log("-- A/B: periphery-only instancer LOD x %.2f (LOSSY; OFF = stock tables, ON = scaled tables in the peripheral "
-        "views) --",
-        pct / 100.0);
-    plod::Apply(pct);
-    if (plod::WaitReady(3000)) {
-      ok = RunBenchmark(32, false);
-      plod::LogCounters("after the A/B");
-    } else {
-      Log("  periph lod: tables not captured; A/B skipped");
-    }
-    plod::Apply(g_engineOff.load() ? 0 : g_cfg.peripheralLodScale);
     Chime(1000, 60);
   }
   if (ok && g_cfg.suiteVramCount && !g_benchAbort) {
@@ -739,61 +666,6 @@ DWORD WINAPI SuiteThread(void*) {
     ShadowRecPhase(true);
     Chime(1000, 60);
   }
-  if (ok && g_cfg.suiteBenchParUpload && parupload::Install() && !g_benchAbort) {
-    Log("-- A/B: parallel copy for large dynamic structured-buffer uploads --");
-    parupload::g_calls = parupload::g_bytes = parupload::g_cycles = 0;
-    const uint64_t f0 = g_quadFrame.load();
-    ok = RunBenchmark(24, false);
-    const double f = static_cast<double>(g_quadFrame.load() - f0);
-    if (f > 0)
-      Log("  parallel uploads during the ON blocks: %.1f/frame, %.2f MB/frame, %.3f ms/frame (whole run frames)",
-          parupload::g_calls / f, parupload::g_bytes / f / 1048576.0, parupload::g_cycles / g_tscHz * 1000.0 / f);
-    Chime(1000, 60);
-  }
-  if (ok && g_cfg.suiteDirectUploadVerify && !g_benchAbort) {
-    Log("-- direct upload: sentinel verify of the mapped model data pages (R16 checks a-c, 3 s), then 2 s direct --");
-    if (!DirectUploadReady()) {
-      // logged
-    } else if (directupload::g_disabled.load()) {
-      Log("  direct upload is latched off for this session; not verified");
-    } else if (!directupload::StartVerify()) {
-      Log("  direct upload verify: no memory for the block log");
-    } else {
-      const bool was = directupload::g_on.load();
-      directupload::ResetCounters();
-      uint64_t f0 = g_quadFrame.load();
-      directupload::g_on = true;
-      Sleep(3000);
-      directupload::g_on = was && !g_engineOff.load();  // a fault latch in between keeps it off
-      directupload::StopVerify();
-      Sleep(100);
-      directupload::LogCounters("verify", static_cast<double>(g_quadFrame.load() - f0));
-      directupload::LogVerify();
-      if (!directupload::g_disabled.load()) {
-        directupload::ResetCounters();
-        f0 = g_quadFrame.load();
-        directupload::g_on = true;
-        Sleep(2000);
-        directupload::g_on = was && !g_engineOff.load();  // a fault latch in between keeps it off
-        Sleep(100);
-        directupload::LogCounters("2 s direct", static_cast<double>(g_quadFrame.load() - f0));
-      }
-    }
-    Chime(1000, 60);
-  }
-  if (ok && g_cfg.suiteBenchDirectUpload && !g_benchAbort && DirectUploadReady()) {
-    Log("-- A/B: direct upload into mapped GPU pages (OFF = stock memcpy upload, ON = direct) --");
-    if (directupload::g_disabled.load()) {
-      Log("  direct upload is latched off for this session; A/B skipped");
-    } else {
-      directupload::ResetCounters();
-      const uint64_t f0 = g_quadFrame.load();
-      ok = RunBenchmark(26, false);
-      directupload::LogCounters("A/B, whole run (mapping in ON blocks only)",
-                                static_cast<double>(g_quadFrame.load() - f0));
-    }
-    Chime(1000, 60);
-  }
   if (ok && g_cfg.suiteSplitFilterVerify && !g_benchAbort) {
     Log("-- split-path D3D11 state filter (R15 F5): every skip checked against d3d11 (10 s), then 5 s filtered --");
     if (SplitFilterReady()) {
@@ -885,15 +757,6 @@ DWORD WINAPI SuiteThread(void*) {
     ok = RunBenchmark(31, false);  // ends with ApplySrvTailTrim (the configured state back)
     Chime(1000, 60);
   }
-  if (ok && g_cfg.suiteBenchFxApplySkip && !g_benchAbort) {
-    if (fxskip::Install()) {
-      Log("-- A/B: FX Apply repeat skip (OFF = stock Apply, hook out; ON = lean Apply on identical repeats, no timing) --");
-      ok = RunBenchmark(36, false);  // ends with FxApplySkipBenchEnd (the configured state back)
-      Chime(1000, 60);
-    } else {
-      Log("  fx repeat: not available (install state %d, see the log above): bench skipped", fxskip::g_state.load());
-    }
-  }
   if (ok && g_cfg.suiteBenchShadowInst && shadowbatch::Install() && !g_benchAbort) {
     Log("-- A/B: shadow caster instancing --");
     ok = RunBenchmark(22, false);
@@ -945,17 +808,6 @@ DWORD WINAPI SuiteThread(void*) {
       gbrec::LogCounters("A/B, whole run (cockpit items recorded in ON blocks only)",
                          static_cast<double>(g_quadFrame.load() - f0));
     }
-    Chime(1000, 60);
-  }
-  if (ok && g_cfg.suiteBenchPassFlush && !g_benchAbort) {
-    const uint32_t mask = g_cfg.suiteBenchPassFlushMask ? g_cfg.suiteBenchPassFlushMask : g_cfg.passFlush;
-    Log("-- A/B: Flush at pass boundaries (OFF = no Flush, ON = mask 0x%x: %s); GPU timestamps (light) and the "
-        "frame-start probe run in both --",
-        mask, pflush::MaskText(mask).c_str());
-    if (!mask)
-      Log("  nothing to compare: [Suite] BenchPassFlushMask and [Model] PassFlush are 0");
-    else
-      ok = PassFlushBench(mask);
     Chime(1000, 60);
   }
   if (ok && g_cfg.suiteBenchShadowPlanAsync && shadowbatch::Install() && !g_benchAbort) {
@@ -1015,19 +867,6 @@ DWORD WINAPI SuiteThread(void*) {
     ok = RunBenchmark(21, false);
     Chime(1000, 60);
   }
-#if DCSQV_DEV_RESEARCH
-  if (ok && g_cfg.suiteBenchTexTable && texbind::g_attached.load() && g_texDedupeOn.load() && !g_benchAbort) {
-    Log("-- A/B: texture dedupe table, 16-byte entries vs previous 24-byte entries --");
-    ok = RunBenchmark(20, false);
-    Chime(1000, 60);
-  }
-#else
-  if (g_cfg.suiteBenchTexTable) {  // the 24-byte table's A/B is research-build only (tex_bind.h)
-    static bool told = false;
-    if (!told) Log("[Suite] BenchTexTable: not in this build");
-    told = true;
-  }
-#endif
   if (ok && g_cfg.suiteBenchShadowTex && shadowtex::Install() && !g_benchAbort) {
     Log("-- shadow-caster texture sets with the skip on (5 s) --");
     {
@@ -1056,24 +895,6 @@ DWORD WINAPI SuiteThread(void*) {
   if (ok && g_cfg.suiteBenchFrameHeap && frameheap::Install() && !g_benchAbort) {
     Log("-- A/B: per-thread slabs for the edCore frame heap --");
     ok = RunBenchmark(18, false);
-    Chime(1000, 60);
-  }
-  if (ok && g_cfg.suiteBenchPacer && pacer::Install(g_tscHz, g_cfg.pacerTimeoutUs) && !g_benchAbort) {
-    Log("-- A/B: Main-thread pacer wait with MWAITX instead of PAUSE spinning --");
-    ok = RunBenchmark(17, false);
-    Chime(1000, 60);
-  }
-  if (ok && g_cfg.suiteBenchCbUpload && cbupload::Install() && !g_benchAbort) {
-    Log("-- A/B: skip constant-buffer uploads identical to the last one --");
-    g_hookMeasure = true;  // count identical uploads (the hook stays attached in OFF blocks too)
-    ApplyCbUpload();
-    uint64_t c0 = cbupload::g_calls.load(), s0 = cbupload::g_same.load();
-    ok = RunBenchmark(16, false);
-    uint64_t c = cbupload::g_calls.load() - c0, sm = cbupload::g_same.load() - s0;
-    g_hookMeasure = false;
-    ApplyCbUpload();
-    Log("  constant-buffer uploads seen: %llu, identical to the last upload: %.1f%%",
-        static_cast<unsigned long long>(c), c ? 100.0 * sm / c : 0.0);
     Chime(1000, 60);
   }
   if (ok && g_cfg.suiteBenchCostWeights && partw::Install() && !g_benchAbort) {
@@ -1116,36 +937,6 @@ DWORD WINAPI SuiteThread(void*) {
     Log("-- A/B: skip repeated texture streaming requests within 1 ms --");
     ok = RunBenchmark(10, false);
     Chime(1000, 60);
-  }
-  if (ok && g_cfg.suiteBenchShadow && !g_benchAbort) {
-    Log("-- A/B: tighter shadow caster culling --");
-    ok = RunBenchmark(8, false);
-    Chime(1000, 60);
-  }
-  if (ok && g_cfg.suiteBenchFilter && filterSafe && !g_benchAbort) {
-    if (g_cfg.suiteBenchFilter > 1) {
-      Log("-- A/B: D3D11 filter, OFF = hooks forwarding everything, ON = filter --");
-      ok = RunBenchmark(6, false);
-    }
-    if (ok && !g_benchAbort) {
-      Log("-- A/B: D3D11 filter end to end (OFF = no hooks at all, ON = filter) --");
-      ok = RunBenchmark(7, false);
-    }
-    Chime(1000, 60);
-  }
-  if (ok && g_cfg.suiteBenchTimerRes && !g_benchAbort) {
-    Log("-- A/B: system timer resolution 0.5 ms --");
-    ok = RunBenchmark(5, false);
-    Chime(1000, 60);
-  }
-  if (ok && g_cfg.suiteBenchIsolation && !g_benchAbort) {
-    Log("-- A/B: render thread isolation --");
-    ok = RunBenchmark(4, false);
-    Chime(1000, 60);
-  }
-  if (ok && g_cfg.suiteBenchThreads && !g_benchAbort) {
-    Log("-- A/B: collect threads --");
-    ok = RunBenchmark(1, false);
   }
   ok = ok && !g_benchAbort;
   Log("suite: no test is running any more, your own settings apply again");

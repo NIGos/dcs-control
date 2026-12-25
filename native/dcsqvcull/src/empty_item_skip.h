@@ -55,6 +55,7 @@
 #include "empty_item_image.h"
 #include "empty_item_list.h"
 #include "empty_item_way.h"
+#include "terrain_list.h"
 
 namespace eiskip {
 
@@ -109,35 +110,32 @@ struct Plan {
   std::vector<Geo> geo;
   size_t subs = 0;  // binders: an item has a sub-item for each, or DCS's setupParams (metaShader 0x723a0) may give up on it
 };
-trec::Env g_env;
+tplan::Env g_env;
 const void* g_vtMgr = nullptr;
 std::unordered_map<const void*, Plan> g_plans;  // by shader (MetaShaderImpl2)
 std::atomic<bool> g_readFault{false};  // a read of DCS's objects faulted where the measurement only refuses: the lever ends for the session (Codex review 2026-12-21)
-int PlanRaw(uint8_t* impl, trec::ShaderPlan& p) {
+int PlanRaw(uint8_t* impl, tplan::ShaderPlan& p) {
   __try {
-    return trec::BuildShaderPlanRaw(g_env, impl, p);
+    return tplan::BuildShaderPlanRaw(g_env, impl, p);
   } __except (EXCEPTION_EXECUTE_HANDLER) {
     g_readFault = true;
-    return trec::kGFault;
+    return tplan::kGFault;
   }
 }
-// [D3D] EmptyItemSkipLean: the same decisions for less. g_lean: the key (worker); g_leanNow: of the frame that runs (render thread; the split's other arm is without).
-std::atomic<bool> g_lean{false}, g_leanNow{false};
-const void* g_planOf = nullptr;  // the shader asked for last: items stand in DCS's list by material
+const void* g_planOf = nullptr;  // the shader asked for last: items stand in DCS's list by material (BindsAt)
 Plan* g_planWas = nullptr;
 const Plan& PlanOf(uint8_t* impl, const uint8_t* head, const uint8_t* first) {
-  const bool lean = g_leanNow.load(std::memory_order_relaxed);
-  Plan& p = lean && g_planOf == impl ? *g_planWas : g_plans[impl];  // an entry stays where it is until the plans are cleared
+  Plan& p = g_plans[impl];  // an entry stays where it is until the plans are cleared
   g_planOf = impl, g_planWas = &p;
   if (p.head == head && p.first == first) return p;
   p = Plan{};
   p.head = head, p.first = first;
-  trec::ShaderPlan sp;
-  if (PlanRaw(impl, sp) != trec::kGOk) return p;
+  tplan::ShaderPlan sp;
+  if (PlanRaw(impl, sp) != tplan::kGOk) return p;
   p.subs = sp.b.size();
   for (uint32_t i = 0; i < sp.b.size(); ++i) {
-    if (sp.b[i].kind == trec::kBkGeo) p.geo.push_back({i, sp.b[i].n50, sp.b[i].n68});
-    for (const trec::ParamPlan& q : sp.b[i].params)
+    if (sp.b[i].kind == tplan::kBkGeo) p.geo.push_back({i, sp.b[i].n50, sp.b[i].n68});
+    for (const tplan::ParamPlan& q : sp.b[i].params)
       if (q.kind >= 2) p.req.push_back(Req{i, q.off, static_cast<uint32_t>(q.idx) * q.size, q.kind == 2});
   }
   p.ok = p.req.size() <= static_cast<size_t>(kMaxTex);
@@ -202,7 +200,7 @@ bool PassRaw(const void* ctx, Pass& p, bool vert = false) {
     return false;
   }
 }
-// DCS's list, as terrain_ahead.h has it: groups of records, an item in each.
+// DCS's list, as terrain_list.h has it: groups of records, an item in each.
 struct Walk {
   const uint8_t* self = nullptr;
   const uint8_t* view = nullptr;  // DCS's view object, as the loop hands it to the items
@@ -438,10 +436,6 @@ bool SeenBehind(Walk& w, const void* item, const void* ctx, const Pass& p, bool 
 }
 struct Found {
   uint8_t* tex[kMaxTex];
-  bool swap[kMaxTex];  // its load was looked at
-  uint32_t tick = 0;
-  bool lean = false;
-  int again = 0;      // textures of the item asked for in this tick already
   int n = 0;
   uint32_t place[2];
   int places = 0;
@@ -489,30 +483,8 @@ double g_chainD = 0;             // render thread: how far the chain's camera is
 // May DCS's call for this item be left out? All reads; nothing is done yet.
 uint64_t g_vertMiss = 0;      // render thread: records whose type is not the list's
 uint64_t g_placeWhy[3] = {};  // render thread, kPlace: not in the list, in it but not proven, farther than it is proven for
-// Lean: a texture that was looked at for an item left out and asked for in this tick of tex_bind.h's filter (1 ms) is not looked at again before the next one:
-// the filter answers the repeat without DCS, and a load that ends inside the tick is taken over by the next request behind it. Of 190,000 requests a frame nine
-// in ten are such repeats.
-struct Asked {
-  const void* tex = nullptr;
-  uint32_t tick = 0;
-  bool swap = false;
-};
-constexpr size_t kAsked = 1024;
-Asked g_askedOf[kAsked];
-uint64_t g_again = 0;
-inline Asked& AskedOf(const void* t) {
-  const auto v = reinterpret_cast<uintptr_t>(t);
-  return g_askedOf[(v >> 4 ^ v >> 14) & (kAsked - 1)];
-}
-// Is the filter what answers the requests, and which tick is it?
-inline bool Filter(uint32_t* tick) {
-  const uint32_t w = HookFlagsWord();
-  if (w & (kHfMeasure | kHfTap) || !(w & kHfDedupe)) return false;
-  return *tick = texbind::FastTick(), true;
-}
 // The textures DCS's call would ask for. kGo: all known.
 __forceinline Refuse TexturesOf(const uint8_t* mat, const uint8_t* item, Found& f) {
-  f.lean = g_leanNow.load(std::memory_order_relaxed) && Filter(&f.tick);
   auto* impl = Rd<uint8_t*>(mat, 0x188);
   if (!impl || !impl[0x10]) return kShader;
   auto* head = Rd<const uint8_t*>(impl, 0x3c8);
@@ -526,17 +498,12 @@ __forceinline Refuse TexturesOf(const uint8_t* mat, const uint8_t* item, Found& 
     auto* t = Rd<uint8_t*>(at, r.pair ? 8 : 0);
     if (!t) continue;  // DCS clears the variable and asks for nothing
     const bool swap = !r.pair || Rd<int64_t>(at, 0) == -1;
-    if (f.lean)
-      if (const Asked& a = AskedOf(t); a.tex == t && a.tick == f.tick && (a.swap || !swap)) {
-        ++f.again;
-        continue;
-      }
     if (Rd<const void*>(t, 0) != g_env.tex.texVtbl) return kTexture;
     if (swap && !Rd<void*>(t, 0x190)) {
       auto* next = Rd<const uint8_t*>(t, 0x1a0);
       if (!next || gbbatch::SetReady(next)) return kSwap;
     }
-    f.swap[f.n] = swap, f.tex[f.n++] = t;
+    f.tex[f.n++] = t;
   }
   return kGo;
 }
@@ -549,7 +516,6 @@ Refuse LookVert(const Pass& p, const eilist::List& l, const uint8_t* mat, const 
   const int32_t v = Rd<int32_t>(item, 0x108);
   if (v < 0 || static_cast<size_t>(v) >= p.vRows) return kNumber;
   const uint8_t* e = p.vTable + static_cast<size_t>(v) * 48 + p.vKind * 4;
-  const bool lean = g_leanNow.load(std::memory_order_relaxed);
   for (int lod = 0; lod < 2; ++lod, e += 24) {
     const int32_t type = Rd<int32_t>(e, 0), rec = Rd<int32_t>(e, 12);
     if (type >= 1 << 24) return kNumber;
@@ -557,7 +523,7 @@ Refuse LookVert(const Pass& p, const eilist::List& l, const uint8_t* mat, const 
     if (rec < 0 || static_cast<size_t>(rec) >= kVertRecords) return kNumber;
     const uint32_t place = kVertAt + static_cast<uint32_t>(rec) * 8;
     if (l.Bucket(place) != static_cast<uint32_t>(type)) return ++g_vertMiss, kPlace;
-    if (!(lean ? l.ProvenBy(place, g_chainD) : l.ProvenAt(place, g_chainD))) {
+    if (!l.ProvenAt(place, g_chainD)) {
       if (!Hidden(l, p.vArgs, place)) return kPlace;
       f.view = true, f.casc = g_casc;
     }
@@ -574,14 +540,13 @@ Refuse LookRaw(const Pass& p, const eilist::List& l, const uint8_t* mat, const u
   if (v < 0 || !Rd<uint32_t>(item, 0xb8) || Rd<int64_t>(mat, 8 + static_cast<size_t>(p.tech) * 8) == -1) return kIdle;
   if (static_cast<size_t>(v) >= p.rows) return kNumber;
   const uint8_t* e = p.table + static_cast<size_t>(v) * 48;
-  const bool lean = g_leanNow.load(std::memory_order_relaxed);
   for (int lod = 0; lod < 2; ++lod, e += 16) {
     const uint32_t type = Rd<uint32_t>(e, 0);
     if (type >= 1u << 24) return kNumber;
     if (!(p.loaded[type >> 5] >> (type & 31) & 1)) continue;  // DCS does not draw this level
     const uint32_t place = Rd<uint32_t>(e, 12);
     if (place >= l.vertFrom) return kNumber;  // those of the list are records of the third class
-    if (!(lean ? l.ProvenBy(place, g_chainD) : l.ProvenAt(place, g_chainD))) {
+    if (!l.ProvenAt(place, g_chainD)) {
       if (!Hidden(l, p.args, place)) return ++g_placeWhy[l.Bucket(place) == ~0u ? 0 : !l.Proven(place) ? 1 : 2], kPlace;
       f.view = true, f.casc = g_casc;
     }
@@ -608,9 +573,6 @@ using TexFn = uint64_t(__fastcall*)(void* tex, uint64_t size);
 bool Ask(const Found& f) {  // through the slot, as DCS's setTexture does: the payload's own filter of repeats is in it
   __try {
     for (int i = 0; i < f.n; ++i) reinterpret_cast<TexFn>(VCall(f.tex[i], 23))(f.tex[i], 0);
-    if (f.lean)
-      for (int i = 0; i < f.n; ++i) AskedOf(f.tex[i]) = Asked{f.tex[i], f.tick, f.swap[i]};
-    g_again += static_cast<uint64_t>(f.again);
     return true;
   } __except (EXCEPTION_EXECUTE_HANDLER) {
     return false;
@@ -713,10 +675,10 @@ uint64_t g_leverT0 = 0;                            // the lever's log window beg
 std::atomic<int> g_leverLogSec{10};
 // [RtMeasure] EmptyItemSkipSplit=1 (developer ini): while the lever runs, 32 frames with the items left out, 32 with DCS's whole calls (all else alike: the
 // watch, the chains' judging), and the time of the same calls of both: a gain a headset's frame cap hides. Render thread but for the key.
-std::atomic<bool> g_splitKey{false}, g_vertSplit{false}, g_leanSplit{false}, g_cascSplit{false};
+std::atomic<bool> g_splitKey{false}, g_vertSplit{false}, g_cascSplit{false};
 struct Split {
   uint64_t n = 0, frames[2] = {}, loop[2] = {}, left[2] = {}, loop0 = 0, left0 = 0;
-  int kind = 0;       // what arm 0 is without: 0 all items left out, 1 the third class ([RtMeasure] EmptyItemSkipVertSplit), 2 lean (EmptyItemSkipLeanSplit), 3 the cascade part (EmptyItemSkipCascadeSplit)
+  int kind = 0;       // what arm 0 is without: 0 all items left out, 1 the third class ([RtMeasure] EmptyItemSkipVertSplit), 3 the cascade part (EmptyItemSkipCascadeSplit)
   int arm = -1;      // of the frame that ran: 1 left out, 0 DCS's; -1 none that counts
   bool dcs = false;  // this frame's calls are DCS's; only Render asks: chains are counted and judged as ever, a guard rests on it
 };
@@ -793,7 +755,6 @@ uint64_t g_blockT0 = 0, g_frame = ~0ull;
 std::atomic<bool> g_chainOk{false};
 bool g_on = false;                     // this frame leaves items out
 bool g_running = false;                // the lever: the list in use was checked and is used, also while another one is
-bool g_passesLean = false;             // ... and how they were counted
 uint64_t g_passes0 = 0;                // the guard's hook calls at the start of this frame
 constexpr double kApplyUs = 0.02;      // the Apply hook for the two levels of an item left out, rounded up
 constexpr double kPassUs = 0.016;      // ... what one costs where the buffer is not watched, with the look at D3D's update inside it, rounded up (the test prints it)
@@ -884,7 +845,7 @@ ID3D11DeviceContext* g_ctx = nullptr;  // DCS's, seen at its last chain
 std::atomic<bool> g_started{false};    // the phase has begun on the render thread
 // A step of the plan, unless it was ended in between.
 bool Go(int from, int to) { return g_phase.compare_exchange_strong(from, to); }
-inline bool OnRt() { return (g_leanNow.load(std::memory_order_relaxed) ? static_cast<DWORD>(__readgsdword(0x48)) : GetCurrentThreadId()) == ptiming::g_topTid.load(std::memory_order_relaxed); }
+inline bool OnRt() { return GetCurrentThreadId() == ptiming::g_topTid.load(std::memory_order_relaxed); }
 
 // ---------------------------------------------------------------------------
 // The counts under the items left out, read back some frames later
@@ -2076,8 +2037,7 @@ void LeverFrame(int ph, uint64_t now) {
 }
 void LeverRun(uint64_t now) {
   const bool byVert = g_vertSplit.load(std::memory_order_relaxed) && g_vertIn.load(std::memory_order_relaxed) && !g_vertOff.load(std::memory_order_relaxed);
-  const bool lean = g_lean.load(std::memory_order_relaxed);
-  const int kind = byVert ? 1 : lean && g_leanSplit.load(std::memory_order_relaxed) ? 2 : g_cascWanted.load(std::memory_order_relaxed) && g_cascSplit.load(std::memory_order_relaxed) ? 3 : 0;
+  const int kind = byVert ? 1 : g_cascWanted.load(std::memory_order_relaxed) && g_cascSplit.load(std::memory_order_relaxed) ? 3 : 0;
   const bool split = kind || g_splitKey.load(std::memory_order_relaxed);
   if (kind != g_split.kind) g_split = Split{}, g_split.kind = kind;
   if (g_acc.t0) {
@@ -2086,11 +2046,10 @@ void LeverRun(uint64_t now) {
   } else g_acc = Acc{}, g_acc.t0 = g_acc.t1 = now, g_leverT0 = now;
   c_runFrames.fetch_add(1, std::memory_order_relaxed);
   g_on = g_list.load() != nullptr;
-  g_split.arm = -1, g_split.dcs = g_vertRest = g_cascRest = false, g_leanNow = lean;
+  g_split.arm = -1, g_split.dcs = g_vertRest = g_cascRest = false;
   if (split && g_on) {
     const bool off = (g_split.n / kSplitFrames) % 2 != 0;
-    if (kind == 2) g_leanNow = !off;
-    else (kind == 3 ? g_cascRest : kind ? g_vertRest : g_split.dcs) = off;
+    (kind == 3 ? g_cascRest : kind ? g_vertRest : g_split.dcs) = off;
     if (g_split.n % kSplitFrames >= kSplitSettle) g_split.arm = off ? 0 : 1;
     ++g_split.n;
   }
@@ -2125,7 +2084,6 @@ void SayRun() {
     Say("cascade frames=%llu list=%llu left_out=%.1f chains_on=%.2f chains_off=%.2f last_off=%s boxes_us=%.1f off_type=%d", U(a.frames), U(g_adopted.load()), a.casc / f, a.cascOn / f, a.cascOff / f, *g_cascNot ? g_cascNot : "-", static_cast<double>(g_cascTicks) / g_tscUs / f, eiguard::g_partType[1]);
   }
   if (a.frames && g_shape) Say("bound frames=%llu dcs_for_a_vertex_buffer=%.1f", U(a.frames), static_cast<double>(g_shape) / static_cast<double>(a.frames)), g_shape = 0;
-  if (a.frames && g_again) Say("lean frames=%llu textures_again=%.1f reqs=%.1f", U(a.frames), static_cast<double>(g_again) / static_cast<double>(a.frames), a.reqs / static_cast<double>(a.frames)), g_again = 0;
   if (a.frames && a.vItems) {
     const double f = static_cast<double>(a.frames);
     Say("vert frames=%llu items=%.1f left_out=%.1f late=%.2f refused place/idle/number/shader/texture/swap/behind=%.1f/%.1f/%.1f/%.1f/%.1f/%.1f/%.1f another_type=%llu another_shape=%.1f", U(a.frames), a.vItems / f, a.vLeft / f, a.vLate / f, a.vWhy[kPlace] / f, a.vWhy[kIdle] / f,
@@ -2150,7 +2108,7 @@ void SayRun() {
       const double boxes = a.frames ? static_cast<double>(g_cascTicks) / ms / static_cast<double>(a.frames) : 0, apply = (l1 - l0) * kApplyUs / 1000;
       Say("cascade split frames=%llu/%llu loop_ms on=%.4f without=%.4f boxes_ms=%.4f apply_ms=%.4f net=%.4f left_out=%.1f/%.1f", U(s.frames[1]), U(s.frames[0]), on, off, boxes, apply, off - on - boxes - apply, l1, l0);
     } else if (s.kind) {  // the watch is the same in both arms: it is the other classes' already
-      Say("%s split frames=%llu/%llu loop_ms on=%.4f without=%.4f net=%.4f left_out=%.1f/%.1f", s.kind == 1 ? "vert" : "lean", U(s.frames[1]), U(s.frames[0]), on, off, off - on, s.left[1] / static_cast<double>(s.frames[1]), s.left[0] / static_cast<double>(s.frames[0]));
+      Say("vert split frames=%llu/%llu loop_ms on=%.4f without=%.4f net=%.4f left_out=%.1f/%.1f", U(s.frames[1]), U(s.frames[0]), on, off, off - on, s.left[1] / static_cast<double>(s.frames[1]), s.left[0] / static_cast<double>(s.frames[0]));
     } else
     Say("split frames=%llu/%llu loop_ms on=%.4f dcs=%.4f saved=%.4f watch_ms=%.4f net=%.4f left_out=%.1f/%.1f", U(s.frames[1]), U(s.frames[0]), on, off, off - on, own, off - on - own, s.left[1] / static_cast<double>(s.frames[1]),
         s.left[0] / static_cast<double>(s.frames[0]));
@@ -2185,9 +2143,8 @@ void CheckFrame(int ph, uint64_t fc, uint64_t now, bool all) {
 void NewFrame(uint64_t fc) {
   const uint64_t now = __rdtsc();
   const int ph = g_phase.load(std::memory_order_acquire);
-  const bool byLane = eilist::g_lean.load(std::memory_order_relaxed);
-  const uint64_t passes = eiguard::Passes(byLane), seen = byLane == g_passesLean ? passes - g_passes0 : 0;
-  g_passes0 = passes, g_passesLean = byLane;
+  const uint64_t passes = eiguard::g_passes.load(std::memory_order_relaxed), seen = passes - g_passes0;
+  g_passes0 = passes;
   if (g_frame != ~0ull && ph == kBlocksRun && g_acc.t0) {
     g_acc.watch += g_watchTicks.exchange(0) + static_cast<uint64_t>(static_cast<double>(seen) * kPassUs * g_tscUs);
     g_acc.watch += static_cast<uint64_t>(static_cast<double>(g_acc.skipped - g_acc.charged) * kApplyUs * g_tscUs), g_acc.charged = g_acc.skipped;
@@ -2207,7 +2164,6 @@ void NewFrame(uint64_t fc) {
   }
   g_starts = 0;
   if (g_ord) g_ords = g_ord, g_ordsMost = (std::max)(g_ordsMost, g_ord);
-  g_leanNow = g_lean.load(std::memory_order_relaxed) && g_leverRt;
   g_ord = 0, NoChain(), g_on = false, g_checkThis = false, g_vertRest = false, g_vertCall = true;
   if (g_ctx && !g_dead.load()) Poll(g_ctx);
   if (g_leverRt && (ph == kCheck || ph == kCheck2)) CostFrame();  // of the frame that ran
@@ -2634,7 +2590,7 @@ bool (*g_terrainThere)() = &ModulesThere;  // the tests put their own in
 inline bool TerrainThere() { return g_terrainThere(); }
 std::string Classes() {
   auto* etg = reinterpret_cast<uint8_t*>(GetModuleHandleW(L"edterrainGraphics41.dll"));
-  if (!etg || !trec::InitEnv(g_env) || !g_env.texOk) return "DCS's classes are not where this build knows them";
+  if (!etg || !tplan::InitEnv(g_env) || !g_env.texOk) return "DCS's classes are not where this build knows them";
   constexpr uint32_t kMgrVt = 0x14f4f8;  // edtg41::InstanceManager2, 2.9.33
   if (!allocslab::RttiIs(etg, reinterpret_cast<void**>(etg + kMgrVt), ".?AVInstanceManager2@edtg41@@")) return "the instance manager is another class";
   g_vtMgr = etg + kMgrVt;
@@ -2707,8 +2663,7 @@ void ResetState() {  // no hook is in
     if (b.st) b.st->Release();
     b = Back{};
   }
-  g_plans.clear(), g_planOf = nullptr, g_planWas = nullptr, g_leanNow = false, g_again = 0;
-  std::fill(std::begin(g_askedOf), std::end(g_askedOf), Asked{});
+  g_plans.clear(), g_planOf = nullptr, g_planWas = nullptr;
   g_ordsMost = g_starts = 0;
   g_nSites = g_roundNow = g_checkCalls = 0, g_checkT0 = 0, g_whyNot = "";
   std::fill(std::begin(g_placeWhy), std::end(g_placeWhy), uint64_t{0});
@@ -2721,7 +2676,7 @@ void ResetState() {  // no hook is in
   g_typeAt.clear();
   g_cascWanted = g_cascSplit = false, g_cascAsked = g_casc = g_cascRest = false, g_cascNot = "", g_cascTicks = 0;
   g_viewWanted = false, g_viewAsked = g_viewOn = g_viewCall = g_viewLooked = false, g_viewOut.clear(), g_viewNot = "", g_nFilled = 0;
-  g_started = g_chainOk = g_on = g_checkThis = false, g_passIx = -1, g_passes0 = 0, g_passesLean = false, g_checkRound = 0, g_checkLeft = g_checkMade = g_checkTokens = 0;
+  g_started = g_chainOk = g_on = g_checkThis = false, g_passIx = -1, g_passes0 = 0, g_checkRound = 0, g_checkLeft = g_checkMade = g_checkTokens = 0;
   g_watchTicks = 0;
   c_sideFrames = c_sideBlock = c_sideZoom = c_sideOther = 0, g_sideDone = 0, g_checkTook = 0, g_roundsGood = g_heldNone = 0, g_behind = 0, g_camKnown = false;
   c_payFrames = c_payLeft = c_payWatch = c_payCheck = c_payLists = 0;

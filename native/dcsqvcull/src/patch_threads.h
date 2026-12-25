@@ -2,8 +2,8 @@
 // snapshot, and code-site writes with every other thread of the process suspended.
 //
 // Why. Every call-site patch (split_filter.h, shadow_rec.h's Scene sort sites, pose_sweep.h's
-// PatchAllSuspended used by big_pages.h, edtime.h, srv_span_count.h, srv_tail_trim.h, alloc_slab.h,
-// join_tail_count.h) walked CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD): a snapshot of every thread
+// PatchAllSuspended used by big_pages.h, edtime.h, srv_span_count.h, srv_tail_trim.h, alloc_slab.h)
+// walked CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD): a snapshot of every thread
 // of the system (~7,500 on the test PC; 60 ms p50 on the worker, R52), then opened each DCS thread by
 // id and suspended it, reading its context before the next one (serial waits for each suspension).
 // R82: every kill-switch flag (112 of 112) was followed by a render-thread spike of 78 ms p50, 181 ms max.
@@ -37,7 +37,7 @@
 // suspended thread may hold (fixed arrays; VirtualProtect and FlushInstructionCache are system calls).
 // One writer at a time (review 2026-12-22): two threads that each suspend the other stay suspended for good, with every
 // thread they hold. Whoever suspends a thread of this process holds WriterLock from before the first SuspendThread to
-// after the last ResumeThread: both writers below, pacer.h, profiler.h, and dcs-cpu-opt's copy of this file in the other
+// after the last ResumeThread: both writers below, profiler.h, and dcs-cpu-opt's copy of this file in the other
 // DLL. Hooks other programs install (MinHook suspends too) are not covered.
 // Included once from main.cpp after exit_guard.h.
 #pragma once

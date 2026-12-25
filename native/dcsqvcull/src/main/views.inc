@@ -19,7 +19,6 @@ std::atomic<uint64_t> g_quadFrame{0};
 std::atomic<DWORD> g_quadTid{0};
 #include "pass_timing.h"
 #include "pass_ident.h"  // audit 2026-12-14: pass identity captured at execute time, for the pass reports' names
-#include "thread_tuning.h"
 #include <condition_variable>
 #include <functional>
 #include <thread>
@@ -29,26 +28,6 @@ std::atomic<DWORD> g_quadTid{0};
 #include <d3d11_4.h>  // R65: ID3D11Device5 / ID3D11Fence (cockpit mask: shared fence)
 #include "deferred_rec.h"  // R15 A1: deferred-context worker pool of the shadow and G-buffer recorders
 namespace {
-
-// 0.7 three views ([Views] ThreeViews, three_views.h): the state the collect hook (Prepare, below), fixation depth's
-// render-thread capture of the periphery depth (fixation_depth.h) and the worker share. The worker decides; the
-// collect hook and the render thread only read, except g_layerMask (render thread, once per frame).
-namespace tvc {
-std::atomic<bool> g_cfgOn{false};      // [Views] ThreeViews: the module runs the capture and asks Quad Views each frame
-std::atomic<bool> g_engaged{false};    // the right periphery is rendered as strip + cockpit (collect and terrain chain)
-std::atomic<uint32_t> g_layerMask{0};  // Quad Views' DcsVr_QuadViewsDepthWanted() of the last frame (render thread)
-std::atomic<double> g_stripNdc{0.55};  // [Views] ThreeViewsStripNdc: the right periphery's world is drawn for NDC x >= it
-std::atomic<uint64_t> g_patched{0}, g_refused{0}, g_ckKept{0};
-std::atomic<int> g_logLeft{0};         // collect log lines left (set on each engage)
-// [Views] ThreeViewsIsolate (dev, default 0, hot): parts of the mode left out to isolate a fault. 1 no post-transparent
-// depth copy / push, 2 no fill inside the engine (Quad Views' fill only), 4 no terrain chain narrowing, 8 no motion
-// target recorded for the engine fill, 16 the narrowed terrain planes in a constant buffer of ours bound in place of
-// DCS's (three_views.h vstrip::OwnMode) instead of written into DCS's buffer.
-std::atomic<uint32_t> g_isolate{0};
-// Fixation depth's pass boundary (render thread): begin / end of a top-level pass, inRight = the pass belongs to the
-// right periphery (HMD view 1 by the CopyToHMDPass ordinal, four HMD views in the last frame). three_views.h.
-std::atomic<void (*)(bool begin, bool inRight)> g_onPass{nullptr};
-}  // namespace tvc
 
 bool NeedsTimerCache(const Config& cfg, bool engineOff, bool perceptionOnly) {
   return !engineOff && !perceptionOnly && ((cfg.shaderTimeCache && cfg.shaderTimeCacheUs > 0) ||
@@ -85,7 +64,6 @@ std::atomic<uint32_t> g_defaultThreadsMax{0};
 // takes min(it, its last argument) (scenecheck::FindThreadsMaxUse, checked by
 // Install); -1 = it does not: nothing writes +0x40 or raises the argument.
 std::atomic<int> g_sceneLayout{0};
-std::atomic<bool> g_threadsApplied{false};
 
 struct ViewInfo {
   int index;
@@ -334,182 +312,18 @@ inline bool Read(uint64_t frame, Cam (&out)[4]) {
   std::atomic_thread_fence(std::memory_order_acquire);
   return g_seq.load(std::memory_order_relaxed) == s0 && f == frame && s0 != 0;
 }
-// The last snapshot, whatever its frame (F9 water merge mode 2: TerrainParser runs before this frame's publish).
-inline bool ReadLatest(Cam (&out)[4]) {
-  const uint32_t s0 = g_seq.load(std::memory_order_acquire);
-  if ((s0 & 1) || s0 == 0) return false;
-  for (int v = 0; v < 4; ++v) out[v] = g_cam[v];
-  std::atomic_thread_fence(std::memory_order_acquire);
-  return g_seq.load(std::memory_order_relaxed) == s0;
-}
 }  // namespace w1cam
 
-// R123 (focus_twin.h, [Model] FocusTwin): the classified views of each collect call (this frame's cameras, before
-// the render graph runs). nullptr unless the focus twin is installed.
+// The classified views of each collect call (this frame's cameras, before the render graph runs).
 using CollectTapFn = void (*)(uint32_t count, const uint8_t* infos, const std::vector<ViewInfo>& views);
-std::atomic<CollectTapFn> g_collectTap{nullptr};
-// F9 (water_merge.h, [Water] FrustumLogEvery): the water-vs-main frustum instrument. nullptr unless the key is on.
-std::atomic<CollectTapFn> g_waterTap{nullptr};
 #include "contract_taps.h"  // frame contract ([Contract] Enable, contract_frame.h): the taps its sources call
-
-// Three views (tvc above, three_views.h): a copy of the right periphery's ClippingVolume whose MAIN frustum is its
-// outer strip (NDC x >= g_stripNdc; outer = away from the left periphery's apex). Two places change:
-//   - the plane block at +0 (near, far, 4 sides): Scene.dll's object culling;
-//   - the pyramid at +0x1b0 (byte perspective flag, apex Vec3d +0x1b8, near +0x1e8, far +0x1f0, corner count +0x1f8,
-//     corners Vec3d[] +0x200, stride 0x18): edterrainGraphics41 rebuilds the terrain parse's culling planes from it
-//     whenever it is a 3..8-corner pyramid with valid distances; Visualizer's TerrainParser copies only the 0x1b0-byte
-//     plane block (never the exclusion list), which is why an exclusion volume leaves the terrain patches whole.
-// The two inner corners move towards the outer ones along the image width; the outer edge, the top and bottom edges,
-// the apex and the distances stay DCS's own. The exclusion list is dropped (the strip is outside the focus area).
-// nullptr = not applicable (counted, logged while g_logLeft lasts). Measured 2026-11-19 (scratch view_drop.h, mask
-// bit 1024): the right periphery's G-buffer primitives 19.06 M -> 9.57 M, image inside the strip unchanged.
-constexpr size_t kVolPyrFlag = 0x1b0, kVolPyrApex = 0x1b8, kVolPyrNear = 0x1e8, kVolPyrCount = 0x1f8,
-                 kVolPyrCorners = 0x200;
-uint8_t* TvStripVolume(const ViewInfo& v, const ViewInfo& other, const uint8_t* src, const uint8_t* ci0) {
-  const bool logIt = tvc::g_logLeft.load(std::memory_order_relaxed) > 0 && tvc::g_logLeft.fetch_sub(1) > 0;
-  if (!v.fr.valid || !other.fr.valid) return nullptr;
-  const Frustum& f = v.fr;
-  Vec3 r = f.apex - other.fr.apex;
-  r = r - f.forward * Dot(r, f.forward);
-  if (Len(r) < 0.01) {  // one apex (no IPD): the centre directions of the mirrored frusta
-    r = f.centerDir - other.fr.centerDir;
-    r = r - f.forward * Dot(r, f.forward);
-  }
-  if (Len(r) < 1e-6) return nullptr;
-  r = Normalize(r);
-  const uint32_t n = *reinterpret_cast<const uint32_t*>(src + kVolPyrCount);
-  const bool persp = src[kVolPyrFlag] != 0;
-  const double* ap = reinterpret_cast<const double*>(src + kVolPyrApex);
-  const Vec3 A{ap[0], ap[1], ap[2]};
-  const int extra = *reinterpret_cast<const int32_t*>(src + kPlaneExtraCount);
-  if (n != 4 || !persp || extra != 0 || Len(A - f.apex) > 0.05) {
-    if (logIt)
-      Log("three views: strip volume refused: corners %u perspective %d extra %d apex (%.3f %.3f %.3f) vs planes' "
-          "(%.3f %.3f %.3f)", n, persp ? 1 : 0, extra, A.x, A.y, A.z, f.apex.x, f.apex.y, f.apex.z);
-    return nullptr;
-  }
-  Vec3 e[4];
-  double depth[4], u[4];
-  Vec3 c{0, 0, 0};
-  for (int k = 0; k < 4; ++k) {
-    const double* p = reinterpret_cast<const double*>(src + kVolPyrCorners + k * 0x18);
-    const Vec3 d = Vec3{p[0], p[1], p[2]} - A;
-    depth[k] = Dot(d, f.forward);
-    if (!(depth[k] > 1e-6)) return nullptr;
-    e[k] = d * (1.0 / depth[k]);
-    c = c + e[k] * 0.25;
-  }
-  int inner = 0;
-  for (int k = 0; k < 4; ++k) u[k] = Dot(e[k] - c, r), inner += u[k] < 0 ? 1 : 0;
-  if (inner != 2) return nullptr;
-  const double w = Clamp((1.0 - tvc::g_stripNdc.load(std::memory_order_relaxed)) * 0.5, 0.02, 1.0);  // kept width
-  Vec3 e2[4];
-  for (int k = 0; k < 4; ++k) {
-    e2[k] = e[k];
-    if (u[k] >= 0) continue;
-    const int a = (k + 1) & 3, b = (k + 3) & 3;
-    const int q = u[a] > 0 ? a : b;  // the corner across the width (outer side)
-    if (!(u[q] > 0)) return nullptr;
-    e2[k] = e[q] + (e[k] - e[q]) * w;
-  }
-  const uint64_t key = 0xE000000000000000ull ^
-                       ((static_cast<uint64_t>(*reinterpret_cast<const uint32_t*>(ci0 + kCiViewportTag)) << 8) |
-                        static_cast<uint64_t>(v.index));
-  uint8_t* dst = AcquireVolume(key);
-  if (!dst) return nullptr;
-  memcpy(dst, src, kVolExclPtr);
-  *reinterpret_cast<uint8_t**>(dst + kVolExclPtr) = dst + kVolExclInline;
-  *reinterpret_cast<uint64_t*>(dst + kVolExclCap) = kVolExclInlineCap;
-  *reinterpret_cast<uint64_t*>(dst + kVolExclSize) = 0;
-  for (int k = 0; k < 4; ++k) {
-    double* p = reinterpret_cast<double*>(dst + kVolPyrCorners + k * 0x18);
-    const Vec3 q = A + e2[k] * depth[k];
-    p[0] = q.x, p[1] = q.y, p[2] = q.z;
-  }
-  // Plane block: DCS's near / far, sides through the apex and consecutive corners, normals towards the centre.
-  uint8_t block[kPlaneBlockSize];
-  memset(block, 0, kPlaneBlockSize);
-  int idx = 0;
-  WritePlane(block, idx++, f.nearP);
-  if (f.hasFar) WritePlane(block, idx++, f.farP);
-  const Vec3 pc = (e2[0] + e2[1] + e2[2] + e2[3]) * 0.25;
-  for (int k = 0; k < 4; ++k) {
-    Vec3 nn = Normalize(Cross(e2[k], e2[(k + 1) & 3]));
-    if (Dot(nn, pc) < 0) nn = nn * -1.0;
-    WritePlane(block, idx++, Plane{nn, -Dot(nn, f.apex)});
-  }
-  *reinterpret_cast<int32_t*>(block + kPlaneCount) = idx;
-  *reinterpret_cast<int32_t*>(block + kPlaneExtraCount) = 0;
-  memcpy(dst, block, kPlaneBlockSize);
-  if (logIt) {
-    const double nearD = *reinterpret_cast<const double*>(src + kVolPyrNear),
-                 farD = *reinterpret_cast<const double*>(src + kVolPyrNear + 8);
-    Log("three views: strip volume for collect view %d: width kept %.3f, outer dir (%+.3f %+.3f %+.3f), apex offset "
-        "to the other periphery %.4f m, pyramid near %.3f far %.1f, %d planes (DCS's %d)",
-        v.index, w, r.x, r.y, r.z, Len(f.apex - other.fr.apex), nearD, farD, idx,
-        *reinterpret_cast<const int32_t*>(src + kPlaneCount));
-  }
-  return dst;
-}
-
-// Three views, engaged: every collection of the right periphery (the second periphery view in collect order) except
-// the cockpit's (shading model 4 or viewport tag 600: they keep DCS's full volume) culls with the strip volume. Returns the right
-// periphery's view index (R3's exclusion leaves it alone), or -1 when nothing was patched.
-int TvPatch(uint32_t count, uint8_t* infos, Patch* patches, size_t maxPatches, int* patchedOut,
-            const std::vector<ViewInfo>& views) {
-  const ViewInfo* p[2] = {};
-  int np = 0;
-  for (const ViewInfo& v : views)
-    if (v.role == 1 && np < 2) p[np++] = &v;
-  if (np != 2) {
-    tvc::g_refused++;
-    return -1;
-  }
-  const ViewInfo& v = *p[1];
-  uint8_t* ci0 = infos + v.index * kCollectionInfoStride;
-  uint8_t* src = *reinterpret_cast<uint8_t**>(ci0 + kCiClipVolume);
-  if (!src) {
-    tvc::g_refused++;
-    return -1;
-  }
-  for (const ViewInfo& o : views)  // a volume shared with another view would cull that view too
-    if (o.index != v.index && *reinterpret_cast<uint8_t**>(infos + o.index * kCollectionInfoStride + kCiClipVolume) == src) {
-      tvc::g_refused++;
-      return -1;
-    }
-  uint8_t* dst = TvStripVolume(v, *p[0], src, ci0);
-  if (!dst) {
-    tvc::g_refused++;
-    return -1;
-  }
-  int& n = *patchedOut;
-  for (uint32_t i = 0; i < count && static_cast<size_t>(n) < maxPatches; ++i) {
-    uint8_t* o = infos + i * kCollectionInfoStride;
-    if (*reinterpret_cast<uint8_t**>(o + kCiClipVolume) != src) continue;
-    // The cockpit keeps DCS's full volume: shading model 4 (its opaque G-buffer) and every collection under the
-    // cockpit viewport tag 600 (shading models 9 / 10 there: the cockpit's transparent materials, the HUD combiner
-    // glass and its frame among them; culled to the strip they went missing from the right eye's view).
-    if (*reinterpret_cast<const uint16_t*>(o + kCiShadingModel) == 4 || *reinterpret_cast<const uint32_t*>(o + kCiViewportTag) == 600) {
-      tvc::g_ckKept++;
-      continue;
-    }
-    patches[n].slot = o + kCiClipVolume;
-    patches[n].original = src;
-    *reinterpret_cast<uint8_t**>(o + kCiClipVolume) = dst;
-    ++n;
-  }
-  tvc::g_patched++;
-  return v.index;
-}
 
 // Swaps in replacement volumes. Returns the number of patched views.
 void Prepare(uint32_t count, uint8_t* infos, Patch* patches, size_t maxPatches, int* pairsOut,
              int* patchedOut, std::vector<ViewInfo>& views) {
   int pairs = Classify(count, infos, views);
   *pairsOut = pairs;
-  if (const CollectTapFn tap = g_collectTap.load(std::memory_order_acquire)) tap(count, infos, views);
   if (const CollectTapFn ct = fcttap::g_collect.load(std::memory_order_acquire)) ct(count, infos, views);  // contract
-  if (const CollectTapFn wt = g_waterTap.load(std::memory_order_acquire)) wt(count, infos, views);  // F9 water frustum
   if (g_dumpsLeft.load() > 0 && views.size() >= 4) {
     if (g_dumpsLeft.fetch_sub(1) > 0) DumpViews(count, infos, views);
   }
@@ -526,8 +340,6 @@ void Prepare(uint32_t count, uint8_t* infos, Patch* patches, size_t maxPatches, 
     }
   // W1 no-submit's spatial guard: the four HMD cameras of this frame (w1cam above). Not ok unless both periphery views
   // have a focus partner and every frustum decoded: w1 then draws the views.
-  // REVIEW_R9 #2: g_engaged read once, so the w1 cameras and TvPatch below agree on Three views within this Prepare.
-  const bool tvEngaged = tvc::g_engaged.load(std::memory_order_relaxed);
   if (w1cam::g_want.load(std::memory_order_relaxed)) {
     w1cam::Cam cams[4];
     const ViewInfo* per[2] = {};
@@ -536,11 +348,8 @@ void Prepare(uint32_t count, uint8_t* infos, Patch* patches, size_t maxPatches, 
       if (v.role == 1 && v.partner >= 0 && np < 2) per[np++] = &v;
     if (np == 2) {
       const ViewInfo* hmd[4] = {per[0], per[1], &views[per[0]->partner], &views[per[1]->partner]};
-      // REVIEW_R8 #2: with Three views engaged the right periphery (the second periphery view in collect order, TvPatch)
-      // culls with a strip volume patched AFTER this point, so its full frustum would claim directions its draws never
-      // tested: no camera for it, w1 draws that view (stock), as with any view whose camera is not ok.
       for (int k = 0; k < 4; ++k) {
-        if (!hmd[k]->fr.valid || (tvEngaged && k == 1)) continue;
+        if (!hmd[k]->fr.valid) continue;
         cams[k].ok = true;
         for (int i = 0; i < 4; ++i)
           cams[k].c[i][0] = hmd[k]->fr.corners[i].x, cams[k].c[i][1] = hmd[k]->fr.corners[i].y,
@@ -549,10 +358,6 @@ void Prepare(uint32_t count, uint8_t* infos, Patch* patches, size_t maxPatches, 
     }
     w1cam::Publish(g_quadFrame.load(std::memory_order_relaxed), cams);
   }
-  // Three views (engaged by the worker only with the engine on): the right periphery's strip, before R3's exclusion.
-  const int tvRight = tvEngaged && !g_faulted.load()
-                          ? TvPatch(count, infos, patches, maxPatches, patchedOut, views)
-                          : -1;
   if (!g_enabled.load() || g_faulted.load() || g_perceptionOnly.load(std::memory_order_relaxed)) return;
   const bool hole = g_debugHole.load();
   if (hold && !hole) return;
@@ -562,7 +367,6 @@ void Prepare(uint32_t count, uint8_t* infos, Patch* patches, size_t maxPatches, 
   int& n = *patchedOut;
   for (const ViewInfo& v : views) {
     if (static_cast<size_t>(n) >= maxPatches) break;
-    if (v.index == tvRight) continue;  // three views: its volumes are the strip's
     const Frustum* excl = nullptr;
     bool shrink = true;
     if (v.role == 1 && v.partner >= 0) {

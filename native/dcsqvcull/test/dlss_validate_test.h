@@ -1440,7 +1440,6 @@ bool SavedSlotsNull() {
 
 void ReplayLeanHarness() {
   printf("-- DLSS masks: [DLSS] ReplayLean (kept targets) through the real draw hooks (WARP) --\n");
-  subvar::NoWrap noWrap;  // d3d11's own table: the submit variant's private one is not d3d11's code, nothing would be kept
   if (!OpenWarp()) {
     QvSkip("DLSS replay lean: no WARP device\n");
     return;
@@ -1855,7 +1854,6 @@ struct ParkedGetter {
 
 void UninstallHarness() {
   printf("-- fixation depth: the whole uninstall with a call still inside, coming late, stuck (WARP) --\n");
-  subvar::NoWrap noWrap;
   if (!OpenWarp()) {
     QvSkip("fixation depth uninstall: no WARP device\n");
     return;

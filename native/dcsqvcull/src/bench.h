@@ -443,7 +443,7 @@ void (*g_benchBlockEnd)(bool on, bool valid) = nullptr;
 // its compiles would otherwise run in the ON blocks only (the kill switch parks them), and read as the engine's cost.
 void (*g_benchHoldPrewarm)(bool hold) = nullptr;
 
-// Blocks until done. mode: 0 = exclusion OFF/ON, 1 = collect threads.
+// Blocks until done. mode: 0 = exclusion OFF/ON (1 was collect threads, removed).
 // Returns false if aborted.
 bool RunBenchmark(int mode, bool beeps) {
   g_benchActiveMode = mode;
@@ -460,11 +460,6 @@ bool RunBenchmark(int mode, bool beeps) {
     g_enabled = restoreOn;
     Log(mode == 2   ? "bench: mode shader time cache, OFF = real timer per draw, ON = cached"
         : mode == 3 ? "bench: mode culling partition, OFF = DCS default, ON = 16 parse tasks"
-        : mode == 4 ? "bench: mode render thread isolation, OFF = DCS scheduling, ON = own core + high priority"
-        : mode == 5 ? "bench: mode timer resolution, OFF = system default, ON = 0.5 ms"
-        : mode == 6 ? "bench: mode D3D11 filter, OFF = all calls forwarded, ON = redundant calls skipped"
-        : mode == 7 ? "bench: mode D3D11 filter end to end, OFF = no hooks installed, ON = filter"
-        : mode == 8 ? "bench: mode shadow casters, OFF = DCS culling, ON = tightened"
         : mode == 9 ? "bench: mode allocator slabs, OFF = DCS allocator (locked), ON = per-thread slabs"
         : mode == 10 ? "bench: mode texture streaming dedupe, OFF = every request, ON = repeats within 1 ms skipped"
         : mode == 11 ? "bench: mode all engine optimizations, OFF = parts off, module loaded, ON = as configured"
@@ -472,29 +467,18 @@ bool RunBenchmark(int mode, bool beeps) {
         : mode == 13 ? "bench: mode FX constant buffer, OFF = every set, ON = same buffer skipped"
         : mode == 14 ? "bench: mode micro, OFF = both off, ON = constant buffer skip + plain triangle counter"
         : mode == 15 ? "bench: mode cost weights, OFF = DCS weights, ON = measured per-object cost"
-        : mode == 16 ? "bench: mode constant-buffer upload, OFF = every upload, ON = identical uploads skipped"
-        : mode == 17 ? "bench: mode pacer, OFF = PAUSE spin, ON = MWAITX wait"
         : mode == 18 ? "bench: mode frame heap, OFF = shared cursor, ON = per-thread slabs"
         : mode == 19 ? "bench: mode shadow texture skip, OFF = every texture set, ON = sets no shadow pass reads skipped"
-        : mode == 20 ? "bench: mode texture dedupe table, OFF = previous 24-byte entries, ON = 16-byte entries"
         : mode == 21 ? "bench: mode big model pages, OFF = stock 63.5 KB pages, ON = big pages"
         : mode == 25 ? "bench: mode shadow batching plans, OFF = planned on the render thread, ON = planner threads"
-        : mode == 26 ? "bench: mode direct upload, OFF = stock memcpy upload, ON = model data written into mapped pages"
         : mode == 27 ? "bench: mode split-path D3D11 state filter, OFF = stock (no patch or hook), ON = redundant state calls skipped at the dx11backend sites"
         : mode == 28 ? "bench: mode shadow recorder, OFF = DCS draws every caster, ON = recorded casters from a worker's command list"
         : mode == 29 ? "bench: mode g-buffer recorder, OFF = DCS draws every item, ON = recorded G-buffer draws from command lists"
-        : mode == 30 ? "bench: mode pass flush, OFF = no Flush, ON = Flush at the configured pass boundaries"
         : mode == 31 ? "bench: mode setShaderResources tail trim, OFF = stock call sites, ON = identical tail not rebound"
-        : mode == 32 ? "bench: mode periphery-only instancer LOD (LOSSY), OFF = stock tables, ON = scaled tables in the peripheral views"
         : mode == 33 ? "bench: mode terrain prefetch fix, OFF = observe (every call to the kernel), ON = repeats within WindowMs skipped"
         : mode == 34 ? "bench: mode prefetch repeat table, OFF = 2^16 entries, ON = [Prefetch] TableBits (measurement kit, R41 p95 check)"
         : mode == 35 ? "bench: mode g-buffer recorder cockpit part, OFF = recorder without cockpit items, ON = with them (measurement kit, R24 re-test)"
-        : mode == 36 ? "bench: mode FX Apply repeat skip, OFF = stock Apply (hook out), ON = lean Apply on identical repeats"
                     : "bench: mode shadow instancing, OFF = one draw per caster, ON = one instanced draw per group");
-  }
-  if (mode == 1) {
-    g_enabled = restoreOn;  // exclusion stays as it was; the variant is the thread count
-    Log("bench: mode threads, OFF = DCS default, ON = %d collect threads", g_cfg.benchThreadsB);
   }
   Log("bench: start, %d blocks x %d s (settle %.1f s), alternating OFF/ON", blocks, blockMs / 1000,
       settleMs / 1000.0);
@@ -617,8 +601,6 @@ bool RunBenchmark(int mode, bool beeps) {
   g_enabled = restoreOn;
   if (mode == 2) ApplyTimerConfig();  // back to the configured state
   if (mode == 3) g_partitionBoost = g_cfg.partitionBoost && !g_engineOff.load();
-  if (mode == 5) SetTimerResolution(g_cfg.fineTimer);
-  if (mode == 8) g_shadowTight = g_cfg.shadowTight;
   if (mode == 9) g_allocSlabsOn = g_cfg.allocSlabs && !g_engineOff.load();
   if (mode == 10) {
     g_texDedupeOn = g_cfg.texDedupe && !g_engineOff.load();
@@ -629,29 +611,19 @@ bool RunBenchmark(int mode, bool beeps) {
     if (engineWasOff) Log("bench: engine optimizations left OFF (the kill switch as before the A/B)");
   }
   if (mode == 18) g_frameHeapOn = g_cfg.frameHeapSlabs && !g_engineOff.load();
-  if (mode == 20) BenchUseCompactTexTable(true);
   if (mode == 21) ApplyBigPages(g_cfg.bigPages && !g_engineOff.load());
   if (mode == 22 || mode == 25) ApplyShadowBatch();
-  if (mode == 24) ApplyParUpload(g_cfg.parUpload && !g_engineOff.load());
-  if (mode == 26) ApplyDirectUpload(g_cfg.directUpload && !g_engineOff.load());
   if (mode == 27) ApplySplitFilter(g_cfg.splitFilter && !g_engineOff.load());
   if (mode == 28) ApplyShadowRecorder();
   if (mode == 29) ApplyGBufferRecorder();
-  if (mode == 30) ApplyPassFlush();
   if (mode == 31) ApplySrvTailTrim(g_cfg.srvTailTrim && !g_engineOff.load());
   if (mode == 33 || mode == 34) ApplyPrefetch();
   if (mode == 35) ApplyGBufferRecorder();
-  if (mode == 36) FxApplySkipBenchEnd();  // A3: the configured state back
   if (mode == 23) ApplyGBufferBatch();
   if (mode == 19) {
     g_shadowTexSkipOn = g_cfg.shadowTexSkip && !g_engineOff.load();
     ApplyShadowTexSkip();
   }
-  if (mode == 17) {
-    g_pacerLowPowerOn = g_cfg.pacerLowPower && !g_engineOff.load();
-    ApplyPacer();
-  }
-  if (mode == 16) g_cbUploadSkipOn = g_cfg.cbUploadSkip && !g_engineOff.load();
   if (mode == 15) g_costWeightsOn = g_cfg.costWeights && !g_engineOff.load();
   if (mode == 14) {
     g_cbSkipOn = g_cfg.cbSkip && !g_engineOff.load();
@@ -667,8 +639,6 @@ bool RunBenchmark(int mode, bool beeps) {
     g_triPlainOn = g_cfg.triPlain && !g_engineOff.load();
     ApplyTriCounter();
   }
-  if (mode == 6 || mode == 7) g_d3dMode = g_cfg.d3dFilter ? 1 : 0;
-  if (mode == 7) RestoreD3dHooks();
   if (g_benchAbort) {
     Log("bench: aborted");
     Chime(300, 300);
@@ -680,17 +650,10 @@ bool RunBenchmark(int mode, bool beeps) {
                                       : "the peripheral exclusion is OFF again, as before the test")
             : mode == 11 ? (g_engineOff.load() ? "the engine optimizations stay OFF, as before the test"
                                                : "the engine optimizations are ON again as configured")
-            : mode == 1 || mode == 4 || mode == 32 ? "the tested part is off again"  // tests only, no setting of their own
             : g_engineOff.load() ? "the tested part is back as it was, the engine optimizations OFF"
                                  : "the tested part is back as configured",
-            mode == 1   ? "collect threads (OFF = DCS default, ON = ThreadsB)"
-            : mode == 2 ? "shader time cache OFF/ON"
+            mode == 2   ? "shader time cache OFF/ON"
             : mode == 3 ? "culling partition 12 -> 16 tasks"
-            : mode == 4 ? "render thread isolation"
-            : mode == 5 ? "system timer resolution 0.5 ms"
-            : mode == 6 ? "skip redundant D3D11 state calls"
-            : mode == 7 ? "D3D11 filter end to end (OFF = no hooks)"
-            : mode == 8 ? "tighter shadow caster culling"
             : mode == 9 ? "per-thread slabs for the model data allocator"
             : mode == 10 ? "skip repeated texture streaming requests within 1 ms"
             : mode == 11 ? "all engine optimizations vs parts off, module loaded"
@@ -698,27 +661,19 @@ bool RunBenchmark(int mode, bool beeps) {
             : mode == 13 ? "skip setting the same FX constant buffer again"
             : mode == 14 ? "micro: constant buffer skip + plain triangle counter"
             : mode == 15 ? "culling partition weighted by measured cost"
-            : mode == 16 ? "skip identical constant-buffer uploads"
-            : mode == 17 ? "Main-thread pacer wait with MWAITX"
             : mode == 18 ? "per-thread slabs for the edCore frame heap"
             : mode == 19 ? "skip shadow-caster texture sets no shadow pass reads"
-            : mode == 20 ? "texture dedupe: 16-byte table vs previous 24-byte table"
             : mode == 21 ? "big model data pages"
             : mode == 22 ? "shadow caster instancing"
-            : mode == 24 ? "parallel copy for large structured-buffer uploads"
             : mode == 23 ? "g-buffer instancing"
             : mode == 25 ? "shadow batching plans on planner threads"
-            : mode == 26 ? "direct upload into mapped GPU pages"
             : mode == 27 ? "split-path D3D11 state filter"
             : mode == 28 ? "shadow recorder (R17 S3)"
             : mode == 29 ? "g-buffer recorder (R18 S3)"
-            : mode == 30 ? "Flush at pass boundaries (R20 h)"
             : mode == 31 ? "setShaderResources identical-tail trim (R15 F2)"
-            : mode == 32 ? "periphery-only instancer LOD (R26 13, LOSSY)"
             : mode == 33 ? "terrain prefetch fix (observe vs skip)"
             : mode == 34 ? "prefetch repeat table 2^16 vs TableBits (R41 p95)"
             : mode == 35 ? "g-buffer recorder cockpit part (R24)"
-            : mode == 36 ? "FX Apply repeat skip (A3, lean Apply)"
                         : "peripheral exclusion OFF/ON",
             wholeFrame);
   if (beeps)

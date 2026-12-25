@@ -53,10 +53,7 @@ void SetEngineOff(bool off) {
   ApplyCbSkip();
   g_costWeightsOn = g_cfg.costWeights && !off;
   ApplyCostWeights();  // R142
-  g_cbUploadSkipOn = g_cfg.cbUploadSkip && !off;
   ApplyCbUpload();
-  g_pacerLowPowerOn = g_cfg.pacerLowPower && !off;
-  ApplyPacer();
   g_taskClockOn = g_cfg.taskClock && !off;
   ApplyTimerConfig();
   ApplyTaskClock();
@@ -64,20 +61,14 @@ void SetEngineOff(bool off) {
   g_shadowTexSkipOn = g_cfg.shadowTexSkip && !off;
   ApplyShadowTexSkip();
   ApplyBigPages(g_cfg.bigPages && !off);
-  ApplyParUpload(g_cfg.parUpload && !off);
-  ApplyDirectUpload(g_cfg.directUpload && !off);
   ApplySplitFilter(g_cfg.splitFilter && !off);
   ApplyShadowInst();
   ApplyShadowBatch();
   ApplyGBufferBatch();
   ApplyShadowRecorder();
   ApplyGBufferRecorder();
-  ApplyPassFlush();
   ApplySrvTailTrim(g_cfg.srvTailTrim && !off);
-  ApplyFxApplySkip(off ? 0 : g_cfg.fxApplySkip, g_cfg.fxApplySkipVerify, g_cfg.fxApplySkipVerifyEvery);
   ApplyWaterSkip(off);  // W1 (nothing installed while the key stays 0)
-  ApplyWaterMerge(off);  // F9 water merge: DCS's own samples at once (pass-through; nothing installed while the key stays 0)
-  if (off) laterun::g_mode = 0;  // late draw runs: stock at the next pass (the worker's next tick takes the hooks out)
   if (off) vfix::g_keys &= ~static_cast<uint32_t>(vfix::kShade);  // the far ground's shade; the lamps and the sun's glare are no engine parts
   if (off) eshd::g_mask = 0;  // 0.7 early shaders: at once (the worker's next tick keeps it 0; back on there)
   if (off) vbsp::g_stride = 0, vbsp::g_packK = 0;  // billboard VB spread / packing: at once (the worker's next Configure logs the change)
@@ -299,7 +290,7 @@ bool ModifiersMatch(int mods) { return HeldModifiers(&KeyDown) == mods; }
 // cockpit ipd's own toggle ([Perception] CockpitTrueIpdToggle); the engine
 // toggle and every Ctrl+Alt key are inert whatever the ini says.
 struct HeldKeys {
-  bool toggle = false, cockpit = false, f8 = false, f9 = false, f10 = false, f11 = false, f12 = false, up = false,
+  bool toggle = false, cockpit = false, f9 = false, f10 = false, f11 = false, f12 = false, up = false,
        down = false;
 };
 HeldKeys ReadKeys(const Config& c, bool perceptionOnly, KeyDownFn down) {
@@ -312,7 +303,6 @@ HeldKeys ReadKeys(const Config& c, bool perceptionOnly, KeyDownFn down) {
   const bool chord = held == 3;  // exactly Ctrl+Alt (AltGr is not Ctrl+Alt: HeldModifiers)
   const bool dev = c.developerKeys;
   k.toggle = c.toggleVk > 0 && down(c.toggleVk) && mods(c.toggleMods);
-  k.f8 = dev && chord && down(VK_F8);
   k.f9 = dev && chord && down(VK_F9);
   k.f10 = dev && chord && down(VK_F10);
   k.f11 = chord && down(VK_F11);

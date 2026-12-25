@@ -1,4 +1,4 @@
-// The parts of [D3D] EmptyItemSkip together, on empty_item_vert_test.h's stand-ins: EmptyItemSkipView, EmptyItemSkipVert, EmptyItemSkipCascade and EmptyItemSkipLean
+// The parts of [D3D] EmptyItemSkip together, on empty_item_vert_test.h's stand-ins: EmptyItemSkipView, EmptyItemSkipVert and EmptyItemSkipCascade
 // in one list, frames of a view and of a cascade in turn, the keys going on and off. The odd items of both classes are proven, each even one has one ball
 // somewhere around the camera, and DCS draws it when the chain's own planes keep that ball. Part of QV_EMPTYSKIP_ONLY; alone: QV_EIJOINT_ONLY=1.
 #pragma once
@@ -91,11 +91,10 @@ void Joint() {
   const bool own = !g_argsU;
   if (own) Check(SUCCEEDED(rig::g.dev->CreateUnorderedAccessView(g_argsBuf, &ud, &g_argsU)), "empty items together: a view to fill the arguments through");
   if (!g_argsU) return;
-  const bool timer = timercache::g_on.exchange(true);
   const auto start = [&] {
     balls();
     Set();
-    g_viewWanted = g_cascWanted = true, g_lean = false;
+    g_viewWanted = g_cascWanted = true;
     delete g_list.exchange(JointList(70));
     g_typeAt = g_typeLearn;
     FrameV(), CheckedV();
@@ -112,7 +111,7 @@ void Joint() {
     Drawn();
   };
   // left[class][view, cascade]: even items left out, which only that part can
-  uint64_t wrong = 0, differ = 0, off = 0, frames = 0, held = 0, left[2][2] = {};
+  uint64_t wrong = 0, off = 0, frames = 0, held = 0, left[2][2] = {};
   for (int lists = 0; lists < 8 && !g_dead.load(); ++lists) {
     start();
     for (int f = 0; f < 250 && !g_dead.load(); ++f, ++frames) {
@@ -121,15 +120,9 @@ void Joint() {
       if (u(g) < 0.1) g_viewWanted = u(g) < 0.7;
       const bool box = u(g) < 0.5;
       look(box);
-      std::vector<int> calls[2], vert[2];
-      for (int lean = 0; lean < 2; ++lean) {
-        g_lean = lean != 0, timercache::g_refreshes.fetch_add(1);
-        FrameV();
-        calls[lean] = g_calls, vert[lean] = g_vCalls;
-        for (int i = 0; i < kAll; ++i) wrong += g_inst[i] && !Called(i), held += g_inst[i];
-        for (int i = 0; i < kV; ++i) wrong += g_vInst[i] && !CalledV(i), held += g_vInst[i];
-      }
-      differ += calls[0] != calls[1] || vert[0] != vert[1];
+      FrameV();
+      for (int i = 0; i < kAll; ++i) wrong += g_inst[i] && !Called(i), held += g_inst[i];
+      for (int i = 0; i < kV; ++i) wrong += g_vInst[i] && !CalledV(i), held += g_vInst[i];
       for (int i = 0; i < kAll; i += 2) {
         const bool out = !Called(i);
         left[0][box] += out, off += out && !(box ? g_cascWanted : g_viewWanted).load();
@@ -141,33 +134,29 @@ void Joint() {
     }
   }
   const bool many = left[0][0] > 300 && left[0][1] > 300 && left[1][0] > 300 && left[1][1] > 300 && held > 2000;
-  if (wrong || differ || off || !many || g_dead.load())
-    printf("   frames %llu wrong %llu differ %llu off %llu held %llu left %llu/%llu third %llu/%llu dead %d (%s, %s, %s)\n", LL(frames), LL(wrong), LL(differ), LL(off), LL(held), LL(left[0][0]), LL(left[0][1]), LL(left[1][0]),
+  if (wrong || off || !many || g_dead.load())
+    printf("   frames %llu wrong %llu off %llu held %llu left %llu/%llu third %llu/%llu dead %d (%s, %s, %s)\n", LL(frames), LL(wrong), LL(off), LL(held), LL(left[0][0]), LL(left[0][1]), LL(left[1][0]),
            LL(left[1][1]), g_dead.load(), g_whyNot, g_viewNot, g_cascNot), Dump();
-  Check(!wrong && !g_dead.load() && frames == 2000, "empty items together: third class, view part, cascade part and cheaper look in one list, keys going on and off: every item with something to draw is drawn");
+  Check(!wrong && !g_dead.load() && frames == 2000, "empty items together: third class, view part and cascade part in one list, keys going on and off: every item with something to draw is drawn");
   Check(many && !off, "empty items together: ... each part leaves out items of both classes, and none while its key is off");
-  Check(!differ, "empty items together: ... and the cheaper look decides the same in every frame");
   // the read-back with all of them on: every place left out is 0, and one that is not ends the lever
   start();
-  g_lean = true;
   const uint64_t read = c_places.load();
   for (int f = 0; f < 200 && !g_dead.load(); ++f) {
-    look(f & 1), timercache::g_refreshes.fetch_add(1), FrameV();
+    look(f & 1), FrameV();
     if (f == 100) gpttest::WaitGpuIdle(rig::g.dev, rig::g.ctx);
   }
   Check(!g_dead.load() && c_places.load() > read && !c_lost.load(), "empty items together: the counts read back agree");
   if (g_dead.load() || c_places.load() <= read) printf("   read %llu lost %llu dead %d\n", LL(c_places.load() - read), LL(c_lost.load()), g_dead.load()), Dump();
   start();
-  g_lean = true;
   for (int i = 0; i < kAll; i += 2) g_ball[i].az = g_vBall[2].az + eiview::kPi;  // only the third class has something in this box
   delete g_list.exchange(JointList(71));
   for (auto& c : const_cast<eilist::List*>(g_list.load())->cells.c[1]) c += 1e6f;
-  for (int f = 0; f < 200 && !g_dead.load(); ++f) casc::Cam(g_vBall[2].az, 1000), Drawn(), timercache::g_refreshes.fetch_add(1), FrameV(), gpttest::WaitGpuIdle(rig::g.dev, rig::g.ctx);
+  for (int f = 0; f < 200 && !g_dead.load(); ++f) casc::Cam(g_vBall[2].az, 1000), Drawn(), FrameV(), gpttest::WaitGpuIdle(rig::g.dev, rig::g.ctx);
   Check(g_dead.load() && Say1("a count other than 0"), "empty items together: a third-class item left out by a cascade box that is wrong ends the lever for the session");
   if (!g_dead.load()) Dump();
   g_mid = {}, g_dead = false;
-  g_viewWanted = g_cascWanted = false, g_lean = false;
-  timercache::g_on = timer;
+  g_viewWanted = g_cascWanted = false;
   if (own) g_argsU->Release(), g_argsU = nullptr;
 }
 }  // namespace vert

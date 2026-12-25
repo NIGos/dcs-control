@@ -65,8 +65,8 @@ $wide = $bytes.Contains('terrain hold check: block=', [StringComparison]::Ordina
 Row 'payload without the first census' $(if ($wide -or -not $bytes) { 'FAIL' } else { 'OK' }) 'strings "terrain hold check:", "terrain hold upload:" absent (refused by SO5-THOLD-CODEX63.md)'
 $old = $bytes.Contains('terrain workers: ', [StringComparison]::Ordinal)
 Row 'payload without the worker observer' $(if ($old -or -not $bytes) { 'FAIL' } else { 'OK' }) 'string "terrain workers: " absent'
-$no = $bytes.Contains('[TerrainRec] / [TerrainCensus]: not in this build', [StringComparison]::Ordinal)
-Row 'payload without the recorder' $(if ($no) { 'OK' } else { 'FAIL' }) 'built with DCSQV_DEV_TERRAIN_REC 0'
+$rec = $bytes.Contains('terrain rec observe: ', [StringComparison]::Ordinal) -or $bytes.Contains('terrain census: ', [StringComparison]::Ordinal)
+Row 'payload without the recorder' $(if ($rec -or -not $bytes) { 'FAIL' } else { 'OK' }) 'strings "terrain rec observe: ", "terrain census: " absent (its code is only at the tag archive/2026-12-25/before-cleanup)'
 Test-Tools @{ 'heavy mission' = $Heavy; 'block5\cum_heavy.json' = (Join-Path $Live 'block5\cum_heavy.json') } @($Reader, 'readout_block1.py', 'early.py') @('engineini')
 $nb = @($st | Where-Object { $_.do -eq 'mark' -and $_.label -match '^block \d+ (still|motion)$' }).Count
 Row 'blocks' $(if ($nb -eq 8) { 'OK' } else { 'FAIL' }) "$nb blocks of 40 s"

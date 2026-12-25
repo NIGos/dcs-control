@@ -1,8 +1,8 @@
 r"""Read-out of fly-r12-smoke.ps1 (2026-12-15): does each research instrument work in DCS at all? Written after two long flights
 (rounds 20261215-1647 and 20261215-1730) gave nothing: their observers met live conditions the test scenes did not have. No timing, no GO.
-  py -3 -I readout_keysmoke.py --run <round> [--keys ccull,tprefetch,...]
+  py -3 -I readout_keysmoke.py --run <round> [--keys ccull,thold,...]
 
-Two parts that fly apart, one start each: "ramp" (arm ks: ccull, tprefetch, thold, plean, tcull, scope, tupd) and "census" (arm kc: own, with a mission
+Two parts that fly apart, one start each: "ramp" (arm ks: ccull, thold, plean, tcull, scope, tupd) and "census" (arm kc: own, with a mission
 restart and the camera 40 km away and back twice). One key at a time. A key's part is from the mark "smoke <key> on" to the next mark after "smoke <key> off". Three questions,
 answered from DcsQvCull.log:
   1 does it install    its "on" line
@@ -17,9 +17,6 @@ Verdict per key:
 The flight's verdict lists them. WORKS says the instrument may fly its long part, nothing about its answer: whether a lever is worth it, and
 the counts a long flight needs, stay with the key's own read-out. The scene is the Germany ramp: another mission can still differ.
 Said beside the verdict, never against it:
-  tprefetch  in how many render calls it lost its place in the list and what share of the items was then not read ahead. DCS can run its item
-             loop more than once in one call (a list per level of detail); the cursor is gone after the first loop. Over 1 % of the items
-             is DOES NOT READ, because the lever's own flight would be INVALID: the prefetch is mended first.
   own        a part of an item that changed with no event we hook (the "own census no event" lines): a FINDING about DCS, the instrument
              did its work. The census is asked for lists read, nothing lost, its own self check passed (without it the long
              flight is INVALID), patches and instancers both among the items that can be ours, and objects freed at the mission restart.
@@ -43,7 +40,6 @@ import readout_block1 as rb    # noqa: E402
 import readout_scope as rs     # noqa: E402
 import readout_thold as th     # noqa: E402
 import readout_towncensus as tc    # noqa: E402
-import readout_tprefetch as tp     # noqa: E402
 
 W, D, F, N = 'WORKS', 'DOES NOT READ', 'FAULT', 'NO DATA'
 MARK = re.compile(r'^smoke (\w+) (on|off)$')
@@ -90,28 +86,6 @@ def read_ccull(tl, a, z):
         w = last(ls, rf'compute cull total view: view={v} .*')
         bad += [f'view {v}: no line'] if not w else [f'view {v}: {x}' for x in limits(w, [('surf', '>0', None)])]
     return bad, f'{f.get("qv_frames", 0):g} frames, {f.get("deep_windows", 0):g} whole passes, {p.get("patches", 0):g} patches; coverage {f.get("coverage_pct", -1):g} % (not judged)'
-
-
-def read_tprefetch(tl, a, z):
-    xs = [x for x in tp.spans(tl, a + dt.timedelta(seconds=8), z) if x['frames'] > 1]
-    if len(xs) < 2:
-        return [f'{len(xs)} whole lines (wanted 2)'], ''
-    bad = []
-    if not all(x['on'] for x in xs):
-        bad.append('a line with on=0')
-    if any(not x['items'] > 0 for x in xs):
-        bad.append('no items')
-    elif any(x['steps'] < tp.STEP_SHARE * x['items'] for x in xs):
-        bad.append(f'it followed {min(x["steps"] / x["items"] for x in xs):.1%} of the items (wanted {tp.STEP_SHARE:.0%})')
-    if any(not x['asked'] > 0 for x in xs):
-        bad.append('nothing asked for')
-    calls = [int(m.group(1)) * float(m.group(2)) for _, l in tl for m in [re.search(r'frames=(\d+) calls=([\d.]+)', l)] if m and 'terrain span: on=1' in l]
-    lost = sum(int(m.group(1)) for _, l in tl for m in [re.search(r'terrain span: on=1 .*\blost=(\d+)', l)] if m)
-    items = tp.mean(xs, 'items')
-    if any(x['obs'] != '-' for x in xs):
-        bad.append(f'another observer on the hook ({next(x["obs"] for x in xs if x["obs"] != "-")})')
-    return bad, (f'{len(xs)} lines, {items:.0f} items and {tp.mean(xs, "asked"):.0f} hints a frame; its place in the list lost in {lost} of {sum(calls):.0f} calls '
-                 f'({100 * lost / max(1, sum(calls)):.2f} %), {100 * (1 - tp.mean(xs, "steps") / items) if items else 100:.2f} % of the items not read ahead')
 
 
 def read_thold(tl, a, z):
@@ -210,7 +184,6 @@ def read_plean(tl, a, z):
 #      key            on line                                             off line                          fault of its own                            reads
 KEYS = {
     'ccull': ('[D3D] ComputeCull', r'compute cull: observer on ', r'compute cull: observer off', r'compute cull: a fault', read_ccull),
-    'tprefetch': ('[D3D] TerrainPrefetch', r'terrain prefetch: on=1 .*timed=1', r'terrain prefetch: off', r'terrain prefetch: a read failed|terrain span: .*fault=1', read_tprefetch),
     'thold': ('[TerrainHold] On', r'terrain hold: on, measure only', r'terrain hold: off', None, read_thold),
     'plean': ('[D3D] PayloadLean', r'payload lean: PayloadLean=1', r'payload lean: PayloadLean=0', None, read_plean),
     'tcull': ('[D3D] TreeCull', r'tree cull: observer on ', r'tree cull: observer off', r'tree cull: a fault', read_tcull),

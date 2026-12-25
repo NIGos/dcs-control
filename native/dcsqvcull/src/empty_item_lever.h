@@ -28,7 +28,7 @@
 // wherever the guard sees what the proof could not read.
 // Not there yet (one line, looked for every 5 s): DCS has not loaded its terrain.
 // Not started (one line, asked again every 60 s): a measurement key of the empty items on, StreamDedupe off, ShaderFast or ChainFast off (the oracle
-// sees the chains through ShaderFast's Dispatch entry), [Model] PeripheralLodScale on (it writes the level tables the guard watches), TerrainHold,
+// sees the chains through ShaderFast's Dispatch entry), TerrainHold,
 // another observer of the terrain item slots (the terrain census, the own terrain renderer: they are refused while this holds the slots).
 // [TerrainHold] WithSkip (terrain_hold_ride.h) is no other observer: it stands around this one's and counts the items left to DCS.
 // [D3D] EmptyItemSkipFlight=1 (default 0, live; notes/empty-items-flight.md): the lever for an aircraft that moves. The recordings stay in memory; every
@@ -71,7 +71,6 @@ struct Keys {
   float move = 250;
   int logSec = 10;
   bool split = false;   // [RtMeasure] EmptyItemSkipSplit
-  bool lean = false, leanSplit = false;  // [D3D] EmptyItemSkipLean, [RtMeasure] EmptyItemSkipLeanSplit
   bool vert = false, vertSplit = false;  // [D3D] EmptyItemSkipVert, [RtMeasure] EmptyItemSkipVertSplit
   std::string refuse;  // a prerequisite that is missing (worker.inc)
 };
@@ -878,7 +877,7 @@ void Tick(const Keys& k, double tscHz) {
     Log("empty items lever: on, move=%.0f m flight=%d ahead=%.0f s view=%d cascade=%d build=%s", k.move, k.flight ? 1 : 0, static_cast<double>(k.ahead), k.view ? 1 : 0, k.casc ? 1 : 0, DCSQV_COMMIT);  // flight=: the readout of a flight test (specs/emptyskip_flight_20261221.json)
   }
   eiskip::g_cascWanted = k.casc, eiskip::g_cascSplit = k.cascSplit;
-  eiskip::g_viewWanted = k.view, eiskip::g_vertSplit = k.vertSplit, eiskip::g_lean = k.lean, eilist::g_lean = k.lean, eiskip::g_leanSplit = k.leanSplit;
+  eiskip::g_viewWanted = k.view, eiskip::g_vertSplit = k.vertSplit;
   eiskip::Print();
   FreeLists();
   k.flight ? JudgeStart() : JudgeStop();

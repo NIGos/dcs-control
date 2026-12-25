@@ -60,7 +60,6 @@ void OnMissionEvent(uint32_t event) {
   town::NoteMission();      // own terrain census: what it remembers is this mission's
   vitem::NoteMission();     // [Diag] VertItems: the same
   scopec::NoteMission();    // [Diag] TerrainItemsScope: the same
-  trec::NoteMissionEvent();  // terrain recorder: records, plans and caches name this mission's objects
   thold::NoteMission();      // terrain item census: the frame with the event in it does not count
   eiskip::NoteMission();     // EmptyItemsSkip: ended for the session, its list is of this mission
   vrfx::NoteMissionEvent();  // R58: VrFx's G / DoF state belongs to the previous mission or aircraft
@@ -208,7 +207,7 @@ void PassThroughAfterStop() {
   // worker's fault handler).
   LeftoverHooksPassThrough();
   // DCS's stock collect-thread limit goes back now, so the next payload records the stock value as DCS's default
-  // (not our boosted 8 or a CollectThreadsMax override).
+  // (not our boosted 8).
   const uint32_t def = g_defaultThreadsMax.load();
   if (void* scene = g_scene.load(); scene && g_sceneLayout.load() == 1 && def >= 1 && def <= 32)
     SehRestoreThreadsMax(scene, def);
@@ -222,7 +221,6 @@ extern "C" __declspec(dllexport) void DcsQvPayload_Stop() {
   // Worker and suite out first: neither may install a hook after the
   // Shutdown calls below (bounded wait, see StopWorkerThreads).
   const bool workerIdle = StopWorkerThreads(15000);
-  d3dsubw::Stop();  // f7 [D3D] SubmitThread: closed and out before any section's hook (NGX, OpenXR, Present) goes
   audio::Stop();  // binaural audio: owned voices faded back to DCS's panning, ed_sound's call sites restored
   if (workerIdle) perfmon::Shutdown();  // the render-thread handle and our adapter reference (worker-owned)
   if (workerIdle) tplace::Shutdown();   // R39: our threads' previous affinity masks back (worker-owned)
@@ -232,13 +230,9 @@ extern "C" __declspec(dllexport) void DcsQvPayload_Stop() {
   pffix::Uninstall(2000);
   d3dproxy::ModNotifyStop();  // the module scan's load notification out (its callback is in this module), not again
   resolve::unload::Stop();    // the resolver's unload notification out (its callback is in this module), not again
-  threadtune::Restore();
   allocslab::Invalidate();
   posesweep::Release();  // hold and sweep off, xrLocateViews back to pass-through
   dlssv::Stop();         // R122: CreateFeature (and GetSetting) hooks back to pass-through (no-op unless used)
-  ftwin::Shutdown();     // R123: focus twin hooks out, its workers joined (no-op unless used)
-  pepl::Shutdown();      // per-eye pass live captures: callbacks out (no-op unless a capture ran)
-  vrsp::Shutdown();      // R139: VRS probe state cleared, callbacks and hooks out, surfaces released (no-op unless used)
   d3ds::Uninstall();
   pdev::Uninstall();    // [General] PerceptionOnly: DX11Renderer::draw back to DCS's if the first draw never came
   srvspan::Shutdown();  // restores the ApplyShaderBlock call sites if a count was running
@@ -247,19 +241,13 @@ extern "C" __declspec(dllexport) void DcsQvPayload_Stop() {
   tride::Shutdown();    // [TerrainHold] WithSkip: the slot back to the lever's observer (no-op unless it ran)
   eilever::Shutdown();  // [D3D] EmptyItemSkip: its hooks out (no-op unless it ran)
   eiskip::Shutdown();   // EmptyItemsSkip: slots back (no-op unless it ran)
-  trec::Shutdown();     // terrain rec observe: its vtable slots back (no-op unless [TerrainRec] Observe ran)
-  tcen::Shutdown();     // terrain census: its vtable slots back (no-op unless [TerrainCensus] On ran)
-  laterun::Shutdown();  // [D3D] LateDrawRuns: both slots back, a pass in it waited for (no-op unless it ran)
-  fxskip::Shutdown();   // A3: SPassBlock Apply slot back to stock (no-op unless [D3D] FxApplySkip was on)
-  plod::Shutdown();     // stock LOD tables back, view callback and vt[24] hook out (no-op unless used)
+  plod::Shutdown();     // the chain census's boundary callback out (no-op unless used)
   rtm::Shutdown();      // rt-audit measurement round: the counters' hooks to pass-through
   cascache::Shutdown(); // R33 cascade cache: SceneRender slot and the innermost execute out, textures released (no-op unless used)
-  tviews::Shutdown();   // 0.7 three views: disengaged, CSSetConstantBuffers entry and CS bind callback out (no-op unless used)
   fixdepth::Shutdown(); // depth callback out and drained, worker joined, D3D objects and file mappings released
   if (!fixdepth::g_keptInside.load()) cpass::Shutdown();  // R42: our shaders and buffers (the draw hooks are out with fixation depth)
   if (!fixdepth::g_keptInside.load()) starsz::Shutdown();  // [Color] StarSize: the same
   w1::Shutdown();       // W1: held-back water passes flushed by the render thread, the pass intercept out
-  wmerge::Shutdown();   // F9: the sample add back to pass-through, the frustum tap out (no-op unless used)
   ShutdownContract();   // frame contract: taps out, render side drained, block closed (no-op unless [Contract] Enable ran)
   cbshare::Uninstall();  // [Suite] CbShareCount: FX Apply's slot back (no-op unless used)
   ShutdownDiag();       // [Diag] instruments: boundary callback, terrain hooks, queries, ETW provider out (no-op unless used)
@@ -272,19 +260,14 @@ extern "C" __declspec(dllexport) void DcsQvPayload_Stop() {
   sfast::Shutdown();     // R36: Dispatch hook out, identified kernels and variants released (no-op unless used)
   nighttone::Shutdown(); // R37: tone mapper fields and exposure bias back, addToneMappingPass import back (no-op unless used)
   chainderive::Shutdown(); // audit A2/B4 census: callbacks out, analysis thread stopped (no-op unless used)
-  pcensus::Shutdown();     // audit B6 periphery census: boundary callback and table arms out (no-op unless used)
   shcat::Shutdown();       // f7 [Diag] ShaderCatalog: observers and HS / DS hooks out, writer joined (before the record goes)
   eshd::Shutdown(), vfix::Shutdown();  // 0.7 early shaders: boundary callback, draw arms, creation record out, objects released
   chainfast::Shutdown(); // R34: CSSetShader and CreateComputeShader hooks out, kernel pairs released (no-op unless used)
-  pflush::Shutdown();   // pass flush callback and xrBeginFrame hook out, our context reference released
   clipwatch::Uninstall();  // terrain tiles watch: its CreateTexture2D entry out (no-op unless installed)
   vbpin::Shutdown();    // VB pin: its CreateBuffer entry out of the shared device table (no-op unless installed)
   vramc::Shutdown();    // the VRAM count's device create hooks, if a phase was running
   sfilt::Shutdown();    // call sites, FX call-table entries and context table back to stock
-  jointail::Shutdown();
   shadowrec::Shutdown();  // chained pointers and class slots back before batching's own shutdown
-  fwdsplit::Shutdown();  // A5 forward split: slot 19, override, render observer, TerrainObject slots out (no-op unless on)
-  fwdreccount::Shutdown();  // forward S0: SimplePassData slot 19, chain, class slots, sort observer out
   gbreccount::Shutdown();  // G-buffer S0 chain, class slots, sort observer (and its own sort patch) out
   // Each Shutdown below reports whether it drained its passes; if one did
   // not, shadow_inst's VS objects and results (which they read) stay alive.
@@ -295,8 +278,6 @@ extern "C" __declspec(dllexport) void DcsQvPayload_Stop() {
   const bool gbDrained = gbbatch::Shutdown(drained);  // G-buffer batching callbacks first (the recorder uses its context)
   if (gbDrained) gbverify::Shutdown();  // else a pass (maybe inside Verify) still uses its copies
   drained &= gbDrained;
-  directupload::Shutdown();  // waits for mapped pages to be restored; before the update hook goes
-  parupload::Shutdown();
   drained &= shadowbatch::Shutdown();  // unhooks the batching callbacks before the VS objects go
   shadowinst::Shutdown(drained);  // joins the compile workers, then releases our VS objects (if nothing still reads them)
   StopAsyncLog();  // R90: the queued lines out; the next payload starts its own writer

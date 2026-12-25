@@ -629,7 +629,6 @@ inline void RegisterCotenants() {
   //   - the D3D meter's ExecuteCommandList / SwapDeviceContextState hooks (d3dstate.h, [D3D] Meter / Filter): one
   //     forward variable per context table, refreshed from the slot by its refresher.
   //   - the GPU map's Map / Unmap re-arm points (gap_ablate.h, [GapDev] Enable, development only).
-  //   - the VRS probe's upload hooks (vrs_probe.h, research build only).
   // The other WriteTablePointer users write slots outside these 15 (draws, dispatches, setters, CreateBuffer).
   AddCotenant(wUpdate, reinterpret_cast<const void*>(&w1::H_Upd), &w1::g_origUpd);
   AddCotenant(wCopy, gpt::kHooks[gpt::kCopyResource], &gpt::g_orig[gpt::kCopyResource]);
@@ -649,10 +648,6 @@ inline void RegisterCotenants() {
   });
   AddCotenant(wMap, gap::AuxHookOf(4), &gap::g_auxOrig[4]);
   AddCotenant(wUnmap, gap::AuxHookOf(5), &gap::g_auxOrig[5]);
-#if DCSQV_DEV_RESEARCH
-  AddCotenant(wUpdate, vrsp::HookFn(vrsp::kHUs), &vrsp::g_hOrig[vrsp::kHUs]);
-  AddCotenant(wUpdate1, vrsp::HookFn(vrsp::kHUs1), &vrsp::g_hOrig[vrsp::kHUs1]);
-#endif
 }
 // Render thread, on DCS's context. False: not installed (logged by the glue from Line()).
 inline bool Install(Ctx* c) {

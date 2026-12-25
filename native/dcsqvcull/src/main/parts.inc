@@ -34,12 +34,8 @@ const EnginePart kEngineParts[] = {
     QV_PART("texture stream dedupe", "[Texture] StreamDedupe", c.texDedupe, QV_REQ(g_texDedupeOn.load()), kGateApplied),
     QV_PART("effect constant buffer skip", "[Effects] SkipSameConstantBuffer", c.cbSkip, QV_REQ(g_cbSkipOn.load()),
             kGateApplied),
-    QV_PART("effect constant upload skip", "[Effects] SkipSameConstantUpload", c.cbUploadSkip,
-            QV_REQ(g_cbUploadSkipOn.load()), kGateApplied),
     QV_PART("culling cost weights", "[Scene] CostWeights", c.costWeights, QV_REQ(g_costWeightsOn.load()), kGateApplied),
     QV_PART("culling partition boost", "[Scene] PartitionBoost", c.partitionBoost, QV_REQ(g_partitionBoost.load()),
-            kGateApplied),
-    QV_PART("low power pacer", "[General] LowPowerPacer", c.pacerLowPower, QV_REQ(g_pacerLowPowerOn.load()),
             kGateApplied),
     QV_PART("shadow instancing", "[Model] ShadowInstancing", c.shadowInst, QV_REQ(shadowinst::g_on.load()), kGateApplied),
     QV_PART("shadow batching", "[Model] ShadowBatching", c.shadowBatch && c.shadowInst, QV_REQ(shadowbatch::g_on.load()),
@@ -54,17 +50,10 @@ const EnginePart kEngineParts[] = {
             QV_REQ(shrec::g_on.load()), kGateApplied),
     QV_PART("G-buffer recorder", "[Model] GBufferRecorder", c.gbufferRecorder && !GbBatchingOn(c),
             QV_REQ(gbrec::g_on.load()), kGateApplied),
-    QV_PART("parallel upload", "[Model] ParallelUpload", c.parUpload, QV_REQ(parupload::g_on.load()), kGateApplied),
-    QV_PART("direct upload", "[Model] DirectUpload", c.directUpload, QV_REQ(directupload::g_on.load()), kGateApplied),
     QV_PART("split state filter", "[D3D] SplitFilter", c.splitFilter,
             QV_REQ(sfilt::g_attached.load() || sfilt::g_hooked.load() || sfilt::g_sitesPatched.load()), kGateApplied),
     QV_PART("srv tail trim", "[Model] SrvTailTrim", c.srvTailTrim, QV_REQ(srvtrim::g_patched.load()), kGateApplied),
-    QV_PART("pass flush", "[Model] PassFlush", c.passFlush != 0, QV_REQ(pflush::g_mask.load() != 0), kGateApplied),
-    QV_PART("fx apply skip", "[D3D] FxApplySkip", c.fxApplySkip != 0, QV_REQ(fxskip::g_mode.load() != 0 || fxskip::Hooked()),
-            kGateApplied),
     QV_PART("hidden water skip", "[Water] SkipHiddenWater", c.waterSkip != 0, QV_REQ(w1::g_mode.load() != 0),
-            kGateApplied),
-    QV_PART("water sample merge", "[Water] MergeWaterSample", c.waterMerge != 0, QV_REQ(wmerge::g_mode.load() != 0),
             kGateApplied),
     QV_PART("terrain prefetch fix", "[Prefetch] Mode", c.prefetchMode != 0, QV_REQ(pffix::g_state.load() == 1),
             kGateApplied),
@@ -86,19 +75,11 @@ const EnginePart kEngineParts[] = {
             QV_REQ(eskiplive::g_v2.load() || eskiplive::g_on.load() || eskiplive::g_hookLive.load()), kGateApplied),
     QV_PART("shadow cascade cache", "[Shadows] CascadeCache", c.cascadeCache, QV_REQ(cascache::g_on.load()),
             kGateApplied),
-    QV_PART("periphery LOD scale", "[Model] PeripheralLodScale", c.peripheralLodScale > 0 && c.peripheralLodScale < 100,
-            QV_REQ(plod::g_pct.load() != 0 || plod::g_swapOn.load()), kGateApplied),
-    QV_PART("focus twin", "[Model] FocusTwin", c.focusTwin == 1, QV_REQ(ftwin::g_active.load()), kGateApplied),
     // (The [DLSS] parts are not engine parts since 0.7.4: fixes for DCS's own DLSS, ticked in PerceptionOnly too and
     // outside the kill switch, with their own kill input: worker.inc TickDlssParts, toggle_dlss.flag.)
     QV_PART("worker placement", "[Threads] WorkerPlacement", c.workerPlacement != 0, nullptr, kGateWorkerLoop),
-    QV_PART("three views", "[Views] ThreeViews", c.threeViews, nullptr, kGateWorkerLoop),
-    // Research experiments from before the kill switch (no app option; written 0 only in developer mode).
+    // Research from before the kill switch (no app option; written 0 only in developer mode).
     QV_PART("peripheral exclusion", "[Cull] Enabled", c.enabled, QV_REQ(g_enabled.load()), kGateNone),
-    QV_PART("collect threads max", "[Scene] CollectThreadsMax", c.collectThreadsMax > 0, nullptr, kGateNone),
-    QV_PART("tight shadow casters", "[Shadow] TightCasters", c.shadowTight, QV_REQ(g_shadowTight.load()), kGateNone),
-    QV_PART("D3D state filter (old)", "[D3D] Filter", c.d3dFilter, QV_REQ(g_d3dMode.load() != 0), kGateNone),
-    QV_PART("fine timer resolution", "[Scene] FineTimerResolution", c.fineTimer, nullptr, kGateNone),
 };
 #undef QV_REQ
 #undef QV_PART

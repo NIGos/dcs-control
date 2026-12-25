@@ -1,19 +1,16 @@
 // Update-robust wave 1, stream S2 (Visualizer): the levers that used per-stamp tables beside the OpenXR dispatch
 // table, now found by content (resolve/manifest_gen.h):
 //   GPU pass timing xrEndFrame   OpenXR vtable by RTTI, vt[10]'s target by its masked hash
-//   pass flush xrBeginFrame      the same vtable, vt[9]
 //   view profile pacer wait      the render-side pacer wait and its caller by pattern + masked hash, the one
 //                                `mov rcx, [rip+static]; call wait` in the caller, the static = its RIP target, the
 //                                wait field = the displacement its three stores agree on
-//   low-power pacer              the pacer loop's function by pattern + masked hash (its 8 site bytes masked), the
-//                                site by the bytes around it inside that function
 // Mutations on private copies of the installed Visualizer.dll (rstest::Image; the install is only read):
-//   clean (the old tables' RVAs as oracles), M0 restamp, M1 moved (wait / loop function to a new code section with
+//   clean (the old tables' RVAs as oracles), M0 restamp, M1 moved (the wait to a new code section with
 //   callers, .pdata and chained unwind entries moved; vt[10]'s target moved and its slot rewritten), M2 one changed
 //   byte (each lever refused alone, one line), M3 / M3b the wait field changed in every / one store, M4 a function's
-//   pattern twice, M5 the OpenXR class's RTTI twice, our own patches in place (dcs-cpu-opt's jump in the wait, this
-//   payload's pacer call at the site: still verified), M7 a stale cache vouching for changed code, W the ledger.
-// Then the product code (gpt / pflush / vprof / pacer) through the payload engine on the same images, and on the
+//   pattern twice, M5 the OpenXR class's RTTI twice, dcs-cpu-opt's jump in place in the wait (still verified),
+//   M7 a stale cache vouching for changed code, W the ledger.
+// Then the product code (gpt / vprof) through the payload engine on the same images, and on the
 // loader-mapped Visualizer.dll. Included from test_main.cpp after resolve_test.h.
 #pragma once
 
@@ -27,26 +24,22 @@ namespace rg = resolve::gen;
 using rstest::Image;
 using rstest::Place;
 
-// The analysed 2.9.32 / 2.9.33 places (the old gpu_pass_timing.h / pass_flush.h / view_profile.h / pacer.h tables).
+// The analysed 2.9.32 / 2.9.33 places (the old gpu_pass_timing.h / view_profile.h tables).
 constexpr Place Vis(uint32_t rva) { return {rg::kVisualizer, rva}; }
-constexpr Place kVt = Vis(0x23f8c8), kBegin = Vis(0x150fc0), kEnd = Vis(0x151130);
+constexpr Place kVt = Vis(0x23f8c8), kEnd = Vis(0x151130);
 constexpr Place kWait = Vis(0xbabc0), kCaller = Vis(0x185dd0), kCall = Vis(0x185f8f), kStatic = Vis(0x2ef508);
 constexpr uint32_t kField = 0x118;
-constexpr Place kLoop = Vis(0xba810), kSite = Vis(0xba95e);
 constexpr Place kFieldUses[3] = {Vis(0xbabc0 + 0x26), Vis(0xbabc0 + 0xe4), Vis(0xbabc0 + 0x126)};  // the wait's stores
 constexpr Place kCpuOptPatch = Vis(0xbabc0 + 0x86);  // dcs-cpu-opt's 6 bytes
 
 bool GptReady(resolve::Engine& e) { return e.Lever(rg::kLeverGpuPassTimingXr).ready; }
-bool PfReady(resolve::Engine& e) { return e.Lever(rg::kLeverPassFlushXr).ready; }
 bool VpReady(resolve::Engine& e) { return e.Lever(rg::kLeverViewProfilePacer).ready; }
-bool PcReady(resolve::Engine& e) { return e.Lever(rg::kLeverLowPowerPacer).ready; }
-bool AllReady(resolve::Engine& e) { return GptReady(e) && PfReady(e) && VpReady(e) && PcReady(e); }
+bool AllReady(resolve::Engine& e) { return GptReady(e) && VpReady(e); }
 bool Places(resolve::Engine& e) {
-  return e.Dep(rg::VIS_openXrVtbl).rva == kVt && e.Dep(rg::VIS_openXr_beginFrame).rva == kBegin &&
-         e.Dep(rg::VIS_openXr_endFrame).rva == kEnd && e.Dep(rg::VIS_pacerWait).rva == kWait &&
+  return e.Dep(rg::VIS_openXrVtbl).rva == kVt && e.Dep(rg::VIS_openXr_endFrame).rva == kEnd &&
+         e.Dep(rg::VIS_pacerWait).rva == kWait &&
          e.Dep(rg::VIS_pacerWaitCaller).rva == kCaller && e.Dep(rg::VIS_pacerWaitCall).rva == kCall &&
-         e.Dep(rg::VIS_pacerStatic).rva == kStatic && e.Dep(rg::VIS_pacerWaitField).value == kField &&
-         e.Dep(rg::VIS_pacerLoop).rva == kLoop && e.Dep(rg::VIS_pacerLoopSite).rva == kSite;
+         e.Dep(rg::VIS_pacerStatic).rva == kStatic && e.Dep(rg::VIS_pacerWaitField).value == kField;
 }
 const std::string& Line(resolve::Engine& e, uint16_t lever) {
   static std::string s;
@@ -127,17 +120,17 @@ void Clean() {
   Res r(img.p);
   const bool ok = AllReady(r.e) && Places(r.e) && rstest::AsExpected(r.e, rg::kVisualizer);
   if (!ok)
-    for (uint16_t l : {rg::kLeverGpuPassTimingXr, rg::kLeverPassFlushXr, rg::kLeverViewProfilePacer, rg::kLeverLowPowerPacer})
+    for (uint16_t l : {rg::kLeverGpuPassTimingXr, rg::kLeverViewProfilePacer})
       if (!r.e.Lever(l).ready) printf("     %s\n", r.e.Lever(l).line.c_str());
   Check(ok,
-        "s2: installed Visualizer: OpenXR vtable 0x23f8c8 (RTTI), vt[9] 0x150fc0 and vt[10] 0x151130 verified; pacer "
+        "s2: installed Visualizer: OpenXR vtable 0x23f8c8 (RTTI) and vt[10] 0x151130 verified; pacer "
         "wait 0xbabc0, its caller 0x185dd0 and call 0x185f8f, static 0x2ef508, wait field +0x118 (three stores "
-        "agree); pacer loop 0xba810, site 0xba95e: 2.9.33's places, nothing refused, four levers ready");
+        "agree): 2.9.33's places, nothing refused, both levers ready");
   // M0: restamp only.
   img.Nt()->FileHeader.TimeDateStamp ^= 0x00a5a5a5u;
   Res r0(img.p);
   Check(AllReady(r0.e) && Places(r0.e),
-        "s2 M0: Visualizer with another PE stamp and the same code: the four levers ready at the same places");
+        "s2 M0: Visualizer with another PE stamp and the same code: both levers ready at the same places");
 }
 
 void Moved() {
@@ -155,19 +148,7 @@ void Moved() {
           "call to it and the static verified through it, the field still +0x118; view profile ready");
     printf("     s2 M1: pacer wait 0xbabc0 -> 0x%x, %d callers, %d dependencies moved\n", cave, callers, r.run->moved);
   }
-  // M1b: the pacer loop's function moved: the site found inside it at its new place.
-  {
-    Image img;
-    img.Load(L"Visualizer.dll");
-    int callers = 0;
-    const uint32_t cave = MoveFn(img, kLoop, rg::kSig_VIS_pacerLoop, &callers);
-    Res r(img.p);
-    Check(cave && PcReady(r.e) && r.e.Dep(rg::VIS_pacerLoop).rva == cave &&
-              r.e.Dep(rg::VIS_pacerLoopSite).rva == cave + (kSite - kLoop),
-          "s2 M1: the pacer loop's function moved: found by content at its new place, the site inside it; low-power "
-          "pacer ready there");
-  }
-  // M1c: vt[10]'s target moved and the slot pointing at it.
+  // M1b: vt[10]'s target moved and the slot pointing at it.
   {
     Image img;
     img.Load(L"Visualizer.dll");
@@ -175,7 +156,7 @@ void Moved() {
     const uint64_t ptr = img.Nt()->OptionalHeader.ImageBase + cave;
     if (cave) memcpy(img.p + kVt + 8 * 10, &ptr, 8);
     Res r(img.p);
-    Check(cave && GptReady(r.e) && PfReady(r.e) && r.e.Dep(rg::VIS_openXr_endFrame).rva == cave,
+    Check(cave && GptReady(r.e) && r.e.Dep(rg::VIS_openXr_endFrame).rva == cave,
           "s2 M1: the xrEndFrame wrapper moved (vt[10] points at its new place): verified there, GPU pass timing ready");
   }
 }
@@ -190,18 +171,12 @@ void Changed() {
   const Case cases[] = {
       {kEnd + rstest::Unmasked(rg::kSig_VIS_openXr_endFrame, 0x40), rg::kLeverGpuPassTimingXr, "vis.openXr.endFrame",
        "the xrEndFrame wrapper"},
-      {kBegin + rstest::Unmasked(rg::kSig_VIS_openXr_beginFrame, 0x40), rg::kLeverPassFlushXr, "vis.openXr.beginFrame",
-       "the xrBeginFrame wrapper"},
       {kWait + rstest::Unmasked(rg::kSig_VIS_pacerWait, 0x40), rg::kLeverViewProfilePacer, "vis.pacer.wait",
        "the pacer wait"},
       {kCaller + rstest::Unmasked(rg::kSig_VIS_pacerWaitCaller, 0x100), rg::kLeverViewProfilePacer,
        "vis.pacer.waitCaller", "the wait's caller"},
-      {kLoop + rstest::Unmasked(rg::kSig_VIS_pacerLoop, 0x100), rg::kLeverLowPowerPacer, "vis.pacer.loop",
-       "the pacer loop"},
-      {kSite + 8 + 4, rg::kLeverLowPowerPacer, "vis.pacer.loop", "a byte right after the pacer site"},
   };
-  const uint16_t all[] = {rg::kLeverGpuPassTimingXr, rg::kLeverPassFlushXr, rg::kLeverViewProfilePacer,
-                          rg::kLeverLowPowerPacer};
+  const uint16_t all[] = {rg::kLeverGpuPassTimingXr, rg::kLeverViewProfilePacer};
   for (const Case& c : cases) {
     Image img;
     img.Load(L"Visualizer.dll");
@@ -226,7 +201,7 @@ void Changed() {
     img.Load(L"Visualizer.dll");
     img.p[kCall + 2] = 0x15;  // mov rdx, [rip+disp]
     Res r(img.p);
-    Check(!VpReady(r.e) && GptReady(r.e) && PcReady(r.e),
+    Check(!VpReady(r.e) && GptReady(r.e),
           "s2 M2: `mov rcx, [static]` before the wait call turned into `mov rdx`: the view profile refused");
   }
 }
@@ -255,7 +230,7 @@ void Field() {
     memcpy(img.p + kFieldUses[1], &v, 4);
     Res r(img.p);
     Check(!VpReady(r.e) && r.e.Dep(rg::VIS_pacerWaitField).state == resolve::State::Changed &&
-              Has(Line(r.e, rg::kLeverViewProfilePacer), "uses disagree") && GptReady(r.e) && PcReady(r.e),
+              Has(Line(r.e, rg::kLeverViewProfilePacer), "uses disagree") && GptReady(r.e),
           "s2 M3b: the wait field changed in one store only: its uses disagree, the view profile refused");
   }
 }
@@ -268,8 +243,7 @@ void Duplicates() {
     const char* what;
   };
   const Case cases[] = {{kWait, rg::kLeverViewProfilePacer, rg::VIS_pacerWait, "the pacer wait"},
-                        {kCaller, rg::kLeverViewProfilePacer, rg::VIS_pacerWaitCaller, "the wait's caller"},
-                        {kLoop, rg::kLeverLowPowerPacer, rg::VIS_pacerLoop, "the pacer loop"}};
+                        {kCaller, rg::kLeverViewProfilePacer, rg::VIS_pacerWaitCaller, "the wait's caller"}};
   for (const Case& c : cases) {
     Image img;
     img.Load(L"Visualizer.dll");
@@ -289,26 +263,22 @@ void Duplicates() {
     img.Load(L"Visualizer.dll");
     const bool dup = DuplicateRtti(img, kVt);
     Res r(img.p);
-    Check(dup && !GptReady(r.e) && !PfReady(r.e) && r.e.Dep(rg::VIS_openXrVtbl).state == resolve::State::Ambiguous &&
-              VpReady(r.e) && PcReady(r.e),
-          "s2 M5: the OpenXR class's RTTI twice: its vtable ambiguous, GPU pass timing and pass flush refused");
+    Check(dup && !GptReady(r.e) && r.e.Dep(rg::VIS_openXrVtbl).state == resolve::State::Ambiguous && VpReady(r.e),
+          "s2 M5: the OpenXR class's RTTI twice: its vtable ambiguous, GPU pass timing refused");
   }
 }
 
 void OwnPatches() {
-  // dcs-cpu-opt's pacer patch inside the wait (`jmp stub; nop`), and this payload's own pacer patch at the site
-  // (`call [slot]; nop`): both in place, the levers still resolve at the same places.
+  // dcs-cpu-opt's pacer patch inside the wait (`jmp stub; nop`) in place: the levers still resolve at the same places.
   Image img;
   img.Load(L"Visualizer.dll");
   static const uint8_t kCpuOpt[6] = {0xE9, 0x10, 0x20, 0x30, 0x00, 0x90};
-  static const uint8_t kOwn[8] = {0xFF, 0x15, 0xF2, 0x0F, 0x10, 0x00, 0x66, 0x90};
   const bool cpuOptSite = memcmp(img.p + kCpuOptPatch, "\xF3\x90\xF3\x90\xF3\x90", 6) == 0;
   memcpy(img.p + kCpuOptPatch, kCpuOpt, 6);
-  memcpy(img.p + kSite, kOwn, 8);
   Res r(img.p);
   Check(cpuOptSite && AllReady(r.e) && Places(r.e),
-        "s2: dcs-cpu-opt's patch in the pacer wait and this payload's earlier patch at the pacer site leave both "
-        "levers verified at the same places (those bytes are ours: masked; the install checks the site itself)");
+        "s2: dcs-cpu-opt's patch in the pacer wait leaves both levers verified at the same places (those bytes are ours: "
+        "masked)");
 }
 
 void StaleCache() {
@@ -336,13 +306,13 @@ void StaleCache() {
   resolve::Engine e3(rg::kManifest);
   const resolve::ModuleRun r3 = e3.ResolveModule(rg::kVisualizer, bad.p);
   const bool stale = read && r3.staleCache && !r3.fromCache && !GptReady(e3) &&
-                     !e3.GrantFor(rg::VIS_openXr_endFrame).ok() && PfReady(e3) && VpReady(e3) && PcReady(e3);
+                     !e3.GrantFor(rg::VIS_openXr_endFrame).ok() && VpReady(e3);
   resolve::cache::g_dir = savedDir;
   resolve::cache::g_disabled = savedOff;
-  Check(hit, "s2 cache: a hit re-verifies the four levers at their cached places");
+  Check(hit, "s2 cache: a hit re-verifies both levers at their cached places");
   Check(stale,
         "s2 M7: a cache entry vouching for a Visualizer whose xrEndFrame wrapper changed: re-verified, re-scanned, "
-        "GPU pass timing refused (no grant), the other three ready");
+        "GPU pass timing refused (no grant), the view profile ready");
 }
 
 std::vector<void**> g_hooked;
@@ -361,35 +331,23 @@ void Ledger() {
   resolve::ledger::g_on = true;
   g_hooked.clear();
   const resolve::Grant slot = r.e.GrantFor(rg::VIS_openXrVtbl, 8 * 10, 8);
-  const resolve::Grant site = r.e.GrantFor(rg::VIS_pacerLoopSite, 0, 8);
   resolve::ledger::Register(slot);
-  resolve::ledger::Register(site);
   const bool hooked = resolve::ledger::HookSlot(slot, reinterpret_cast<void*>(&RecordHook), nullptr);
   const bool slotOk = g_hooked.size() == 1 && g_hooked[0] == reinterpret_cast<void**>(img.p + kVt + 80);
-  const bool siteOk = site.data() == img.p + kSite && site.size() == 8 && resolve::ledger::Check(img.p + kSite, 8);
   const uint64_t v0 = resolve::ledger::g_violations.load();
-  const bool neighbours = !resolve::ledger::Check(img.p + kVt + 72, 8) && !resolve::ledger::Check(img.p + kVt + 88, 8) &&
-                          !resolve::ledger::Check(img.p + kSite + 1, 8) && !resolve::ledger::Check(img.p + kSite - 1, 1);
+  const bool neighbours = !resolve::ledger::Check(img.p + kVt + 72, 8) && !resolve::ledger::Check(img.p + kVt + 88, 8);
   const uint64_t v1 = resolve::ledger::g_violations.load();
-  // pacer.h writes only through its grant: an empty one, or one not registered while the ledger is on, writes nothing.
-  static const uint8_t patch[8] = {0xFF, 0x15, 0, 0, 0, 0, 0x66, 0x90};
-  resolve::ledger::Reset();
-  const bool emptyRefused = !pacer::PatchSite(resolve::Grant(), patch);
-  const bool unregistered = !pacer::PatchSite(site, patch) && resolve::ledger::g_violations.load() == 1 &&
-                            memcmp(img.p + kSite, "\xF3\x90\xF3\x90\xF3\x90\xF3\x90", 8) == 0;
   resolve::ledger::g_on = false;
   resolve::ledger::Reset();
   resolve::ledger::g_hookSlot = savedHook;
-  Check(hooked && slotOk && siteOk && v1 - v0 == 4 && emptyRefused && unregistered,
-        "s2 W: vt[10] is written only through its one-pointer grant, the pacer site only through its 8-byte grant; "
-        "the neighbouring entries and bytes are ledger violations; pacer.h's patch refuses an empty or unregistered "
-        "grant (nothing written)");
+  Check(hooked && slotOk && v1 - v0 == 2,
+        "s2 W: vt[10] is written only through its one-pointer grant; the neighbouring entries are ledger violations");
 }
 
 std::vector<std::string> g_lines;
 void CollectLine(const char* l) { g_lines.emplace_back(l); }
 
-// The product code through the payload engine: gpt / pflush / vprof / pacer on private images.
+// The product code through the payload engine: gpt / vprof on private images.
 void Product() {
   {
     Image img;
@@ -397,39 +355,32 @@ void Product() {
     img.Nt()->FileHeader.TimeDateStamp += 7;  // restamped: no table of stamps left anywhere
     std::string why;
     const visxr::SlotHook end = gpt::XrEndSlot(img.p, &why);
-    const visxr::SlotHook begin = pflush::XrBeginSlot(img.p, &why);
     const vprof::PacerRead p = vprof::PacerOf(img.p, &why);
-    const resolve::Grant site = pacer::SiteGrant(img.p, &why);
     Check(end.slot.data() == img.p + kVt + 80 && end.slot.size() == 8 && end.fn == img.p + kEnd &&
-              begin.slot.data() == img.p + kVt + 72 && begin.fn == img.p + kBegin && p.staticRva == kStatic &&
-              p.field == static_cast<int32_t>(kField) && site.data() == img.p + kSite && site.size() == 8,
-          "s2 product: on a restamped Visualizer, GPU pass timing gets vt[10] and the verified wrapper, pass flush "
-          "vt[9], the view profile static 0x2ef508 and field +0x118, the low-power pacer its 8 site bytes");
+              p.staticRva == kStatic && p.field == static_cast<int32_t>(kField),
+          "s2 product: on a restamped Visualizer, GPU pass timing gets vt[10] and the verified wrapper, the view profile "
+          "static 0x2ef508 and field +0x118");
   }
   {
     Image img;
     img.Load(L"Visualizer.dll");
     img.p[kWait + rstest::Unmasked(rg::kSig_VIS_pacerWait, 0x40)] ^= 0x01;
-    img.p[kLoop + rstest::Unmasked(rg::kSig_VIS_pacerLoop, 0x100)] ^= 0x01;
     img.p[kEnd + rstest::Unmasked(rg::kSig_VIS_openXr_endFrame, 0x40)] ^= 0x01;
-    img.p[kBegin + rstest::Unmasked(rg::kSig_VIS_openXr_beginFrame, 0x40)] ^= 0x01;
     auto* savedLog = resolve::g_log;
     resolve::g_log = &CollectLine;
     g_lines.clear();
-    for (uint16_t l : {rg::kLeverGpuPassTimingXr, rg::kLeverPassFlushXr, rg::kLeverViewProfilePacer,
-                       rg::kLeverLowPowerPacer})
+    for (uint16_t l : {rg::kLeverGpuPassTimingXr, rg::kLeverViewProfilePacer})
       visxr::g_logged[l] = false;
     std::string why;
     bool refused = true;
     for (int twice = 0; twice < 2; ++twice) {
-      refused = refused && !gpt::XrEndSlot(img.p, &why).slot.ok() && !pflush::XrBeginSlot(img.p, &why).slot.ok() &&
-                vprof::PacerOf(img.p, &why).staticRva == 0 && !pacer::SiteGrant(img.p, &why).ok();
+      refused = refused && !gpt::XrEndSlot(img.p, &why).slot.ok() && vprof::PacerOf(img.p, &why).staticRva == 0;
     }
     resolve::g_log = savedLog;
     int off = 0;
     for (const std::string& l : g_lines) off += Has(l, " off: ") ? 1 : 0;
-    Check(refused && off == 4,
-          "s2 product: each of the four levers refused on changed code says so in exactly one log line (asked twice)");
+    Check(refused && off == 2,
+          "s2 product: each of the two levers refused on changed code says so in exactly one log line (asked twice)");
     for (const std::string& l : g_lines)
       if (Has(l, " off: ")) printf("     %s\n", l.c_str());
   }
@@ -438,12 +389,10 @@ void Product() {
     auto* b = reinterpret_cast<const uint8_t*>(real);
     std::string why;
     const visxr::SlotHook end = gpt::XrEndSlot(b, &why);
-    const visxr::SlotHook begin = pflush::XrBeginSlot(b, &why);
-    const resolve::Grant site = pacer::SiteGrant(b, &why);
     Check(end.fn == b + kEnd && SlotOriginal(reinterpret_cast<void**>(end.slot.data())) == end.fn &&
-              begin.fn == b + kBegin && vprof::PacerObjRva(b) == kStatic && site.data() == b + kSite,
-          "s2 product: on the loader-mapped Visualizer.dll the slots hold the verified wrappers, the pacer static "
-          "and site resolve at the analysed places");
+              vprof::PacerObjRva(b) == kStatic,
+          "s2 product: on the loader-mapped Visualizer.dll the slot holds the verified wrapper, the pacer static "
+          "resolves at the analysed place");
     FreeLibrary(real);
   } else {
     Check(false, "s2: Visualizer.dll loaded (product)");
@@ -452,7 +401,7 @@ void Product() {
 
 void Run() {
   if (!dcsinstall::Found()) {
-    dcsinstall::Skip("update-robust S2 mutation suite (Visualizer: GPU pass timing, pass flush, view profile, pacer)");
+    dcsinstall::Skip("update-robust S2 mutation suite (Visualizer: GPU pass timing, view profile)");
     return;
   }
   Clean();

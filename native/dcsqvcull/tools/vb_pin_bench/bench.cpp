@@ -846,7 +846,7 @@ static void runShadow(bool smoke, int warm, int reps, std::vector<ShadowRow>& ro
 // patches only the instance id of the stock VS: v1.x (SV_InstanceID) -> r33.x = SV_InstanceID*K + SV_VertexID/10.
 static uint32_t rd32(const uint8_t* p) { uint32_t v; memcpy(&v, p, 4); return v; }
 static void wr32(uint8_t* p, uint32_t v) { memcpy(p, &v, 4); }
-// MD5 block + DXBC checksum: same algorithm as DcsQvCull per_eye_pass.h (DxbcChecksum).
+// MD5 block + DXBC checksum: same algorithm as DcsQvCull dxbc_container.h (DxbcChecksum).
 static void md5Block(uint32_t st[4], const uint8_t* blk) {
   static const uint32_t K[64] = {
       0xd76aa478, 0xe8c7b756, 0x242070db, 0xc1bdceee, 0xf57c0faf, 0x4787c62a, 0xa8304613, 0xfd469501,

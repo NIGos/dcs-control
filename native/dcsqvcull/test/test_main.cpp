@@ -49,181 +49,19 @@ void QvSkip(const char* fmt, ...) {
   while (!s.empty() && (s.back() == '\n' || s.back() == '\r')) s.pop_back();
   g_skipped.push_back(s);
 }
-// f7 [D3D] SubmitThread, the suite's second way (DCSQV_TEST_SUBMIT=1; ctest DcsQvCullTestsSubmit): every device this
-// executable creates through d3d11.dll's D3D11CreateDevice gets the submission thread on its immediate context (one at
-// a time: a device created while another one still holds it runs direct), the window opened on the creating thread,
-// so every test drives its context through the private table, the shadow getters, the deferred releases and the
-// payload's own table hooks on top of it. The device is held until only that reference is left, then the private
-// table goes (before the device can be destroyed). The summary says how many contexts ran it.
-namespace subvar {
-using CreateFn = HRESULT(WINAPI*)(IDXGIAdapter*, D3D_DRIVER_TYPE, HMODULE, UINT, const D3D_FEATURE_LEVEL*, UINT, UINT,
-                                  ID3D11Device**, D3D_FEATURE_LEVEL*, ID3D11DeviceContext**);
-CreateFn g_real = nullptr;
-ID3D11Device* g_held = nullptr;
-int g_installs = 0, g_refused = 0, g_busy = 0, g_optOut = 0;
-// A test that asserts what d3d11's OWN context and device tables look like (R146: "not a proxy": slots in the system d3d11.dll)
-// cannot run on a wrapped device by definition: it opts out for its scope and its device is created direct.
-int g_noWrap = 0;
-struct NoWrap { NoWrap() { ++g_noWrap; } ~NoWrap() { --g_noWrap; } };
-std::string g_firstRefusal;
-std::recursive_mutex g_mu;
-// The harness's own reference on the device is hidden from the test: while a device is held, d3d11's (shared) device
-// table's AddRef / Release entries point at functions that subtract it for that device (a test that counts references,
-// or checks that its last Release returns 0, sees what it would see without the variant). The table itself is not
-// replaced (tests that look at d3d11's own device table find it where it is). The app's last Release (only ours left) takes the
-// private table off the context (draining the ring and running the queued releases) before it destroys the device.
-// Every AddRef / Release on the producer thread first settles the deferred releases (Drain: the worker replayed
-// everything, queued final releases ran): a count taken there is the count once d3d11 has finished with the calls
-// the test made, which is when it would have been taken without the ring.
-void** g_devTable = nullptr;
-using RefFn = ULONG(WINAPI*)(void*);
-RefFn g_addRef = nullptr, g_rel = nullptr;   // the table's own AddRef / Release
-ULONG WINAPI DevAddRef(void* d);
-ULONG WINAPI DevRelease(void* d);
-void SetDevSlots(bool ours) {
-  DWORD old = 0;
-  VirtualProtect(&g_devTable[1], 2 * sizeof(void*), PAGE_READWRITE, &old);
-  g_devTable[1] = ours ? reinterpret_cast<void*>(&DevAddRef) : reinterpret_cast<void*>(g_addRef);
-  g_devTable[2] = ours ? reinterpret_cast<void*>(&DevRelease) : reinterpret_cast<void*>(g_rel);
-  VirtualProtect(&g_devTable[1], 2 * sizeof(void*), old, &old);
-}
-void Settle() {
-  if (d3dsub::Active() && d3dsub::Tid() == d3dsub::g_producer.load()) d3dsub::Drain(d3dsub::wEnd);
-}
-void Teardown() {   // g_held's last app reference is gone
-  ID3D11Device* d = g_held;
-  SetDevSlots(false);
-  d3dsub::Uninstall();
-  g_held = nullptr;
-  g_rel(d);   // the harness's own reference: the device is destroyed here
-}
-ULONG WINAPI DevAddRef(void* d) {
-  if (d == g_held) Settle();
-  const ULONG c = g_addRef(d);
-  return d == g_held && c > 1 ? c - 1 : c;
-}
-ULONG WINAPI DevRelease(void* d) {
-  if (d != g_held) return g_rel(d);
-  Settle(); d3dsub::ReleaseSavedStates();   // the states the ring kept for a swap-back are the submit thread's own, not the test's
-  std::lock_guard<std::recursive_mutex> lock(g_mu);
-  if (d != g_held) return g_rel(d);
-  const ULONG c = g_rel(d);   // includes ours
-  if (c == 1) { Teardown(); return 0; }
-  return c > 1 ? c - 1 : c;
-}
-void Reap(bool force) {   // g_mu held
-  if (!g_held) return;
-  Settle(); d3dsub::ReleaseSavedStates();   // the releases the test made are still queued behind the ring: count after they ran
-  if (!force) {
-    ULONG c = 0;
-    for (int i = 0; i < 40; ++i) {   // d3d11 frees a destroyed child (and its device reference) after a Flush, on its own time
-      c = g_addRef(g_held);
-      g_rel(g_held);
-      if (c <= 2) break;
-      ID3D11DeviceContext* ic = nullptr;
-      g_held->GetImmediateContext(&ic);
-      Settle();   // run the queued final releases (they queue the destroys) ...
-      if (ic) { ic->Flush(); ic->Release(); }   // ... then the Flush that frees them
-      Settle();
-      Sleep(1);
-    }
-    if (c > 2) return;   // the test still holds it
-  }
-  Teardown();
-}
-HRESULT WINAPI Create(IDXGIAdapter* a, D3D_DRIVER_TYPE t, HMODULE sw, UINT fl, const D3D_FEATURE_LEVEL* lv, UINT n,
-                      UINT sdk, ID3D11Device** dev, D3D_FEATURE_LEVEL* got, ID3D11DeviceContext** ctx) {
-  std::lock_guard<std::recursive_mutex> lock(g_mu);
-  Reap(false);
-  const HRESULT hr = g_real(a, t, sw, fl, lv, n, sdk, dev, got, ctx);
-  if (FAILED(hr) || !dev || !*dev) return hr;
-  if (g_noWrap) { ++g_optOut; return hr; }
-  if (d3dsub::Installed()) {
-    ++g_busy;
-    static void* reported = nullptr;
-    if (g_held && g_held != reported) {   // once per held device: which one the tests keep, and how many references they hold
-      reported = g_held;
-      const ULONG c = g_addRef(g_held);
-      g_rel(g_held);
-      printf("     (submit variant: a device was created while device %p is still held by the test: %lu reference(s) besides ours; it runs direct)\n",
-             static_cast<void*>(g_held), static_cast<unsigned long>(c - 2));
-    }
-    return hr;
-  }  // (a test whose device ran direct: counted, not installed)
-  const char* why = nullptr;
-  ID3D11DeviceContext* ic = nullptr;
-  (*dev)->GetImmediateContext(&ic);
-  bool ok = ic && d3dsubw::InstallRelease(*dev, &why);
-  if (ok) ok = d3dsub::Install(ic, &why);
-  if (ic) ic->Release();
-  if (!ok) {
-    if (g_firstRefusal.empty()) g_firstRefusal = why ? why : "?";
-    ++g_refused;
-    return hr;
-  }
-  g_held = *dev;
-  g_devTable = *reinterpret_cast<void***>(g_held);
-  g_addRef = reinterpret_cast<RefFn>(g_devTable[1]);
-  g_rel = reinterpret_cast<RefFn>(g_devTable[2]);
-  g_addRef(g_held);   // the harness's reference (hidden from the test, see above)
-  SetDevSlots(true);
-  d3dsub::Begin();
-  ++g_installs;
-  printf("     (submit variant: device %p runs the submission thread (context %d))\n", static_cast<void*>(g_held), g_installs);
-  return hr;
-}
-void Start() {
-  if (!getenv("DCSQV_TEST_SUBMIT")) return;
-  void** slot = timercache::FindImport(GetModuleHandleW(nullptr), "d3d11.dll", "D3D11CreateDevice");
-  if (!slot) { printf("FAIL submit variant: D3D11CreateDevice is not imported\n"); return; }
-  g_real = reinterpret_cast<CreateFn>(*slot);
-  DWORD old = 0;
-  VirtualProtect(slot, sizeof(void*), PAGE_READWRITE, &old);
-  *slot = reinterpret_cast<void*>(&Create);
-  VirtualProtect(slot, sizeof(void*), old, &old);
-  printf("     (submit variant: [D3D] SubmitThread on every device this suite creates)\n");
-}
-void Report() {
-  if (!g_real) return;
-  {
-    std::lock_guard<std::recursive_mutex> lock(g_mu);
-    Reap(true);
-  }
-  const d3dsub::Snap s = d3dsub::TakeSnap();
-  printf("submit variant: %d contexts ran it (%d created while another held it, %d opted out, %d refused%s%s); recorded %llu, "
-         "replayed %llu, getters from the shadow %llu, read-backs %llu, releases deferred %llu, kills %llu\n",
-         g_installs, g_busy, g_optOut, g_refused, g_refused ? ": " : "", g_firstRefusal.c_str(),
-         static_cast<unsigned long long>(s.recorded), static_cast<unsigned long long>(s.replayed),
-         static_cast<unsigned long long>(s.getterHits), static_cast<unsigned long long>(s.resyncs),
-         static_cast<unsigned long long>(s.deferred), static_cast<unsigned long long>(s.kills));
-  if (g_installs == 0 || s.recorded == 0) {
-    printf("FAIL submit variant: no context ran the submission thread\n");
-    ++g_fail;
-  }
-}
-}  // namespace subvar
 
 #include "qv_shard.h"  // QV_SHARD / --shard: the suite split over processes (QvGroup)
 // The real GPU belongs to the groups marked for it (QvGpuGroup, QvTimingGroup): they run one process at a time. Every
 // hardware device this executable creates (tests and payload code alike) passes here: refused, as a failure that names
 // the group, in a shard that runs beside others; in any other run it first takes the machine's GPU lock.
 namespace gpuguard {
-subvar::CreateFn g_next = nullptr;
-std::string g_told, g_device;
+using CreateFn = HRESULT(WINAPI*)(IDXGIAdapter*, D3D_DRIVER_TYPE, HMODULE, UINT, const D3D_FEATURE_LEVEL*, UINT, UINT,
+                                  ID3D11Device**, D3D_FEATURE_LEVEL*, ID3D11DeviceContext**);
+CreateFn g_next = nullptr;
+std::string g_told;
 std::mutex g_mu;
 HRESULT WINAPI Create(IDXGIAdapter* a, D3D_DRIVER_TYPE t, HMODULE sw, UINT fl, const D3D_FEATURE_LEVEL* lv, UINT n,
                       UINT sdk, ID3D11Device** dev, D3D_FEATURE_LEVEL* got, ID3D11DeviceContext** ctx) {
-  // The submit variant puts its thread on this device (outside NoWrap): its group must run in both variants.
-  if (!subvar::g_noWrap && qvshard::g_cur) {
-    std::lock_guard<std::mutex> lock(g_mu);
-    if (g_device != qvshard::g_cur) {
-      g_device = qvshard::g_cur;
-      if (qvshard::IsOnce(qvshard::g_cur))
-        printf("FAIL shard: group '%s' creates a D3D11 device but runs in the plain variant only (take it off kOnce, qv_shard.h)\n", qvshard::g_cur), ++g_fail;
-      else if (qvshard::g_times)
-        printf("     (group %s: a device for the submit variant)\n", qvshard::g_cur);
-    }
-  }
   if (t == D3D_DRIVER_TYPE_HARDWARE || t == D3D_DRIVER_TYPE_UNKNOWN) {
     std::lock_guard<std::mutex> lock(g_mu);
     const char* group = qvshard::g_cur ? qvshard::g_cur : "(no group)";
@@ -245,10 +83,10 @@ HRESULT WINAPI Create(IDXGIAdapter* a, D3D_DRIVER_TYPE t, HMODULE sw, UINT fl, c
 void Done(ID3D11Device* dev) {
   if (dev && dev->Release() == 0 && qvshard::g_sourcesOnly) gpulock::Release();
 }
-void Start() {  // before subvar::Start, which wraps what it finds in the import
+void Start() {
   void** slot = timercache::FindImport(GetModuleHandleW(nullptr), "d3d11.dll", "D3D11CreateDevice");
   if (!slot) { printf("FAIL gpu guard: D3D11CreateDevice is not imported\n"); ++g_fail; return; }
-  g_next = reinterpret_cast<subvar::CreateFn>(*slot);
+  g_next = reinterpret_cast<CreateFn>(*slot);
   DWORD old = 0;
   VirtualProtect(slot, sizeof(void*), PAGE_READWRITE, &old);
   *slot = reinterpret_cast<void*>(&Create);
@@ -258,7 +96,6 @@ void Start() {  // before subvar::Start, which wraps what it finds in the import
 
 // The last lines of every run: the skipped checks, then "N failure(s), M skipped".
 void PrintSummary() {
-  subvar::Report();
   if (!g_skipped.empty()) {
     printf("SKIPPED (%zu):\n", g_skipped.size());
     for (const std::string& s : g_skipped) printf("  SKIP %s\n", s.c_str());
@@ -507,8 +344,6 @@ struct NgBuildPin {
 #include "gb_inst_test.h"
 #include "shadow_batch_test.h"
 #include "shadow_plan_test.h"
-#include "par_upload_test.h"
-#include "direct_upload_test.h"
 #include "gb_batch_test.h"
 #include "split_filter_test.h"
 #include "deferred_rec_test.h"
@@ -516,46 +351,36 @@ struct NgBuildPin {
 #include "gpu_pass_timing_test.h"
 #include "upload_capture.h"
 #include "w1_water_test.h"  // W1: [Water] SkipHiddenWater (decision logic, recorded-frame replay, the device path)
-#include "water_merge_test.h"  // F9: [Water] MergeWaterSample / FrustumLogEvery, [Log] LogicWait (containment, decisions, guard, lines)
 #include "gb_rec_count_test.h"
 #include "gb_rec_test.h"
 #include "gb_rec_cockpit_test.h"
 #include "view_profile_test.h"
 #include "frame_start_test.h"
 #include "vram_count_test.h"
-#include "pass_flush_test.h"
 #include "resolve_test.h"  // update-robust wave 0: the resolver's mutation suite, F2 / F3 / F5
 #include "resolve_report.h"  // the offline resolve report (QV_RESOLVE_REPORT); the refusal line names every dependency
 #include "robust_s1_test.h"  // update-robust S1: NGModel by content
-#include "robust_s2_test.h"  // update-robust S2: GPU pass timing, pass flush, view profile pacer, low-power pacer
+#include "robust_s2_test.h"  // update-robust S2: GPU pass timing, view profile pacer
 #include "robust_s45_test.h"  // update-robust wave 1 S4/S5: Scene sort sites, split filter, srv calls by content
 #include "dcs2933_test.h"  // DCS 2.9.33.31054: a stamp alone gives nothing; the installed modules resolve by content
 #include "robust_s3_test.h"  // update-robust S3: GraphicsCore by content (cascade cache, g-buffer pass, collections)
 #include "robust_w1b_test.h"  // update-robust wave 1 remainder: allocator, big pages, task-queue clock, dx levers
 #include "robust_w2_test.h"  // update-robust wave 2: cascade pass, triangle counter, partition weights, dx levers
-#include "robust_wm_test.h"  // robust/water-merge: F9 water merge + logic wait found by content (Visualizer)
 #include "robust_s6_test.h"  // update-robust S6: Scene structure layout, the cockpit overlay camera sites by content
 #include "robust_s7_test.h"  // update-robust S7: the last fixed-address developer levers and counters by content
-#include "fwd_rec_count_test.h"
-#include "fwd_split_test.h"
-#if DCSQV_DEV_SRVTRIM
 #include "srv_tail_trim_test.h"
-#endif
-#include "terrain_census_test.h"  // terrain binder census: off = nothing, the analysis, hook bodies on fakes, DCS's setupParams
-#include "terrain_rec_test.h"  // terrain shadow recorder observe mode: off, item guard on fakes, comparison, the hook path
-#include "terrain_rec_q23_test.h"  // Q23: the two exact trims (SegCheck, InheritedOk in place) and the offline gate bench
+#include "terrain_rig.h"  // what the terrain item tests share: a WARP target with one triangle, DCS's renderer and constant buffer objects
+#include "terrain_plan_test.h"  // terrain shader plan: the binder walk, DCS's own order, what has a plan and what has none
 #include "terrain_hold_test.h"  // [TerrainHold] On: the census of terrain item copies and its challenge tests
 #include "empty_item_skip_test.h"  // [RtMeasure] EmptyItemsSkip: the list, each guard, the check and the read-back
 #include "empty_item_vert_test.h"  // ... the third class of terrain items in the same lever
 #include "empty_item_late_test.h"  // ... its images read back without a wait, and a new list checked beside the one in use
 #include "empty_item_skip_bench_test.h"  // QV_EIF_BENCH
 #include "terrain_hold_ride_test.h"  // [TerrainHold] WithSkip: the census beside [D3D] EmptyItemSkip (in QV_EMPTYSKIP_ONLY)
-#include "fx_skip_test.h"  // A3: FX pass Apply repeat counter and lean Apply (pure parts; real dx11backend Apply vs lean)
 #include "cube_overlap_test.h"  // [D3D] CubeOverlap: the run, every refusal, the overlap never left open
-#include "late_run_test.h"  // [D3D] LateDrawRuns: real dx11backend Apply vs the short one, WARP images with planted leaks
 #include "status_word_test.h"
 #include "prefetch_fix_test.h"
-#include "periph_lod_test.h"
+#include "pass_kind_test.h"
 #include "robustness_test.h"
 #include "long_session_test.h"
 #include "gov_test.h"
@@ -563,8 +388,6 @@ struct NgBuildPin {
 #include "r94_test.h"  // R94: [Perception] SymbologyTrace, the dev live HUD trace (its helpers are used by far_depth_test / ovl_cpu_test)
 #include "scene_cut_test.h"
 #include "far_depth_test.h"  // Far depth engine export to Quad Views (layout, fake layer, WARP copy and push)
-#include "dxgi_trim_test.h"  // f7 item H: [Dev] TrimAfterFlySec trigger and one real Trim
-#include "three_views_test.h"  // 0.7 three views: the fill inside the engine on WARP (colour, depth, motion, state restore)
 #include "r84_test.h"  // R84 (R1b): live-object / handle / VRAM probe of the depth-export reinstall (used by the next)
 #include "cockpit_mask_test.h"  // R65: cockpit mask export (contract, layout, WARP max filter, xrEndFrame commit, reader fence)
 #include "cockpit_ipd_test.h"  // R31 option 3: cockpit at the true eye distance (patch, matcher, WARP pipeline, split)
@@ -606,7 +429,6 @@ struct NgBuildPin {
 #include "r83_test.h"  // R83: R82 D1, no false MISSED tone-map swaps at VrFx transitions in Mode 0
 #include "r90_test.h"  // R90: lossless hitch fixes (patching, placement, async log, readbacks, Lua, disk, shadow inst)
 #include "r93_test.h"  // R93: R92's D1 (async log ring at DCS start) and D2 (FrameTimeline behind the cockpit mask)
-#include "r10_xr_chain_test.h"  // r10 (2026-12-10): the d3d11 submission thread's OpenXR wrapper and our OpenXR hooks, one chain in either order
 #include "regress07_test.h"  // regress-07 offline fixes: recorder lines without frames, gbuffer inst check names
 #include "r95_test.h"       // R95: the symbology emission export (contract, pure parts, ovl_cpu record point)
 #include "r95_tone_test.h"  // R95: the tone map's second evaluation on WARP (every colour mode and effect)
@@ -616,9 +438,6 @@ struct NgBuildPin {
 #include "r101_test.h"      // R101: the learnt HUD field recovers after a bank (aging, recent fallback)
 #include "r64_test.h"       // GitHub #64: the helmet's symbology alone (cut windows) for frame generation
 #include "r122_test.h"      // R122: the optional per-view DLSS preset (fake NGX / NvAPI)
-#if DCSQV_DEV_RESEARCH
-#include "focus_twin_test.h"  // R123: the focus twin (census TerrainContexts; WARP pipeline vs stock, byte-exact)
-#endif
 #include "r126_test.h"       // R126: lossless overhead speed-ups (each against the code it replaced)
 #include "overhead_audit_test.h"  // overhead audit 2026-12-08: measure-only costs off by default ([Log] CostTiming)
 #include "r130_test.h"       // R130: read-only DLSS feature lifetime instrumentation (fake NGX core)
@@ -631,14 +450,7 @@ struct NgBuildPin {
 #include "dlss_cost_test.h"  // the DLSS repair's cost round: tiles, in-place read, depth precision, shaders on WARP
 #include "dlss_lifecycle_test.h"  // the DLSS repair's idle release (B1) and DLSS 5 colour transfer (A2, WARP)
 #include "r133_test.h"       // R133: the recorder's motion vectors (exec-time freshness rig, the verify's bracket, dump)
-#include "per_eye_pass_test.h"  // per-eye pass stage 0 (exact focus rows, the vertex-shader clone on WARP, the census)
-#if DCSQV_DEV_RESEARCH
-#include "per_eye_live_test.h"  // per-eye pass stage 2: the live captures' pure parts (per_eye_live.h)
-#endif
-#if DCSQV_DEV_RESEARCH
-#include "vrs_probe_test.h"  // R139: the measure-only VRS probe (keys, schedule, ring map, NvAPI binding, WARP + fake NvAPI)
-#endif
-#include "shelved_build_test.h"  // the shelved research code behind DCSQV_DEV_RESEARCH / DCSQV_DEV_SRVTRIM (stand-ins)
+#include "dxbc_container_test.h"  // DXBC containers: the checksum against the compiler's, take apart and build again
 #include "r111_test.h"      // R111: [Color] PanelGamut (sRGB -> DCI-P3 compensation for a wide-gamut panel)
 #include "log_phrases_test.h"  // R107: the log phrases DCS Control parses stay in the source byte-exact
 #include "fnv_test.h"  // the shared FNV-1a 64 and its known answers per call site
@@ -651,7 +463,6 @@ struct NgBuildPin {
 #include "ctx_guard_test.h"  // research/ctx-table-guard: the split filter's context table guard with SplitFilter off (WARP)
 #include "measure_kit_test.h"  // Perf audit 2026-11-10: the measurement kit's pure parts (measure_kit.h, bench.h)
 #include "bs_gating_test.h"  // blind-spot audit B3: bench / census hooks gated
-#include "periph_census_test.h"  // Perf audit B6: periphery instance census (pure parts, kernels, one WARP run)
 #include "star_size_test.h"  // [Color] StarSize: the stars by angle
 #include "early_shaders_test.h"  // 0.7 early shaders (SSAO patch and build, identity by output on WARP, swap, census)
 #include "view_fix_test.h"  // what the periphery draws differently from the focus (WARP, CPU)
@@ -683,10 +494,9 @@ struct NgBuildPin {
 #include "diag_test.h"  // [Diag] field instruments: black box, frame marks, terrain items / phases (QV_DIAG_ONLY=1; QV_BBOX_PERF=1 cost)
 #include "scope_counters_test.h"  // [Diag] TerrainItemsScope: empty items that fill again, trees, draw order (QV_SCOPE_ONLY=1)
 #include "vert_items_test.h"  // [Diag] VertItems: the third class of terrain items (QV_VERT_ONLY=1)
-#include "terrain_slots_test.h"  // [D3D] TerrainPrefetch and the one hook on the terrain item slots (QV_TSLOTS_ONLY=1)
+#include "terrain_slots_test.h"  // the one hook on the terrain item slots, its timer (QV_TSLOTS_ONLY=1)
 #include "terrain_own_test.h"  // [OwnCensus] On: what our own terrain renderer would need, with planted changes (QV_TOWN_ONLY=1)
 #include "compute_cull_observe_test.h"  // [D3D] ComputeCull: the observer (QV_CCULL_ONLY=1: only these)
-#include "sps_terrain_test.h"  // [D3D] StereoTerrain: the timing-only prototype on WARP (QV_SPST_ONLY=1: only these)
 #include "compute_cull_test.h"  // ... the GPU core of its lever (QV_CCULL_ONLY=1)
 #include "compute_cull_lever_test.h"  // ... and the lever, through the pass observer (QV_CCULL_ONLY=1)
 #include "cb_share_test.h"  // [Suite] CbShareCount: constant uploads repeated in a frame, their price (QV_CBSHARE_ONLY=1)
@@ -812,7 +622,6 @@ int main(int argc, char** argv) {
     rs45test::Run();
     rw1btest::Run();
     rw2test::Run();
-    rwmtest::Run();
     rs6test::Run();
     rs7test::Run();
     rreport::Run();
@@ -822,7 +631,6 @@ int main(int argc, char** argv) {
   r90::NoteRingAtLoad();  // R115 (L2): the async log ring before any test (checked in r90::AsyncLog)
   StartTestLoad();
   gpuguard::Start();  // hardware devices: only outside the shards, one process at a time
-  subvar::Start();  // DCSQV_TEST_SUBMIT=1: the suite's [D3D] SubmitThread way
   // QV_R146_ONLY=1: only the R146 proxy tests (after the split filter's, which they build on).
   if (getenv("QV_R146_ONLY")) {
     sftest::Run();
@@ -866,13 +674,6 @@ int main(int argc, char** argv) {
     PrintSummary();
     return g_fail ? 1 : 0;
   }
-  if (getenv("QV_R123_ONLY")) {  // R123: only the focus twin tests
-#if DCSQV_DEV_RESEARCH
-    r123test::Run();
-#endif
-    PrintSummary();
-    return g_fail ? 1 : 0;
-  }
   if (getenv("QV_R128_ONLY")) {  // R128: only the dormant-mode tests (QV_R128_HW=1: also the GPU; QV_R128_BENCH=1: cost)
     cktest::r128t::Run(getenv("QV_R128_HW") != nullptr);
     PrintSummary();
@@ -886,14 +687,6 @@ int main(int argc, char** argv) {
   if (getenv("QV_R133_ONLY")) {  // R133: only the recorder motion-vector tests (QV_R95_HW=1: the GPU too)
     r133test::Run();
     if (const char* hw = getenv("QV_R95_HW"); hw && atoi(hw) != 0) r133test::Run(true);
-    PrintSummary();
-    return g_fail ? 1 : 0;
-  }
-  if (getenv("QV_PEP_ONLY")) {  // only the per-eye pass tests (QV_PEP_ARCHIVE=<folder>: also the census of that folder)
-    peptest::Run();
-#if DCSQV_DEV_RESEARCH
-    pepltest::Run();
-#endif
     PrintSummary();
     return g_fail ? 1 : 0;
   }
@@ -917,10 +710,8 @@ int main(int argc, char** argv) {
     PrintSummary();
     return g_fail ? 1 : 0;
   }
-  if (getenv("QV_TCEN_ONLY")) {  // only the terrain census and terrain recorder tests
-    tcentest::Run();
-    trectest::Run();
-    trecq23::Run();
+  if (getenv("QV_TCEN_ONLY")) {  // only the terrain shader plan and terrain census tests
+    tplantest::Run();
     tholdtest::Run();
     PrintSummary();
     return g_fail ? 1 : 0;
@@ -972,16 +763,8 @@ int main(int argc, char** argv) {
     PrintSummary();
     return g_fail ? 1 : 0;
   }
-  if (getenv("QV_PC_ONLY")) {  // audit B6: only the periphery census and measurement kit tests
+  if (getenv("QV_PC_ONLY")) {  // only the measurement kit tests
     mktest::Run();
-    pctest::Run();
-    PrintSummary();
-    return g_fail ? 1 : 0;
-  }
-  if (getenv("QV_VRS_ONLY")) {  // R139: only the VRS probe tests
-#if DCSQV_DEV_RESEARCH
-    vrstest::Run();
-#endif
     PrintSummary();
     return g_fail ? 1 : 0;
   }
@@ -1012,11 +795,6 @@ int main(int argc, char** argv) {
   }
   if (getenv("QV_SHCAT_ONLY")) {  // f7 [Diag] ShaderCatalog: pure parts and the creation hooks on WARP
     shcattest::Run(true);
-    PrintSummary();
-    return g_fail ? 1 : 0;
-  }
-  if (getenv("QV_SPST_ONLY")) {  // [D3D] StereoTerrain
-    spsttest::Run();
     PrintSummary();
     return g_fail ? 1 : 0;
   }
@@ -1059,7 +837,6 @@ int main(int argc, char** argv) {
     return g_fail ? 1 : 0;
   }
   if (getenv("QV_ALL080_ONLY")) {  // every lever of a new 0.8 user at once (WARP; QV_ALL080_SEED, QV_ALL080_FRAMES)
-    subvar::NoWrap noWrap;
     alltest::Run();
     PrintSummary();
     return g_fail ? 1 : 0;
@@ -1089,7 +866,7 @@ int main(int argc, char** argv) {
     PrintSummary();
     return g_fail ? 1 : 0;
   }
-  if (getenv("QV_TSLOTS_ONLY")) {  // [D3D] TerrainPrefetch, the terrain item slots' one hook
+  if (getenv("QV_TSLOTS_ONLY")) {  // the terrain item slots' one hook
     tslotstest::Run();
     PrintSummary();
     return g_fail ? 1 : 0;
@@ -1195,7 +972,7 @@ int main(int argc, char** argv) {
     PrintSummary();
     return g_fail ? 1 : 0;
   }
-  // QV_PLOD_ONLY=1: only the periph_lod.h tests (R26 13).
+  // QV_PLOD_ONLY=1: only the pass_kind.h tests.
   if (getenv("QV_PLOD_ONLY")) {
     plodtest::Run();
     PrintSummary();
@@ -1219,7 +996,6 @@ int main(int argc, char** argv) {
     fdtest::Run();
     sctest::Run();
     fartest::Run();
-    dttest::Run();
     mask65test::Run();
     cktest::Run();
     PrintSummary();
@@ -1256,53 +1032,21 @@ int main(int argc, char** argv) {
     PrintSummary();
     return g_fail ? 1 : 0;
   }
-  // QV_PFLUSH_ONLY=1: only the pass flush tests.
-  if (getenv("QV_PFLUSH_ONLY")) {
-    pftest::Run();
-    PrintSummary();
-    return g_fail ? 1 : 0;
-  }
-  // QV_FXSKIP_ONLY=1: only the FX Apply repeat / lean Apply tests (A3).
-  if (getenv("QV_FXSKIP_ONLY")) {
-    fxstest::Run();
-    PrintSummary();
-    return g_fail ? 1 : 0;
-  }
   // QV_CUBE_ONLY=1: only the cube overlap tests ([D3D] CubeOverlap; QV_CUBE_HW=1: with NvAPI on the PC's GPU).
   if (getenv("QV_CUBE_ONLY")) {
     cubetest::Run();
     PrintSummary();
     return g_fail ? 1 : 0;
   }
-  // QV_LATERUN_ONLY=1: only the late draw run tests ([D3D] LateDrawRuns).
-  if (getenv("QV_LATERUN_ONLY")) {
-    lrtest::Run();
-    PrintSummary();
-    return g_fail ? 1 : 0;
-  }
   // QV_SRVTRIM_ONLY=1: only the setShaderResources tail trim tests (R15 F2).
   if (getenv("QV_SRVTRIM_ONLY")) {
-#if DCSQV_DEV_SRVTRIM
     strtest::Run();
-#endif
     PrintSummary();
     return g_fail ? 1 : 0;
   }
   // QV_PFFIX_ONLY=1: only the terrain prefetch fix tests (prefetch_fix.h).
   if (getenv("QV_PFFIX_ONLY")) {
     pfxtest::Run();
-    PrintSummary();
-    return g_fail ? 1 : 0;
-  }
-  // QV_FWDREC_ONLY=1: only the forward recorder S0 counter tests (R21).
-  if (getenv("QV_FWDREC_ONLY")) {
-    frctest::Run();
-    PrintSummary();
-    return g_fail ? 1 : 0;
-  }
-  // QV_FWDSPLIT_ONLY=1: only the forward pass split tests (A5).
-  if (getenv("QV_FWDSPLIT_ONLY")) {
-    fstest::Run();
     PrintSummary();
     return g_fail ? 1 : 0;
   }
@@ -1375,13 +1119,6 @@ int main(int argc, char** argv) {
     PrintSummary();
     return g_fail ? 1 : 0;
   }
-  // QV_WMERGE_ONLY=1: only the F9 water merge tests (water_merge.h).
-  if (getenv("QV_WMERGE_ONLY")) {
-    wmtest::Run();
-    rwmtest::Run();
-    PrintSummary();
-    return g_fail ? 1 : 0;
-  }
   // QV_W1_ONLY=1: only the W1 water skip tests.
   if (getenv("QV_W1_ONLY")) {
     w1test::Run();
@@ -1414,7 +1151,7 @@ int main(int argc, char** argv) {
   if (QvGroup("r142test")) r142test::Run();  // R142: ini reload diff and engine key set (the LoadConfig kill-switch checks: "R142 reload")
   alignas(64) static uint8_t periph[0x700], focus[0x700];
   Vec3 eye{1000.0, 50.0, -2000.0}, fwd{0, 0, 1}, up{0, 1, 0};
-  // The views and volumes the group "frustum" builds and the groups "shadow caster" and "saccade" read (they run in
+  // The views and volumes the group "frustum" builds and the group "saccade" reads (they run in
   // its process: qvshard::GroupWith).
   alignas(64) static uint8_t vols[4][0x700];
   std::vector<ViewInfo> views;
@@ -1625,23 +1362,6 @@ int main(int argc, char** argv) {
       Check(other && !none && notSelf != self,
             "frame heap R3: the import scan finds another importer of a function and skips the known ones");
     }
-    // D4: the timer resolution request only on a change; released only if this payload made it.
-    {
-      const bool wasSet = g_timerResSet;
-      SetTimerResolution(false);
-      const uint64_t c0 = g_timerResCalls;
-      SetTimerResolution(false);  // never set by us: no FALSE call
-      const bool noRelease = g_timerResCalls == c0 && !g_timerResSet;
-      SetTimerResolution(true);
-      const bool set = g_timerResCalls == c0 + 1 && g_timerResSet;
-      SetTimerResolution(true);  // a reload with the same value: no call
-      const bool same = g_timerResCalls == c0 + 1;
-      SetTimerResolution(false);
-      const bool released = g_timerResCalls == c0 + 2 && !g_timerResSet;
-      SetTimerResolution(wasSet);
-      Check(noRelease && set && same && released,
-            "D4: NtSetTimerResolution only when the value changes, FALSE only after our own TRUE");
-    }
     // D2: the cost-weight scale from the occupied slots equals the whole-table walk (random objects, costs and
     // weights, evictions and a rebuild in between).
     {
@@ -1732,75 +1452,6 @@ int main(int argc, char** argv) {
     Check(std::fabs(q0[1] - expectY) < 1e-5 && std::fabs(q0[3] - expectW) < 1e-5, "pose sweep orientation = yaw about Y");
     Check(std::fabs(q0[4] - px) < 1e-5 && std::fabs(q0[6] - pz) < 1e-5 && q0[5] == 1.2f, "pose sweep rotates positions about Y");
     posesweep::g_tramp = nullptr;
-  }
-
-  // Pacer MWAITX stub: called with rsi = flags, the way the patched loop does.
-  if (QvTimingGroup("pacer mwaitx")) {
-  if (pacer::HasMonitorx()) {
-    auto* mem = static_cast<uint8_t*>(VirtualAlloc(nullptr, 4096, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
-    // caller: push rsi; mov rsi, rcx; call stub (rel32); pop rsi; ret
-    uint8_t* stub = mem + 64;
-    uint8_t* c = mem;
-    pacer::Emit(c, {0x56, 0x48, 0x89, 0xCE, 0xE8});
-    int32_t rel = static_cast<int32_t>(stub - (c + 4));
-    memcpy(c, &rel, 4);
-    c += 4;
-    pacer::Emit(c, {0x5E, 0xC3});
-    const double tsc = 4.7e9;
-    pacer::EmitMwaitStub(stub, static_cast<uint32_t>(tsc * 0.005));  // 5 ms: long enough to observe
-    DWORD old;
-    VirtualProtect(mem, 4096, PAGE_EXECUTE_READ, &old);
-    auto call = reinterpret_cast<void (*)(volatile uint8_t*)>(mem);
-    alignas(64) static volatile uint8_t flags[64];
-    auto ms = [](LARGE_INTEGER a, LARGE_INTEGER b) {
-      LARGE_INTEGER f;
-      QueryPerformanceFrequency(&f);
-      return (b.QuadPart - a.QuadPart) * 1000.0 / f.QuadPart;
-    };
-    // Wall-clock bounds: a preempted test thread (CPU load) only makes an
-    // attempt longer, so each bound must hold in the best of 20 attempts
-    // (the first attempt passes on an idle machine).
-    LARGE_INTEGER t0, t1;
-    double exitNow = 1e9, slept = 0, woke = 1e9;
-    bool sleptOk = false;
-    for (int attempt = 0; attempt < 20 && exitNow >= 0.5; ++attempt) {
-      flags[0] = 0;
-      QueryPerformanceCounter(&t0);
-      call(flags);
-      QueryPerformanceCounter(&t1);
-      exitNow = std::min(exitNow, ms(t0, t1));
-    }
-    for (int attempt = 0; attempt < 20 && !sleptOk; ++attempt) {
-      flags[0] = 1;
-      flags[12] = 0;
-      QueryPerformanceCounter(&t0);
-      call(flags);
-      QueryPerformanceCounter(&t1);
-      slept = ms(t0, t1);
-      sleptOk = slept > 0.01 && slept < 50.0;
-    }
-    for (int attempt = 0; attempt < 20 && woke >= 50.0; ++attempt) {
-      flags[0] = 1;
-      std::thread waker([] {
-        Sleep(1);
-        flags[0] = 0;
-      });
-      QueryPerformanceCounter(&t0);
-      call(flags);
-      QueryPerformanceCounter(&t1);
-      waker.join();
-      woke = std::min(woke, ms(t0, t1));
-    }
-    printf("     pacer stub: exit flag %.3f ms, timeout %.3f ms, woken by write %.3f ms\n", exitNow, slept, woke);
-    Check(exitNow < 0.5, "pacer stub returns at once when the exit flag is already set");
-    // MWAITX may wake early (interrupts); it must sleep a little and never
-    // longer than the timeout.
-    Check(sleptOk, "pacer stub sleeps, bounded by the timeout");
-    Check(woke < 50.0, "pacer stub returns after a write to the flags");
-    Check(flags[12] == 0, "pacer stub leaves the flags untouched");
-  } else {
-    QvSkip("pacer stub: CPU has no MONITORX\n");
-  }
   }
 
   // Allocator slabs: a fake StructBufferManager with the original semantics
@@ -1913,129 +1564,6 @@ int main(int argc, char** argv) {
     Check(totalSlow > 0 && totalSlow < totalCalls / 10, "slabs serve most requests without the lock");
     g_allocSlabsOn = false;
     allocslab::g_tramp = nullptr;
-  }
-
-  // Shadow caster tightening: no caster whose shadow can reach a view may be
-  // removed, and some casters must be removed.
-  if (QvGroupWith("shadow caster", "frustum")) {
-    g_enabled = false;
-    const Vec3 L = Normalize(Vec3{0.3, -0.7, 0.6});
-    auto basis = [&](double rot, Vec3& X, Vec3& Y) {
-      Vec3 x0 = Normalize(Cross(L, Vec3{0, 1, 0}));
-      Vec3 y0 = Cross(x0, L);
-      X = x0 * std::cos(rot) + y0 * std::sin(rot);
-      Y = Cross(X, L);
-    };
-    auto makeBox = [&](uint8_t* vol, Vec3 X, Vec3 Y, Vec3 c, double hx, double hy, double back, double front) {
-      memset(vol, 0, kVolSize);
-      Vec3 ax[3] = {X, Y, L};
-      double lo[3] = {Dot(X, c) - hx, Dot(Y, c) - hy, Dot(L, c) - back};
-      double hi[3] = {Dot(X, c) + hx, Dot(Y, c) + hy, Dot(L, c) + front};
-      for (int a = 0; a < 3; ++a) {
-        WritePlane(vol, 2 * a, Plane{ax[a], -lo[a]});
-        WritePlane(vol, 2 * a + 1, Plane{ax[a] * -1.0, hi[a]});
-      }
-      *reinterpret_cast<int32_t*>(vol + kPlaneCount) = 6;
-    };
-    alignas(64) static uint8_t casc[4][0x700], terr[0x700];
-    static uint8_t sinfos[9 * kCollectionInfoStride];
-    memset(sinfos, 0, sizeof(sinfos));
-    Vec3 X, Y;
-    basis(0.0, X, Y);
-    const double ext[4] = {30, 120, 900, 5000};
-    for (int c = 0; c < 4; ++c) {
-      Vec3 mid = eye + fwd * (ext[c] * 0.5);
-      makeBox(casc[c], X, Y, mid, ext[c], ext[c], ext[c] * 2, ext[c]);
-    }
-    Vec3 X2, Y2;
-    basis(0.2, X2, Y2);
-    makeBox(terr, X2, Y2, eye, 60000, 60000, 60000, 60000);
-    for (int i = 0; i < 4; ++i)
-      *reinterpret_cast<uint8_t**>(sinfos + i * kCollectionInfoStride + kCiClipVolume) = vols[i];
-    for (int c = 0; c < 4; ++c) {
-      uint8_t* ci = sinfos + (4 + c) * kCollectionInfoStride;
-      *reinterpret_cast<uint16_t*>(ci + kCiShadingModel) = 14;
-      *reinterpret_cast<uint8_t**>(ci + kCiClipVolume) = casc[c];
-    }
-    *reinterpret_cast<uint16_t*>(sinfos + 8 * kCollectionInfoStride + kCiShadingModel) = 15;
-    *reinterpret_cast<uint8_t**>(sinfos + 8 * kCollectionInfoStride + kCiClipVolume) = terr;
-
-    Patch sp[32];
-    int sn = 0;
-    g_shadowDebugInvert = false;
-    for (int pass = 0; pass < 3; ++pass) {
-    // pass 0: terrain map present (exact light); 1: tracking the cached light;
-    // 2: no reference, both non-horizontal axes treated as possible lights.
-    if (pass == 1) *reinterpret_cast<uint8_t**>(sinfos + 8 * kCollectionInfoStride + kCiClipVolume) = nullptr;
-    if (pass == 2) g_lightValid = false;
-    sn = 0;
-    PrepareShadows(9, sinfos, sp, 32, &sn);
-    Check(sn == 4, "all four cascades get a tightened volume");
-
-    // Receivers as plane lists, for the reference ray test.
-    std::vector<std::vector<Plane>> recv(4);
-    for (int i = 0; i < 4; ++i) ReadPlanes(vols[i], recv[i]);
-    // A receiver samples a cascade only inside its footprint (the box slabs
-    // across the light) and nothing visible lies below the floor height.
-    auto rayHits = [&](Vec3 p, const std::vector<Plane>& box) {
-      for (const auto& recvPlanes : recv) {
-        std::vector<Plane> pl = recvPlanes;
-        for (const Plane& q : box)
-          if (std::fabs(Dot(q.n, L)) < 0.999) pl.push_back(q);
-        pl.push_back({Vec3{0, 1, 0}, -g_cfg.shadowFloorY});
-        double t0 = 0, t1 = 1e6;
-        for (const Plane& q : pl) {
-          double a = Dot(q.n, L), b = Dot(q.n, p) + q.d;  // need b + a t >= 0
-          if (std::fabs(a) < 1e-12) {
-            if (b < 0) t1 = -1;
-          } else if (a > 0) {
-            t0 = std::max(t0, -b / a);
-          } else {
-            t1 = std::min(t1, -b / a);
-          }
-        }
-        if (t0 <= t1) return true;
-      }
-      return false;
-    };
-    int violations = 0, removed = 0, total = 0, addedMax = 0;
-    uint32_t seed = 12345;
-    auto rnd = [&]() {
-      seed = seed * 1664525u + 1013904223u;
-      return (seed >> 8) / double(1 << 24);
-    };
-    for (int c = 0; c < 4; ++c) {
-      uint8_t* tv = *reinterpret_cast<uint8_t**>(sinfos + (4 + c) * kCollectionInfoStride + kCiClipVolume);
-      int np = *reinterpret_cast<int32_t*>(tv + kPlaneCount);
-      addedMax = std::max(addedMax, np - 6);
-      std::vector<Plane> all;
-      ReadPlanes(tv, all);
-      std::vector<Plane> box;
-      ReadPlanes(casc[c], box);
-      for (int k = 0; k < 20000; ++k) {
-        Vec3 mid = eye + fwd * (ext[c] * 0.5);
-        Vec3 p = mid + X * ((rnd() * 2 - 1) * ext[c]) + Y * ((rnd() * 2 - 1) * ext[c]) +
-                 L * ((rnd() * 3 - 2) * ext[c]);
-        bool inBox = true;
-        for (const Plane& q : box)
-          if (Dot(q.n, p) + q.d < 0) inBox = false;
-        if (!inBox) continue;
-        ++total;
-        bool kept = true;
-        for (const Plane& q : all)
-          if (Dot(q.n, p) + q.d < 0) kept = false;
-        if (!kept) ++removed;
-        if (!kept && rayHits(p, box)) ++violations;
-      }
-    }
-    for (int i = 0; i < sn; ++i) *reinterpret_cast<uint8_t**>(sp[i].slot) = sp[i].original;
-    printf("     shadow tightening pass %d: %d of %d box points removed, max %d planes added\n", pass, removed, total,
-           addedMax);
-    Check(violations == 0, "no removed caster can shadow a view");
-    Check(removed > total / 20, "tightening removes a meaningful share of the cascade boxes");
-    Check(*reinterpret_cast<uint8_t**>(sinfos + 4 * kCollectionInfoStride + kCiClipVolume) == casc[0],
-          "cascade restore");
-    }
   }
 
   // Saccade detection: same views twice = no hold, moved focus = hold.
@@ -2891,7 +2419,6 @@ int main(int argc, char** argv) {
   // (no device), 4-7 (hardware devices).
   if (QvGroup("sitest 1")) sitest::Run(1);
   if (QvSourcesGroup("sitest model")) {
-    subvar::NoWrap noWrap;  // its device has no use for the submission thread: no context call
     sitest::Run(4);
   }
   if (QvGroup("sitest cache")) sitest::Run(3);
@@ -2901,14 +2428,11 @@ int main(int argc, char** argv) {
   if (QvGroup("sttest")) sttest::Run();
   // G-buffer instancing stage 1 (R13): model_vs variants, checks 1-4, gate.
   if (QvSourcesGroup("gbtest sources")) {
-    subvar::NoWrap noWrap;  // as "sitest model"
     gbtest::Run(2);
   }
   if (QvGpuGroup("gbtest")) gbtest::Run(1);
   if (QvGroup("sbtest")) sbtest::Run();
   if (QvTimingGroup("sptest")) sptest::Run();
-  if (QvGroup("putest")) putest::Run();
-  if (QvGroup("dutest")) dutest::Run();
   if (QvGroup("gbbtest")) gbbtest::Run();
   // Split-path redundant-state filter (R15 F5) on a real device through fake dx11backend sites.
   if (QvGpuGroup("sftest")) sftest::Run();
@@ -2934,8 +2458,6 @@ int main(int argc, char** argv) {
   if (QvTimingGroup("gpttest")) gpttest::Run();
   // W1 water skip: the gate, recorded live frames through it, the predicated block on a device with fake passes.
   if (QvGpuGroup("w1test")) w1test::Run();
-  // F9 water sample merge: containment geometry, merge decisions, version guard, logic wait, log lines.
-  if (QvGroup("wmtest")) wmtest::Run();
   // G-buffer recorder S0 counters (R18): segments, gates, item walk, guard masks, setup probe and Execute(TRUE).
   if (QvGpuGroup("grctest")) grctest::Run();
   // G-buffer recorder (R18 S1-S3): texture table, keys, jobs, restores, device segments vs stock.
@@ -2957,27 +2479,14 @@ int main(int argc, char** argv) {
   if (QvGroup("rs45test")) rs45test::Run();  // update-robust wave 1 S4/S5 (Scene + dx11backend levers by content)
   if (QvGroup("rw1btest")) rw1btest::Run();  // update-robust wave 1 remainder (integration round)
   if (QvGroup("rw2test")) rw2test::Run();  // update-robust wave 2 (the levers left on reloc.h)
-  if (QvGroup("rwmtest")) rwmtest::Run();  // robust/water-merge (F9 water merge, logic wait)
   if (QvGroup("rs6test")) rs6test::Run();  // update-robust S6 (scene layout, overlay camera sites)
-  if (QvGroup("rs7test")) rs7test::Run();  // update-robust S7 (task timing, join tail, direct upload, FX Apply, forward, terrain, motion)
+  if (QvGroup("rs7test")) rs7test::Run();  // update-robust S7 (task timing, direct upload, FX Apply, forward renderer, terrain, motion)
   if (QvGroup("rreport")) rreport::Run();  // the refusal line names every refusing dependency; the offline resolve report
   // VRAM census: format sizes, pinned-view rules, summary, device create hooks and refcounts.
   if (QvGpuGroup("vctest")) vctest::Run();
-  // Pass flush: Flush decisions per mask bit, paired A/B statistics, Flush through the execute hook on a device.
-  if (QvGpuGroup("pftest")) pftest::Run();
-  // Forward recorder S0 counters (R21): pass kinds, FX pass index, rule flags, segments, gates, item walk.
-  if (QvGroup("frctest")) frctest::Run();
-  // A5 forward split ([Suite] ForwardSplit): categories, views, window difference, line, fake items.
-  if (QvGroup("fstest")) fstest::Run();
   // setShaderResources identical-tail trim (R15 F2): fake caches vs the 0x1ac20 transcription, real device via fake sites.
-#if DCSQV_DEV_SRVTRIM
   if (QvGpuGroup("strtest")) strtest::Run();
-#endif
-  // FX pass Apply repeat counter and lean Apply (A3): refusal reasons, compares, real dx11backend Apply vs lean.
-  if (QvGroup("fxstest")) fxstest::Run();
-  // Late draw runs: DCS's Apply vs the short one, WARP images.
   if (QvGpuGroup("cubetest")) cubetest::Run();
-  if (QvGpuGroup("lrtest")) lrtest::Run();
   // DcsQvCull_Status word (status_word.h): bit layout, feature counting, loader/payload handover.
   if (QvGroup("swtest")) swtest::Run();
   // Terrain prefetch fix: modes, window, spin guard, unload/reload safety, old dxgi2 fix take-over, log line.
@@ -2997,18 +2506,13 @@ int main(int argc, char** argv) {
   if (QvGroup("sctest")) sctest::Run();
   // Far depth engine export (contract layout, CPU gProj capture, WARP copy/push, gating, ring, release, hot reload).
   if (QvGroup("fartest")) fartest::Run();
-  if (QvGpuGroup("dttest")) dttest::Run();  // f7 item H
-  // 0.7 three views: the fill inside the engine (WARP).
-  if (QvGroup("tvtest")) tvtest::Run();
   // R65 cockpit mask export (contract, layout, WARP max filter vs CPU, sample points, xrEndFrame commit, reader fence).
   if (QvGroup("mask65test")) mask65test::Run();
   // Cockpit at the true eye distance (R31 option 3: patch math, matcher, upload filter, WARP pipeline, stencil split, off path).
   if (QvTimingGroup("cktest clock")) {
-    subvar::NoWrap noWrap;  // submit variant: direct, as eotest below (d3d11's own table and its switch are checked)
     cktest::Run(cktest::kClock);
   }
   if (QvGroup("cktest")) {
-    subvar::NoWrap noWrap;
     cktest::Run(cktest::kFunctional);
   }
   if (QvGroup("cktest::r128t")) cktest::r128t::Run(false);  // R128: cockpit ipd's dormant mode (exactness against the full work, first boosted frame)
@@ -3035,9 +2539,6 @@ int main(int argc, char** argv) {
     r111test::Run();  // R111: PanelGamut (after the R42 tests: same WARP rig helpers)
   }
   if (QvGroup("r122test")) r122test::Run();  // R122: per-view DLSS preset ([DLSS] keys; fake NGX core and NvAPI, no driver call)
-#if DCSQV_DEV_RESEARCH
-  if (QvGroup("r123test")) r123test::Run();  // R123: focus twin ([Model] FocusTwin; census TerrainContexts, WARP pipeline byte-exact vs stock)
-#endif
   if (QvTimingGroup("r126test")) r126test::Run();  // R126: lossless overhead speed-ups (cost scopes on the TSC, MatchWorld)
   if (QvTimingGroup("ohtest")) ohtest::Run();  // overhead audit 2026-12-08: [Log] CostTiming gates (default off)
   if (QvGroup("r130test")) r130test::Run();  // R130: DLSS feature lifetime instrumentation ([DLSS] Instrument; fake NGX core, read-only)
@@ -3061,46 +2562,31 @@ int main(int argc, char** argv) {
   if (QvTimingGroup("fabtest")) fabtest::Run();        // [Bench] FrameAb: frame-block A/B (scheduler, statistics, render-thread entry, worker run)
   // [Diag] field instruments (G3 black box, G8b frame marks, B1 terrain items, G6 terrain phases)
   if (QvGroup("diagtest")) {
-    subvar::NoWrap noWrap;  // submit variant: direct, as eotest below (d3d11's own table and its switch are checked)
     diagtest::Run();
   }
   if (QvGroup("scopetest")) {
-    subvar::NoWrap noWrap;  // as diagtest
     scopetest::Run();  // [Diag] TerrainItemsScope
   }
   if (QvGroup("verttest")) verttest::Run();  // [Diag] VertItems
   if (QvGroup("towntest")) towntest::Run();  // [OwnCensus]: the own terrain renderer census
-  if (QvGroup("tslotstest")) tslotstest::Run();  // [D3D] TerrainPrefetch: what it reads, one hook with several readers
+  if (QvGroup("tslotstest")) tslotstest::Run();  // one hook with several readers
   if (QvGroup("cculltest")) {
-    subvar::NoWrap noWrap;  // as diagtest: d3d11's own table is checked
     cculltest::Run();       // [D3D] ComputeCull: the compute cull's observer
     ccoretest::Run();       // ... its lever's GPU core
     clevertest::Run();      // ... and the lever as it runs in DCS
-  }
-  if (QvGroup("spsttest")) {
-    subvar::NoWrap noWrap;
-    spsttest::Run();        // [D3D] StereoTerrain: timing only
   }
   if (QvGroup("cbsharetest")) cbsharetest::Run();  // [Suite] CbShareCount: repeats in a frame, the upload timer, lines
   if (QvGroup("tculltest")) tculltest::Run();   // [D3D] TreeCull: the distant trees' compute cull, the observer
   if (QvGroup("tculltest lever")) tculltest::RunLever();   // ... the lever
   if (QvGroup("tculltest small")) tculltest::Small();   // ... and its small batches (packed draws of the distant trees)
   if (QvGroup("alltest")) {
-    subvar::NoWrap noWrap;  // as cculltest
     alltest::Run();         // every lever of a new 0.8 user at once: random scenes, random events, against DCS's plain drawing
   }
   if (QvGroup("fbtest")) fbtest::Run();         // [Log] FrameBudget: buckets on synthetic TSC, residual, line v=1, guard, wiring
   if (QvGroup("contracttest")) contracttest::Run();   // [Contract] frame contract (views, passes, content time, events, self-checks, block)
   if (QvGroup("dlssperf")) dlssperf::Run();       // the DLSS repair's tone pass skips only tiles no blend reads (shipped vs every tile, WARP, bit for bit)
   if (QvGroup("r133test")) r133test::Run();  // R133: the recorder's motion vectors (exec-time freshness on WARP, the verify's bracket, dump)
-#if DCSQV_DEV_RESEARCH
-  if (QvGroup("vrstest")) vrstest::Run();   // R139: the measure-only VRS probe ([Suite] VrsProbe; pure parts, WARP with a fake NvAPI)
-#endif
-  if (QvGroup("peptest")) peptest::Run();   // per-eye pass stage 0: exact focus rows, the vertex-shader clone against stock on WARP, the census
-#if DCSQV_DEV_RESEARCH
-  if (QvGroup("pepltest")) pepltest::Run();  // per-eye pass stage 2: the live captures' pure parts (views from TerrainContexts, C2 / C4 / C5 / C7 verdicts)
-#endif
-  if (QvGroup("shelvedtest")) shelvedtest::Run();  // the shelved research code: stand-ins in the shipped build (build_flags.h)
+  if (QvGroup("dxbctest")) dxbctest::Run();  // DXBC containers (dxbc_container.h)
   if (QvGroup("vfxtest")) vfxtest::Run();
   // R39 [Threads]: worker placement off DCS's exclusive render core (all keys default 0), census queries.
   if (QvGroup("tptest")) tptest::Run();
@@ -3131,7 +2617,7 @@ int main(int argc, char** argv) {
   if (QvGroup("r83")) r83::Run();  // R83 (R82 D1): miss accounting decides "due" from the state the swap goes by
   if (QvTimingGroup("r90")) r90::Run();  // R90: lossless hitch fixes
   if (QvTimingGroup("r93")) r93::Run();  // R93: async log start burst and render-thread no-I/O; FrameTimeline with the cockpit mask export
-  if (QvGroup("r10xr")) r10xr::Run();  // r10: submission-thread OpenXR wrapper and our OpenXR hooks in both install orders (flight 20261210-0810 kill)
+  if (QvGroup("xrhook")) fsttest::XrOut();  // our hooks on DCS's OpenXR dispatch table taken out (xr_hook.h)
   if (QvGroup("regress07test")) regress07test::Run();  // regress-07: recorder lines without frames, gbuffer inst selection check names
   if (QvGroup("r94")) r94::Run();  // R94: SymbologyTrace (dev live HUD trace)
   if (QvGroup("r95test")) r95test::Run();  // R95: the symbology emission export (last: it installs and stops the cockpit mask export itself)
@@ -3143,7 +2629,6 @@ int main(int argc, char** argv) {
   if (QvGroup("r144test")) r144test::Run();  // R144: after the allocator test (it reads the global allocate counters)
   if (QvGroup("mktest")) mktest::Run();  // the measurement kit's pure parts (perf audit 2026-11-10)
   if (QvGroup("bsgate")) bsgate::Run();  // blind-spot audit B3: bench / census gating
-  if (QvGroup("pctest")) pctest::Run();  // audit B6 periphery instance census
   if (QvGroup("gatest")) gatest::Run();  // GPU map (G1): between-pass gap attribution analysis
   if (QvGpuGroup("pidenttest")) pidenttest::Run();  // audit 2026-12-14: pass identities, reports after the pass objects are freed or reused, timestamps mode
   if (QvGroup("zerotiles")) zerotilestest::Run();  // GPU map: tiles never used, Far depth's second copy (WARP)
@@ -3152,16 +2637,13 @@ int main(int argc, char** argv) {
   if (QvGroup("gaptest")) gaptest::Run();  // GPU map (G1): draw classes, ablation schedule, block rows, W2 (WARP)
   // 0.7 early shaders: SSAO patch, identity by output, swap, census parts
   if (QvGroup("estest")) {
-    subvar::NoWrap noWrap;  // submit variant: direct, as eotest below (d3d11's own table and its switch are checked)
     estest::Run();
   }
   if (QvGroup("startest")) {  // [Color] StarSize: the stars by angle (WARP, the draw through the arm)
-    subvar::NoWrap noWrap;
     startest::Run();
   }
   if (QvGroup("vbsptest")) vbsptest::Run();  // billboard VB spread (pure parts, the WARP draw path through the arm)
   if (QvGroup("vbpintest")) {
-    subvar::NoWrap noWrap;  // VbPin works only on d3d11's own context (pdev::CheckContextSeh): with the submission thread it does nothing
     vbpintest::Run();  // billboard VB pinned at creation (pure parts, allocator model, WARP table path)
   }
   if (QvGroup("vbpinhw")) vbpinhw::Run();    // ... the GPU criterion (QV_VBPIN_HW=1; else one line)
@@ -3169,27 +2651,20 @@ int main(int argc, char** argv) {
   if (QvGroup("eskiplivetest")) eskiplivetest::Run();  // [RtMeasure] EmptySkip glue (fake manager, learning, arming, verify latches, DCS build check)
   // [RtMeasure] EmptySkip2 (REVIEW-3 §4: one check group per weakness; WARP watch and read-back)
   if (QvTimingGroup("eskip2test")) {
-    subvar::NoWrap noWrap;  // submit variant: direct, as eotest below (d3d11's own table and its switch are checked)
     eskip2test::Run();
   }
   if (QvGroup("sx2test")) sx2test::Run();  // small exact 2: pass records and the tone-map check cache against the paths they replace
   if (QvGroup("bbpktest")) bbpktest::Run();  // billboard packing (pure parts and the patch, packed draw = stock on WARP, the safety latches, rescan)
   if (QvGroup("bbflattest")) bbflattest::Run();  // k16flat: packing in the flat shadow pass with DCS's own flat VS / PS (this PC's cache; else SKIP)
   if (QvGroup("eotest")) {
-    // In the submit variant its device runs direct, as it did in the unsplit suite (another test still held a device):
-    // d3d11's table switch, which the toggle checks need, does not happen in the private table.
-    subvar::NoWrap noWrap;
     eotest::Run();
   }  // empty indirect draws, L2 step 1 (the proof on DCS's Parse kernels on WARP, the read-only live path)
   if (QvGroup("vfixtest")) {
-    subvar::NoWrap noWrap;  // submit variant: direct, as estest
     vfixtest::Run();
   }
   if (QvGroup("shcattest")) shcattest::Run(false);  // f7 [Diag] ShaderCatalog pure parts (the hook path: QV_SHCAT_ONLY=1)
   if (QvGroup("rtmtest")) rtmtest::Run();  // rt-audit 2026-12-05 measurement round ([RtMeasure]: off = stock; counts on WARP, the fake parse, DCS's own walk)
-  if (QvGroup("tcentest")) tcentest::Run();  // [TerrainCensus]: the terrain binder census
-  if (QvGroup("trectest")) trectest::Run();  // [TerrainRec]: the archived terrain shadow recorder
-  if (QvGroup("trecq23")) trecq23::Run();  // ... its two trims (Q23)
+  if (QvGroup("tplantest")) tplantest::Run();  // the plan of a terrain shader (terrain_plan.h)
   if (QvGroup("tholdtest")) tholdtest::Run();  // [TerrainHold] On: the census of terrain item copies
   if (QvGroup("eiskiptest")) eiskiptest::Run();  // [RtMeasure] EmptyItemsSkip
   if (QvGroup("invtest")) invtest::Run();  // engine parts: all off and the kill switch = stock, the app's ini read back, defaults (last: it reloads the config)
@@ -3199,7 +2674,6 @@ int main(int argc, char** argv) {
     g_cfg.suiteProfile = true;
     g_cfg.profileSeconds = 2;
     g_cfg.suiteBenchCull = false;
-    g_cfg.suiteBenchThreads = false;
     SuiteThread(nullptr);
     WIN32_FIND_DATAW fd;
     HANDLE h = FindFirstFileW(L"./report_*.txt", &fd);

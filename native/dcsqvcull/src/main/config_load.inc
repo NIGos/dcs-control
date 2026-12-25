@@ -137,18 +137,15 @@ void LoadConfig(bool initial) {
   c.saccadeHoldFrames = GetPrivateProfileIntW(L"Cull", L"SaccadeHoldFrames", 6, ini.c_str());
   c.focusRatio = ReadDouble(L"Cull", L"FocusRatio", c.focusRatio, ini);
   c.apexTolerance = ReadDouble(L"Cull", L"ApexTolerance", c.apexTolerance, ini);
-  c.collectThreadsMax = GetPrivateProfileIntW(L"Scene", L"CollectThreadsMax", 0, ini.c_str());
   c.statsIntervalSec = GetPrivateProfileIntW(L"Log", L"StatsIntervalSec", 10, ini.c_str());
   c.dumpViews = GetPrivateProfileIntW(L"Log", L"DumpViews", 0, ini.c_str());
   c.benchBlocks = GetPrivateProfileIntW(L"Bench", L"Blocks", c.benchBlocks, ini.c_str());
   c.benchBlockSec = GetPrivateProfileIntW(L"Bench", L"BlockSec", c.benchBlockSec, ini.c_str());
   c.benchSettleSec = ReadDouble(L"Bench", L"SettleSec", c.benchSettleSec, ini);
   c.benchAutoStartSec = GetPrivateProfileIntW(L"Bench", L"AutoStartSec", 0, ini.c_str());
-  c.benchThreadsB = GetPrivateProfileIntW(L"Bench", L"ThreadsB", c.benchThreadsB, ini.c_str());
   c.suiteProfile = GetPrivateProfileIntW(L"Suite", L"Profile", 0, ini.c_str()) != 0;
   c.suiteSelfTest = GetPrivateProfileIntW(L"Suite", L"SelfTest", 0, ini.c_str()) != 0;
   c.suiteBenchPartition = GetPrivateProfileIntW(L"Suite", L"BenchPartition", 0, ini.c_str()) != 0;
-  c.suiteBenchIsolation = GetPrivateProfileIntW(L"Suite", L"BenchIsolation", 0, ini.c_str()) != 0;
   c.diagnostics = GetPrivateProfileIntW(L"General", L"Diagnostics", 0, ini.c_str()) != 0;
   g_beeps = GetPrivateProfileIntW(L"General", L"Beeps", 1, ini.c_str()) != 0;
   {
@@ -157,12 +154,6 @@ void LoadConfig(bool initial) {
     if (!ParseHotkey(hk, c.toggleVk, c.toggleMods)) Log("config: [Hotkeys] Toggle=%ls is invalid; key disabled", hk);
     c.developerKeys = GetPrivateProfileIntW(L"Hotkeys", L"DeveloperKeys", 0, ini.c_str()) != 0;
   }
-  c.shadowTight = GetPrivateProfileIntW(L"Shadow", L"TightCasters", 0, ini.c_str()) != 0;
-  c.shadowDebugInvert = GetPrivateProfileIntW(L"Shadow", L"DebugInvert", 0, ini.c_str()) != 0;
-  c.shadowMarginFrac = ReadDouble(L"Shadow", L"MarginFrac", 0.03, ini);
-  c.shadowMarginMin = ReadDouble(L"Shadow", L"MarginMin", 2.0, ini);
-  c.shadowFloorY = ReadDouble(L"Shadow", L"FloorY", -1000.0, ini);
-  c.suiteBenchShadow = GetPrivateProfileIntW(L"Suite", L"BenchShadow", 0, ini.c_str()) != 0;
   c.allocSlabs = GetPrivateProfileIntW(L"Model", L"AllocSlabs", 0, ini.c_str()) != 0;
   c.slabBytes = GetPrivateProfileIntW(L"Model", L"SlabBytes", 4096, ini.c_str());
   if (c.slabBytes < 256) c.slabBytes = 256;
@@ -183,11 +174,6 @@ void LoadConfig(bool initial) {
   g_costWeightsSanity = GetPrivateProfileIntW(L"Scene", L"CostWeightsSanity", 0, ini.c_str()) != 0;
   c.suiteBenchCostWeights = GetPrivateProfileIntW(L"Suite", L"BenchCostWeights", 0, ini.c_str()) != 0;
   c.suiteTerrain = GetPrivateProfileIntW(L"Suite", L"Terrain", 0, ini.c_str()) != 0;
-  c.cbUploadSkip = GetPrivateProfileIntW(L"Effects", L"SkipSameConstantUpload", 0, ini.c_str()) != 0;
-  c.suiteBenchCbUpload = GetPrivateProfileIntW(L"Suite", L"BenchCbUpload", 0, ini.c_str()) != 0;
-  c.pacerLowPower = GetPrivateProfileIntW(L"General", L"LowPowerPacer", 0, ini.c_str()) != 0;
-  c.pacerTimeoutUs = GetPrivateProfileIntW(L"General", L"LowPowerPacerTimeoutUs", 10, ini.c_str());
-  c.suiteBenchPacer = GetPrivateProfileIntW(L"Suite", L"BenchPacer", 0, ini.c_str()) != 0;
   c.motionSweep = GetPrivateProfileIntW(L"Suite", L"MotionSweep", 0, ini.c_str()) != 0;
   c.motionProfile = GetPrivateProfileIntW(L"Suite", L"MotionProfile", 0, ini.c_str()) != 0;
   c.motionTaxi = GetPrivateProfileIntW(L"Suite", L"MotionTaxi", 0, ini.c_str()) != 0;
@@ -196,32 +182,19 @@ void LoadConfig(bool initial) {
   c.suiteBenchFrameHeap = GetPrivateProfileIntW(L"Suite", L"BenchFrameHeap", 0, ini.c_str()) != 0;
   c.shadowTexSkip = GetPrivateProfileIntW(L"Model", L"ShadowTextureSkip", 1, ini.c_str()) != 0;
   c.suiteBenchShadowTex = GetPrivateProfileIntW(L"Suite", L"BenchShadowTex", 0, ini.c_str()) != 0;
-  c.suiteBenchTexTable = GetPrivateProfileIntW(L"Suite", L"BenchTexTable", 0, ini.c_str()) != 0;
   c.suiteBenchBigPages = GetPrivateProfileIntW(L"Suite", L"BenchBigPages", 0, ini.c_str()) != 0;
   c.bigPages = GetPrivateProfileIntW(L"Model", L"BigModelPages", 1, ini.c_str()) != 0;
-  c.parUpload = GetPrivateProfileIntW(L"Model", L"ParallelUpload", 0, ini.c_str()) != 0;
-  c.suiteBenchParUpload = GetPrivateProfileIntW(L"Suite", L"BenchParallelUpload", 0, ini.c_str()) != 0;
-  c.directUpload = GetPrivateProfileIntW(L"Model", L"DirectUpload", 0, ini.c_str()) != 0;
-  c.suiteDirectUploadVerify = GetPrivateProfileIntW(L"Suite", L"DirectUploadVerify", 0, ini.c_str()) != 0;
-  c.suiteBenchDirectUpload = GetPrivateProfileIntW(L"Suite", L"BenchDirectUpload", 0, ini.c_str()) != 0;
   c.motionCounters = GetPrivateProfileIntW(L"Suite", L"MotionCounters", 1, ini.c_str()) != 0;
   c.shadowInst = GetPrivateProfileIntW(L"Model", L"ShadowInstancing", 1, ini.c_str()) != 0;
   c.suiteShadowInstCompile = GetPrivateProfileIntW(L"Suite", L"ShadowInstCompile", 0, ini.c_str()) != 0;
   c.suiteGBufferInstCompile = GetPrivateProfileIntW(L"Suite", L"GBufferInstCompile", 0, ini.c_str()) != 0;
   c.suiteGBufferTexCount = GetPrivateProfileIntW(L"Suite", L"GBufferTexCount", 0, ini.c_str()) != 0;
-  c.terrainPrefetch = GetPrivateProfileIntW(L"D3D", L"TerrainPrefetch", 0, ini.c_str()) != 0;
-  c.terrainPrefetchAhead = (std::max)(1, (std::min)(32, static_cast<int>(GetPrivateProfileIntW(L"D3D", L"TerrainPrefetchAhead", 16, ini.c_str()))));
   c.terrainPrefetchSpanSec = (std::max)(0, (std::min)(3600, static_cast<int>(GetPrivateProfileIntW(L"D3D", L"TerrainPrefetchSpanSec", 0, ini.c_str()))));
   c.suiteCbShareCount = GetPrivateProfileIntW(L"Suite", L"CbShareCount", 0, ini.c_str()) != 0;
   c.suiteFxApplyCount = GetPrivateProfileIntW(L"Suite", L"FxApplyCount", 0, ini.c_str()) != 0;
-  c.suitePerEyePassCensus = GetPrivateProfileIntW(L"Suite", L"PerEyePassCensus", 0, ini.c_str()) != 0;
-  c.suiteDirectUploadCount = GetPrivateProfileIntW(L"Suite", L"DirectUploadCount", 0, ini.c_str()) != 0;
   c.suiteSrvSpanCount = GetPrivateProfileIntW(L"Suite", L"SrvSpanCount", 0, ini.c_str()) != 0;
-  c.suiteJoinTailCount = GetPrivateProfileIntW(L"Suite", L"JoinTailCount", 0, ini.c_str()) != 0;
   c.suiteShadowRecCount = GetPrivateProfileIntW(L"Suite", L"ShadowRecCount", 0, ini.c_str()) != 0;
   c.suiteGBufferRecCount = GetPrivateProfileIntW(L"Suite", L"GBufferRecCount", 0, ini.c_str()) != 0;
-  c.suiteForwardRecCount = GetPrivateProfileIntW(L"Suite", L"ForwardRecCount", 0, ini.c_str()) != 0;
-  c.suiteForwardSplit = std::max(0, std::min(3600, static_cast<int>(GetPrivateProfileIntW(L"Suite", L"ForwardSplit", 0, ini.c_str()))));
   c.suiteGpuPassTiming = GetPrivateProfileIntW(L"Suite", L"GpuPassTiming", 0, ini.c_str()) != 0;
   c.suiteGpuPassStats = GetPrivateProfileIntW(L"Suite", L"GpuPassStats", 0, ini.c_str()) != 0;
   {  // audit 2026-12-14 Codex 1.6 B: full (default) or timestamps (the word or 1)
@@ -234,10 +207,6 @@ void LoadConfig(bool initial) {
   c.suiteGapAttribCalEvery = (std::max)(0, (std::min)(1000, static_cast<int>(GetPrivateProfileIntW(L"Suite", L"GapAttribCalEvery", 40, ini.c_str()))));
   c.suiteGapAttribDump = GetPrivateProfileIntW(L"Suite", L"GapAttribDump", 0, ini.c_str()) != 0;
   c.gapDev = GetPrivateProfileIntW(L"GapDev", L"Enable", 0, ini.c_str()) != 0;
-  c.peripheralLodScale = (std::max)(0, (std::min)(99, static_cast<int>(GetPrivateProfileIntW(L"Model", L"PeripheralLodScale", 0, ini.c_str()))));
-  c.suitePeriphLodTiming = (std::max)(0, (std::min)(99, static_cast<int>(GetPrivateProfileIntW(L"Suite", L"PeriphLodTiming", 0, ini.c_str()))));
-  c.suitePeriphLodImage = (std::max)(0, (std::min)(120, static_cast<int>(GetPrivateProfileIntW(L"Suite", L"PeriphLodImage", 0, ini.c_str()))));
-  c.suiteBenchPeripheralLod = GetPrivateProfileIntW(L"Suite", L"BenchPeripheralLod", 0, ini.c_str()) != 0;
   {  // R122 [DLSS]: parsed by dlss_views.h (dlssv::ParsePreset) at each worker tick
     wchar_t v[32] = {};
     GetPrivateProfileStringW(L"DLSS", L"PeripheryPreset", L"0", v, 32, ini.c_str());
@@ -282,7 +251,6 @@ void LoadConfig(bool initial) {
   c.cascadeCacheMaxAge = (std::max)(1, (std::min)(64, static_cast<int>(GetPrivateProfileIntW(L"Shadows", L"CascadeCacheMaxAge", 4, ini.c_str()))));
   c.cascadeCacheMarginPct = (std::max)(0, (std::min)(25, static_cast<int>(GetPrivateProfileIntW(L"Shadows", L"CascadeCacheMarginPct", 3, ini.c_str()))));
   c.cascadeCacheVerify = (std::max)(0, (std::min)(10000, static_cast<int>(GetPrivateProfileIntW(L"Shadows", L"CascadeCacheVerify", 0, ini.c_str()))));
-  c.cascadeCacheNear = GetPrivateProfileIntW(L"Shadows", L"CascadeCacheNear", 0, ini.c_str()) != 0;
   c.suiteCascadeCacheTiming = GetPrivateProfileIntW(L"Suite", L"CascadeCacheTiming", 0, ini.c_str()) != 0;
   c.chainFast = qvini::Mask(L"D3D", L"ChainFast", 7, 0x7, ini.c_str());  // decimal or 0x hex
   c.suiteChainFastTiming = GetPrivateProfileIntW(L"Suite", L"ChainFastTiming", 0, ini.c_str()) != 0;
@@ -305,23 +273,9 @@ void LoadConfig(bool initial) {
   c.billboardPack = static_cast<int>(GetPrivateProfileIntW(L"D3D", L"BillboardPack", 0, ini.c_str()));
   c.billboardPackShippedOnly = static_cast<int>(GetPrivateProfileIntW(L"D3D", L"BillboardPackShippedOnly", 0, ini.c_str()));  // dev
   c.billboardSmallMeshes = static_cast<int>(GetPrivateProfileIntW(L"D3D", L"BillboardSmallMeshes", 0, ini.c_str()));
-  c.threeViews = GetPrivateProfileIntW(L"Views", L"ThreeViews", 0, ini.c_str()) != 0;  // 0.7 three_views.h
-  c.farGroundShade = GetPrivateProfileIntW(L"Views", L"FarGroundShade", 0, ini.c_str()) != 0;  // ... the same
+  c.farGroundShade = GetPrivateProfileIntW(L"Views", L"FarGroundShade", 0, ini.c_str()) != 0;  // view_fix.h, live
   c.sunGlare = GetPrivateProfileIntW(L"Views", L"SunGlare", 0, ini.c_str()) != 0;  // ... the same
   c.lampLight = GetPrivateProfileIntW(L"Views", L"LampLight", 0, ini.c_str()) != 0;  // view_fix.h, live
-  c.threeViewsStripNdc = std::clamp(ReadDouble(L"Views", L"ThreeViewsStripNdc", 0.55, ini), 0.2, 0.9);
-  c.threeViewsIsolate = static_cast<int>(GetPrivateProfileIntW(L"Views", L"ThreeViewsIsolate", 0, ini.c_str())) & 31;
-  {
-    wchar_t hk[64];
-    GetPrivateProfileStringW(L"Views", L"ThreeViewsKey", L"0:0", hk, 64, ini.c_str());
-    if (!ParseHotkey(hk, c.threeViewsKeyVk, c.threeViewsKeyMods) && wcscmp(hk, L"0:0") != 0)
-      Log("config: [Views] ThreeViewsKey=%ls is invalid; key disabled", hk);
-  }
-  c.suiteThreeViewsTiming = (std::max)(0, (std::min)(60, static_cast<int>(GetPrivateProfileIntW(L"Suite", L"ThreeViewsTiming", 0, ini.c_str()))));
-  {  // periph_census.h (audit B6): seconds per census line, 0 = off (values 1..4 are taken as 5)
-    const int s = static_cast<int>(GetPrivateProfileIntW(L"Suite", L"PeriphCensus", 0, ini.c_str()));
-    c.suitePeriphCensus = s <= 0 ? 0 : (std::max)(5, (std::min)(3600, s));
-  }
   c.shaderFast = qvini::Mask(L"D3D", L"ShaderFast", 3, 0x3, ini.c_str());  // R36, decimal or 0x hex
   // addsubobjects grid (asub_grid.h, "Faster object culling"); live (the worker applies a change within a second)
   c.asubGpuGrid = GetPrivateProfileIntW(L"ChainFast", L"AsubGpuGrid", 0, ini.c_str()) != 0 ? 1 : 0;
@@ -332,13 +286,6 @@ void LoadConfig(bool initial) {
   // The small exact levers' A/B (measure only, live): the master switch, the window line and its block tag.
   c.smallExactOff = GetPrivateProfileIntW(L"D3D", L"SmallExactOff", 0, ini.c_str()) != 0;
   c.rtLeanOff = GetPrivateProfileIntW(L"D3D", L"RtLeanOff", kRtLeanOffDefault, ini.c_str()) & kRtLeanOffMask;
-  c.submitThread = GetPrivateProfileIntW(L"D3D", L"SubmitThread", 0, ini.c_str()) != 0 ? 1 : 0;  // f7 d3d11 submission thread (prototype)
-  {
-    const int ls = static_cast<int>(GetPrivateProfileIntW(L"D3D", L"SubmitThreadLogSec", 10, ini.c_str()));
-    c.submitThreadLogSec = ls <= 0 ? 0 : ls < 2 ? 2 : ls > 3600 ? 3600 : ls;
-  }
-  c.submitThreadPause = GetPrivateProfileIntW(L"D3D", L"SubmitThreadPause", 0, ini.c_str()) != 0 ? 1 : 0;  // live: pause / resume the submit window
-  c.mtLockBench = GetPrivateProfileIntW(L"D3D", L"MtLockBench", 0, ini.c_str()) != 0 ? 1 : 0;  // live: the d3d11 lock probe (measure only)
   c.smallRt2Timing = GetPrivateProfileIntW(L"D3D", L"SmallRt2Timing", 0, ini.c_str()) != 0;  // small RT 2 scopes (measure only)
   {
     const int ls = static_cast<int>(GetPrivateProfileIntW(L"D3D", L"SmallExactLogSec", 0, ini.c_str()));
@@ -349,19 +296,6 @@ void LoadConfig(bool initial) {
   c.ownCensusOn = GetPrivateProfileIntW(L"OwnCensus", L"On", 0, ini.c_str()) != 0;
   c.ownCensusLogSec = (std::max)(2, (std::min)(3600, static_cast<int>(GetPrivateProfileIntW(L"OwnCensus", L"LogSec", 10, ini.c_str()))));
   c.ownCensusBlock = static_cast<int>(GetPrivateProfileIntW(L"OwnCensus", L"Block", 0, ini.c_str()));
-  // Terrain binder census (terrain_census.h): [TerrainCensus], a section the app never writes; all live.
-  c.tcenOn = GetPrivateProfileIntW(L"TerrainCensus", L"On", 0, ini.c_str()) != 0;
-  c.tcenSec = (std::max)(5, (std::min)(300, static_cast<int>(GetPrivateProfileIntW(L"TerrainCensus", L"Sec", 30, ini.c_str()))));
-  c.tcenEvery = (std::max)(2, (std::min)(1000, static_cast<int>(GetPrivateProfileIntW(L"TerrainCensus", L"Every", 30, ini.c_str()))));
-  c.tcenBlock = static_cast<int>(GetPrivateProfileIntW(L"TerrainCensus", L"Block", 0, ini.c_str()));
-  // Terrain shadow recorder, observe mode (terrain_rec.h): [TerrainRec], a section the app never writes; all live.
-  c.trecObserve = GetPrivateProfileIntW(L"TerrainRec", L"Observe", 0, ini.c_str()) != 0;
-  c.trecReplay = GetPrivateProfileIntW(L"TerrainRec", L"Replay", 0, ini.c_str()) != 0;
-  c.trecVerify = GetPrivateProfileIntW(L"TerrainRec", L"Verify", 0, ini.c_str()) != 0;
-  c.trecVerifySec = (std::max)(0, (std::min)(3600, static_cast<int>(GetPrivateProfileIntW(L"TerrainRec", L"VerifySec", 2, ini.c_str()))));
-  c.trecAlternate = GetPrivateProfileIntW(L"TerrainRec", L"Alternate", 0, ini.c_str()) != 0;
-  c.trecLogSec = (std::max)(2, (std::min)(3600, static_cast<int>(GetPrivateProfileIntW(L"TerrainRec", L"LogSec", 10, ini.c_str()))));
-  c.trecBlock = static_cast<int>(GetPrivateProfileIntW(L"TerrainRec", L"Block", 0, ini.c_str()));
   // Terrain items across the views of a frame, the census (terrain_hold.h): [TerrainHold], a section the app never writes; all live.
   c.tholdOn = GetPrivateProfileIntW(L"TerrainHold", L"On", 0, ini.c_str()) != 0;
   c.tholdWithSkip = GetPrivateProfileIntW(L"TerrainHold", L"WithSkip", 0, ini.c_str()) == 1;
@@ -454,35 +388,6 @@ void LoadConfig(bool initial) {
   c.suiteGBufferInstVerify = GetPrivateProfileIntW(L"Suite", L"GBufferInstVerify", 0, ini.c_str()) != 0;
   c.suiteBenchGBufferInst = GetPrivateProfileIntW(L"Suite", L"BenchGBufferInst", 0, ini.c_str()) != 0;
   c.gbufferRecorder = GetPrivateProfileIntW(L"Model", L"GBufferRecorder", 0, ini.c_str()) != 0;
-  {  // R123 focus twin (focus_twin.h), opt-in
-    const int ft = static_cast<int>(GetPrivateProfileIntW(L"Model", L"FocusTwin", 0, ini.c_str()));
-    c.focusTwin = ft == 1 ? 1 : 0;
-    if (ft != 0 && ft != 1 && initial) Log("config: [Model] FocusTwin=%d is not 0 or 1; off", ft);
-    c.suiteFocusTwinTapBaseline = GetPrivateProfileIntW(L"Suite", L"FocusTwinTapBaseline", 0, ini.c_str()) != 0;
-    c.suiteFocusTwinEarlyStop = GetPrivateProfileIntW(L"Suite", L"FocusTwinEarlyStop", 1, ini.c_str()) != 0;
-    c.suiteFocusTwinShadow = GetPrivateProfileIntW(L"Suite", L"FocusTwinShadow", 0, ini.c_str()) != 0;
-    c.suiteFocusTwinAuditEvery =
-        (std::max)(0, (std::min)(100000, static_cast<int>(GetPrivateProfileIntW(L"Suite", L"FocusTwinAuditEvery", 64, ini.c_str()))));
-    c.suiteFocusTwinTrust =
-        (std::max)(1, (std::min)(1000, static_cast<int>(GetPrivateProfileIntW(L"Suite", L"FocusTwinTrust", 4, ini.c_str()))));
-    c.suiteFocusTwinIsland =
-        (std::max)(1, (std::min)(4096, static_cast<int>(GetPrivateProfileIntW(L"Suite", L"FocusTwinIsland", 16, ini.c_str()))));
-    c.suiteFocusTwinChunk =
-        (std::max)(8, (std::min)(4096, static_cast<int>(GetPrivateProfileIntW(L"Suite", L"FocusTwinChunk", 64, ini.c_str()))));
-    c.suiteFocusTwinPredTol = ReadDouble(L"Suite", L"FocusTwinPredTol", 5e-5, ini);
-    c.suiteFocusTwinVerify =
-        (std::max)(0, (std::min)(100000, static_cast<int>(GetPrivateProfileIntW(L"Suite", L"FocusTwinVerify", 0, ini.c_str()))));
-    if (!(c.suiteFocusTwinPredTol > 0) || c.suiteFocusTwinPredTol > 1e-2) c.suiteFocusTwinPredTol = 5e-5;
-    // R125: the instancer part (MetaMaterial_Instancer2 items), opt-in on top of FocusTwin.
-    const int fti = static_cast<int>(GetPrivateProfileIntW(L"Model", L"FocusTwinInstancer", 0, ini.c_str()));
-    c.focusTwinInstancer = fti == 1 ? 1 : 0;
-    if (fti != 0 && fti != 1 && initial) Log("config: [Model] FocusTwinInstancer=%d is not 0 or 1; off", fti);
-    if (c.focusTwinInstancer && !c.focusTwin && initial)
-      Log("config: [Model] FocusTwinInstancer=1 needs FocusTwin=1; nothing installed");
-    c.suiteFocusTwinPatches = GetPrivateProfileIntW(L"Suite", L"FocusTwinPatches", 1, ini.c_str()) != 0;
-  }
-  pepl::ReadConfig(ini.c_str());  // [Suite] PerEyeC2 / C4 / C5 / C7 / PerEyeLogSec (measure only, default 0)
-  vrsp::ReadConfig(ini.c_str());  // R139: [Suite] VrsProbe* (measure-only VRS probe, default 0: nothing installed)
   c.gbufferRecorderScope = qvini::Mask(L"Model", L"GBufferRecorderScope", 0x10055, 0x1ffff, ini.c_str());  // dec or 0x hex
   c.gbufferRecorderWaitUs = GetPrivateProfileIntW(L"Model", L"GBufferRecorderWaitUs", 300, ini.c_str());
   if (c.gbufferRecorderWaitUs < 0) c.gbufferRecorderWaitUs = 0;
@@ -510,37 +415,18 @@ void LoadConfig(bool initial) {
   c.suiteGBufferRecVerifyStride = GetPrivateProfileIntW(L"Suite", L"GBufferRecVerifyStride", 0, ini.c_str());
   if (c.suiteGBufferRecVerifyStride < 0 || c.suiteGBufferRecVerifyStride == 1) c.suiteGBufferRecVerifyStride = 0;
   c.suiteBenchGBufferRecorder = GetPrivateProfileIntW(L"Suite", L"BenchGBufferRecorder", 0, ini.c_str()) != 0;
-  c.passFlush = qvini::Mask(L"Model", L"PassFlush", 0, 0xff, ini.c_str());  // decimal or 0x hex
-  c.suiteBenchPassFlushMask = qvini::Mask(L"Suite", L"BenchPassFlushMask", 0, 0xff, ini.c_str());
-  c.suiteBenchPassFlush = GetPrivateProfileIntW(L"Suite", L"BenchPassFlush", 0, ini.c_str()) != 0;
   c.srvTailTrim = GetPrivateProfileIntW(L"Model", L"SrvTailTrim", 0, ini.c_str()) != 0;
   c.suiteSrvTailTrimVerify = GetPrivateProfileIntW(L"Suite", L"SrvTailTrimVerify", 0, ini.c_str()) != 0;
   c.suiteSrvTailTrimVerifySec = GetPrivateProfileIntW(L"Suite", L"SrvTailTrimVerifySec", 10, ini.c_str());
   if (c.suiteSrvTailTrimVerifySec < 1) c.suiteSrvTailTrimVerifySec = 1;
   if (c.suiteSrvTailTrimVerifySec > 120) c.suiteSrvTailTrimVerifySec = 120;
   c.suiteBenchSrvTailTrim = GetPrivateProfileIntW(L"Suite", L"BenchSrvTailTrim", 0, ini.c_str()) != 0;
-  c.fxApplySkip = GetPrivateProfileIntW(L"D3D", L"FxApplySkip", 0, ini.c_str());
-  if (c.fxApplySkip < 0 || c.fxApplySkip > 3) c.fxApplySkip = 0;
-  c.fxApplySkipVerify = GetPrivateProfileIntW(L"D3D", L"FxApplySkipVerify", 0, ini.c_str()) != 0;
-  c.fxApplySkipVerifyEvery = GetPrivateProfileIntW(L"D3D", L"FxApplySkipVerifyEvery", 64, ini.c_str());
-  if (c.fxApplySkipVerifyEvery < 1) c.fxApplySkipVerifyEvery = 1;
-  if (c.fxApplySkipVerifyEvery > 100000) c.fxApplySkipVerifyEvery = 100000;
-  c.fxApplySkipLogSec = GetPrivateProfileIntW(L"D3D", L"FxApplySkipLogSec", 10, ini.c_str());
-  if (c.fxApplySkipLogSec < 1) c.fxApplySkipLogSec = 1;
-  if (c.fxApplySkipLogSec > 600) c.fxApplySkipLogSec = 600;
-  c.suiteBenchFxApplySkip = GetPrivateProfileIntW(L"Suite", L"BenchFxApplySkip", 0, ini.c_str()) != 0;
   // W1 (w1_water.h): [Water] SkipHiddenWater 0 off, 1 on, 2 verify, 3 no-submit, 4 verify of 3; any other value is off.
   c.waterSkip = static_cast<int>(GetPrivateProfileIntW(L"Water", L"SkipHiddenWater", 0, ini.c_str()));
   if (c.waterSkip < 1 || c.waterSkip > 4) c.waterSkip = 0;
   c.waterProbe = (std::max)(1, (std::min)(16, static_cast<int>(GetPrivateProfileIntW(L"Water", L"NoSubmitProbe", 4, ini.c_str()))));
   c.suiteWaterSkipTiming = (std::max)(0, (std::min)(60, static_cast<int>(GetPrivateProfileIntW(L"Suite", L"WaterSkipTiming", 0, ini.c_str()))));
   c.suiteWaterSkipTimingFrames = (std::max)(20, (std::min)(1000, static_cast<int>(GetPrivateProfileIntW(L"Suite", L"WaterSkipTimingFrames", 90, ini.c_str()))));
-  // F9 (water_merge.h): [Water] MergeWaterSample 0 off, 1 merge if contained, 2 dry views (W1 mode 3), 3 observe.
-  c.waterMerge = static_cast<int>(GetPrivateProfileIntW(L"Water", L"MergeWaterSample", 0, ini.c_str()));
-  if (c.waterMerge < 1 || c.waterMerge > 3) c.waterMerge = 0;
-  c.waterMergeLogSec = (std::max)(1, (std::min)(600, static_cast<int>(GetPrivateProfileIntW(L"Water", L"MergeLogSec", 10, ini.c_str()))));
-  c.waterFrustumLog = (std::max)(0, (std::min)(100000, static_cast<int>(GetPrivateProfileIntW(L"Water", L"FrustumLogEvery", 0, ini.c_str()))));
-  c.logicWait = GetPrivateProfileIntW(L"Log", L"LogicWait", 0, ini.c_str()) != 0;
   {
     wchar_t mode[32] = {};
     GetPrivateProfileStringW(L"Prefetch", L"Mode", L"off", mode, 32, ini.c_str());
@@ -582,8 +468,6 @@ void LoadConfig(bool initial) {
   c.emptyItemSkipLogSec = (std::max)(2, (std::min)(600, static_cast<int>(GetPrivateProfileIntW(L"D3D", L"EmptyItemSkipLogSec", 10, ini.c_str()))));
   c.emptyItemSkipFlight = GetPrivateProfileIntW(L"D3D", L"EmptyItemSkipFlight", 0, ini.c_str()) == 1;  // notes/empty-items-flight.md
   c.emptyItemSkipAhead = (std::max)(3, (std::min)(60, static_cast<int>(GetPrivateProfileIntW(L"D3D", L"EmptyItemSkipAhead", 15, ini.c_str()))));
-  c.emptyItemSkipLean = GetPrivateProfileIntW(L"D3D", L"EmptyItemSkipLean", 0, ini.c_str()) == 1;  // the same decisions for less; needs EmptyItemSkip
-  c.rtmEmptyItemSkipLeanSplit = GetPrivateProfileIntW(L"RtMeasure", L"EmptyItemSkipLeanSplit", 0, ini.c_str()) == 1;
   c.emptyItemSkipVert = GetPrivateProfileIntW(L"D3D", L"EmptyItemSkipVert", 0, ini.c_str()) == 1;  // the third class of terrain items; needs EmptyItemSkip
   c.rtmEmptyItemSkipVertSplit = GetPrivateProfileIntW(L"RtMeasure", L"EmptyItemSkipVertSplit", 0, ini.c_str()) == 1;
   c.emptyItemSkipCascade = GetPrivateProfileIntW(L"D3D", L"EmptyItemSkipCascade", 0, ini.c_str()) == 1;  // notes/empty-items-cascade.md; needs EmptyItemSkip
@@ -592,12 +476,6 @@ void LoadConfig(bool initial) {
   c.cubeOverlap = static_cast<int>(GetPrivateProfileIntW(L"D3D", L"CubeOverlap", 0, ini.c_str()));  // cube_overlap.h
   if (c.cubeOverlap < 0 || c.cubeOverlap > 4) c.cubeOverlap = 0;
   c.cubeOverlapLogSec = (std::max)(2, (std::min)(600, static_cast<int>(GetPrivateProfileIntW(L"D3D", L"CubeOverlapLogSec", 10, ini.c_str()))));
-  c.lateDrawRuns = static_cast<int>(GetPrivateProfileIntW(L"D3D", L"LateDrawRuns", 0, ini.c_str()));  // late_run.h
-  if (c.lateDrawRuns < 0 || c.lateDrawRuns > 2) c.lateDrawRuns = 0;
-  c.lateDrawRunsVerify = (std::max)(0, (std::min)(100000, static_cast<int>(GetPrivateProfileIntW(L"D3D", L"LateDrawRunsVerify", 1024, ini.c_str()))));
-  c.lateDrawRunsLogSec = (std::max)(2, (std::min)(600, static_cast<int>(GetPrivateProfileIntW(L"D3D", L"LateDrawRunsLogSec", 10, ini.c_str()))));
-  c.stereoTerrain = static_cast<int>(GetPrivateProfileIntW(L"D3D", L"StereoTerrain", 0, ini.c_str())) == 1 ? 1 : 0;  // TIMING ONLY: a wrong right eye (sps_terrain.h)
-  c.stereoTerrainArm = GetPrivateProfileIntW(L"D3D", L"StereoTerrainArm", 0, ini.c_str()) == 1;
   c.computeCull = static_cast<int>(GetPrivateProfileIntW(L"D3D", L"ComputeCull", 0, ini.c_str()));  // 1 the observer, 2 the lever while the GPU limits, 3 always (compute_cull_lever.h)
   if (c.computeCull < 0 || c.computeCull > 3) c.computeCull = 0;
   c.computeCullFloor = (std::max)(0, (std::min)(20000, static_cast<int>(GetPrivateProfileIntW(L"D3D", L"ComputeCullFloor", 3000, ini.c_str()))));
@@ -697,13 +575,8 @@ void LoadConfig(bool initial) {
     const uint32_t v = GetPrivateProfileIntW(L"Model", L"BigPageBytes", 4 << 20, ini.c_str());
     c.bigPageBytes = v < (1u << 20) ? (1u << 20) : v > (64u << 20) ? (64u << 20) : v;
   }
-  c.suiteBenchTimerRes = GetPrivateProfileIntW(L"Suite", L"BenchTimerRes", 0, ini.c_str()) != 0;
-  c.suiteBenchFilter = GetPrivateProfileIntW(L"Suite", L"BenchFilter", 0, ini.c_str());
-  c.d3dFilter = GetPrivateProfileIntW(L"D3D", L"Filter", 0, ini.c_str()) != 0;
-  c.fineTimer = GetPrivateProfileIntW(L"Scene", L"FineTimerResolution", 0, ini.c_str()) != 0;
   c.partitionBoost = GetPrivateProfileIntW(L"Scene", L"PartitionBoost", 0, ini.c_str()) != 0;
   c.suiteBenchCull = GetPrivateProfileIntW(L"Suite", L"BenchCull", 0, ini.c_str()) != 0;
-  c.suiteBenchThreads = GetPrivateProfileIntW(L"Suite", L"BenchThreads", 0, ini.c_str()) != 0;
   c.suiteBenchTimer = GetPrivateProfileIntW(L"Suite", L"BenchTimer", 0, ini.c_str()) != 0;
   c.d3dMeter = GetPrivateProfileIntW(L"D3D", L"Meter", 0, ini.c_str()) != 0;
   c.shaderTimeCache = GetPrivateProfileIntW(L"Timing", L"ShaderTimeCache", 1, ini.c_str()) != 0;
@@ -789,7 +662,6 @@ void LoadConfig(bool initial) {
   }
   c.farDepthPostOverlay = GetPrivateProfileIntW(L"Perception", L"FarDepthPostOverlay", 1, ini.c_str()) != 0;
   c.farDepthOverlayMask = GetPrivateProfileIntW(L"Perception", L"FarDepthOverlayMask", 0, ini.c_str()) != 0;
-  c.devTrimAfterFlySec = (std::max)(0, (std::min)(3600, static_cast<int>(GetPrivateProfileIntW(L"Dev", L"TrimAfterFlySec", 0, ini.c_str()))));
   // GitHub #73 live check: these DcsQvCull_OffParts bits read as turned off in the panel; nothing is switched off.
   c.devOffPartsTest = static_cast<uint32_t>(GetPrivateProfileIntW(L"Dev", L"OffPartsTest", 0, ini.c_str())) &
                       ((1u << qvstatus::kOffPartCount) - 1);
@@ -922,14 +794,6 @@ void LoadConfig(bool initial) {
     // R47 (dev A/B, default 3): bit 0 normalize the context table at the tone-map arm, bit 1 its state-call toggle
     // points and the normal-not-ours repair.
     cpass::g_armRepair = static_cast<int>(GetPrivateProfileIntW(L"Color", L"ArmRepair", 3, ini.c_str())) & 3;
-    // f7 vram-engine-2 (VRAM): the glare / night-vision textures at half the allocation (a periphery up to 1280 px; a
-    // wider one switches to the full one by itself). Read with the colour shaders' first compile: from the next DCS start.
-    {
-      const int half = GetPrivateProfileIntW(L"Color", L"GlareHalfAlloc", 0, ini.c_str()) != 0 ? 1 : 0;
-      if (half != cpass::g_glareHalfKey.exchange(half) && (half || !initial))
-        Log("config: [Color] GlareHalfAlloc=%d (glare textures at %s allocation; applies when the colour shaders are "
-            "first made: at DCS start)", half, half ? "half the" : "the full");
-    }
     g_starSize = GetPrivateProfileIntW(L"Color", L"StarSize", 0, ini.c_str()) == 1;  // star_size.h, live
     g_colorCfg.fix = cgrade::ReadModeIni(ini.c_str(), 1);
     g_colorCfg.enh = cgrade::ReadModeIni(ini.c_str(), 2);
@@ -1030,10 +894,7 @@ void ApplyLoadedConfig(const Config& c) {
   ApplyCbSkip();
   g_costWeightsOn = c.costWeights && !g_engineOff.load();
   ApplyCostWeights();  // R142: install on a live enable
-  g_cbUploadSkipOn = c.cbUploadSkip && !g_engineOff.load();
   ApplyCbUpload();
-  g_pacerLowPowerOn = c.pacerLowPower && !g_engineOff.load();
-  ApplyPacer();
   g_taskClockOn = c.taskClock && !g_engineOff.load();
   ApplyTimerConfig();
   ApplyTaskClock();
@@ -1042,30 +903,21 @@ void ApplyLoadedConfig(const Config& c) {
   g_shadowTexSkipOn = c.shadowTexSkip && !g_engineOff.load();
   ApplyShadowTexSkip();
   ApplyBigPages(c.bigPages && !g_engineOff.load());
-  ApplyParUpload(c.parUpload && !g_engineOff.load());
-  ApplyDirectUpload(c.directUpload && !g_engineOff.load());
   ApplySplitFilter(c.splitFilter && !g_engineOff.load());
   ApplyShadowInst();
   ApplyShadowBatch();
   ApplyGBufferBatch();
   ApplyShadowRecorder();
   ApplyGBufferRecorder();
-  ApplyPassFlush();
   ApplySrvTailTrim(c.srvTailTrim && !g_engineOff.load());
-  ApplyFxApplySkip(g_engineOff.load() ? 0 : c.fxApplySkip, c.fxApplySkipVerify, c.fxApplySkipVerifyEvery);
   ApplyWaterSkip(g_engineOff.load());  // W1 (hot reload; nothing installed while the key stays 0)
-  ApplyWaterMerge(g_engineOff.load());  // F9 (live; nothing installed while the keys stay 0)
   ApplyPrefetch();
   ApplyHoldYaw(c.holdYawDeg);
   ApplyPoseTest(c.holdPitchDeg, c.poseRotateDps, c.holdPose, c.poseWallClock);
-  SetTimerResolution(c.fineTimer);
-  g_d3dMode = c.d3dFilter ? 1 : 0;
-  g_shadowTight = c.shadowTight;
-  g_shadowDebugInvert = c.shadowDebugInvert;
   Log("config: enabled=%d debugHole=%d keepFraction=%.3f safetyNdc=%.3f saccadeDeg=%.2f "
-      "saccadeHold=%d focusRatio=%.2f apexTol=%.3f collectThreadsMax=%d",
+      "saccadeHold=%d focusRatio=%.2f apexTol=%.3f",
       c.enabled, c.debugHole, c.keepFraction, c.safetyNdc, c.saccadeDeg, c.saccadeHoldFrames,
-      c.focusRatio, c.apexTolerance, c.collectThreadsMax);
+      c.focusRatio, c.apexTolerance);
 }
 
 // R142 [Log] ReloadFrameTimes=1 (default 0, measure only): for each reload that changed a key, the frame intervals

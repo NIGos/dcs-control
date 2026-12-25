@@ -45,7 +45,7 @@
 // capture of the empty items (asub_grid.h H_TpUpdate, in at every pass with [D3D] EmptyItemSkip): ours goes over it. Anything
 // else in a slot: the window is refused ("taken"). The table is settled first, as every arm of this payload does. An entry
 // is given back only where it is still ours; a lost one is counted. d3d11 rewriting its own entries: KeepEntries. A hook of ours met outside a window forwards.
-// Submit thread, a timing session on the table, a D3D proxy: no window.
+// A timing session on the table, a D3D proxy: no window.
 // Included once from main.cpp inside its anonymous namespace, after terrain_items.h.
 #pragma once
 #include <emmintrin.h>
@@ -628,7 +628,6 @@ struct Window {
   uint64_t ecl = 0;             // sfilt::g_eclCount at the last list taken in
   ID3D11DepthStencilView* dsv = nullptr;  // st0's, a reference while the window is open: its size is asked once
   bool surf = false;            // a draw of the main surface shader was seen
-  bool run = false;             // the draw noted last is one of the main run, whole
   const void* b0 = nullptr;     // of the last surface draw
   PipeState st0{}, st{};        // at the run's first draw, at the last read
   bool st0Set = false, stKnown = false;  // stKnown: nothing but draws of the run since the last read
@@ -693,7 +692,7 @@ inline uint64_t HashBytes(const void* p, size_t n) {
   return h ? h : 1;
 }
 
-inline bool OwnEntry(const void* p) { return fixdepth::InD3d11(p) && !d3dsub::IsBase(p) && !d3ds::InPayload(p); }
+inline bool OwnEntry(const void* p) { return fixdepth::InD3d11(p) && !d3ds::InPayload(p); }
 // What ours goes over in entry k and forwards to: d3d11's own, or the empty items' upload capture, which sees the uploads as before.
 inline bool Chains(int k, const void* p) { return OwnEntry(p) || (k == kUpd && p && p == d3ds::g_upCaptureHook); }
 // The capture put back below ours where d3d11 has written its own entry over it: else ours, over d3d11's entry, would keep
@@ -1157,7 +1156,6 @@ void NoteDraw(UINT n, UINT start, INT base) {
   const int cls = isSmall ? SmallClass(n, start, base) : -1;
   if (cls >= 0 && !g_w.deep && !check) {
     if (cls) {  // inside the run: no read, the run goes on
-      g_w.run = g_w.stKnown;
       ++v.fastMain, v.fastMainTris += tris;
       ++v.surf, v.surfTris += tris, ++v.n[kSmall], v.tris[kSmall] += tris;
       if (g_w.view < 2) g_frameTris += tris;
@@ -1229,7 +1227,6 @@ void NoteDraw(UINT n, UINT start, INT base) {
     }
   }
   if (main) {
-    g_w.run = r != kShape && g_mainCb && g_w.st0Set;
     g_w.surf = true, g_w.lists = g_w.foreign = 0;
     if (g_w.exec < kMaxExec) g_sawSurf[g_w.exec] = true;
   }
@@ -1259,11 +1256,6 @@ inline void Timed(F&& f) {
   }
   if (timed) g_frameTicks += static_cast<double>(__rdtsc() - t0) - g_floorTicks + g_callTicks, ++g_frameCalls;
 }
-// The stereo terrain prototype (sps_terrain.h, [D3D] StereoTerrain); null unless it is on. g_drawAsk, before a draw goes on:
-// main = one of the main run whose state is vouched for, on a normal frame; answers 0 as it came, 1 not at all, 2 then g_endAsk.
-// g_endAsk also at the window's end. It leaves DCS's bindings and this observer's entries as they were.
-std::atomic<int (*)(Ctx*, UINT, bool)> g_drawAsk{nullptr};
-std::atomic<void (*)(Ctx*)> g_endAsk{nullptr};
 inline bool Mine(Ctx* c) { return g_w.open && !g_ours && c == g_ctx && GetCurrentThreadId() == ptiming::g_topTid.load(std::memory_order_relaxed); }
 
 // After a forwarded call of ours (same context, same thread), in the cost like the notes.
@@ -1292,23 +1284,16 @@ void STDMETHODCALLTYPE H_Ib(Ctx* c, ID3D11Buffer* b, DXGI_FORMAT f, UINT o) {
 }
 void STDMETHODCALLTYPE H_Draw(Ctx* c, UINT n, UINT s, INT b) {
   const bool m = Mine(c);
-  // The compute cull lever before the stereo prototype: both act on the same draws, never on one draw together.
   const LeverOps* const l = m ? g_ops.load(std::memory_order_acquire) : nullptr;
   bool pre = false, done = false;
-  int ask = 0;
   if (m) {
-    if (!l) g_w.run = false;
     Timed([&] {
       g_w.entry = -1;
       NoteDraw(n, s, b);
       if (l && g_w.open) done = l->draw(n), pre = l->pre();
     });
-    if (!l)
-      if (auto f = g_drawAsk.load(std::memory_order_relaxed)) ask = f(c, n, g_w.open && g_w.view < 2 && g_w.run && !g_w.stBad && !g_w.deep);
   }
-  if (!done && ask != 1) reinterpret_cast<DrawFn>(g_orig[kDraw])(c, n, s, b);
-  if (ask == 2)
-    if (auto f = g_endAsk.load(std::memory_order_relaxed)) f(c);
+  if (!done) reinterpret_cast<DrawFn>(g_orig[kDraw])(c, n, s, b);
   if (m) KeepAfter(l, pre);
   if (l && g_w.open) Timed([&] { l->after(); });
 }
@@ -1362,7 +1347,7 @@ bool Take(bool again = false) {
   }
   if (owner[kUpd]) {
     ptiming::UploadObserverFn was = nullptr;
-    if (!ptiming::g_uploadObserver.compare_exchange_strong(was, &O_Upd) && was != &O_Upd) {  // the VRS probe's
+    if (!ptiming::g_uploadObserver.compare_exchange_strong(was, &O_Upd) && was != &O_Upd) {  // another observer's
       if (!again) ++g_acc.takenSlot[kUpd], g_takenAt = kUpd, g_takenBy = reinterpret_cast<const void*>(was);
       return false;
     }
@@ -1382,7 +1367,6 @@ bool Take(bool again = false) {
 // after a command list, which rewrote some of them: nothing was missed.
 void GiveBack(bool byList) {
   if (!g_w.open) return;
-  if (auto f = g_endAsk.load(std::memory_order_acquire)) f(g_ctx);
   if (const LeverOps* const l = g_ops.load(std::memory_order_acquire)) l->close();
   g_w.open = false;
   bool lost = g_w.gap || *reinterpret_cast<void***>(g_ctx) != g_w.vt;
@@ -1703,7 +1687,6 @@ double CallTicks() {
 std::string Install(ID3D11Device* dev = nullptr, bool hookPass = true) {
   if (g_on.load()) return "";
   if (g_fault.load()) return "off for this session after a fault";
-  if (d3dsub::g_installed.load()) return "[D3D] SubmitThread is on";
   for (int k = 0; k < kSlots; ++k)
     if ((g_slot[k] = DcsQv_ContextSlot(kSlotNames[k])) < 0) return "context slots unknown";
   if (!(g_floorTicks = TimerFloorTicks())) return kNoFloor;
@@ -1738,14 +1721,14 @@ std::string Install(ID3D11Device* dev = nullptr, bool hookPass = true) {
   if (!sfilt::g_afterEclProbe.compare_exchange_strong(noProbe, &AfterEcl) && noProbe != &AfterEcl) {  // lists unseen: stale notes
     gbpass::ObsFn me = &OnPass;
     gbpass::g_obs3.compare_exchange_strong(me, nullptr);
-    if (g_ownGbHook && !gbpass::g_obs.load() && !gbpass::g_obs2.load()) gbpass::Uninstall();
+    if (g_ownGbHook && !gbpass::g_obs.load()) gbpass::Uninstall();
     g_ownGbHook = false;
     if (g_tiny) g_tiny->Release(), g_tiny = nullptr;
     if (g_auStage) g_auStage->Release(), g_auStage = nullptr;
     if (g_ctx1) g_ctx1->Release(), g_ctx1 = nullptr;
     g_ctx->Release(), g_ctx = nullptr;
     g_dev->Release(), g_dev = nullptr;
-    return "the command-list probe is taken (GapAttrib or the VRS probe)";
+    return "the command-list probe is taken (GapAttrib)";
   }
   g_callTicks = CallTicks();
   g_pool.Clear();
@@ -1787,7 +1770,7 @@ void Uninstall() {
   gbpass::g_obs3.compare_exchange_strong(me, nullptr);
   void (*probe)(void*) = &AfterEcl;
   sfilt::g_afterEclProbe.compare_exchange_strong(probe, nullptr);
-  if (g_ownGbHook && !gbpass::g_obs.load() && !gbpass::g_obs2.load()) gbpass::Uninstall();
+  if (g_ownGbHook && !gbpass::g_obs.load()) gbpass::Uninstall();
   g_ownGbHook = false;
   Sleep(20);
   g_session.fetch_add(1);  // the notices left on DCS's buffers stay silent (the payload is pinned)
