@@ -207,8 +207,8 @@ d3d11 has, a fault, somebody else in the buffer classes' slots.
    frame in 200 on the RTX 5090), never a wrong one.
 
 Beside others: TreeCull and the G-buffer recorder run with it (the stage and the targets come back; the recorder's lists write only
-tagged buffers, which are refused). Refused, with the reason in the log: SubmitThread, a D3D proxy, the GapAttrib / VRS probe, GapDev,
-the D3D meter, FocusTwin, EmptySkip2. Under 1.5 GB of free video memory everything is given back, from
+tagged buffers, which are refused). Refused, with the reason in the log: SubmitThread, a D3D proxy, the GapAttrib probe, GapDev,
+the D3D meter, EmptySkip2. Under 1.5 GB of free video memory everything is given back, from
 2 GB on it returns. Switch-off, another device, a removed device, payload stop: released; if a pass did not leave the hooks in a
 second, the objects are left alone rather than freed under it.
 
