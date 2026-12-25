@@ -25,3 +25,5 @@ src/DcsVr.App/ui/**/*.jpg binary
 # The files DCS Control changes in, or adds to, the layers it builds from pinned upstream sources: LF here, CRLF in external/.
 native/ofxr/** text eol=lf
 native/quadviews/source/** text eol=lf
+# The same for Cheeky, LF there too (scripts/layer-source.ps1).
+native/cheeky/source/** text=auto eol=lf
