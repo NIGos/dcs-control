@@ -12,7 +12,7 @@
 - [What the app does](#what-the-app-does)
 - [Requirements](#requirements)
 - [Install](#install), [Updates](#updates) and [DCS versions and notices](#dcs-versions-and-notices)
-- [First run](#first-run): [Read settings from this PC](#read-settings-from-this-pc), [Guided setup](#guided-setup), [The window](#the-window), [Optimizations only](#optimizations-only-any-other-headset-or-no-vr), [Quest 3 through Virtual Desktop](#quest-3-through-virtual-desktop), [Pico 4](#pico-4), [Quest Pro through Virtual Desktop](#quest-pro-through-virtual-desktop)
+- [First run](#first-run): [Read settings from this PC](#read-settings-from-this-pc), [Guided setup](#guided-setup), [The window](#the-window), [Optimizations only](#optimizations-only-any-other-headset-or-no-vr), [Quest 3 through Virtual Desktop](#quest-3-through-virtual-desktop), [Pico 4](#pico-4), [Quest Pro through Virtual Desktop](#quest-pro-through-virtual-desktop), [SteamVR headset](#steamvr-headset), [Meta Quest (Link)](#meta-quest-link)
 - [The pages](#the-pages), in the order of the page list:
   - [Home](#home)
   - Performance: [Engine Optimizations](#engine-optimizations), [CPU Boost](#cpu-boost), [Flight helpers](#flight-helpers)
@@ -45,7 +45,7 @@ What changed in earlier versions is in the [release notes](RELEASE_NOTES.md).
 
 ## What the app does
 
-DCS Control takes work off your processor and graphics card in DCS World. With a Pimax headset, a Quest 3 or a Quest Pro it also runs **DLSS 5, frame generation and Quad Views together in VR**, set up and launched with one button, without you copying files by hand.
+DCS Control takes work off your processor and graphics card in DCS World. With a Pimax, a Meta Quest or a SteamVR headset it also runs **DLSS 5, frame generation and Quad Views together in VR**, set up and launched with one button, without you copying files by hand.
 
 **For every pilot, on a monitor or with any headset**
 
@@ -57,9 +57,9 @@ DCS Control takes work off your processor and graphics card in DCS World. With a
 | **DLSS improvements** | Fewer trails behind canopy frames, aircraft and lights when DCS upscales with DLSS. |
 | **3D headphone audio** | Sounds come from their direction in stereo headphones. |
 
-Another headset, or no headset? Choose **Optimizations only**: DCS runs exactly as you set it up and the app adds only these (see [Optimizations only](#optimizations-only-any-other-headset-or-no-vr)).
+No headset, or one that is not listed below? Choose **Optimizations only**: DCS runs exactly as you set it up and the app adds only these (see [Optimizations only](#optimizations-only-any-other-headset-or-no-vr)).
 
-**For Pimax headsets (Pimax Play, or SteamVR with the Sboys driver), and a Quest 3 or Quest Pro through Virtual Desktop**
+**For Pimax headsets (Pimax Play, or SteamVR with the Sboys driver), a Meta Quest through Virtual Desktop or Link, and other SteamVR headsets**
 
 | Feature | What you get |
 | --- | --- |
@@ -68,7 +68,7 @@ Another headset, or no headset? Choose **Optimizations only**: DCS runs exactly 
 | **DLSS 5** | NVIDIA's neural rendering of light and materials, on the focus area. You bring the NVIDIA file. |
 | **Color and vision, Depth** | Color fixes for DCS in VR, night vision, glare, G vision, and more natural depth. |
 
-On the **Meta Quest 3** the focus area stays in the center and the features that follow your eyes are off (see [Quest 3 through Virtual Desktop](#quest-3-through-virtual-desktop)). On the **Meta Quest Pro** it follows your eyes.
+On the **Meta Quest 3** the focus area stays in the center and the features that follow your eyes are off (see [Quest 3 through Virtual Desktop](#quest-3-through-virtual-desktop)). On the **Meta Quest Pro** it follows your eyes. With a [SteamVR headset](#steamvr-headset) or [Meta Quest (Link)](#meta-quest-link) it starts in the center; with eye tracking you can let it follow your eyes.
 
 You switch on the features you want on Home, adjust them on their pages if you like, and press **Launch DCS**. The app writes the needed files into DCS (backing up the originals the first time), starts DCS, and puts everything back when you press **Back to stock DCS**. Engine Optimizations, DLSS improvements and 3D headphone audio stay on without the app. The VR features, CPU Boost and the flight helpers need DCS to be started from the app.
 
@@ -83,6 +83,8 @@ What it does **not** do: it does not change Windows settings (apart from the mon
   - **Pimax Play** (the original Pimax OpenXR runtime), or
   - **SteamVR with the Sboys driver** (CustomHeadsetOpenVR 1.3.0 or newer; for SLAM tracking it needs Pimax EVO).
 - Or a **Meta Quest 3** or **Meta Quest Pro** with **Virtual Desktop** and its OpenXR runtime, **VDXR**.
+- Or another headset with **SteamVR**, such as a Bigscreen Beyond, Valve Index, HTC Vive or PlayStation VR2 (see [SteamVR headset](#steamvr-headset)).
+- Or a Meta headset with **Meta Horizon Link**, by cable or Air Link (see [Meta Quest (Link)](#meta-quest-link)).
 - **DCS World 2.9**, Steam edition or standalone.
 - **Microsoft Edge WebView2 Runtime** (already on most Windows 10 and 11 PCs) and the **Microsoft Visual C++ x64 runtime 14.50 or newer**. The setup (and `Install DCS Control.cmd`) checks both and installs them from Microsoft if they are missing.
 - For DLSS 5: your own NVIDIA **`nvngx_dlssnr.dll`, version 310.8 or 310.9** (see [DLSS 5](#dlss-5)). It is not included, and NVIDIA does not offer it for download on its own. It runs on RTX 50 cards; on RTX 20, 30 and 40 cards a file changed by a community patch is accepted too.
@@ -144,11 +146,11 @@ Before the first flight on a DCS version that is new on your PC, one line says *
 
 ## First run
 
-Pick your **headset** in the top bar: **Pimax headset** (connected through Pimax Play), **Pimax through SteamVR** (needs the Sboys driver), **Meta Quest 3** or **Meta Quest Pro** (streamed with Virtual Desktop) or **Optimizations only** (any headset or monitor; DCS starts as set up in DCS). **Read settings from this PC** or **Guided setup** can choose it for you and fill in the rest. Not sure what to turn on? **All features** on the [Help](#help) page explains each one in a few lines.
+Pick your **headset** in the top bar: **Pimax headset** (connected through Pimax Play), **Pimax through SteamVR** (needs the Sboys driver), **Meta Quest 3** or **Meta Quest Pro** (streamed with Virtual Desktop), **SteamVR headset** (any other headset that runs in SteamVR), **Meta Quest (Link)** (Link cable or Air Link) or **Optimizations only** (any headset or monitor; DCS starts as set up in DCS). **Read settings from this PC** or **Guided setup** can choose it for you and fill in the rest. Not sure what to turn on? **All features** on the [Help](#help) page explains each one in a few lines.
 
 ### Read settings from this PC
 
-**Read settings from this PC**, in the headset menu and under **Setup**, looks at what runs on your PC and proposes a profile: the headset, eye tracking, the refresh rate SteamVR uses, your Pimax Play Quad View values and a valid DLSS 5 file (it looks in Downloads, Documents and Desktop). Each value shows where it came from; nothing changes until you accept. When Virtual Desktop and Pimax Play both run, it picks no headset and asks you to close the one you are not flying with, then read again.
+**Read settings from this PC**, in the headset menu and under **Setup**, looks at what runs on your PC and proposes a profile: the headset, eye tracking, the refresh rate SteamVR uses, your Pimax Play Quad View values and a valid DLSS 5 file (it looks in Downloads, Documents and Desktop). Each value shows where it came from; nothing changes until you accept. When Virtual Desktop and Pimax Play both run, it picks no headset and asks you to close the one you are not flying with, then read again. When Virtual Desktop and Meta Horizon Link both run, choose the headset yourself.
 
 ### Guided setup
 
@@ -175,14 +177,14 @@ Everything you change is saved as you change it and kept when you close the app;
 
 ### Optimizations only (any other headset, or no VR)
 
-Another headset (Varjo, Reverb, Bigscreen, PS VR2, a Quest without Virtual Desktop; for a Pico see [Pico 4](#pico-4)) or no headset at all? Pick **Optimizations only** in the headset menu. DCS then runs exactly as you set it up, in VR or on the monitor, with your own VR settings, OpenXR runtime and layers (for example your own Quad Views or OpenXR Toolkit). The app adds only what is not VR:
+A headset with a runtime of its own (Varjo, Windows Mixed Reality; for a Pico see [Pico 4](#pico-4)) or no headset at all? Pick **Optimizations only** in the headset menu. DCS then runs exactly as you set it up, in VR or on the monitor, with your own VR settings, OpenXR runtime and layers (for example your own Quad Views or OpenXR Toolkit). The app adds only what is not VR:
 
 - **Engine Optimizations** and **CPU Boost**;
 - **Free video memory** under Flight helpers;
 - **DLSS improvements**, when DCS upscales with DLSS;
 - **3D headphone audio**.
 
-The app does not touch DCS's VR, frame limit or vertical sync options. Choosing your Pimax or Quest headset again brings your VR features back as they were.
+The app does not touch DCS's VR, frame limit or vertical sync options. Choosing your headset again brings your VR features back as they were.
 
 ### Quest 3 through Virtual Desktop
 
@@ -212,6 +214,26 @@ The focus area stays in the center. Set **Refresh rate** to the rate your headse
 3. In DCS Control, choose **Meta Quest Pro** and set the refresh rate you use in Virtual Desktop: 72, 80 or 90 Hz.
 
 If your eyes reach the edge of the sharp area, make the focus area larger under Quad Views: the gaze arrives over the stream, a little later than with a cable. Without a gaze from the headset the focus area stays in the center, and Last flight says "no eye tracking". It has not been tried on a Quest Pro yet; feedback is welcome.
+
+### SteamVR headset
+
+**SteamVR headset** is for every headset that runs in SteamVR with its own driver: Bigscreen Beyond, Valve Index, HTC Vive, PlayStation VR2, an HP Reverb G2 with the Oasis driver, or a headset connected with Steam Link. For a Pimax with the Sboys driver, choose **Pimax through SteamVR**.
+
+1. Start SteamVR and check that it shows your headset.
+2. In DCS Control, choose **SteamVR headset**. The app takes the refresh rate from SteamVR.
+3. In SteamVR's settings for DCS, turn **Motion Smoothing** off: it halves the frame rate.
+
+The focus area starts fixed in the center. If your headset has eye tracking and shares it with SteamVR (Bigscreen Beyond 2e, Vive Pro Eye, Steam Frame, Quest Pro through Steam Link, PlayStation VR2 with PSVR2 Toolkit), choose **Eye tracked** under **Quad Views → Focus movement**. With Steam Link and the Steam Frame, first turn on **Share eye tracking data to other apps on this PC** in SteamVR. Without a gaze the focus area stays in the center, and Last flight says so.
+
+### Meta Quest (Link)
+
+**Meta Quest (Link)** is for a Quest 2, 3, 3S or Pro connected with the Link cable or Air Link, and for the Rift and Rift S. With Virtual Desktop, choose **Meta Quest 3** or **Meta Quest Pro** instead.
+
+1. Install **Meta Horizon Link** on the PC, keep it up to date and connect the headset.
+2. In DCS Control, choose **Meta Quest (Link)** and set the refresh rate you use in Meta Horizon Link.
+3. Keep **Asynchronous Spacewarp** off (in the Oculus Debug Tool): it halves the frame rate.
+
+The focus area stays in the center. On a Quest Pro it can follow your eyes if you have a Meta developer account: turn on **Developer Runtime Features** and **Eye tracking over Oculus Link** in Meta Horizon Link, then choose **Eye tracked** under **Quad Views → Focus movement**.
 
 ## The pages
 
@@ -319,7 +341,7 @@ Full detail in the focus area, less in the periphery. How much it saves depends 
 - **Focus width** and **Focus height** are shares of the view, as in Pimax Play's Quick mode: 25 is a quarter of the view.
 - **Focus resolution** above 100% adds detail and load. **Periphery resolution** lowers the load; the bundled Quad Views needs at least 16%.
 - **Vertical position** moves the focus area up or down. For cockpit gauges, try −10 to −20. **Horizontal position** moves a fixed focus area toward the nose (negative) or outward. For both, 0 is straight ahead and 100 is a quarter of the view.
-- **Move focus with head angle** (off, under **Advanced**), for the Meta Quest 3 with a fixed focus: the focus area shifts as you turn or tilt your head. **Gain** sets how far, **dead zone** how much head movement is ignored. Center the view in DCS while you look straight ahead, and again after you switch this on in flight.
+- **Move focus with head angle** (off, under **Advanced**), for a headset without eye tracking, with a fixed focus: the focus area shifts as you turn or tilt your head. **Gain** sets how far, **dead zone** how much head movement is ignored. Center the view in DCS while you look straight ahead, and again after you switch this on in flight.
 - **Coverage preview** shows the focus area to scale. Compare the frame rate in the same scene as you change it.
 - If the focus area is unusually large, the app says so on Home and above **Coverage preview**. If you want it that large, choose **Keep this size**: the note comes back only if the area grows further.
 - With a Pimax Play **preset** (Performance, Balanced, Quality, Extreme) the bundled Quad Views draws the preset as Pimax does.
@@ -331,7 +353,7 @@ Full detail in the focus area, less in the periphery. How much it saves depends 
 | Quality | 122.5% | 32% | 33% × 33% | 46% × 45% |
 | Extreme | 135% | 32% | 39% × 33% | 46% × 45% |
 
-On the **Meta Quest 3** the focus area starts at a width of 55%, a height of 75% (tall enough for the instruments), a periphery resolution of 40% and a focus resolution of 100%.
+On the **Meta Quest 3**, a **SteamVR headset** and **Meta Quest (Link)** the focus area starts at a width of 55%, a height of 75% (tall enough for the instruments), a periphery resolution of 40% and a focus resolution of 100%.
 
 **The edge of the focus area**
 
@@ -666,7 +688,7 @@ Yes. Choose **Optimizations only** in the headset menu. Engine Optimizations, CP
 
 ### Which headsets work?
 
-Engine Optimizations and the other features for every pilot work with any headset. Quad Views, frame generation and DLSS 5 are made for Pimax headsets, and for the Quest 3 and Quest Pro through Virtual Desktop. For a Pico, see [Pico 4](#pico-4). With any other headset, or a Quest with Link, choose **Optimizations only**: your own VR setup stays as it is.
+Engine Optimizations and the other features for every pilot work with any headset. Quad Views, frame generation and DLSS 5 work with Pimax headsets, with a Meta Quest through Virtual Desktop or [Link](#meta-quest-link), and with other headsets that run in [SteamVR](#steamvr-headset). For a Pico, see [Pico 4](#pico-4). With any other headset choose **Optimizations only**: your own VR setup stays as it is. [HEADSETS.md](HEADSETS.md) lists every headset.
 
 ### Multiplayer and Integrity Check
 

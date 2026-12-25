@@ -1,6 +1,6 @@
 # DCS Control
 
-**A free, open source Windows app that gives DCS World more frames when your processor is the limit, on a monitor or in any VR headset.** For Pimax headsets, and for Quest 3 and Quest Pro through Virtual Desktop, it also runs Quad Views, frame generation and DLSS 5 together plus other stuff (Better Colors, Night Sky & Banding Fixes, 3D Audio, Perceptual Depth Boost, etc.)
+**A free, open source Windows app that gives DCS World more frames when your processor is the limit, on a monitor or in any VR headset.** For Pimax and Meta Quest headsets, and now for other SteamVR headsets too, it also runs Quad Views, frame generation and DLSS 5 together plus other stuff (Better Colors, Night Sky & Banding Fixes, 3D Audio, Perceptual Depth Boost, etc.)
 
 **[Download](https://github.com/NIGos/dcs-control/releases)** · [Video tour](https://youtu.be/-GRmRwiYnNg) (10 min) · [Manual (PDF)](https://github.com/NIGos/dcs-control/releases/download/v0.8.1-preview/DcsControl-0.8.1-User-Manual.pdf) · [User Guide](docs/USER_GUIDE.md) · [Report a problem](docs/USER_GUIDE.md#reporting-a-problem)
 
@@ -21,8 +21,12 @@ Engine Optimizations work with every headset. The VR features are made for these
 | **Pimax** with SteamVR and the Sboys driver | Pimax through SteamVR | The same |
 | **Quest 3** with Virtual Desktop | Meta Quest 3 | Quad Views fixed in the center, frame generation, DLSS 5 |
 | **Quest Pro** with Virtual Desktop | Meta Quest Pro | Quad Views that follow your eyes, frame generation, DLSS 5 (new in 0.8: tell us how it flies) |
+| **Bigscreen Beyond**, Index, Vive, PS VR2, Reverb G2 with the Oasis driver, and others with SteamVR | SteamVR headset | Quad Views fixed in the center, or following your eyes if your headset has eye tracking, frame generation, DLSS 5 (new: tell us how it flies) |
+| **Quest 2, 3, 3S, Pro** or **Rift** with Link cable or Air Link | Meta Quest (Link) | Quad Views fixed in the center, frame generation, DLSS 5 (new: tell us how it flies) |
 | **Pico 4** | Optimizations only, or [the Quest 3 setting](docs/USER_GUIDE.md#pico-4) | No setting of its own yet |
-| **Any other headset** (Varjo, Reverb G2, Bigscreen, PS VR2 and others), or a Quest with Link | Optimizations only | Your own VR setup stays as it is |
+| **Varjo**, Windows Mixed Reality without SteamVR, and any other headset | Optimizations only | Your own VR setup stays as it is |
+
+[Every headset in one table](docs/HEADSETS.md)
 
 <p align="center">
   <img src="docs/screenshots/overview-last-flight.png" alt="The Home page of DCS Control: what runs at launch and a summary of the last flight" width="800">
@@ -45,7 +49,7 @@ To see your own gain, turn on Engine Optimizations, look at one view and press *
 ## Install and first flight
 
 1. Download `DcsControl-0.8.1-preview-Setup.exe` from the [Releases page](https://github.com/NIGos/dcs-control/releases) and open it. It adds the Microsoft components it needs if they are missing.
-2. **Monitor, or another headset?** Choose **Optimizations only** in the top bar. **Pimax or Quest?** Choose your headset and start its software.
+2. **Monitor, or another headset?** Choose **Optimizations only** in the top bar. **Pimax, Quest or a SteamVR headset?** Choose your headset and start its software.
 3. Turn on **Engine Optimizations** on Home, then try the other features one at a time.
 4. Press **Launch DCS**. With the Steam edition, keep Steam running.
 
@@ -63,7 +67,7 @@ Prefer a portable copy? Unzip `DcsControl-0.8.1-preview-win-x64.zip` and keep th
 - **3D headphone audio** lets you hear where a sound comes from.
 - **Flight helpers** free video memory before the flight.
 
-**For Pimax, Quest 3 and Quest Pro**
+**For Pimax, Meta Quest and SteamVR headsets**
 
 - **Quad Views** draws a sharp focus area and a lighter periphery, which saves graphics card time. With a Pimax, keep Quad Views on in Pimax Play: the app uses the focus area you set there.
 - **Frame generation** on Auto steps in only while DCS can't keep up with the headset. **Sharp HUD** keeps the symbols clean.

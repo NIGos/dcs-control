@@ -4,6 +4,9 @@ City lights, stars and sun glare fixed with Quad Views, and cleaner frame genera
 
 ## New
 
+- **SteamVR headset:** Quad Views, frame generation and DLSS 5 for the Bigscreen Beyond, Valve Index, HTC Vive, PlayStation VR2 and
+  other SteamVR headsets. Experimental: tell us how it flies.
+- **Meta Quest (Link):** the same for a Quest or Rift with the Link cable or Air Link. Experimental: tell us how it flies.
 - **Light fixes:** city lights, stars and sun glare look the same inside and outside the Quad Views focus area. On by default,
   under Color and vision, also with Pimax's own Quad Views.
 - **Unload the menu hangar:** removes DCS's VR menu hangar while you fly and brings it back after the mission, without changing
