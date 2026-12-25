@@ -26,6 +26,7 @@ City lights, stars and sun glare fixed with Quad Views, and cleaner frame genera
 - Changing a frame generation setting in flight turned off some picture improvements until DCS was restarted.
 - 3× could stay off for the rest of the flight after one failed start.
 - Foveated frame generation could lose its video memory savings for the rest of the flight after one late image.
+- Foveated frame generation drew the right eye too soft when its image is larger than the left one.
 
 **Quad Views and picture:**
 
@@ -36,6 +37,8 @@ City lights, stars and sun glare fixed with Quad Views, and cleaner frame genera
 - Pimax native Quad Views: the app now also notices when Quad View was turned off from a game's page in Pimax.
 - Checks warns when Pimax's half refresh rate lock is on.
 - Light glare and night blur did not work at very high resolutions (views over 2560 pixels).
+- Several performance optimizations did nothing when your eyes get images of different sizes, as with a lens offset in
+  Pimax Play (GitHub #78), or with a focus area of about 60% or more.
 - Cull hidden distant trees kept turning itself on and off on slower graphics cards.
 
 # 0.8.1 preview

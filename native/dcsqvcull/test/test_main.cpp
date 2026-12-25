@@ -679,6 +679,7 @@ struct NgBuildPin {
 #include "payload_lean_test.h"  // [D3D] PayloadLean: each part = the old code, the uninstall's drain sees every thread (QV_PLEAN_ONLY=1; QV_PLEAN_PERF=1: costs)
 #include "frame_ab_test.h"  // [Bench] FrameAb: frame-block A/B scheduler, statistics, worker run (QV_FRAMEAB_ONLY=1: only these)
 #include "shcat_test.h"  // f7 [Diag] ShaderCatalog: pure parts; QV_SHCAT_ONLY=1 also the creation hooks on WARP
+#include "eye_layouts.h"  // the two eyes' views as headset settings make them (frustum, diagtest, contracttest)
 #include "diag_test.h"  // [Diag] field instruments: black box, frame marks, terrain items / phases (QV_DIAG_ONLY=1; QV_BBOX_PERF=1 cost)
 #include "scope_counters_test.h"  // [Diag] TerrainItemsScope: empty items that fill again, trees, draw order (QV_SCOPE_ONLY=1)
 #include "vert_items_test.h"  // [Diag] VertItems: the third class of terrain items (QV_VERT_ONLY=1)
@@ -1494,6 +1495,52 @@ int main(int argc, char** argv) {
   Check(v0 != vols[0] && *reinterpret_cast<uint64_t*>(v0 + kVolExclSize) == 1, "periph volume swapped");
   for (int i = 0; i < patched; ++i) *reinterpret_cast<uint8_t**>(patches[i].slot) = patches[i].original;
   Check(*reinterpret_cast<uint8_t**>(infos + kCiClipVolume) == vols[0], "restore");
+
+  // Eyes of different sizes, heights and cants (eye_layouts.h) with small to large focus views, the focus straight ahead
+  // and off to a side: each periphery view pairs with its own eye's focus view.
+  alignas(64) static uint8_t lay[5][0x700];
+  static uint8_t li[5 * kCollectionInfoStride];
+  auto collect = [&](int n) {
+    memset(li, 0, sizeof(li));
+    for (int i = 0; i < n; ++i) *reinterpret_cast<uint8_t**>(li + i * kCollectionInfoStride + kCiClipVolume) = lay[i];
+    std::vector<ViewInfo> v;
+    const int p = Classify(static_cast<uint32_t>(n), li, v);
+    return std::pair<int, std::vector<ViewInfo>>(p, v);
+  };
+  const double gaze[3][2] = {{0, 0}, {0.35, 0.2}, {-0.45, -0.3}};
+  for (const eyelay::Layout& y : eyelay::kLayouts) {
+    int bad = 0, n = 0;
+    for (const double section : {0.25, 0.35, 0.5, 0.6, 0.7, 0.8, 0.9})
+      for (const auto& g : gaze) {
+        for (int e = 0; e < 2; ++e) {
+          const double a = (e ? -1 : 1) * y.cantDeg * 0.017453292519943295;  // the left eye turned to its left (+x)
+          const Vec3 f{std::sin(a), 0, std::cos(a)}, at = eye + Vec3{e ? -0.032 : 0.032, 0, 0};
+          // The head's straight ahead in the canted eye's own tangents: opposite the cant.
+          const eyelay::Eye p = y.e[e], q = eyelay::Focus(p, section, g[0] + std::tan(a), g[1]);
+          MakeFrustum(lay[e], at, f, up, p.l, p.r, p.d, p.u, 0.05, 20000);
+          MakeFrustum(lay[2 + e], at, f, up, q.l, q.r, q.d, q.u, 0.05, 20000);
+        }
+        // A targeting pod's view elsewhere, as wide as a focus view: never one of the four.
+        MakeFrustum(lay[4], eye + Vec3{3, -1, 2}, fwd, up, -0.2, 0.2, -0.2, 0.2, 0.05, 20000);
+        const auto [p, v] = collect(5);
+        ++n;
+        if (!(p == 2 && v.size() == 5 && v[0].role == 1 && v[0].partner == 2 && v[1].role == 1 && v[1].partner == 3 &&
+              v[2].role == 2 && v[3].role == 2 && v[4].partner == -1 && v[2].partner == -1 && v[3].partner == -1)) {
+          if (!bad++) printf("     layout %s, focus %.2f: %d pairs\n", y.name, section, p);
+        }
+      }
+    char t[160];
+    snprintf(t, sizeof(t), "each eye's periphery and focus pair up, layout %s (%d of %d)", y.name, n - bad, n);
+    Check(!bad, t);
+  }
+  // No Quad Views: two eyes, a targeting pod and a mirror give no pair, also with one eye much narrower.
+  for (const eyelay::Layout& y : eyelay::kLayouts) {
+    for (int e = 0; e < 2; ++e)
+      MakeFrustum(lay[e], eye + Vec3{e ? -0.032 : 0.032, 0, 0}, fwd, up, y.e[e].l, y.e[e].r, y.e[e].d, y.e[e].u, 0.05, 20000);
+    MakeFrustum(lay[2], eye + Vec3{3, -1, 2}, fwd, up, -0.2, 0.2, -0.2, 0.2, 0.05, 20000);
+    MakeFrustum(lay[3], eye + Vec3{0.5, 0.4, 0.8}, Vec3{0, 0, -1}, up, -0.3, 0.3, -0.1, 0.1, 0.05, 20000);
+    Check(collect(4).first == 0, "two eyes without Quad Views: no pair");
+  }
   }
 
   // Frame heap slabs: a fake TFrameMemoryHeap<1> with the original's bump

@@ -538,6 +538,32 @@ void ItemsViewMap() {
         "diag: B1 views by depth texture identity: a skipped periphery view leaves focus L / R as views 2 / 3; a sensor "
         "view is other and does not relearn; a wrong shape is refused; a resize relearns");
 
+  // Eyes of different widths (eye_layouts.h; GitHub #78: 1826 / 1700 and 1960 / 1824): the two widths of each pair are in
+  // the same ratio. Learnt with small and large focus views; the shapes of other frames stay refused.
+  int bad = 0, n = 0;
+  auto learn = [&](uint32_t a, uint32_t b, uint32_t c, uint32_t d) {
+    ViewMap q;
+    const uint32_t w[4] = {a, b, c, d};
+    return q.Learn(f1, w, 4) && q.Lookup(pL) == 0 && q.Lookup(pR) == 1 && q.Lookup(fL) == 2 && q.Lookup(fR) == 3;
+  };
+  for (const eyelay::Layout& y : eyelay::kLayouts)
+    for (const double section : {0.35, 0.5, 0.7, 0.9})
+      for (const double scale : {1.0, 0.667, 0.5}) {  // DLSS render sizes: rounded once more
+        uint32_t w[4];
+        eyelay::Widths(y, section, 520, 1.12 * 520 / section, w);
+        for (uint32_t& x : w) x = static_cast<uint32_t>(x * scale + 0.5);
+        if (!learn(w[0], w[1], w[2], w[3])) {
+          if (!bad++) printf("     layout %s: %u %u %u %u not learnt\n", y.name, w[0], w[1], w[2], w[3]);
+        }
+        ++n;
+      }
+  Check(!bad && learn(1826, 1700, 1960, 1824), "diag: B1 views by depth texture identity: eyes of different widths are learnt");
+  Check(!learn(1826, 1960, 1700, 1824) && !learn(1960, 1824, 1826, 1700) && !learn(1826, 512, 1960, 1824) &&
+            !learn(1826, 1700, 1824, 1960) && !learn(1700, 1700, 1960, 1824) && !learn(1826, 1700, 1960, 1960) &&
+            !learn(1700, 1824, 1960, 512) && !learn(0, 0, 0, 0),
+        "diag: B1 views by depth texture identity: views in another order, a sensor view in a skipped view's place and "
+        "pairs of different shapes are refused");
+
   // The same on the render path (WARP): depth targets bound, ViewOfDsv per render call, NewFrame learns.
   ID3D11Device* dev = nullptr;
   ID3D11DeviceContext* ctx = nullptr;
