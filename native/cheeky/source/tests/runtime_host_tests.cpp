@@ -16,6 +16,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -666,6 +667,7 @@ int dcs_deferred_scenario{};
 #include "dcs_transport_worker_tests.inc"
 #include "dcs_feature_reuse_tests.inc"
 #include "dcs_layer_fix_tests.inc"
+#include "dcs_stereo_tests.inc"
 
 int main(int argc, char** argv) {
     // The scenarios change DCSVR_QUAD_FOCUS inside this process: read it on every call (dcs_quad_focus_env.hpp).
@@ -704,6 +706,8 @@ int main(int argc, char** argv) {
             else if (arg == "--transport-dcs-deferred-prewarm") { transport = dx11 = dcs_deferred_mode = true; dcs_deferred_scenario = 5; }
             else if (arg == "--transport-dcs-deferred-uneven") { transport = dx11 = dcs_deferred_mode = true; dcs_deferred_scenario = 8; }
             else if (arg == "--transport-dcs-exposure-focus") transport = dx11 = dcs_exposure_mode = dcs_exposure_focus = true;
+            else if (arg == "--dcs-stereo-parity") dcs_stereo_parity = true; // DCS Control: dcs_stereo_tests.inc
+            else if (arg == "--transport-dcs-stereo-record") transport = dx11 = dcs_stereo_record = true;
             else if (arg.starts_with("--transport-dcs-layer-")) { // DCS Control: dcs_layer_fix_tests.inc
                 transport = dx11 = dcs_deferred_mode = true;
                 dcs_layer_fix_scenario = argv[i] + 22;
@@ -762,6 +766,7 @@ int main(int argc, char** argv) {
         const auto length = GetModuleFileNameW(nullptr, module_path.data(), static_cast<DWORD>(module_path.size()));
         require(length && length < module_path.size(), "Test executable path");
         const auto bin = std::filesystem::path(module_path.data()).parent_path();
+        if (dcs_stereo_parity) return run_dcs_stereo_parity(bin);
         const auto directory = bin / "runtime-host-test-data" /
             (std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64()));
         std::filesystem::create_directories(directory);
@@ -803,6 +808,7 @@ int main(int argc, char** argv) {
             require(other_owner != nullptr, "Reserve another integration's processing ownership");
         }
         auto runtime_path = bin / "CheekyFoveatedDLSS" / "CheekyFoveatedDLSSRuntime.dll";
+        if (dcs_stereo_record) runtime_path = dcs_stereo_environment(L"DCSC_TEST_RUNTIME");
         HMODULE fake_ngx{};
         if (libovr_mode == 1) {
             fake_ngx = LoadLibraryW((bin / "test-fixtures/nvngx_dlss.dll").c_str());
@@ -948,8 +954,9 @@ int main(int argc, char** argv) {
         ComPtr<ID3D12Device> device12;
         ComPtr<ID3D12CommandQueue> queue;
         if (dx11) {
-            require(SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0,
-                D3D11_SDK_VERSION, &device11, nullptr, &context11)), "Create WARP D3D11 device");
+            require(SUCCEEDED(D3D11CreateDevice(nullptr,
+                GetEnvironmentVariableW(L"DCSC_TEST_HARDWARE", nullptr, 0) ? D3D_DRIVER_TYPE_HARDWARE : D3D_DRIVER_TYPE_WARP,
+                nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device11, nullptr, &context11)), "Create WARP D3D11 device");
         } else {
             ComPtr<IDXGIFactory4> factory;
             ComPtr<IDXGIAdapter> adapter;
@@ -989,6 +996,12 @@ int main(int argc, char** argv) {
             }
             require(hooked, "OTA hooks ready before transport evaluation");
             require(contains(snapshot(get), "Cached runtime loaded; use not observed"), "Loading alone does not claim override active");
+        }
+        if (dcs_stereo_record) { // DCS Control: dcs_stereo_tests.inc
+            record_dcs_stereo(command, get, attachment, device11.Get(), context11.Get(), fake_ngx, bin,
+                dcs_stereo_environment(L"DCSC_TEST_RECORD"));
+            detach(attachment);
+            return 0;
         }
         if (dcs_layer_fix_scenario) { // DCS Control: dcs_layer_fix_tests.inc
             verify_dcs_layer_fix(command, attachment, device11.Get(), context11.Get(), fake_ngx,

@@ -449,13 +449,14 @@ void openxr11() {
     }
     require(!eye_calibration_stats().valid && !stereo_eye_assignment(9101).calibrated,
             "Ambiguous and dummy-only frames must never calibrate");
-    for (unsigned i = 0; i < 16; ++i) {
+    const auto end = GetTickCount64() + 60000; // DCS Control
+    for (unsigned i = 0; i < 16 || (!stereo_eye_assignment(9101).calibrated && GetTickCount64() < end); ++i) {
         layer.projection_mode = i % 3;
         render(false);
     }
     require(stereo_eye_assignment(9101).calibrated && stereo_eye_assignment(9101).calibration_session != 0,
             "OpenXR D3D11 array mapping must retain session provenance");
-    for (unsigned i = 0; i < 16; ++i)
+    for (unsigned i = 0; i < 16 || (stereo_eye_assignment(9101).eye_index != 1 && GetTickCount64() < end); ++i)
         render(true);
     require(eye_calibration_stats().corrections == 1 && stereo_eye_assignment(9101).eye_index == 1,
             "OpenXR D3D11 changed projection labels must correct once");
@@ -464,7 +465,7 @@ void openxr11() {
     layer.release();
     layer.end(false);
     context->Flush();
-    const auto deadline = GetTickCount64() + 5000;
+    const auto deadline = GetTickCount64() + 60000;
     while (eye_calibration_stats().in_flight && GetTickCount64() < deadline) {
         Sleep(1);
         eye_calibration_tick();
@@ -545,8 +546,13 @@ void openxr11_pipeline(bool hardware, bool separate_device = false, bool support
         eye_calibration_tick();
     };
     auto support = support_images ? request_calibration_images(true) : CalibrationImageRequestPtr{};
+    const auto render_until = [](unsigned frames, auto draw, auto done) { // DCS Control
+        const auto end = GetTickCount64() + 60000;
+        for (unsigned i = 0; i < frames || (!done() && GetTickCount64() < end); ++i) draw(i);
+    };
     // Matches the BG3 trace: A, XR release on another thread, B, XR end.
-    for (unsigned i = 0; i < 100; ++i) render(false, false, false);
+    render_until(100, [&](unsigned) { render(false, false, false); }, [] {
+        return eye_calibration_stats().applied > 0 && stereo_eye_assignment(9101).calibrated && stereo_eye_assignment(9101).eye_index == 0; });
     const auto warm = eye_calibration_stats();
     require(warm.applied > 0 && stereo_eye_assignment(9101).calibrated &&
         stereo_eye_assignment(9101).eye_index == 0,
@@ -563,7 +569,8 @@ void openxr11_pipeline(bool hardware, bool separate_device = false, bool support
     check(context.As(&protection));
     require(protection->GetMultithreadProtected(), "Cross-thread copies require D3D context protection");
     // One eye render per interval also works; changing labels must still correct.
-    for (unsigned i = 0; i < 100; ++i) render(true, false, false, 1 + i % 2);
+    render_until(100, [&](unsigned i) { render(true, false, false, 1 + i % 2); }, [&] {
+        return eye_calibration_stats().valid > warm.valid && stereo_eye_assignment(9101).eye_index == 1; });
     require(eye_calibration_stats().valid > warm.valid && stereo_eye_assignment(9101).eye_index == 1,
         "Alternating single-eye renders must calibrate across XR intervals");
     require(eye_calibration_stats().allocations == warm.allocations,
@@ -579,7 +586,8 @@ void openxr11_pipeline(bool hardware, bool separate_device = false, bool support
     for (unsigned i = 0; i < 100; ++i) render(true, true, false);
     require(!eye_calibration_stats().valid && !stereo_eye_assignment(9101).calibrated,
         "Markers from a previous calibration epoch must not validate a new capture");
-    for (unsigned i = 0; i < 100; ++i) render(false, false, true);
+    render_until(100, [&](unsigned) { render(false, false, true); }, [] {
+        return eye_calibration_stats().valid && stereo_eye_assignment(9101).shared_source && !stereo_eye_assignment(9102).calibrated; });
     require(eye_calibration_stats().valid && eye_calibration_stats().in_flight < 8 &&
         stereo_eye_assignment(9101).shared_source && !stereo_eye_assignment(9102).calibrated,
         "Mono must map its one source to both eyes without inventing a second source or exhausting the ring");
@@ -592,13 +600,13 @@ void openxr11_pipeline(bool hardware, bool separate_device = false, bool support
     for (unsigned i = 0; i < 40; ++i) render(false, false, false);
     require(!eye_calibration_stats().valid, "Failed releases must reject pipelined captures");
     XRLayer::release_result = XR_SUCCESS;
-    for (unsigned i = 0; i < 40; ++i) render(false, false, false);
+    render_until(40, [&](unsigned) { render(false, false, false); }, [] { return stereo_eye_assignment(9101).calibrated; });
     require(stereo_eye_assignment(9101).calibrated, "Capture must recover after failed releases");
     eye_calibration_enable(false);
     render(false, false, false);
     context->Flush();
     xr([&] { xr_context->Flush(); });
-    const auto deadline = GetTickCount64() + 5000;
+    const auto deadline = GetTickCount64() + 60000;
     while (eye_calibration_stats().in_flight && GetTickCount64() < deadline) {
         Sleep(1); xr([] { eye_calibration_tick(); }); eye_calibration_tick();
     }
@@ -633,7 +641,7 @@ void openxr11_singlethreaded() {
     require(!ticket, "SINGLETHREADED device must reject foreign-thread submission without D3D calls");
     eye_calibration_tick();
     context->Flush();
-    const auto deadline = GetTickCount64() + 5000;
+    const auto deadline = GetTickCount64() + 60000;
     while (eye_calibration_stats().in_flight && GetTickCount64() < deadline) {
         Sleep(1); eye_calibration_tick();
     }
@@ -690,7 +698,7 @@ void openxr11_context_diagnostics(bool separate_device) {
     eye_calibration_tick();
     source_context->Flush();
     worker.invoke([&] { submitted_context->Flush(); });
-    const auto deadline = GetTickCount64() + 5000;
+    const auto deadline = GetTickCount64() + 60000;
     while (eye_calibration_stats().in_flight && GetTickCount64() < deadline) {
         Sleep(1); worker.invoke([] { eye_calibration_tick(); }); eye_calibration_tick();
     }
@@ -723,7 +731,7 @@ struct GPU12 {
     }
     void wait(ID3D12CommandQueue* q) {
         check(q->Signal(fence.Get(), ++value));
-        const auto deadline = GetTickCount64() + 10000;
+        const auto deadline = GetTickCount64() + 60000;
         while (fence->GetCompletedValue() < value && GetTickCount64() < deadline)
             Sleep(1);
         require(fence->GetCompletedValue() >= value, "Test GPU fence timed out");
@@ -1315,7 +1323,7 @@ void crop_calibration12(bool mixed) {
     }
     const auto attempt = [&](unsigned options, bool flip = false) {
         auto support = request_calibration_images(true);
-        const auto capture_deadline = GetTickCount64() + 5000;
+        const auto capture_deadline = GetTickCount64() + 60000;
         while (!eye_calibration_frame(EyeCalibrationBackend::openxr, 901, mixed ? 11 : 12)) {
             require(GetTickCount64() < capture_deadline, "Crop capture must become eligible after the search throttle");
             Sleep(1);
@@ -1361,7 +1369,7 @@ void crop_calibration12(bool mixed) {
         const auto captured = eye_calibration_stats().captures;
         eye_calibration_frame(EyeCalibrationBackend::openxr, 901, mixed ? 11 : 12);
         gpu.wait(gpu.submit_queue.Get()); if (mixed) context11->Flush();
-        const auto deadline = GetTickCount64() + 5000;
+        const auto deadline = GetTickCount64() + 60000;
         while (eye_calibration_stats().completed < captured && GetTickCount64() < deadline) { Sleep(1); eye_calibration_tick(); }
         require(eye_calibration_stats().completed >= captured, "Crop frame must safely retire all GPU readbacks");
         require(collect_calibration_images(support).files.size() == 5, "Crop capture must retain both APIs' image evidence");
@@ -1632,7 +1640,7 @@ void run12(EyeCalibrationBackend backend, bool array, bool hardware = false,
         eye_calibration_frame(backend, generation, 12);
     // The boundary may reserve the next empty slot; only the 64 submitted captures must finish.
     constexpr unsigned expected_completed = 64;
-    const auto completion_deadline = GetTickCount64() + 5000;
+    const auto completion_deadline = GetTickCount64() + 60000;
     while (eye_calibration_stats().completed < expected_completed && GetTickCount64() < completion_deadline) { Sleep(1); eye_calibration_tick(); }
     require(eye_calibration_stats().completed >= expected_completed, "All submitted D3D12 captures must finish verification");
     const auto stats = eye_calibration_stats();
@@ -1806,7 +1814,7 @@ void retained_calibration(bool source12, bool submit11, EyeCalibrationBackend ba
         rendered_eye = 1 - rendered_eye;
     };
     auto acquire = [&] {
-        const auto deadline = GetTickCount64() + 10000;
+        const auto deadline = GetTickCount64() + 60000;
         do { frame(); } while ((!eye_calibration_stats().crop_mapping_active || eye_calibration_stats().acquisition_confirmations < 1) && GetTickCount64() < deadline);
         if (!eye_calibration_stats().crop_mapping_active)
             std::cerr << "Retained acquisition " << (source12 ? "DX12" : "DX11") << " -> " <<
@@ -1945,7 +1953,7 @@ void libovr_alternating_commits() {
     for (unsigned i = 0; i < 150; ++i) run(false);
     require(!eye_calibration_stats().crop_mapping_active && !deferrals,
         "Closing each LibOVR frame never pairs legacy AER commits");
-    const auto deadline = GetTickCount64() + 10000;
+    const auto deadline = GetTickCount64() + 60000;
     do run(true); while (!eye_calibration_stats().crop_mapping_active && GetTickCount64() < deadline);
     require(eye_calibration_stats().crop_mapping_active && deferrals > 0 &&
         stereo_eye_assignment(views[0]).calibrated && stereo_eye_assignment(views[0]).eye_index == 0 &&

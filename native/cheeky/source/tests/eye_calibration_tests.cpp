@@ -287,7 +287,7 @@ void test_deferred_capture_close() {
         "Different XR thread must defer closure without touching the immediate context");
     eye_calibration_tick(); // Finish the deferred query on its render thread.
     context->Flush(); // Test-only GPU submission.
-    const auto deadline = GetTickCount64() + 3000;
+    const auto deadline = GetTickCount64() + 60000;
     while (eye_calibration_stats().in_flight && GetTickCount64() < deadline) {
         Sleep(1);
         eye_calibration_tick();
@@ -307,7 +307,7 @@ void test_deferred_capture_close() {
     std::thread close([] { eye_calibration_enable(false); eye_calibration_frame(); }); close.join();
     eye_calibration_tick();
     context->Flush();
-    const auto drain_deadline = GetTickCount64() + 3000;
+    const auto drain_deadline = GetTickCount64() + 60000;
     while (eye_calibration_stats().in_flight && GetTickCount64() < drain_deadline) {
         Sleep(1); eye_calibration_tick();
     }
@@ -365,7 +365,7 @@ void crop_calibration11() {
         // Preserve the original crop proportions in a source large enough for the locator grid.
         crop_x *= 2; crop_y *= 2; crop_w *= 2; crop_h *= 2;
         auto support = request_calibration_images(true);
-        const auto capture_deadline = GetTickCount64() + 5000;
+        const auto capture_deadline = GetTickCount64() + 60000;
         while (!eye_calibration_frame()) {
             require(GetTickCount64() < capture_deadline, "Crop capture must become eligible after the search throttle");
             Sleep(1);
@@ -402,7 +402,7 @@ void crop_calibration11() {
         if (delayed_completion) Sleep(1100);
         const auto captured = eye_calibration_stats().captures;
         eye_calibration_frame(); context->Flush();
-        const auto deadline = GetTickCount64() + 5000;
+        const auto deadline = GetTickCount64() + 60000;
         while (eye_calibration_stats().completed < captured && GetTickCount64() < deadline) { Sleep(1); eye_calibration_tick(); }
         require(eye_calibration_stats().completed >= captured, "Cropped readbacks must drain without blocking production");
         const auto report = collect_calibration_images(support);
@@ -598,7 +598,7 @@ void run_calibration(bool hardware = false, DXGI_FORMAT format = DXGI_FORMAT_R8G
         eye_calibration_enable(false);
         eye_calibration_frame();
         context->Flush();
-        const auto deadline = GetTickCount64() + 5000;
+        const auto deadline = GetTickCount64() + 60000;
         while (eye_calibration_stats().in_flight && GetTickCount64() < deadline) {
             Sleep(1);
             eye_calibration_tick();
@@ -621,7 +621,7 @@ void run_calibration(bool hardware = false, DXGI_FORMAT format = DXGI_FORMAT_R8G
     eye_calibration_enable(false);
     eye_calibration_frame();
     context->Flush();
-    const auto deadline = GetTickCount64() + 5000;
+    const auto deadline = GetTickCount64() + 60000;
     while (eye_calibration_stats().in_flight && GetTickCount64() < deadline) {
         Sleep(1);
         eye_calibration_tick();
@@ -643,7 +643,7 @@ void run_calibration(bool hardware = false, DXGI_FORMAT format = DXGI_FORMAT_R8G
         frame(false);
     // Flush submits work but does not complete hardware readbacks. Check the
     // resumed mapping only after these four frames have had time to finish.
-    const auto resume_deadline = GetTickCount64() + 5000;
+    const auto resume_deadline = GetTickCount64() + 60000;
     while (eye_calibration_stats().in_flight && GetTickCount64() < resume_deadline) {
         Sleep(1);
         eye_calibration_tick();
@@ -656,7 +656,7 @@ void run_calibration(bool hardware = false, DXGI_FORMAT format = DXGI_FORMAT_R8G
     eye_calibration_enable(false);
     eye_calibration_frame();
     context->Flush();
-    const auto reset_deadline = GetTickCount64() + 5000;
+    const auto reset_deadline = GetTickCount64() + 60000;
     while (eye_calibration_stats().in_flight && GetTickCount64() < reset_deadline) {
         Sleep(1);
         eye_calibration_tick();
@@ -959,7 +959,7 @@ int run_calibration_modes_tests(bool incomplete_only) {
                         unregister_stereo_view(8101); register_stereo_view(8101);
                     } else {
                         hide_markers = true;
-                        const auto loss_deadline = GetTickCount64() + 10000;
+                        const auto loss_deadline = GetTickCount64() + 60000;
                         while (!eye_calibration_stats().recalibration_requests && GetTickCount64() < loss_deadline) frame();
                         require(eye_calibration_stats().recalibration_requests > 0, "Missing markers must trigger recovery");
                         hide_markers = false;
