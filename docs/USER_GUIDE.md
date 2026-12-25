@@ -306,7 +306,7 @@ Full detail in the focus area, less in the periphery. How much it saves depends 
 
 - **Quad Views**: **Bundled** works with every feature. **Pimax native** is Pimax Play's own and does not work with DLSS 5. **Off** gives one resolution everywhere.
 - **Keep Quad Views on in Pimax Play**, with eye tracking. The bundled one takes over from it for DCS and uses the values you set there.
-- **Focus movement**: **Eye tracked** follows your eyes and needs working eye tracking. **Fixed** stays in the center.
+- **Focus movement**: **Eye tracked** follows your eyes and needs working eye tracking. **Fixed** does not: the focus area stays in the center, or where Pimax Play puts it.
 - **Turbo mode** (off): DCS starts the next frame early. It can help when the processor is the slower one, but the picture lags more in head turns. Not used with frame generation.
 
 **Focus area**
