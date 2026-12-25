@@ -588,9 +588,58 @@ void verify_transport(CheekyRuntimeCommandFn command, CheekyRuntimeSnapshotFn ge
     require(reenabled_allocations[0] == disabled_allocations[0], "Re-enable preserves unchanged SR textures");
     require(reenabled_allocations[1] > disabled_allocations[1] && reenabled_allocations[2] > disabled_allocations[2], "Re-enable allocates current optional geometry");
     puts("PASS: NR/SR resize preserves unrelated textures across all ring slots");
-    require(command(attachment, "1\n22\nset\nEnabled=false\nNrEnabled=true"), "Enable independent NR-only transport");
-    require(ngx_succeeded(evaluate(context, handle, &parameters, nullptr)), "NR-only transport evaluation");
+    const auto total_allocations = [&] { const auto counts = allocations(); return counts[0] + counts[1] + counts[2]; };
+    const auto log_count = [&](const char* text) {
         dcs_flush_trace_log();
+        std::ifstream log(log_path);
+        unsigned count{};
+        for (std::string line; std::getline(log, line);) count += line.find(text) != std::string::npos ? 1U : 0U;
+        return count;
+    };
+    // Before NR over the whole view still uses the private SR feature; NR runs in place on its input:
+    // one 4-texture set per view (SR colour/depth/motion/output), no separate NR textures.
+    const auto before_nr_only = total_allocations();
+    require(command(attachment, "1\n22\nset\nEnabled=false\nNrEnabled=true\nNrFoveated=false\nPeripheralDlaa=false\nNrProcessingOrder=1"), "Enable independent NR-only transport");
+    frames();
+    const auto nr_only_allocations = total_allocations() - before_nr_only;
+    printf("NR-only (before) switch allocated %u transport textures for one view\n", nr_only_allocations);
+    require(nr_only_allocations == 4, "NR-only (before) allocates exactly one 4-texture set per view (NR in place)");
+    require(contains(snapshot(get), "\"nr\":\"Active\""), "NR before upscaling active in place on the SR input");
+    frames();
+    require(total_allocations() == before_nr_only + nr_only_allocations, "Steady NR-only frames allocate no transport textures");
+    // After NR over the whole view: the game's DX11 evaluate runs natively, no private SR feature is created.
+    const auto canonical_before = log_count("D3D12 canonical create");
+    const auto evaluates_before = proc<unsigned(*)()>(ngx, "CheekyFakeEvaluates")();
+    const auto native_allocations_before = total_allocations();
+    require(command(attachment, "1\n31\nset\nNrProcessingOrder=0"), "Switch NR-only to after upscaling");
+    frames();
+    frames();
+    const auto native_evaluates = proc<unsigned(*)()>(ngx, "CheekyFakeEvaluates")() - evaluates_before;
+    printf("NR-only (after) native DX11 evaluates=%u canonical creates=%u new transport textures=%u\n", native_evaluates,
+        log_count("D3D12 canonical create") - canonical_before, total_allocations() - native_allocations_before);
+    require(log_count("game DX11 DLSS evaluated natively") > 0, "NR-only after upscaling evaluates the game's DX11 DLSS");
+    require(native_evaluates >= 12, "The fake game DX11 evaluate runs every NR-only frame");
+    require(log_count("D3D12 canonical create") == canonical_before, "NR-only after upscaling creates no private D3D12 SR feature");
+    require(total_allocations() - native_allocations_before <= 3, "NR-only after upscaling allocates only NR textures");
+    require(contains(snapshot(get), "\"nr\":\"Active\""), "NR active on the native DX11 SR output");
+    {
+        const auto region_evaluates_before = proc<unsigned(*)()>(ngx, "CheekyFakeEvaluates")();
+        require(command(attachment, "1\n32\nset\nNrFoveated=true\nNrUseSrFoveation=false\nNrWidth=0.7\nNrHeight=0.7"), "Select a central NR region");
+        frames();
+        frames();
+        const auto text = snapshot(get);
+        const auto details = text.substr(text.find("\"nr_details\":"));
+        const auto region_evaluates = proc<unsigned(*)()>(ngx, "CheekyFakeEvaluates")() - region_evaluates_before;
+        printf("NR-only (after) central region %gx%g of %gx%g native DX11 evaluates=%u\n", field(details, "region_width"),
+            field(details, "region_height"), field(details, "output_width"), field(details, "output_height"), region_evaluates);
+        require(region_evaluates >= 12, "A central NR region keeps the game's DX11 evaluate on every frame");
+        require(log_count("D3D12 canonical create") == canonical_before, "A central NR region creates no private D3D12 SR feature");
+        require(contains(text, "\"nr\":\"Active\""), "NR active on the central region of the native DX11 SR output");
+        require(field(details, "region_width") < field(details, "output_width") &&
+            field(details, "region_height") < field(details, "output_height"), "NR covers only the central region");
+        require(command(attachment, "1\n33\nset\nNrFoveated=false"), "Restore whole-view NR");
+        frames();
+    }
     context->Flush();
     require(contains(snapshot(get), "\"nr\":\"Active\""), "NR continues while foveated SR is disabled");
     require(command(attachment, "1\n23\nset\nEnabled=true\nNrEnabled=false\nWidth=0.63"), "Disable transport NR and restore shared fixture width");

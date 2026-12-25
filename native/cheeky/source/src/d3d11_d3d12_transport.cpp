@@ -933,9 +933,10 @@ void trace_format_support(
     const DXGI_FORMAT color_format,
     const DXGI_FORMAT motion_format,
     const DXGI_FORMAT output_format,
-    const bool nr_before
+    const bool nr_before,
+    const bool nr_in_place
 ) noexcept {
-    return slot.nr_before == nr_before && slot.color.resource12 != nullptr &&
+    return slot.nr_before == nr_before && (slot.native_sr || slot.color.resource12 != nullptr) &&
         slot.input_width == crop.input_width &&
         slot.input_height == crop.input_height &&
         slot.output_width == crop.output_width &&
@@ -957,7 +958,8 @@ void trace_format_support(
             slot.peripheral_motion_width == peripheral_motion_width &&
             slot.peripheral_motion_height == peripheral_motion_height
         )) &&
-        (!nr_enabled || (
+        slot.nr_in_place == nr_in_place &&
+        (!nr_enabled || nr_in_place || (
             slot.nr_color.resource12 != nullptr &&
             slot.nr_input_width == render_width &&
             slot.nr_input_height == render_height &&
@@ -1078,7 +1080,7 @@ void trace_format_support(
     if (textures_ready) return true;
     // Disabled groups must not retain stale textures behind newly written
     // geometry metadata; re-enabling must allocate for the current dimensions.
-    if (!nr_enabled) {
+    if (!nr_enabled || nr_in_place) {
         release_shared_texture(textures.nr_color);
         release_shared_texture(textures.nr_depth);
         release_shared_texture(textures.nr_motion_vectors);
@@ -1089,9 +1091,15 @@ void trace_format_support(
         release_shared_texture(textures.peripheral_motion_vectors);
         release_shared_texture(textures.peripheral_output);
     }
-    if (!create_shared_texture(device, "color",
+    if (textures.native_sr) {
+        release_shared_texture(textures.output);
+        release_shared_texture(textures.motion_vectors);
+        release_shared_texture(textures.depth);
+        release_shared_texture(textures.color);
+    }
+    if ((!textures.native_sr && (!create_shared_texture(device, "color",
             crop.input_width, crop.input_height, color_format,
-            D3D12_RESOURCE_FLAG_NONE, textures.color) ||
+            nr_in_place ? D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS : D3D12_RESOURCE_FLAG_NONE, textures.color) ||
         !create_shared_texture(device, "depth",
             crop.input_width, crop.input_height, DXGI_FORMAT_R32_FLOAT,
             D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, textures.depth) ||
@@ -1100,7 +1108,7 @@ void trace_format_support(
             D3D12_RESOURCE_FLAG_NONE, textures.motion_vectors) ||
         !create_shared_texture(device, "output",
             crop.output_width, crop.output_height, output_format,
-            D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, textures.output) ||
+            D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, textures.output))) ||
         (peripheral_enabled && (
             !create_shared_texture(device, "peripheral DLAA color",
                 peripheral_render_width, peripheral_render_height, color_format,
@@ -1118,7 +1126,7 @@ void trace_format_support(
                 D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
                 textures.peripheral_output)
         )) ||
-        (nr_enabled && (
+        (nr_enabled && !nr_in_place && (
             !create_shared_texture(device, "NR composited color",
                 output_width, output_height, nr_before ? color_format : output_format,
                 D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, textures.nr_color) ||
@@ -1145,6 +1153,7 @@ void trace_format_support(
     textures.peripheral_motion_height = peripheral_motion_height;
     textures.peripheral_enabled = peripheral_enabled;
     textures.nr_before = nr_before;
+    textures.nr_in_place = nr_in_place;
     textures.nr_input_width = render_width;
     textures.nr_input_height = render_height;
     textures.nr_output_width = output_width;
@@ -1574,7 +1583,8 @@ bool evaluate_d3d11_via_d3d12(
     const NgxParameters* const parameters,
     const Settings& settings,
     const D3D11TransportNgx& ngx,
-    NgxResult& result
+    NgxResult& result,
+    const D3D11NativeEvaluate* const native
 ) noexcept {
     // The core can forward private DX12 work into hooked public DLSS exports.
     // Those calls are not new game frames: recursively processing one would
@@ -1774,6 +1784,15 @@ bool evaluate_d3d11_via_d3d12(
     const auto nr_motion_height = mv_low_res ? render_height : out_height;
     const bool nr_before = settings.nr_enabled &&
         settings.nr_processing_order == NrProcessingOrder::before_upscaling;
+    // NR-only after upscaling needs no private SR feature: the game's own DX11
+    // evaluation produces the upscaled output that NR consumes. That holds for the
+    // whole view and for an independent NR region (NrFoveated without
+    // NrUseSrFoveation, e.g. the centre of a Quad Views focus view): the NR stage
+    // below copies only that region and writes back its feathered result.
+    const bool native_sr = native != nullptr && native->invoke != nullptr && !settings.enabled &&
+        settings.nr_enabled && (!settings.nr_foveated || !settings.nr_use_sr_foveation) &&
+        !settings.peripheral_dlaa_enabled &&
+        settings.nr_processing_order != NrProcessingOrder::before_upscaling;
     const auto nr_processing_width = nr_before ? render_width : out_width;
     const auto nr_processing_height = nr_before ? render_height : out_height;
     DlssNrGeometry nr_geometry{};
@@ -1821,6 +1840,18 @@ bool evaluate_d3d11_via_d3d12(
         ? scaled_capacity(nr_geometry.width, nr_motion_width, nr_processing_width) : 0U;
     const auto nr_mv_capacity_y = settings.nr_enabled
         ? scaled_capacity(nr_geometry.height, nr_motion_height, nr_processing_height) : 0U;
+    // DCS VR Control: NR before upscaling in place on the SR input. Only when the
+    // SR input copies are byte-for-byte NR's inputs: the whole render colour,
+    // the same depth region and the same motion region (same texture extents).
+    const bool nr_in_place = nr_before && !native_sr && !settings.peripheral_dlaa_enabled &&
+        reconstruction.input_width == crop.input_width && reconstruction.input_height == crop.input_height &&
+        crop.input_base_x == 0U && crop.input_base_y == 0U &&
+        crop.input_width == render_width && crop.input_height == render_height &&
+        nr_depth_x.base == 0U && nr_depth_y.base == 0U &&
+        nr_depth_x.extent == render_width && nr_depth_y.extent == render_height &&
+        mv_crop_x == nr_mv_region_x.base && mv_crop_y == nr_mv_region_y.base &&
+        mv_width == nr_mv_region_x.extent && mv_height == nr_mv_region_y.extent &&
+        mv_width == nr_motion_width && mv_height == nr_motion_height;
     if (!in_bounds(mv_x + mv_crop_x, mv_width, motion_desc.Width) ||
         !in_bounds(mv_y + mv_crop_y, mv_height, motion_desc.Height) ||
         (settings.peripheral_dlaa_enabled && (
@@ -1938,7 +1969,7 @@ bool evaluate_d3d11_via_d3d12(
             peripheral_dimensions.width, peripheral_dimensions.height,
             nr_motion_width, nr_motion_height,
             settings.peripheral_dlaa_enabled,
-            color_desc.Format, motion_desc.Format, output_desc.Format, nr_before
+            color_desc.Format, motion_desc.Format, output_desc.Format, nr_before, nr_in_place
         );
     // Resizing frees textures the previous frame (any slot) may still use.
     if (!textures_match && !wait_for_value(*device, context, pending_work(*view))) {
@@ -1966,6 +1997,7 @@ bool evaluate_d3d11_via_d3d12(
     slot.nr_before = nr_before;
     TimingScope timing{context, slot};
 
+    if (!native_sr) { // The game's own DLSS reads its inputs directly.
     D3D11_BOX color_box{
         color_x + crop.input_base_x, color_y + crop.input_base_y, 0U,
         color_x + crop.input_base_x + crop.input_width,
@@ -1985,6 +2017,7 @@ bool evaluate_d3d11_via_d3d12(
     };
     context->CopySubresourceRegion(textures.motion_vectors.texture11, 0U,
         0U, 0U, 0U, motion, 0U, &mv_box);
+    }
 
     if (settings.peripheral_dlaa_enabled) {
         D3D11_BOX peripheral_color_box{
@@ -2020,7 +2053,7 @@ bool evaluate_d3d11_via_d3d12(
         );
     }
 
-    if (settings.nr_enabled) {
+    if (settings.nr_enabled && !nr_in_place) { // In place: NR reads the SR depth/motion copies above.
         if (!convert_depth_crop(
                 *device, context, depth, depth_desc.Format,
                 depth_x + nr_depth_x.base,
@@ -2048,12 +2081,44 @@ bool evaluate_d3d11_via_d3d12(
         );
     }
 
-    if (nr_before) {
+    if (nr_before && !nr_in_place) {
         const D3D11_BOX nr_box{color_x, color_y, 0U,
             color_x + render_width, color_y + render_height, 1U};
         context->CopySubresourceRegion(textures.nr_color.texture11, 0U, 0U, 0U, 0U, color, 0U, &nr_box);
     }
 
+    const bool measure_dlss = !native_sr && slot.dlss_timing_heap != nullptr &&
+        slot.dlss_timing_readback != nullptr &&
+        device->timestamp_frequency != 0U &&
+        diagnostic_should_sample_gpu_time(
+            DiagnosticGpuTiming::foveated_dlss
+        );
+    ID3D12CommandList* lists[]{device->command_list12};
+    struct InputHistoryCompletion {
+        DlssViewId view;
+        NrProcessingOrder order;
+        std::uint32_t width, height;
+        bool complete{};
+        ~InputHistoryCompletion() {
+            if (!complete) static_cast<void>(dlss_nr_input_history_reset(view, order, false, width, height));
+        }
+    } input_completion{contract.view_id, settings.nr_processing_order, render_width, render_height};
+    if (native_sr) {
+        contract.reset = dlss_nr_input_history_reset(contract.view_id, settings.nr_processing_order,
+            false, render_width, render_height) || contract.reset;
+        result = native->invoke(native->state);
+        if (!ngx_succeeded(result)) {
+            // The game's own evaluation ran and failed: report it, never run it twice.
+            release(context4);
+            diagnostic_note_d3d11_transport_status(D3D11TransportStatus::ngx_evaluation_failed);
+            return true;
+        }
+        static std::atomic<std::uint64_t> native_frames{};
+        const auto native_count = ++native_frames;
+        if (native_count <= 4U || (native_count & (native_count - 1U)) == 0U)
+            trace_event("DX11 transport NR-only: game DX11 DLSS evaluated natively; DLSS-NR only on D3D12 view=%llu frames=%llu",
+                static_cast<unsigned long long>(contract.view_id), static_cast<unsigned long long>(native_count));
+    } else {
     const auto ready_value = device->next_fence_value++;
     if (FAILED(context4->Signal(device->fence11, ready_value)) ||
         FAILED(device->queue12->Wait(device->fence12, ready_value)) ||
@@ -2072,12 +2137,7 @@ bool evaluate_d3d11_via_d3d12(
     transition(device->command_list12, textures.output.resource12,
         D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 
-    const bool measure_dlss = slot.dlss_timing_heap != nullptr &&
-        slot.dlss_timing_readback != nullptr &&
-        device->timestamp_frequency != 0U &&
-        diagnostic_should_sample_gpu_time(
-            DiagnosticGpuTiming::foveated_dlss
-        );
+    // measure_dlss is decided before the native/private SR split.
     if (measure_dlss) {
         slot.dlss_peripheral_timing_recorded = false;
     }
@@ -2090,15 +2150,22 @@ bool evaluate_d3d11_via_d3d12(
     } else if (nr_before) {
         if (measure_dlss) device->command_list12->EndQuery(slot.dlss_timing_heap, D3D12_QUERY_TYPE_TIMESTAMP, 4U);
         slot.dlss_nr_timing_foveated = settings.nr_foveated;
-        transition(device->command_list12, textures.nr_color.resource12,
-            D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        // In place, the SR inputs are already readable (NON_PIXEL_SHADER_RESOURCE).
+        auto& nr_color_input = nr_in_place ? textures.color : textures.nr_color;
+        auto& nr_depth_input = nr_in_place ? textures.depth : textures.nr_depth;
+        auto& nr_motion_input = nr_in_place ? textures.motion_vectors : textures.nr_motion_vectors;
+        transition(device->command_list12, nr_color_input.resource12,
+            nr_in_place ? D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE : D3D12_RESOURCE_STATE_COMMON,
+            D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        if (!nr_in_place) {
         transition(device->command_list12, textures.nr_depth.resource12,
             D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
         transition(device->command_list12, textures.nr_motion_vectors.resource12,
             D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+        }
         DlssNrFrame nr_frame{contract.view_id, DlssNrRoute::d3d11_transport,
-            device->command_list12, textures.nr_color.resource12, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
-            textures.nr_depth.resource12, textures.nr_motion_vectors.resource12,
+            device->command_list12, nr_color_input.resource12, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+            nr_depth_input.resource12, nr_motion_input.resource12,
             render_width, render_height, out_width, out_height,
             0U, 0U, render_width, render_height, 0U, 0U, nr_motion_width, nr_motion_height,
             dlss_nr_ngx_motion_uv_scale(contract.motion_vector_scale_x, render_width),
@@ -2118,6 +2185,11 @@ bool evaluate_d3d11_via_d3d12(
         processing_settings.nr_alignment_border_enabled = false;
         nr_attempt.attempted = true;
         nr_before_succeeded = evaluate_dlss_nr(nr_frame, processing_settings);
+        if (nr_in_place) {
+            // NR wrote its result into the SR colour input; on failure it is untouched.
+            transition(device->command_list12, textures.color.resource12,
+                D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+        } else {
         transition(device->command_list12, textures.nr_depth.resource12,
             D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON);
         transition(device->command_list12, textures.nr_motion_vectors.resource12,
@@ -2139,21 +2211,14 @@ bool evaluate_d3d11_via_d3d12(
         }
         transition(device->command_list12, textures.nr_color.resource12,
             D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+        } // separate NR textures
     }
     if (nr_before && measure_dlss) {
         device->command_list12->EndQuery(slot.dlss_timing_heap, D3D12_QUERY_TYPE_TIMESTAMP, 5U);
         device->command_list12->ResolveQueryData(slot.dlss_timing_heap, D3D12_QUERY_TYPE_TIMESTAMP,
             4U, 2U, slot.dlss_timing_readback, 4U * sizeof(std::uint64_t));
     }
-    struct InputHistoryCompletion {
-        DlssViewId view;
-        NrProcessingOrder order;
-        std::uint32_t width, height;
-        bool complete{};
-        ~InputHistoryCompletion() {
-            if (!complete) static_cast<void>(dlss_nr_input_history_reset(view, order, false, width, height));
-        }
-    } input_completion{contract.view_id, settings.nr_processing_order, render_width, render_height};
+    // input_completion is declared before the native/private SR split.
     contract.reset = dlss_nr_input_history_reset(contract.view_id, settings.nr_processing_order,
         nr_before_succeeded, render_width, render_height) || contract.reset;
 
@@ -2305,13 +2370,13 @@ bool evaluate_d3d11_via_d3d12(
         D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON);
     transition(device->command_list12, textures.color.resource12,
         D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON);
-    if (nr_before) transition(device->command_list12, textures.nr_color.resource12,
+    if (nr_before && !nr_in_place) transition(device->command_list12, textures.nr_color.resource12,
         D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON);
     if (FAILED(device->command_list12->Close())) {
         release(context4);
         return reject_transport(D3D11TransportStatus::synchronization_failed);
     }
-    ID3D12CommandList* lists[]{device->command_list12};
+    // lists is declared before the native/private SR split.
     device->queue12->ExecuteCommandLists(1U, lists);
     crop_motion12_submitted(device->queue12, 1U, lists);
     collect_crop_motion12();
@@ -2328,7 +2393,8 @@ bool evaluate_d3d11_via_d3d12(
         return reject_transport(D3D11TransportStatus::ngx_evaluation_failed);
     }
     auto composite_contract = contract;
-    ID3D11Resource* composite_base = nr_before_succeeded ? textures.nr_color.texture11 : color;
+    ID3D11Resource* composite_base = nr_before_succeeded
+        ? (nr_in_place ? textures.color.texture11 : textures.nr_color.texture11) : color;
     if (nr_before_succeeded) {
         composite_contract.color_base_x = 0U;
         composite_contract.color_base_y = 0U;
@@ -2365,6 +2431,7 @@ bool evaluate_d3d11_via_d3d12(
         release(context4);
         return reject_transport(D3D11TransportStatus::compositing_failed);
     }
+    } // private D3D12 SR (skipped when native_sr)
 
     bool nr_succeeded{};
     if (settings.nr_enabled && !nr_before && !settings.dcs_nr_suppressed) {

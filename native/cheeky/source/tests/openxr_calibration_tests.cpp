@@ -2045,6 +2045,11 @@ int run_openxr_calibration_format_tests() {
         return 1;
     }
 }
+#include "dcs_nr_focus_tests.inc"
+int run_dcs_nr_focus_tests() {
+    try { dcs_nr_focus_test(); return 0; }
+    catch (const std::exception& e) { std::cerr << "DCS NR focus shape: " << e.what() << '\n'; return 1; }
+}
 #include "dcs_status_tests.inc"
 int run_dcs_status_tests() {
     try { dcs_status_block_test(); return 0; }

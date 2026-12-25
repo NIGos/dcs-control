@@ -393,7 +393,7 @@ uevr.lua.add_script_panel("Cheeky Foveated DLSS", function()
                         slider("NR height", "NrHeight", 0.2, 1)
                         slider("NR roundness", "NrRoundness", 0, 1)
                         text("Cosmetic only; no performance impact.")
-                        slider("NR transition", "NrTransitionWidth", 0, 0.3)
+                        slider("NR transition", "NrTransitionWidth", 0, 0.45) -- DCS Control: settings.cpp cap
                     end
                     check("Show NR alignment border", "NrAlignmentBorder")
                 end

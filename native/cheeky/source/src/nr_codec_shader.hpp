@@ -114,11 +114,15 @@ float4 LoadSource0Bilinear(float2 position, uint2 origin, uint2 dimensions) {
     const int2 p10 = clamp(int2(base) + int2(1, 0), minimum, maximum);
     const int2 p01 = clamp(int2(base) + int2(0, 1), minimum, maximum);
     const int2 p11 = clamp(int2(base) + int2(1, 1), minimum, maximum);
-    return lerp(
-        lerp(Source0.Load(int3(p00, 0)), Source0.Load(int3(p10, 0)), fraction.x),
-        lerp(Source0.Load(int3(p01, 0)), Source0.Load(int3(p11, 0)), fraction.x),
-        fraction.y
-    );
+    float4 result = Source0.Load(int3(p00, 0));
+    [branch] if (any(ProxySize != SourceSize)) {
+        result = lerp(
+            lerp(result, Source0.Load(int3(p10, 0)), fraction.x),
+            lerp(Source0.Load(int3(p01, 0)), Source0.Load(int3(p11, 0)), fraction.x),
+            fraction.y
+        );
+    }
+    return result;
 }
 
 float4 LoadSource1Bilinear(float2 position, uint2 dimensions) {
@@ -129,11 +133,15 @@ float4 LoadSource1Bilinear(float2 position, uint2 dimensions) {
     const int2 p10 = clamp(int2(base) + int2(1, 0), int2(0, 0), maximum);
     const int2 p01 = clamp(int2(base) + int2(0, 1), int2(0, 0), maximum);
     const int2 p11 = clamp(int2(base) + int2(1, 1), int2(0, 0), maximum);
-    return lerp(
-        lerp(Source1.Load(int3(p00, 0)), Source1.Load(int3(p10, 0)), fraction.x),
-        lerp(Source1.Load(int3(p01, 0)), Source1.Load(int3(p11, 0)), fraction.x),
-        fraction.y
-    );
+    float4 result = Source1.Load(int3(p00, 0));
+    [branch] if (any(ProxySize != RegionSize)) {
+        result = lerp(
+            lerp(result, Source1.Load(int3(p10, 0)), fraction.x),
+            lerp(Source1.Load(int3(p01, 0)), Source1.Load(int3(p11, 0)), fraction.x),
+            fraction.y
+        );
+    }
+    return result;
 }
 
 float4 LoadSource2Bilinear(float2 position, uint2 dimensions) {
@@ -144,11 +152,15 @@ float4 LoadSource2Bilinear(float2 position, uint2 dimensions) {
     const int2 p10 = clamp(int2(base) + int2(1, 0), int2(0, 0), maximum);
     const int2 p01 = clamp(int2(base) + int2(0, 1), int2(0, 0), maximum);
     const int2 p11 = clamp(int2(base) + int2(1, 1), int2(0, 0), maximum);
-    return lerp(
-        lerp(Source2.Load(int3(p00, 0)), Source2.Load(int3(p10, 0)), fraction.x),
-        lerp(Source2.Load(int3(p01, 0)), Source2.Load(int3(p11, 0)), fraction.x),
-        fraction.y
-    );
+    float4 result = Source2.Load(int3(p00, 0));
+    [branch] if (any(ProxySize != RegionSize)) {
+        result = lerp(
+            lerp(result, Source2.Load(int3(p10, 0)), fraction.x),
+            lerp(Source2.Load(int3(p01, 0)), Source2.Load(int3(p11, 0)), fraction.x),
+            fraction.y
+        );
+    }
+    return result;
 }
 
 float3 UpgradeToneMap(float3 original, float3 proxy, float3 neural) {

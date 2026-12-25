@@ -4197,9 +4197,13 @@ NgxResult evaluate_d3d11_impl(const D3D11RuntimeCallbacks& runtime,
         NgxPresetOverrideScope center_preset{
             parameters, settings.center_preset
         };
+        // NR-only after upscaling: the transport runs the game's own DX11 DLSS
+        // on its handle and adds only DLSS-NR on D3D12.
+        auto native_sr = [&]() noexcept { return original(context, handle, parameters, callback); };
+        const auto native = make_d3d11_native_evaluate(native_sr);
         if (evaluate_d3d11_via_d3d12(
                 context, handle, parameters, settings,
-                current_transport_ngx(runtime), transport_result)) {
+                current_transport_ngx(runtime), transport_result, &native)) {
             dcs_deferred_transport_ok(handle); // DCS VR Control: ends a run of transport failures.
             release_d3d11_peripheral_dlaa_view(handle);
             diagnostic_note_d3d11_execution_path(
@@ -4375,9 +4379,13 @@ NgxResult evaluate_d3d11_c_impl(const D3D11RuntimeCallbacks& runtime,
         NgxPresetOverrideScope center_preset{
             parameters, settings.center_preset
         };
+        // NR-only after upscaling: the transport runs the game's own DX11 DLSS
+        // on its handle and adds only DLSS-NR on D3D12.
+        auto native_sr = [&]() noexcept { return original(context, handle, parameters, callback); };
+        const auto native = make_d3d11_native_evaluate(native_sr);
         if (evaluate_d3d11_via_d3d12(
                 context, handle, parameters, settings,
-                current_transport_ngx(runtime), transport_result)) {
+                current_transport_ngx(runtime), transport_result, &native)) {
             dcs_deferred_transport_ok(handle); // DCS VR Control: ends a run of transport failures.
             release_d3d11_peripheral_dlaa_view(handle);
             diagnostic_note_d3d11_execution_path(

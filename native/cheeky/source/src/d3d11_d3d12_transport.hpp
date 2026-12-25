@@ -41,6 +41,17 @@ void remember_d3d11_ngx_init(
     std::uint32_t sdk_version
 ) noexcept;
 
+// The game's own DX11 evaluation of the current frame (NR-only after-upscaling
+// mode runs it instead of a private D3D12 SR feature).
+struct D3D11NativeEvaluate {
+    NgxResult (*invoke)(void* state) noexcept{};
+    void* state{};
+};
+template<class F>
+[[nodiscard]] D3D11NativeEvaluate make_d3d11_native_evaluate(F& evaluate) noexcept {
+    return {[](void* state) noexcept -> NgxResult { return (*static_cast<F*>(state))(); }, &evaluate};
+}
+
 // Returns true only when the D3D12 transport owned the frame. A false return
 // leaves the game parameter block untouched so the caller can use native DX11.
 [[nodiscard]] bool evaluate_d3d11_via_d3d12(
@@ -49,7 +60,8 @@ void remember_d3d11_ngx_init(
     const NgxParameters* parameters,
     const Settings& settings,
     const D3D11TransportNgx& ngx,
-    NgxResult& result
+    NgxResult& result,
+    const D3D11NativeEvaluate* native = nullptr
 ) noexcept;
 
 // DCS VR Control: wait_ms bounds the wait for the view's private DX12 work; on

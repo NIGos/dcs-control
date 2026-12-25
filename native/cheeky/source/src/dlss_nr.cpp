@@ -594,7 +594,30 @@ void evict_retired_features(ViewState& view) noexcept {
     texture.SampleDesc.Count = 1U;
     texture.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
     texture.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+    // DCS VR Control: adopt another cache entry's intermediates of the same sizes.
+    bool dcs_adopted{};
     if (!gpu.border_only) {
+        for (auto& other_view : views) {
+            for (auto& other : other_view.gpu_resources) {
+                if (dcs_adopted || &other == &gpu || other.border_only || !other.original_output ||
+                    !other.color_proxy || !other.neural_output || other.width != gpu.width ||
+                    other.height != gpu.height || other.working_width != working_width ||
+                    other.working_height != working_height) continue;
+                ID3D12Device* other_device{};
+                if (FAILED(other.original_output->GetDevice(IID_PPV_ARGS(&other_device)))) continue;
+                const bool same_device = other_device == device;
+                other_device->Release();
+                if (!same_device) continue;
+                gpu.original_output = other.original_output; gpu.original_output->AddRef();
+                gpu.color_proxy = other.color_proxy; gpu.color_proxy->AddRef();
+                gpu.neural_output = other.neural_output; gpu.neural_output->AddRef();
+                dcs_adopted = true;
+                trace_event("DLSS-NR intermediates %ux%u (working %ux%u) shared between views",
+                    gpu.width, gpu.height, working_width, working_height);
+            }
+        }
+    }
+    if (!gpu.border_only && !dcs_adopted) {
         result = device->CreateCommittedResource(
             &heap,
             D3D12_HEAP_FLAG_NONE,
@@ -761,6 +784,17 @@ void evict_retired_features(ViewState& view) noexcept {
     const std::uint32_t working_height,
     const bool border_only = false
 ) noexcept {
+    for (auto it = view.gpu_resources.begin(); it != view.gpu_resources.end();) {
+        if (it->last_use + 120U < view.gpu_use_sequence) {
+            it->uses.collect();
+            if (it->uses.empty()) {
+                release_gpu(*it);
+                it = view.gpu_resources.erase(it);
+                continue;
+            }
+        }
+        ++it;
+    }
     for (auto& gpu : view.gpu_resources) {
         if (gpu.border_only == border_only && gpu.game_output == frame.color &&
             (border_only || (gpu.width == region.width && gpu.height == region.height &&

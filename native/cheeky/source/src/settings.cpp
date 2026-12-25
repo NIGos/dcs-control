@@ -336,9 +336,10 @@ void update_settings(const Settings& settings) noexcept {
         nr_roundness_bits,
         std::clamp(settings.nr_roundness, 0.0F, 1.0F)
     );
+    // DCS Control: the DLSS 5 edge fade may be as wide as the Quad Views focus fade (0.45); SR keeps 0.30.
     store_float(
         nr_transition_bits,
-        std::clamp(settings.nr_transition_width, 0.0F, 0.30F)
+        std::clamp(settings.nr_transition_width, 0.0F, 0.45F)
     );
     store_float(
         nr_working_scale_bits,

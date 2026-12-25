@@ -218,7 +218,7 @@ void draw_nr(Settings& s) {
             slider("NR fovea height", s.nr_height, .2F, 1.0F);
             slider("NR roundness", s.nr_roundness, 0.0F, 1.0F);
             ImGui::TextDisabled("Cosmetic only; no performance impact.");
-            slider("NR transition width", s.nr_transition_width, 0.0F, .3F, "%.3f");
+            slider("NR transition width", s.nr_transition_width, 0.0F, .45F, "%.3f"); // DCS Control: settings.cpp cap
         }
         ImGui::Checkbox("Show green alignment border", &s.nr_alignment_border_enabled);
     }

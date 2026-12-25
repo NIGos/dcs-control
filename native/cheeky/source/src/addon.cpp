@@ -1514,8 +1514,8 @@ void draw_nr_controls(Settings& settings, bool& changed) {
             );
             ImGui::TextDisabled("Cosmetic only; no performance impact.");
             changed |= ImGui::SliderFloat(
-                "NR transition width", &settings.nr_transition_width,
-                0.0F, 0.30F, "%.3f", ImGuiSliderFlags_AlwaysClamp
+                "NR transition width", &settings.nr_transition_width, // DCS Control: settings.cpp cap
+                0.0F, 0.45F, "%.3f", ImGuiSliderFlags_AlwaysClamp
             );
         }
     }
