@@ -154,7 +154,7 @@ struct Rig {
       if (views(v)) Pass(dpass::kGBuffer, v, -1);
     if (predicate) ctx->SetPredication(nullptr, FALSE);
     ctx->Flush();
-    ++frame;
+    if (++frame % kPeriod == 8) gpttest::WaitGpuIdle(dev, ctx);  // the pair's copies: read back by the next frames, however busy the PC
   }
   void To(uint64_t phase) {  // up to the frame that is `phase` of 64
     while (frame % kPeriod != phase) Frame();
@@ -255,8 +255,7 @@ void Live() {
     plant();
     r.Frame(), r.Frame(), r.Frame();
     undo();
-    // Both reads come back within a few frames; on a loaded PC WARP takes longer. Never into the next pair (frame 64).
-    for (int i = 0; i < 20 || (i < 56 && g_acc.read + g_acc.lost < 2); ++i) r.Frame(), Sleep(i < 20 ? 0 : 5);
+    for (int i = 0; i < 20; ++i) r.Frame();
   };
   pair([&] { r.items[0].n[0] = 5; }, [&] { r.items[0].n[0] = 0; });
   Check(Over(&Col::pairEmpty) == 450 && Over(&Col::pairFull) == 9, "scope: PLANTED: one empty item filled again within the pair is seen in each of the 9 columns");

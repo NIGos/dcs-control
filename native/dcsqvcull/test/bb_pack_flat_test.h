@@ -742,8 +742,7 @@ inline void HookPath(const DcsFlat& dcs) {
   const bool steady = refs(s.vs) == rvs && refs(s.vb) == rvb && refs(s.ib) == rib && refs(s.args) == rargs &&
                       refs(s.il) == ril && refs(s.ps) == rps;
   for (int k = 0; k < 20 && !g_argChecks.empty(); ++k) {
-    s.c->Flush();
-    Sleep(2);
+    gpttest::WaitGpuIdle(s.d, s.c);
     vbsp::FrameStep(s.c, s.d, 9000 + k);
   }
   Check(g_argsFail.load() == 0 && g_anomalies.load() == 0 && g_meshFail.load() == 0 && g_off.load() == kOffNone,

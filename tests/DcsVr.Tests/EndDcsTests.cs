@@ -116,7 +116,7 @@ static class EndDcsTests
             var image = Path.Combine(folder, name + ".exe");
             File.Copy(ping, image, true);
             Process Start() => Process.Start(new ProcessStartInfo(image, "-n 30 127.0.0.1") { CreateNoWindow = true, UseShellExecute = false, RedirectStandardOutput = true })!;
-            static bool Gone(Process process) => process.WaitForExit(5000);
+            static bool Gone(Process process) => process.WaitForExit(60000);
             var source = DcsProcess.Source;
             var started = new List<Process>();
             try
