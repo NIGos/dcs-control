@@ -149,4 +149,20 @@ private:
     return static_cast<std::uint32_t>(std::lround(std::clamp(pixels, low, 8192.0)));
 }
 
+// DCS Control (0287): the size of the composed images, one swapchain with a
+// slice per eye: the larger eye's, per side. The eyes can differ (a horizontal
+// lens offset or a field of view set per eye): the left eye's size alone gave a
+// larger right eye fewer pixels than the runtime asks for.
+struct FoveatedEyeSize {
+    std::uint32_t width{}, height{};
+};
+[[nodiscard]] inline FoveatedEyeSize foveated_shared_size(std::span<const FoveatedEyeSize> eyes) noexcept {
+    FoveatedEyeSize size;
+    for (const FoveatedEyeSize& eye : eyes) {
+        size.width = std::max(size.width, eye.width);
+        size.height = std::max(size.height, eye.height);
+    }
+    return size;
+}
+
 } // namespace xrfg

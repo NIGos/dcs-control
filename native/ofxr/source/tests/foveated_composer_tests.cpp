@@ -467,6 +467,50 @@ int run_tests() {
         report("rotated focus view", compare(read_back(gpu, target.Get()), periphery, focus, views, false, 1.5f), 1.5f, 2000);
     }
 
+    // 3b. DCS Control (0287): eyes that differ, as headset settings make them: fields of view (tangents left, right,
+    //     up, down), image sizes, heights and cants per eye, in one target sized for the larger eye.
+    {
+        struct Eye {
+            std::array<float, 4> periphery;
+            std::uint32_t pw, ph, fw, fh; // the parts of the sources this eye uses
+        };
+        struct Layout {
+            const char* name;
+            std::array<Eye, 2> eyes;
+            float cant; // degrees, each eye outward
+        };
+        const Layout layouts[]{
+            {"A equal, mirrored", {Eye{{-1.5293f, 1.0324f, 1.2648f, -1.2648f}, 72, 64, 96, 88}, Eye{{-1.0324f, 1.5293f, 1.2648f, -1.2648f}, 72, 64, 96, 88}}, 0},
+            {"B one eye wider", {Eye{{-2.465f, 1.045f, 1.643f, -1.643f}, 72, 64, 96, 88}, Eye{{-1.045f, 2.2215f, 1.643f, -1.643f}, 66, 64, 90, 88}}, 0},
+            {"D wider and higher", {Eye{{-2.465f, 1.045f, 1.693f, -1.593f}, 72, 64, 96, 88}, Eye{{-1.045f, 2.2215f, 1.593f, -1.693f}, 66, 64, 90, 88}}, 0},
+            {"E crop per eye", {Eye{{-1.376f, 0.826f, 1.138f, -0.885f}, 72, 64, 96, 88}, Eye{{-0.619f, 1.071f, 0.759f, -1.012f}, 56, 56, 74, 76}}, 0},
+            {"F canted 5 degrees", {Eye{{-1.2f, 1.1f, 1.2f, -1.2f}, 72, 64, 96, 88}, Eye{{-1.1f, 1.2f, 1.2f, -1.2f}, 72, 64, 96, 88}}, 5},
+            {"G narrow, symmetric", {Eye{{-0.6f, 0.6f, 0.6f, -0.6f}, 72, 64, 96, 88}, Eye{{-0.6f, 0.6f, 0.6f, -0.6f}, 72, 64, 96, 88}}, 0}};
+        for (const Layout& layout : layouts) {
+            auto target = make_texture(gpu, ow, oh, 2, DXGI_FORMAT_R8G8B8A8_TYPELESS);
+            std::array<xrfg::D3D12FoveatedComposeView, 2> views{};
+            for (std::uint32_t eye = 0; eye < 2; ++eye) {
+                const Eye& e = layout.eyes[eye];
+                views[eye] = make_view(periphery_texture.Get(), focus_texture.Get(), eye, e.pw, e.ph, e.fw, e.fh,
+                    xrfg::D3D12FoveatedFocusAlpha::unpremultiplied);
+                const float turn = (eye == 0 ? 1.f : -1.f) * layout.cant * 3.14159265f / 180.f; // the left eye to its left
+                const std::array<float, 4> q{0, std::sin(turn / 2), 0, std::cos(turn / 2)};
+                views[eye].periphery.orientation = views[eye].focus.orientation = q;
+                const auto& p = e.periphery;
+                views[eye].periphery.tangents = p;
+                // The focus: half the eye's view each way, around the head's straight ahead (opposite the cant).
+                const float w = (p[1] - p[0]) / 2, h = (p[2] - p[3]) / 2, ahead = std::tan(turn);
+                const float l = std::clamp(ahead - w / 2, p[0], p[1] - w), d = std::clamp(-h / 2, p[3], p[2] - h);
+                views[eye].focus.tangents = {l, l + w, d + h, d};
+            }
+            check(composer.compose(gpu.queue.Get(), {target.Get(), ow, oh}, views), "compose eyes that differ");
+            check(composer.wait_idle(), "wait");
+            char name[96];
+            std::snprintf(name, sizeof(name), "eyes, layout %s", layout.name);
+            report(name, compare(read_back(gpu, target.Get()), periphery, focus, views, false, 1.5f), 1.5f, 2000);
+        }
+    }
+
     // 4. Typed sRGB sources and target (the pass encodes what it reads and decodes what it writes): the result
     //    is the blend on the encoded values within the round trips' rounding.
     {
@@ -651,7 +695,25 @@ bool composed_size_checks() {
             ok = false;
         }
     }
-    std::printf(ok ? "composed size without a recommended size: all checks passed\n" : "composed size FAILED\n");
+    // DCS Control (0287): eyes of different sizes share the larger one's, per side; equal eyes keep theirs.
+    using Size = xrfg::FoveatedEyeSize;
+    struct Eyes {
+        Size left, right, expected;
+        const char* name;
+    };
+    for (const Eyes& e : {Eyes{{5424, 5356}, {5424, 5356}, {5424, 5356}, "equal eyes"},
+             Eyes{{5424, 5356}, {5048, 5356}, {5424, 5356}, "left eye wider"},
+             Eyes{{5048, 5356}, {5424, 5356}, {5424, 5356}, "right eye wider"},
+             Eyes{{5424, 4100}, {4200, 5356}, {5424, 5356}, "one wider, the other taller"}}) {
+        const std::array<Size, 2> eyes{e.left, e.right};
+        const Size got = xrfg::foveated_shared_size(eyes);
+        if (got.width != e.expected.width || got.height != e.expected.height) {
+            std::printf("composed size, %s: %ux%u, expected %ux%u -> FAILED\n", e.name, got.width, got.height,
+                e.expected.width, e.expected.height);
+            ok = false;
+        }
+    }
+    std::printf(ok ? "composed size: all checks passed\n" : "composed size FAILED\n");
     return ok;
 }
 

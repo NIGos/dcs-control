@@ -8625,8 +8625,13 @@ XrResult layer_create_session_impl(
                     std::vector<XrViewConfigurationView> views(count, {XR_TYPE_VIEW_CONFIGURATION_VIEW});
                     if (XR_SUCCEEDED(enumerate_views(instance, create_info->systemId,
                             XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO, count, &count, views.data()))) {
-                        state->recommended_view_width = views[0].recommendedImageRectWidth;
-                        state->recommended_view_height = views[0].recommendedImageRectHeight;
+                        // DCS Control (0287): of both eyes, the larger.
+                        std::vector<xrfg::FoveatedEyeSize> eyes;
+                        for (const auto& view : views)
+                            eyes.push_back({view.recommendedImageRectWidth, view.recommendedImageRectHeight});
+                        const auto size = xrfg::foveated_shared_size(eyes);
+                        state->recommended_view_width = size.width;
+                        state->recommended_view_height = size.height;
                     }
                 }
             }
@@ -12489,8 +12494,8 @@ void note_single_layer(SessionState& session, std::uint32_t state, std::uint32_t
 // The composed image's size: the runtime's recommended view size (times
 // `foveated_single_layer_scale`); without one, the periphery's field of view
 // at the focus layer's pixel density, never smaller than the periphery image,
-// at most 8192 a side.
-[[nodiscard]] std::pair<std::uint32_t, std::uint32_t> composed_size(
+// at most 8192 a side. One eye's; the swapchain takes the larger of the two (0287).
+[[nodiscard]] xrfg::FoveatedEyeSize composed_size(
     const SessionState& session, const XrCompositionLayerProjectionView& periphery,
     const XrCompositionLayerProjectionView& focus) noexcept {
     const double scale = session.foveated_single_layer_scale / 100.0;
@@ -12626,7 +12631,9 @@ void note_single_layer(SessionState& session, std::uint32_t state, std::uint32_t
             }
             session.foveated_composer = std::move(composer);
         }
-        const auto [width, height] = composed_size(session, periphery.views[0], focus.views[0]);
+        std::array<xrfg::FoveatedEyeSize, 2> eye_sizes{};
+        for (std::size_t v = 0; v < view_count; ++v) eye_sizes[v] = composed_size(session, periphery.views[v], focus.views[v]);
+        const auto [width, height] = xrfg::foveated_shared_size(std::span(eye_sizes).first(view_count));
         if (!ensure_composed_swapchain(session, format, static_cast<std::uint32_t>(view_count),
                 session.composed_swapchain != XR_NULL_HANDLE ? session.composed_width : width,
                 session.composed_swapchain != XR_NULL_HANDLE ? session.composed_height : height)) {
