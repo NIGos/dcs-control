@@ -2,6 +2,8 @@
 # version the scripts accept is one the app parses, and "newer" means what the updater means by it.
 #   ConvertTo-ReleaseVersion '0.7.4-preview.2' -> @{ Numbers = 0,7,4; Suffix = 'preview.2' }, null when it is not one.
 #   Compare-ReleaseVersion $a $b -> -1, 0 or 1 (throws when either is not a version).
+#   Select-NotOlder $version $tag $tags -> the release tags among $tags that $version is not newer than, $tag itself and
+#     names that are no version left out: a release may go out only when there is none.
 
 function ConvertTo-ReleaseVersion([string]$text) {
     if ($null -eq $text -or $text.Length -gt 80) { return $null }
@@ -11,6 +13,9 @@ function ConvertTo-ReleaseVersion([string]$text) {
     [pscustomobject]@{ Numbers = @([int]$match.Groups[1].Value, [int]$match.Groups[2].Value, [int]$match.Groups[3].Value); Suffix = $match.Groups[4].Value }
 }
 
+function Select-NotOlder([string]$Version, [string]$Tag, [string[]]$Tags) {
+    $Tags | ForEach-Object { "$_".Trim() } | Where-Object { $_ -and $_ -ne $Tag -and (ConvertTo-ReleaseVersion $_) -and (Compare-ReleaseVersion $Version $_) -le 0 }
+}
 function Compare-ReleaseVersion([string]$a, [string]$b) {
     $x = ConvertTo-ReleaseVersion $a; $y = ConvertTo-ReleaseVersion $b
     if (-not $x -or -not $y) { throw "Not a version: $(if (-not $x) { $a } else { $b })" }
