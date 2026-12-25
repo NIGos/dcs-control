@@ -74,6 +74,28 @@ commit in `external\` (`scripts/layer-source.ps1`; the pins are at its top).
   Solve the conflicts, look whether upstream dropped a file we keep, move the pin (`git grep` its first seven characters),
   build and run the layer's tests, delete the branch `upstream-files`.
 
+## Old branches and split files
+
+A big file of the engine module is split into parts in the order they had: `src/<name>.h` stays as the index, the parts are
+`src/<name>/*.inc` and compile only in their place there. A split is a commit of its own that moves lines and edits none;
+`scripts/check-same-code.ps1` proves it. Git does not follow the lines into the parts, so a branch from before the split
+conflicts in the whole file. Split the commit it started from and the branch itself in the same way first; git then merges
+part by part. `-s ours` takes nothing over, it only tells git which split is the common start:
+
+```powershell
+$split = '<this checkout>\native\dcsqvcull\tools\split_source'
+# in a worktree of the old branch, for the split files it changed
+git switch -c split-base (git merge-base <integration branch> <old branch>)
+py -3 -I -X utf8 "$split\split_source.py" apply "$split\anchors.json" native/dcsqvcull/src <name>.h ...
+git add native/dcsqvcull/src; git commit -m "<name>.h split as on the integration branch"
+git switch <old branch>; git merge -s ours split-base     # then the same split and commit here
+# in the integration branch's worktree
+git merge -s ours split-base; git merge <old branch>
+```
+
+`anchors.json` fits a branch from before 2026-12-25, `anchors-after-removal.json` a later one. The tool stops at a cut whose
+text the branch changed and names it: put the new text into a copy of the list.
+
 ## Working in parallel (people, agents, scripts)
 
 - Build only in your own worktree. Never build, test or run git in someone else's checkout.

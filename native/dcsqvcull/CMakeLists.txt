@@ -95,7 +95,7 @@ target_link_libraries(DcsQvCullTests PRIVATE user32 kernel32)
 # The profiler check looks for its own module name in the samples.
 set_target_properties(DcsQvCullTests PROPERTIES OUTPUT_NAME test_main)
 # The Lua hook check (r63_lua_hook_test.h) runs ..\lua\DcsQvCull.lua with the stand-in module next to test_main.exe,
-# as in the module's own tree: test_main goes to <build>	est, the hook to <build>\lua.
+# as in the module's own tree: test_main goes to <build>\test, the hook to <build>\lua.
 set_target_properties(DcsQvCullTests PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/test)
 add_dependencies(DcsQvCullTests DcsQvCullFakePayload)
 # #61 / REVIEW_R1 #2 (r61_test.h): two stand-in dxgi.dll proxies, DCS Control's Cheeky loader and another program's.

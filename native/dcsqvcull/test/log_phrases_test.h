@@ -35,23 +35,28 @@ std::string ReadAllSources() {
     } while (FindNextFileW(h, &fd));
     FindClose(h);
   }
-  // R107 split: main.cpp's parts live in src\main\ (same unity build).
-  {
+  // The parts of a split source: src\<name>\*.inc (main.cpp's in src\main), the same unity build.
+  WIN32_FIND_DATAW sub;
+  HANDLE hs = FindFirstFileW((dir + L"*").c_str(), &sub);
+  if (hs == INVALID_HANDLE_VALUE) return all;
+  do {
+    if (!(sub.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || sub.cFileName[0] == L'.') continue;
+    const std::wstring parts = dir + sub.cFileName + L"\\";
     WIN32_FIND_DATAW fd;
-    HANDLE h = FindFirstFileW((dir + L"main\\*.inc").c_str(), &fd);
-    if (h != INVALID_HANDLE_VALUE) {
-      do {
-        FILE* f = nullptr;
-        if (_wfopen_s(&f, (dir + L"main\\" + fd.cFileName).c_str(), L"rb") != 0 || !f) continue;
-        char buf[65536];
-        size_t n;
-        while ((n = fread(buf, 1, sizeof(buf), f)) > 0) all.append(buf, n);
-        all += '\n';
-        fclose(f);
-      } while (FindNextFileW(h, &fd));
-      FindClose(h);
-    }
-  }
+    HANDLE h = FindFirstFileW((parts + L"*.inc").c_str(), &fd);
+    if (h == INVALID_HANDLE_VALUE) continue;
+    do {
+      FILE* f = nullptr;
+      if (_wfopen_s(&f, (parts + fd.cFileName).c_str(), L"rb") != 0 || !f) continue;
+      char buf[65536];
+      size_t n;
+      while ((n = fread(buf, 1, sizeof(buf), f)) > 0) all.append(buf, n);
+      all += '\n';
+      fclose(f);
+    } while (FindNextFileW(h, &fd));
+    FindClose(h);
+  } while (FindNextFileW(hs, &sub));
+  FindClose(hs);
   return all;
 }
 

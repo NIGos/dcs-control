@@ -47,7 +47,7 @@ bytes, a table, a CPU copy, and a new bind per stage. Today those binds are drop
 | Reads past the buffer | stock returns 0 | the slice's tail would give old ring bytes: zero it (the bench charges it); beyond NumConstants the read is 0 again | same as stock |
 | Life of the bytes | NO_OVERWRITE promises that the GPU does not read those bytes any more or yet | one DISCARD per frame and no reuse across frames, or a fence per region | none: UpdateSubresource orders itself |
 | Discard by DCS | a DYNAMIC buffer that DCS maps is another path (about 280 maps a frame) | not taken | not taken |
-| Other threads | a deferred context and the submission thread (`d3d11_submit.h`) keep their own order | the immediate context on the render thread only; off with the submission thread | same |
+| Other threads | a deferred context keeps its own order | the immediate context on the render thread only | same |
 
 The pool is the only shape that leaves our own readers alone. It costs video memory: one buffer per distinct content of a
 frame (the census prints the count).

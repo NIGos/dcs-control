@@ -30,7 +30,7 @@ entries belong to the billboard spread (two setters) and fixation depth (uploads
 
 - an entry holding d3d11's own code is taken for the window;
 - an entry of those owners stays, and the owner calls our note;
-- anything else, or the submit thread: stock.
+- anything else: stock.
 - d3d11 rewrites two when it submits work: put back after each call; a draw whose upload may be missed is stock.
   TreeCull's own calls can be where it submits (WARP: 99 of 5,892 batches): the view's remaining terrain is then DCS's. Not
   measured on a graphics card (`all_levers_test.h`, quiet frames).
@@ -207,7 +207,7 @@ d3d11 has, a fault, somebody else in the buffer classes' slots.
    frame in 200 on the RTX 5090), never a wrong one.
 
 Beside others: TreeCull and the G-buffer recorder run with it (the stage and the targets come back; the recorder's lists write only
-tagged buffers, which are refused). Refused, with the reason in the log: SubmitThread, a D3D proxy, the GapAttrib probe, GapDev,
+tagged buffers, which are refused). Refused, with the reason in the log: a D3D proxy, the GapAttrib probe, GapDev,
 the D3D meter, EmptySkip2. Under 1.5 GB of free video memory everything is given back, from
 2 GB on it returns. Switch-off, another device, a removed device, payload stop: released; if a pass did not leave the hooks in a
 second, the objects are left alone rather than freed under it.

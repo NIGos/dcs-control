@@ -172,7 +172,8 @@ No GO/NO-GO; this is the ranking input. Rules that follow from it:
   in flight; record it and weight CPU candidates by the unpaused numbers.
 - **B5 (terrain recorder / terrain parse):** reopen only if the terrain passes (`TerrainModule` and the terrain
   G-buffer work) take >= 1.5 ms/frame exclusive in A3.
-- **B7 (more culling threads):** retest `CollectThreadsMax` only if the culling rows on worker threads
+- **B7 (more culling threads):** closed: `CollectThreadsMax` was removed on 2026-12-25 (tag
+  `archive/2026-12-25/before-cleanup`, 58dc5e5c). Before: retest it only if the culling rows on worker threads
   (`provider` / `collect objects`) are longer than the render thread's own `aggregated` wait in A1 or A3.
 - **A1 CPU half:** the per-eye single pass is worth its CPU estimate only if the focus G-buffer passes cost
   >= 1.0 ms/frame of render thread in A1 (per-call rows in the GPU pass timing of B3 split the views).

@@ -54,10 +54,6 @@ constexpr Place kGraphicsCore2934[] = {
     {"gc.cascadeShadowPass.casters", 0x8bbd0},
     {"gc.cascadeShadowPass.thunk", 0xa6ec0},
     {"gc.context.updateBuffers", 0x18be0},
-    {"gc.collectRenderablesAggregated", 0xbcc60},
-    {"gc.collectRenderablesAggregated.tryRunCall", 0xbda56},
-    {"gc.simplePass.execute", 0xa95c0},
-    {"gc.simplePass.thunk", 0xa9ed0},
 };
 constexpr Place kCockpitBase2934[] = {
     {"cockpit.ccMTHandlerImpl.vtable", 0x55fb40},
@@ -79,7 +75,7 @@ constexpr Place kCockpitBase2934[] = {
 };
 constexpr Build kBuilds[] = {
     {L"Visualizer.dll", 0x6b214e63u, kVisualizer2934, 14},
-    {L"GraphicsCore.dll", 0x6b214c25u, kGraphicsCore2934, 16},
+    {L"GraphicsCore.dll", 0x6b214c25u, kGraphicsCore2934, 12},
     {L"dx11backend.dll", 0x6b1c53d0u, nullptr, 0},
     {L"edterrainGraphics41.dll", 0x6b214cc8u, nullptr, 0},
     {L"NGModel.dll", 0x6b214ea8u, nullptr, 0},

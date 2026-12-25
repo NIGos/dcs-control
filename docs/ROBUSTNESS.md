@@ -60,7 +60,7 @@ How the code enforces it:
   refused when their function overlaps a zone, or when the zone cannot be located.
 - Upstream work is allowed: reducing terrain visits before they reach the visitor (for example merging each view's water
   sample into its main sample through DCS's own merge path, `[Water] MergeWaterSample`, `robust/water-merge`, merged in
-  r12 and NO-GO for exactness on 2.9.33) is fine, as long as the visitor and
+  r12, NO-GO for exactness on 2.9.33, removed 2026-12-25) is fine, as long as the visitor and
   the check are never touched. `[RtMeasure] QuadtreeWalk` (branch `diag/rt-measure`) times the walk and must never be
   merged.
 
@@ -118,9 +118,8 @@ since wave 2 no lever uses the analysed-stamp fast path.
   masked hashes, and the text digest (code sections with relocated bytes zeroed).
 
 Levers on the manifest: cost weights, G-buffer and shadow recorders, shadow instancing, batching and texture skip, big
-pages, allocator and frame-heap slabs, plain counter, FX constant buffer skip, constant upload skip, texture dedupe,
-task-queue clock, split filter, SRV sites, cascade cache, pass flush, parallel upload, peripheral LOD, low-power pacer,
-cockpit mask / content time / frame start / frame timeline / GPU pass timing OpenXR hooks, view profile pacer, the
+pages, allocator and frame-heap slabs, plain counter, FX constant buffer skip, constant upload count, texture dedupe,
+task-queue clock, split filter, SRV sites, cascade cache, cockpit mask / content time / frame start / frame timeline / GPU pass timing OpenXR hooks, view profile pacer, the
 manifest-based suite counters, and since S7 (r12) every developer lever and counter that used fixed addresses (section 7).
 
 ### 2. By name: exports, imports, RTTI
@@ -194,11 +193,9 @@ hashed-byte changes, shifted fields, the zone refusal, the write ledger, the loa
 | Item | Keys | How it finds DCS now (manifest lever) |
 |---|---|---|
 | Task timing | `[General] Diagnostics` (ttiming) | `TaskTiming`: Scene's seven `collectSceneObjectsInFrustum2<N>` task vtables by RTTI, each `_Do_call` (slot 2, timed) by masked hash; the group pointer (+0x10) learnt from 14 uses. |
-| Join tail counter | `[Suite] JoinTailCount` | `JoinTailCount`: both chunk task vtables by RTTI, the slot-2 thunk exact and its jump to the hashed chunk body, the launcher and inline call by call target and pattern; edCore ThreadPool by RTTI, slot 8 hashed; GraphicsCore's wait loop inside the exported `collectRenderablesAggregated`, its slot learnt, the return address from the site. On 2.9.33 the return address had moved (0xbda59 -> 0xbda49): the reason it did not resolve on 2026-12-10. The 2026-12-11 r12 flight skipped too ("collect wait loop differs"): it flew trial-r12 bc02bccf, before S7. The S7 form resolved in flight on 2026-12-12 (cand-r12d, counter start PASS; [W-19](MEASUREMENTS.md#w-19-culling-join-tail-r15-f3)). |
-| Direct upload | `[Model] DirectUpload`, `[Suite] DirectUploadCount`, `DirectUploadVerify` | `DirectUploadCount` / `DirectUpload`: StructBufferManager slot 8 hashed, page fields (used, data, GPU buffer, stride) and the update slot learnt; DX11StructuredBuffer Map (slot 3) hashed with its buffer fields learnt, Unmap (slot 4) exact; the counter now also requires the learnt page layout. |
-| FX apply skip, FX apply counter | `[D3D] FxApplySkip`, `[Suite] FxApplyCount` | `FxApplyCount` / `FxApplySkip`: SPassBlock vtable by RTTI, Apply = vt[13] hashed; ApplyPassBlock, ApplyRenderStateBlock, ApplyShaderBlock and the record evaluators by call and hash; the three pdata-less leaves by their generated masked signatures; the split filter's state sites, the SRV site, DX11Renderer vt[37] drawIndirect (hash plus image-relative jump table) and its `call [rax+0x68]` site. Every offset read is an instruction byte of those hashed functions. |
-| Late draw runs | `[D3D] LateDrawRuns` | `LateRuns`: ModelMaterialMT and GlassMaterialMT vtables by RTTI, both draws (slot 4), their default routes, the submit, SceneRenderable's render and the draw head's two callees by masked hash; plus `FxApplySkip` (Apply and everything it runs) and `ForwardPass` (slot 19). One missing: the lever stays off. |
-| Forward recorder counter, forward split | `[Suite] ForwardRecCount`, `ForwardSplit` | `ForwardPass`: SimplePassData vtable by RTTI, the execute body by hash, slot 19 must point at a thunk that jumps to it; seven offsets learnt and compared. `ForwardRenderer`: DX11Renderer vt[54] / vt[40] exact, +0xd4 / +0x2120 learnt from drawIndirect. Both had not started since the slot-19 thunk moved (2.9.30 0xa9ed0, 2.9.32+ 0xa9ec0). ModelDesc property classes by RTTI name. |
+| Upload slot of the empty items guard | `[D3D] EmptyItemSkip` | `DirectUploadCount` (`upload_resolve.h`): StructBufferManager slot 8 hashed, page fields (used, data, GPU buffer, stride) and the update slot learnt; DX11StructuredBuffer Map (slot 3) hashed with its buffer fields learnt, Unmap (slot 4) exact; the learnt page layout is required. |
+| FX apply counter | `[Suite] FxApplyCount` | `FxApplyCount`: SPassBlock vtable by RTTI, Apply = vt[13] hashed; ApplyPassBlock, ApplyRenderStateBlock and ApplyShaderBlock by call and hash. |
+| Renderer fields of the G-buffer batching and its counter | `[Model] GBufferBatching`, `[Suite] GBufferRecCount` | `ForwardRenderer`: DX11Renderer vt[54] / vt[40] exact, +0xd4 / +0x2120 learnt from drawIndirect. |
 | G-buffer batching, recorder collection check, G-buffer counter | `[Model] GBufferBatching`, `[Model] GBufferRecorder`, `[Suite] GBufferRecCount` | Found by the S7 sweep (not on the old list). `GBufferBatch`: NGModel draw callees by call and hash, the renderer's `pRenderApi` import slot, DX11Shader vt[27] and the FX SetResource leaf, ModelDesc's five property classes by RTTI with their evaluators; the recorder's collection check uses S3's `GBufferCollections`; the counters share `gbbatch::RendererIn`. |
 | Terrain counter | `[RtMeasure] TerrainRt`, `[Suite] Terrain` | `TerrainCount`: TerrainRenderable vtable by RTTI, vt[6] render hashed (kWrite). |
 | Terrain items | `[Diag] TerrainItems` | `TerrainItems` (+ `TerrainCount`): MetaMaterial and MetaMaterial_Instancer2 vt[8] hashed (kWrite); `TerrainItemsIndirect`: DX11Renderer vt[37]. The stamp gate is gone. |
@@ -223,16 +220,12 @@ virtual calls matter:
   buildObjects lambda, the stream callbacks 0x763d0 / 0x763f0, all found from the call graph and the vtables); their
   indirect calls are binder, FX and renderer slots.
 - **Pass-through only: DX11StructuredBuffer vt[2] / vt[3], DX11ConstantBuffer vt[2]** (dx11backend; `[RtMeasure] EmptyItemsCount` /
-  `EmptyItemsSkip`, developer only, default 0). Slots 2 were hooked before (`[Model] ParallelUpload`, `SkipSameConstantUpload`). DCS's function is always
+  `EmptyItemsSkip`, developer only, default 0). Slots 2 were hooked before (`[Model] ParallelUpload`, `SkipSameConstantUpload`, both removed). DCS's function is always
   called, once, with its own arguments, and never timed: the clock holds the module's own notes only. The known callers in edterrainGraphics41 were shown
   by the disassembly helper, which refuses protected functions, their callers and callees; what protected code itself calls is not looked at.
 - **Kept: InstanceManager2 vt[30] / vt[33]**: leaves without calls.
 - **Kept: terrain build spatial** (0xe51b0): its closure (0xe5e80, 39 functions) holds no zone code; its pool task body
   is a 7-instruction state setter.
-- **Kept: TerrainObject vt[1]** (Visualizer 0x1307f0, timed per class by ForwardRecCount / ForwardSplit, refused by
-  `TargetAllowed` in a forbidden zone): it calls `ITerrainGraphics` vt[5] (edterrainGraphics41 0x10b680), whose 116-function
-  direct closure reaches no zone code and which never reads the layer vector (+0xf60); its only vt+0x50 call is on the
-  dispatch object (+0xf58, `lTerraDispatchGraphics`, whose vt[10] is a two-instruction getter).
 
 #### Retired
 
