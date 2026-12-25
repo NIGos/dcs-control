@@ -195,8 +195,10 @@ for side in ('', '.sha256'): (root / f'artifacts/release/DcsControl-1.2.3-previe
     Check 'a file that differs on GitHub is found, and a missing one' ($run.Exit -eq 1 -and $run.Text.Contains('DIFFERENT DcsControl-1.2.3-preview-win-x64.zip') -and $run.Text.Contains('MISSING DcsControl-1.2.3-User-Manual.pdf')) $run.Text
     Check 'the files go up again, then all is well' ((Run -Draft).Exit -eq 0)
     Add-Content -LiteralPath (Join-Path $release 'DcsControl-1.2.3-preview-sources.zip') 'x'
+    $run = Run
+    Check 'a file changed after the upload: made and tested again, and what rests on it is open' ($run.Exit -eq 2 -and (Same $run.Calls 'package-sources.py', 'release-preflight.ps1 -Stage Test', 'test-release.ps1 -Publish') -and -not @('draft', 'upload', 'compare' | Where-Object { (Get-State).steps.Contains($_) }).Count) "$($run.Calls -join ' | ')"
     $run = Run -Draft
-    Check 'a file changed after the upload: made, tested and put on the draft again' ($run.Exit -eq 0 -and $run.Calls[0] -eq 'package-sources.py' -and $run.Calls -contains 'upload-release.ps1 -Tag v1.2.3-preview -Replace' -and -not @($run.Calls -like 'gh release create*').Count) "$($run.Calls -join ' | ')"
+    Check 'and put on the same draft again' ($run.Exit -eq 0 -and $run.Calls -contains 'upload-release.ps1 -Tag v1.2.3-preview -Replace' -and -not @($run.Calls -like 'gh release create*').Count) "$($run.Calls -join ' | ')"
     Write-File (Join-Path $scratch 'published') ''
     $run = Run
     Check 'after a person published it, the rest of the list is left' ($run.Exit -eq 0 -and $run.Text.Contains('The release is published') -and -not $run.Text.Contains('Publish it there')) $run.Text
