@@ -7,7 +7,7 @@
 // more objects and entries may be held than after 24; creations refused at random (QV_ALL080_TIGHT frames), as with no video memory left;
 // and every creation, map and query refused, as with the card lost. First the two GPU gates in a closed loop.
 // Of the levers behind 0.8 also: BillboardSmallMeshes (a batch of eight-vertex trees), ComputeCullFocus (the focus views' targets are compared too),
-// HookLean, EmptyItemSkipVert, EmptyItemSkipCascade and EmptyItemSkipLean (one list, a view's or a cascade's camera in turn). Not reached here:
+// HookLean, EmptyItemSkipVert and EmptyItemSkipCascade (one list, a view's or a cascade's camera in turn). Not reached here:
 // speedtree4.1's own shaders (tree_cull_test.h has them), HookLean's part under fixation depth (kHlChain; its own suite), the third class's slot in
 // DCS's module, the keys' way from the ini.
 // Not in it: the symbology export with the visor search (visor_test.h), PayloadLean, StreamDedupe's own work, EmptyItemSkip's proof.
@@ -369,7 +369,7 @@ bool Retarget(UINT nw, UINT nh) {
 // --- the levers, each switched as the worker does it
 struct Keys {
   bool cull = false, tree = false, spread = false, water = false, cube = false, shader = false, items = false;
-  bool eight = false, focus = false, hook = false, vert = false, casc = false, lean = false;
+  bool eight = false, focus = false, hook = false, vert = false, casc = false;
   bool gate = true;
   int treeMode = 3;
 } k;
@@ -414,8 +414,7 @@ void VertKey(bool on) {
   k.vert = on, ei::g_vertIn = on;
 }
 void CascKey(bool on) { k.casc = on, ei::g_cascWanted = on; }
-void LeanKey(bool on) { k.lean = on, ei::g_lean = on, eilist::g_lean = on; }
-void MoreKeys(bool on) { SmallKey(on), FocusKey(on), HookKey(on), VertKey(on), CascKey(on), LeanKey(on); }
+void MoreKeys(bool on) { SmallKey(on), FocusKey(on), HookKey(on), VertKey(on), CascKey(on); }
 // Where the empty items' camera looks: a view, or a cascade whose box lies there. DCS draws what its planes keep.
 void ItemsLook(double az, double half) {
   if (half > 0) ei::casc::Cam(az, half);
@@ -525,7 +524,7 @@ void NewFrame() {  // what changes from one frame to the next
 }
 const char* Event() {
   World& w = *W;
-  switch (Pick(26)) {
+  switch (Pick(25)) {
     case 0: OnMissionEvent(2); if (k.items) g_itemsStep = -1; return "mission";
     case 1: CullKey(!k.cull); return "ComputeCull key";
     case 2: TreeKey(k.tree ? 0 : k.treeMode); return "TreeCull key";
@@ -540,7 +539,6 @@ const char* Event() {
     case 22: HookKey(!k.hook); return "HookLean key";
     case 23: VertKey(!k.vert); return "EmptyItemSkipVert key";
     case 24: CascKey(!k.casc); return "EmptyItemSkipCascade key";
-    case 25: LeanKey(!k.lean); return "EmptyItemSkipLean key";
     case 9:  // under 1.5 GB of free video memory, and enough again
       if (!k.cull) return "";
       if (ccull::g_core.load()) {
@@ -688,7 +686,7 @@ void Body() {
   Seen did;
   int bad = 0, seen = 0;
   std::string ended, last[6];
-  uint64_t restarts = 0, lean = 0;
+  uint64_t restarts = 0;
   {  // nothing happens: each does beside the others what it does alone
     w1test::g_rig.waterDepth = .3f, w.s.focus = true;  // hidden
     ItemsLook(0, 0);
@@ -714,7 +712,7 @@ void Body() {
       Frame(true);
       const Sum b = Seen::Now();
       const bool all = b.cull > a.cull && b.tree - a.tree >= 3 && b.packed - a.packed == 8 && b.water - a.water >= 3 && b.items - a.items >= 9 && b.vert - a.vert >= 5 &&
-                       (i & 1 ? b.casc > a.casc : b.view > a.view) && b.eight - a.eight == 2 && b.focus > a.focus && b.hook > a.hook && ei::g_leanNow.load() && !ItemsLost();  // a check now and then keeps a view or a batch
+                       (i & 1 ? b.casc > a.casc : b.view > a.view) && b.eight - a.eight == 2 && b.focus > a.focus && b.hook > a.hook && !ItemsLost();  // a check now and then keeps a view or a batch
       if (!all) printf("  quiet frame %d: terrain %llu, trees %llu, packed %llu, water %llu, items %llu (third class %llu, view %llu, cascade %llu), small trees %llu, focus terrain %llu, table writes without a lock %llu\n", i, b.cull - a.cull, b.tree - a.tree, b.packed - a.packed, b.water - a.water, b.items - a.items,
                        b.vert - a.vert, b.view - a.view, b.casc - a.casc, b.eight - a.eight, b.focus - a.focus, b.hook - a.hook);
       full += all;
@@ -732,7 +730,7 @@ void Body() {
     NewFrame(), ItemsStep();
     const Sum a = Seen::Now();
     const Image on = Frame(true);
-    did.Add(a, Seen::Now()), lean += ei::g_leanNow.load() && Seen::Now().items > a.items;
+    did.Add(a, Seen::Now());
     const int lost = ItemsLost();
     const Image off = Frame(false);
     const int diff = Differ(on, off) | lost;
@@ -751,15 +749,15 @@ void Body() {
   const auto U = [](uint64_t v) { return static_cast<unsigned long long>(v); };
   printf("     all levers: %d frames, %d differ; terrain draws from the cull %llu, tree batches %llu (packed %llu), cubes %llu, grass %llu, clears %llu, water views left out %llu, items left out %llu; TreeCull made anew %llu times\n", seen, bad,
          U(did.cull), U(did.tree), U(did.packed), U(did.cube), U(did.grass), U(did.clear), U(did.water), U(did.items), U(restarts));
-  printf("     all levers: behind 0.8: packed batches of eight-vertex trees %llu, focus views' terrain draws %llu, items left out: third class %llu, by view %llu, by cascade %llu, in %llu frames with the cheaper look; table writes without a lock %llu\n", U(did.eight),
-         U(did.focus), U(did.vert), U(did.view), U(did.casc), U(lean), U(did.hook));
+  printf("     all levers: behind 0.8: packed batches of eight-vertex trees %llu, focus views' terrain draws %llu, items left out: third class %llu, by view %llu, by cascade %llu; table writes without a lock %llu\n", U(did.eight),
+         U(did.focus), U(did.vert), U(did.view), U(did.casc), U(did.hook));
   Check(!bad, "all levers: every frame is DCS's plain drawing bit for bit, whatever came before");
   Check(ended.empty(), "all levers: none ended itself, none faulted");
   Check(w.f->stateKept, "all levers: DCS's state is DCS's behind every tree draw");
   const uint64_t n = static_cast<uint64_t>(frames);
   Check(did.cull > n && did.tree > n / 4 && did.packed > n / 2 && did.cube > n / 40 && did.grass > n / 40 && did.clear > n / 40 && did.water > n / 4 && did.items > n, "all levers: each of them really acted");
 
-  Check(did.eight > n / 4 && did.focus > n / 2 && did.vert > n / 4 && did.view > n / 4 && did.casc > n / 10 && lean > n / 10 && did.hook > n, "all levers: ... and so did each of those behind 0.8");
+  Check(did.eight > n / 4 && did.focus > n / 2 && did.vert > n / 4 && did.view > n / 4 && did.casc > n / 10 && did.hook > n, "all levers: ... and so did each of those behind 0.8");
 
   // planted: the comparison must see both
   ItemsKey(false), WaterKey(false), SpreadKey(true), CullKey(false), TreeKey(0);
@@ -984,7 +982,7 @@ void Run() {
     w1::g_vtKind.clear(), w1::g_gapMs = gap;
     ei::LvEnd();
     ev::EndV();
-    ei::g_viewWanted = ei::g_cascWanted = false, eilist::g_lean = false, ei::g_mid = {};
+    ei::g_viewWanted = ei::g_cascWanted = false, ei::g_mid = {};
     vbsp::g_small = false, ccull::g_focusWant = false, SetHookLean(hookLean), timercache::g_on = timer;
     ei::g_phase = ei::kOff, ei::g_dead = false, ei::g_watch = false, ei::g_quiet = false;
     tslots::g_obs = nullptr;

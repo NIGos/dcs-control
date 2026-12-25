@@ -369,7 +369,7 @@ struct Config {
   int emptyItemSkipAhead = 15;
   // EmptyItemSkipView (live, default 0): also the items that are empty only because all they could draw is out of the view (notes/empty-items-view.md).
   bool emptyItemSkipView = false;
-  bool emptyItemSkipVert = false, rtmEmptyItemSkipVertSplit = false, emptyItemSkipLean = false, rtmEmptyItemSkipLeanSplit = false;
+  bool emptyItemSkipVert = false, rtmEmptyItemSkipVertSplit = false;
   // EmptyItemSkipCascade (live, default 0): also the cascades' items whose objects all lie outside the cascade's own box (notes/empty-items-cascade.md).
   bool emptyItemSkipCascade = false, rtmEmptyItemSkipCascadeSplit = false;
   // [D3D] CubeOverlap (cube_overlap.h, live): the cockpit reflection cube's seven filter passes without the waits between
@@ -1134,6 +1134,7 @@ const RetiredKey kRetiredKeys[] = {
     {L"D3D", L"FocusBroadcastStartDelay", kRetFbc, kTuning},
     {L"D3D", L"FocusBroadcastTestsPerFrame", kRetFbc, kTuning},
     {L"D3D", L"TerrainPrefetch", kRetTil, kSwitch},
+    {L"D3D", L"EmptyItemSkipLean", kRetTil, kSwitch},
     {L"Suite", L"FocusGeomProbe", kRetFbc, kSwitch},
     {L"Suite", L"FocusBcastProbe", kRetFbc, kSwitch},
     {L"Suite", L"FocusBcastTiming", kRetFbc, kSwitch},

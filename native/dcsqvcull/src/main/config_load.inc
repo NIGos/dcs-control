@@ -580,8 +580,6 @@ void LoadConfig(bool initial) {
   c.emptyItemSkipLogSec = (std::max)(2, (std::min)(600, static_cast<int>(GetPrivateProfileIntW(L"D3D", L"EmptyItemSkipLogSec", 10, ini.c_str()))));
   c.emptyItemSkipFlight = GetPrivateProfileIntW(L"D3D", L"EmptyItemSkipFlight", 0, ini.c_str()) == 1;  // notes/empty-items-flight.md
   c.emptyItemSkipAhead = (std::max)(3, (std::min)(60, static_cast<int>(GetPrivateProfileIntW(L"D3D", L"EmptyItemSkipAhead", 15, ini.c_str()))));
-  c.emptyItemSkipLean = GetPrivateProfileIntW(L"D3D", L"EmptyItemSkipLean", 0, ini.c_str()) == 1;  // the same decisions for less; needs EmptyItemSkip
-  c.rtmEmptyItemSkipLeanSplit = GetPrivateProfileIntW(L"RtMeasure", L"EmptyItemSkipLeanSplit", 0, ini.c_str()) == 1;
   c.emptyItemSkipVert = GetPrivateProfileIntW(L"D3D", L"EmptyItemSkipVert", 0, ini.c_str()) == 1;  // the third class of terrain items; needs EmptyItemSkip
   c.rtmEmptyItemSkipVertSplit = GetPrivateProfileIntW(L"RtMeasure", L"EmptyItemSkipVertSplit", 0, ini.c_str()) == 1;
   c.emptyItemSkipCascade = GetPrivateProfileIntW(L"D3D", L"EmptyItemSkipCascade", 0, ini.c_str()) == 1;  // notes/empty-items-cascade.md; needs EmptyItemSkip
