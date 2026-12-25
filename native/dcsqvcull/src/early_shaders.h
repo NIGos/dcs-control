@@ -1824,7 +1824,7 @@ inline BeginView BeginViewOf(void* pass, uint32_t mask) {
 
 // R1: the billboard spread / packing frame id. ptiming::g_execFrame counts Quad Views collects (g_quadFrame); without
 // Quad Views it is the pass execute's argument, constant live, and packing never saw a new frame (its per-pass records
-// never turned over). Then frames by pass structure are added (mkit::FrameTrack, as per_eye_live.h); with Quad Views
+// never turned over). Then frames by pass structure are added (mkit::FrameTrack); with Quad Views
 // the id is g_execFrame as before (the track is not even fed).
 inline uint64_t VbFrame(void* pass) {
   const uint64_t f = ptiming::g_execFrame.load(std::memory_order_relaxed);

@@ -1131,13 +1131,13 @@ Result AnalyzeWith(std::vector<Done>& done, NameFn nameOf) {
 Result Analyze(std::vector<Done>& done, std::string (*nameOf)(uint32_t) = &pident::NameOf) {
   return AnalyzeWith(done, [nameOf](void*, uint32_t id) { return nameOf(id); });
 }
-// Named by pass pointer, for callers that classified the pointers themselves while the passes ran (vrs_probe.h's
-// tags, w1_water.h): a key only. Never pass a function that reads the object (ptiming::RttiName):
+// Named by pass pointer, for callers that classified the pointers themselves while the passes ran
+// (w1_water.h): a key only. Never pass a function that reads the object (ptiming::RttiName):
 // it may have been freed or reused since; use the identity overload.
 Result Analyze(std::vector<Done>& done, std::string (*nameOf)(void*)) {
   return AnalyzeWith(done, [nameOf](void* p, uint32_t) { return nameOf(p); });
 }
-// Both (per_eye_live.h: its stand-in pass pointers by pointer, every other pass by identity).
+// Both, for stand-in pass pointers.
 Result Analyze(std::vector<Done>& done, std::string (*nameOf)(void*, uint32_t)) {
   return AnalyzeWith(done, nameOf);
 }

@@ -77,7 +77,7 @@ tree; do not re-vendor over them (use -Only for other files):
 - one FNV-1a 64: src/fnv.h (new, namespace qvfnv) and test/fnv_test.h (new,
   known answers per call site). Call sites switched, same names and same
   results: src/reloc.h (removed in S6), ovl_cpu.h (its Fnv removed in S6), chain_fast.h, audio_hooks.h,
-  focus_twin_math.h, shadow_inst.h,
+  focus_twin_math.h (removed 2026-12-25), shadow_inst.h,
   gb_count.h, empty_skip.h (short offset); test/test_main.cpp runs
   fnvtest::Run(). The FNV loops in vram_count.h (other argument order) and the
   other differing copies were left as they are.
@@ -96,7 +96,7 @@ Same rule: do not re-vendor over these (use -Only for other files). The f8 files
   invariants_test.h, test_main.cpp. gb_rec.h and test_main.cpp are also touched by f8 (qvini, fnv): both sides kept.
 - perf/f7-d3d11-submit 16130ba3 ([D3D] SubmitThread, default 0): CMakeLists.txt, src/d3d11_submit.h (new),
   src/d3d11_submit_wire.h (new), d3d_proxy.h, d3dstate.h, dlss_views.h, fixation_depth.h (InD3d11 also accepts the
-  private table's stubs), focus_twin.h (same), main/config.inc, main/config_load.inc, main/exports.inc,
+  private table's stubs), focus_twin.h (same; removed 2026-12-25), main/config.inc, main/config_load.inc, main/exports.inc,
   main/features.inc, main/worker.inc; test/d3d11_submit_test.cpp (new), invariants_test.h, test_main.cpp.
   config.inc, config_load.inc, worker.inc, fixation_depth.h, invariants_test.h and test_main.cpp are touched by
   overhead-native too (git merged them without a conflict).

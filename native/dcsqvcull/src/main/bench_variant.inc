@@ -90,10 +90,6 @@ void SetBenchVariant(bool on) {
     ApplyBigPages(on);
     return;
   }
-  if (g_benchActiveMode.load() == 20) {
-    BenchUseCompactTexTable(on);
-    return;
-  }
   if (g_benchActiveMode.load() == 19) {
     g_shadowTexSkipOn = on;
     ApplyShadowTexSkip();

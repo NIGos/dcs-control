@@ -208,37 +208,6 @@ inline void* Variant() {
   return SmallRt(kSr2TexFlags) ? reinterpret_cast<void*>(&HookOne) : reinterpret_cast<void*>(&Hook);
 }
 
-#if DCSQV_DEV_RESEARCH
-// Previous fast path (24-byte entries keyed by the cached time's bits), kept
-// for the A/B against the 16-byte table (bench mode 20; research build only).
-struct FastEntryV1 {
-  void* tex;
-  uint64_t size;
-  uint64_t ms;
-};
-FastEntryV1 g_fastV1[4096];
-
-uint64_t __fastcall HookV1(void* tex, uint64_t packedSize) {
-  if (g_measure.load(std::memory_order_relaxed)) return HookMeasured(tex, packedSize);
-  const uint64_t ms = timercache::g_orig ? Tick(0) : Tick(__rdtsc());
-  FastEntryV1& e = g_fastV1[((reinterpret_cast<uint64_t>(tex) >> 4) ^ (packedSize * 0x9E3779B1u)) & 4095];
-  if (e.tex == tex && e.size == packedSize && e.ms == ms && g_dedupe.load(std::memory_order_relaxed)) return 0;
-  e.tex = tex;
-  e.size = packedSize;
-  e.ms = ms;
-  return g_orig(tex, packedSize);
-}
-
-// Bench mode 20: true = 16-byte table (shipped), false = previous table.
-void UseCompactTable(bool on) {
-  if (!g_orig || !g_attached.load()) return;
-  resolve::ledger::HookSlot(g_grant, reinterpret_cast<void*>(on ? &Hook : &HookV1), nullptr);
-}
-#else
-// The shipped build has only the 16-byte table ([Suite] BenchTexTable: "not in this build", main/suite.inc).
-void UseCompactTable(bool) {}
-#endif
-
 bool Install(double tscHz) {
   if (g_orig) return true;
   auto* base = reinterpret_cast<uint8_t*>(GetModuleHandleW(L"dx11backend.dll"));
@@ -277,7 +246,7 @@ void SetAttached(bool on) {
 
 // Small RT 2: the variant ([D3D] RtLeanOff 4096, SmallRt2Timing) as applied each worker second (perception_tick.inc):
 // the slot rewritten only when it holds another of our three. A slot holding something else (dx11backend's own
-// function: detached; the research table) is left as it is.
+// function: detached) is left as it is.
 void ApplyVariant() {
   if (!g_orig || !g_slot || !g_attached.load()) return;
   void* const want = Variant();

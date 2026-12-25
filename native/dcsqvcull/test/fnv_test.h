@@ -25,10 +25,6 @@ void Run() {
   // Each switched call site, on the same inputs as the old copy it replaced.
   Check(chainfast::Fnv64(a, 256) == kA && chainfast::Fnv64(s, 9) == kS && chainfast::Fnv64(a, 0) == kEmpty, "fnv known answers: chain_fast.h Fnv64");
   Check(audhk::Fnv(a, 256) == kA && audhk::Fnv(s, 9) == kS && audhk::Fnv(a, 0) == kEmpty, "fnv known answers: audio_hooks.h Fnv");
-#if DCSQV_DEV_RESEARCH  // focus_twin_math.h is compiled only in the research build (FocusTwin is shelved)
-  Check(ftwin::Fnv1a(a, 256) == kA && ftwin::Fnv1a(s, 9, seed) == kSeeded && ftwin::Fnv1a(a, 0) == kEmpty && ftwin::Fnv1a(a + 100, 156, ftwin::Fnv1a(a, 100)) == kA,
-        "fnv known answers: focus_twin_math.h Fnv1a (seeded and chained)");
-#endif
   Check(shadowinst::Fnv64(a, 256) == kA && shadowinst::Fnv64(s, 9, seed) == kSeeded && shadowinst::Fnv64(a, 0) == kEmpty,
         "fnv known answers: shadow_inst.h Fnv64");
   Check(gbcount::Fnv(a, 256) == kA && gbcount::Fnv(s, 9, seed) == kSeeded && gbcount::Fnv(a, 0) == kEmpty, "fnv known answers: gb_count.h Fnv");

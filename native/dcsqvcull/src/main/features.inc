@@ -68,8 +68,6 @@ static const bool g_resolveWired = (resolve::ledger::g_hookSlot = &HookSlot, res
 #include "perf_mon.h"  // R30: env/perf/features/warmup/toggle/vram lines and the governor's driver
 #include "thread_place.h"  // R39: [Threads] Census (default off) / WorkerPlacement (R44: default 2, selective)
 #include "frame_timeline.h"  // R52: [Perf] FrameTimeline / PoseProbe / EventLog (measure only, default 0)
-#include "focus_twin.h"  // R123: [Model] FocusTwin (opt-in, default 0): focus terrain patches replayed from the periphery
-#include "vrs_probe.h"  // R139: [Suite] VrsProbe (measure only, default 0): NvAPI variable rate shading A/B probe
 #include "measure_kit.h"  // Perf audit 2026-11-10: pass timeline, chain census, GPU bundle (measure only, default 0)
 #include "periph_census.h"  // Perf audit B6: periphery instance census ([Suite] PeriphCensus, measure only, default 0)
 #include "asub_grid.h"  // "Faster object culling": addsubobjects with a GPU-sized grid ([ChainFast] AsubGpuGrid; the app writes 1 on, 0 off; module default 0)
@@ -85,9 +83,7 @@ static const bool g_resolveWired = (resolve::ledger::g_hookSlot = &HookSlot, res
 #include "small_exact.h"  // small exact levers' A/B: [D3D] SmallExactOff / SmallExactLogSec / SmallExactBlock (measure only, default 0)
 #include "small_rt2.h"  // small RT 2's scope line: [D3D] SmallRt2Timing (measure only, default 0) with SmallExactLogSec / Block
 #include "dxbc_container.h"  // DXBC containers read and built, their checksum
-#include "per_eye_pass.h"  // One geometry pass per eye, stage 0 (PER_EYE_PASS_DESIGN.md): pure parts, [Suite] PerEyePassCensus (default 0)
 #include "bb_pack.h"  // billboard packing, "Packed distant trees", on vb_spread.h's hook ([D3D] BillboardPack; the app writes 16 on, 0 off; module default 0; uses pep)
-#include "per_eye_live.h"  // ... stage 2: live captures C2 / C4 / C5 / C7 ([Suite] PerEyeC2 / C4 / C5 / C7 seconds, measure only, default 0)
 #include "audio_voice.h"   // binaural audio ([Audio] Binaural, default 0): ed_sound structures, mono gain rule, VoiceMeta
 #include "audio_render.h"  // binaural audio: the output rule inside ed_sound's mix, re-pan fallback, budget, events
 #include "audio_sim.h"     // binaural audio: voice ownership and the tag (simulation thread)

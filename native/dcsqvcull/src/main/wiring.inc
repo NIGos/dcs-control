@@ -555,7 +555,6 @@ void ApplyAllocSlabs() {
   if (allocslab::Prepare())
     Log("model allocator: prepared on a live enable ([Model] AllocSlabs); the detour is written at the next collect");
 }
-void BenchUseCompactTexTable(bool on) { texbind::UseCompactTable(on); }
 void ApplyParUpload(bool on) {
   if (on && !parupload::Install()) {
     parupload::g_on = false;

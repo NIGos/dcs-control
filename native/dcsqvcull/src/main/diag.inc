@@ -339,10 +339,9 @@ void CullLog(const ccull::Acc& a, const char* what, double sec) {
   if (g_s.cullMode >= 2) Log("%s", ccull::LeverLine(a, what, g_s.cullMode, sec, g_tscHz).c_str());
   if (const std::string f = ccull::FocusLine(a, what, sec); !f.empty()) Log("%s", f.c_str());
 }
-// What the lever cannot run beside. SubmitThread, a D3D proxy, the command-list probe (GapAttrib, the VRS probe): Install refuses them.
+// What the lever cannot run beside. SubmitThread, a D3D proxy, the command-list probe (GapAttrib): Install refuses them.
 const char* CullRefused(const Config& c) {
   if (c.submitThread) return "[D3D] SubmitThread is set";
-  if (c.focusTwin) return "[Model] FocusTwin is set";
   if (c.rtmEmptySkip2) return "[RtMeasure] EmptySkip2 is set";
   if (c.gapDev) return "[GapDev] Enable is set";
   if (c.d3dMeter) return "[D3D] Meter is set";
@@ -532,7 +531,7 @@ void StereoTick(bool want) {
     s.stereoLast = now, s.stereoFrames = f;
     return;
   }
-  const std::string why = g_cfg.focusTwin ? "FocusTwin changes the periphery views" : spst::Start(ccull::g_dev);
+  const std::string why = spst::Start(ccull::g_dev);
   if (!why.empty()) {
     if (why != s.stereoWhy) Log("stereo terrain: NOT running: %s", why.c_str());
     s.stereoWhy = why;

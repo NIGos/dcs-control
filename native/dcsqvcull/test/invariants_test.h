@@ -69,9 +69,8 @@ const NotParts kNotParts[] = {
      "cascadeCacheMask cascadeCacheMaxAge cascadeCacheMarginPct cascadeCacheVerify cascadeCacheNear "
      "splitFilterOps shadowRecorderScope "
      "shadowRecorderWaitUs shadowRecorderPriority shadowRecorderSplit shadowRecorderHelpers shadowRecorderInstancing "
-     "shadowRecorderNest smallGpuBundle recordersEmulatedLists focusTwinInstancer suiteFocusTwinTapBaseline "
-     "suiteFocusTwinEarlyStop suiteFocusTwinShadow suiteFocusTwinAuditEvery suiteFocusTwinTrust suiteFocusTwinIsland "
-     "suiteFocusTwinChunk suiteFocusTwinPredTol suiteFocusTwinPatches suiteFocusTwinVerify gbufferRecorderScope "
+     "shadowRecorderNest smallGpuBundle recordersEmulatedLists "
+     "gbufferRecorderScope "
      "gbufferRecorderWaitUs gbufferRecorderIsland gbufferRecorderMaxSegments gbufferRecorderHelpers "
      "gbufferRecorderCockpit gbufferRecorderByOrdinal fxApplySkipVerify fxApplySkipVerifyEvery fxApplySkipLogSec "
      "waterProbe prefetchWindowMs prefetchTableBits prefetchSpinCap placeRecheckSec placeRecheckMode shadowPlanWaitUs "
@@ -122,9 +121,9 @@ const NotParts kNotParts[] = {
      "profileSeconds profileThreads profilePeriodMs profilePayload suiteProfile suiteSelfTest suiteBenchPartition suiteBenchIsolation "
      "suiteBenchTimerRes diagnostics suiteBenchShadow suiteBenchAllocSlabs suiteBenchTexDedupe suiteBenchEngine "
      "motionSeconds suiteQuick suiteBenchTriPlain suiteBenchCbSkip suiteBenchMicro suiteBenchCostWeights suiteTerrain "
-     "suiteBenchCbUpload suiteBenchPacer motionSweep motionProfile motionTaxi suiteBenchShadowTex suiteBenchTexTable "
+     "suiteBenchCbUpload suiteBenchPacer motionSweep motionProfile motionTaxi suiteBenchShadowTex "
      "suiteBenchBigPages suiteBenchParUpload suiteDirectUploadVerify suiteBenchDirectUpload motionCounters "
-     "suiteShadowInstCompile suiteGBufferInstCompile suiteGBufferTexCount suiteFxApplyCount suiteCbShareCount terrainPrefetchSpanSec suitePerEyePassCensus "
+     "suiteShadowInstCompile suiteGBufferInstCompile suiteGBufferTexCount suiteFxApplyCount suiteCbShareCount terrainPrefetchSpanSec "
      "suiteDirectUploadCount suiteSrvSpanCount suiteJoinTailCount suiteShadowRecCount suiteGBufferRecCount "
      "suiteForwardRecCount suiteForwardSplit suiteGpuPassTiming suiteGpuPassStats suiteGpuPassTimingMode suiteGapAttrib suiteGapAttribCalEvery "
      "suiteGapAttribDump gapDev "
@@ -533,7 +532,7 @@ struct KeyVal {
 };
 const KeyVal kModuleOnlyOn[] = {
     {L"Model", L"ParallelUpload", L"1"},  {L"Model", L"DirectUpload", L"1"},     {L"Model", L"SrvTailTrim", L"1"},
-    {L"Model", L"PassFlush", L"0xff"},    {L"Model", L"FocusTwin", L"1"},
+    {L"Model", L"PassFlush", L"0xff"},   
     {L"Effects", L"SkipSameConstantUpload", L"1"}, {L"General", L"LowPowerPacer", L"1"}, {L"D3D", L"FxApplySkip", L"2"},
     {L"Views", L"LampLight", L"1"}, {L"Views", L"FarGroundShade", L"1"}, {L"Views", L"SunGlare", L"1"},  // view_fix.h (default 0)
     {L"Cull", L"Enabled", L"1"},
@@ -559,7 +558,6 @@ void PresetRequested() {
   w1::g_mode = 3;
   wmerge::g_mode = 1;  // F9 (offline the hook never installs: the kill switch's Apply must still clear the mode)
   fxskip::g_mode = 2;
-  ftwin::g_active = true;
   eskiplive::g_on = eskiplive::g_hookLive = eskiplive::g_v2 = true;  // audit I3 (SetEngineOff leaves g_v2UninstallReq set: cleared after)
 }
 

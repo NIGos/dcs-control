@@ -236,8 +236,8 @@ virtual calls matter:
 
 #### Retired
 
-- **Focus twin** (`[Model] FocusTwin`, `FocusTwinInstancer`): shelved R151, compiled only in the research build, its
-  places fixed RVAs of 2.9.30-2.9.32. Not ported (no gain even if fixed); it never installs ("retired" line), row in
+- **Focus twin** (`[Model] FocusTwin`, `FocusTwinInstancer`): shelved R151, its places fixed RVAs of
+  2.9.30-2.9.32. Not ported (no gain even if fixed); removed on 2026-12-25 (retired key), row in
   [LEVERS.md](LEVERS.md#removed).
 
 ## Open list: items that are not robust yet

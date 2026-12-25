@@ -44,7 +44,7 @@ const Cost kCosts[] = {
     {"r130test", 9}, {"r132test", 29}, {"dlsspartstest", 0}, {"dlssbench", 10000}, {"drqtest", 5300}, {"dlsscosttest", 4400}, {"dlsslifetest", 9600},
     {"dlssval", 39000}, {"rtlean", 6100}, {"srt2test", 1100}, {"pleantest", 6300}, {"treestest", 13}, {"ipdsparsetest", 0}, {"diagtest", 380},
     {"cculltest", 210000}, {"alltest", 237000}, {"spsttest", 25000}, {"fbtest", 1}, {"contracttest", 1500}, {"dlssperf", 34000}, {"r133test", 63},
-    {"peptest", 410}, {"shelvedtest", 18}, {"vfxtest", 4000}, {"tptest", 920}, {"ftltest", 230}, {"r59stop", 1}, {"r59map", 290}, {"r59helmet", 1},
+    {"vfxtest", 4000}, {"tptest", 920}, {"ftltest", 230}, {"r59stop", 1}, {"r59map", 290}, {"r59helmet", 1},
     {"r59tls", 0}, {"r59xr", 480}, {"r59pflog", 7}, {"r62dev", 21}, {"r62log", 19}, {"r62gbl", 0}, {"r62fx", 31}, {"r62nt", 0}, {"r63scene", 4},
     {"r63sr", 0}, {"r63tick", 0}, {"r63big", 18}, {"r63lua", 81}, {"r63env", 1}, {"r77", 4800}, {"r79", 1}, {"agltest", 0}, {"r83", 3600},
     {"r10xr", 21}, {"regress07test", 6}, {"r94", 210}, {"r95test", 162000}, {"r101test", 7900}, {"r64test", 0}, {"r144test", 45}, {"mktest", 0},

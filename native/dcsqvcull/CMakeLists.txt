@@ -12,12 +12,9 @@ set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded")
 # and KnownComponents.txt see an unchanged payload as unchanged. Nothing compares this module's own timestamp.
 set(DCSQV_OPTS /W4 /O2 /wd4201 /Brepro $<$<COMPILE_LANGUAGE:CXX>:/EHsc /permissive->)
 set(DCSQV_DEFS WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE)
-# Shelved research code (src/build_flags.h): off in the shipped build; a developer build turns it back on
-# (scripts/build-dcsqvcull.ps1 -Research) and the parts' own tests build and run with it. The SRV tail trim is on in
-# every build since 2026-12-13 (its option stays for a hand-made build without it).
-option(DCSQV_DEV_RESEARCH "Build the shelved research parts (focus twin, per-eye live captures, VRS probe, three views, periphery LOD capture)" OFF)
+# The SRV tail trim (src/build_flags.h) is on in every build since 2026-12-13; its option stays for a hand-made build without it.
 option(DCSQV_DEV_SRVTRIM "Build the setShaderResources tail trim ([Model] SrvTailTrim; shipped since 2026-12-13)" ON)
-set(DCSQV_FLAG_DEFS DCSQV_DEV_RESEARCH=$<BOOL:${DCSQV_DEV_RESEARCH}> DCSQV_DEV_SRVTRIM=$<BOOL:${DCSQV_DEV_SRVTRIM}>)
+set(DCSQV_FLAG_DEFS DCSQV_DEV_SRVTRIM=$<BOOL:${DCSQV_DEV_SRVTRIM}>)
 
 # Stable loader, loaded once by the Lua hook; hot-reloads the payload.
 add_library(DcsQvCull SHARED src/loader.cpp)
@@ -277,11 +274,3 @@ target_include_directories(DcsQvCullDlssJitterHarness PRIVATE ${DCSQV_BINAURAL_I
 target_link_libraries(DcsQvCullDlssJitterHarness PRIVATE user32 kernel32 d3d11 dxgi)
 set_target_properties(DcsQvCullDlssJitterHarness PROPERTIES OUTPUT_NAME dlss_jitter_harness RUNTIME_OUTPUT_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/test)
 
-# Probe P1 of PER_EYE_PASS_DESIGN.md: a toy app for an NVIDIA GPU (single-pass stereo with a second position: the
-# pixel shader's view index, a patched clone against two stock passes). Built, never run by ctest (it needs the GPU);
-# run <build>/test/pep_p1_probe.exe by hand (QV_PEP_ARCHIVE=<copy of metashaders2> also offers the cache's clones
-# to NvAPI).
-add_executable(DcsQvCullPepP1Probe test/pep_p1_probe.cpp)
-target_compile_options(DcsQvCullPepP1Probe PRIVATE /W4 /O2 /EHsc)
-target_compile_definitions(DcsQvCullPepP1Probe PRIVATE NOMINMAX)
-set_target_properties(DcsQvCullPepP1Probe PROPERTIES OUTPUT_NAME pep_p1_probe RUNTIME_OUTPUT_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/test)

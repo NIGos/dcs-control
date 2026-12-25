@@ -487,7 +487,7 @@ void CensusReport(const CensusAcc& acc, const std::function<std::string(const Ch
   }
 }
 
-// `extra` (per_eye_live.h's C7 line): called with the accumulated census after the report.
+// `extra`: called with the accumulated census after the report.
 void ChainCensusPhase(int seconds, std::atomic<uint64_t>& frameCounter,
                       const std::function<void(const CensusAcc&)>& extra = nullptr,
                       const std::function<void(const CensusFrame&)>& eachFrame = nullptr) {

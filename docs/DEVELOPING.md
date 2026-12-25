@@ -328,23 +328,18 @@ To publish a notice:
 
 ## Parked features
 
-- **Three views** (DcsQvCull `[Views] ThreeViews=1`, `native/quadviews/dcsvr_threeviews.h`, Quad Views patch 0020):
-  parked after the headset test on 2026-11-21 (too many artefacts in the right eye). The code stays in place and off;
-  the app has no control for it and never writes the key. Its decision half (`three_views.h`) is now shelved research
-  code (below): only a developer build turns it on, through `DcsQvCull.ini` or the Developer-mode ini.
+- **Three views** (`native/quadviews/dcsvr_threeviews.h`, Quad Views patch 0020): parked after the headset test on
+  2026-11-21 (too many artefacts in the right eye). DcsQvCull's half (`[Views] ThreeViews`, the culling and the engine
+  fill) was removed on 2026-12-25; the Quad Views half stays in place and has no engine that asks for it. The old state is
+  the tag `archive/2026-12-25/before-cleanup` (58dc5e5c). The app has no control for it and never writes the key.
   Rule from its fill (any compute pass that reads a copy of a depth or colour target): bind the copy only for the
   dispatch that reads it. Bound for an earlier dispatch that does not read it, the RTX 5090's driver serves the next
   one an older content (`tests/threeviews` check 6).
-- **Shelved research code** in DcsQvCull (`native/dcsqvcull/src/build_flags.h`) is compiled only in a developer
-  build; the shipped build keeps a stand-in that reads the keys, logs "not in this build" once when one is set on and
-  installs nothing:
-  - `scripts/build-dcsqvcull.ps1 -Research` (`DCSQV_DEV_RESEARCH`): focus twin (`[Model] FocusTwin`), the per-eye pass
-    live captures (`[Suite] PerEyeC2/C4/C5/C7`), the VRS probe (`[Suite] VrsProbe`), three views' decision half
-    (`[Views] ThreeViews`) and the periphery LOD prototype's table capture (`[Model] PeripheralLodScale`);
-  - The setShaderResources tail trim (`DCSQV_DEV_SRVTRIM`, `[Model] SrvTailTrim`) was shelved the same way until
+- **Removed research code** of DcsQvCull: the periphery LOD prototype (`[Model] PeripheralLodScale`), the focus twin
+  (`[Model] FocusTwin`), the per-eye pass (`[Suite] PerEye*`; its design is in
+  [archive/PER_EYE_PASS_DESIGN.md](archive/PER_EYE_PASS_DESIGN.md)) and the VRS probe (`[Suite] VrsProbe`) went on
+  2026-12-25 with the build flag that held them (`-Research`). The old state is the tag above; their switches are retired
+  keys, logged once when an ini still turns one on.
+- **Build flag** of DcsQvCull (`native/dcsqvcull/src/build_flags.h`):
+  - The setShaderResources tail trim (`DCSQV_DEV_SRVTRIM`, `[Model] SrvTailTrim`) was shelved until
     2026-12-13; it is now in every build (W-18 ships on with State filter) and `-SrvTrim` does nothing.
-
-  A developer build goes to `artifacts\native\dcsqvcull-dev` and runs the parts' own tests; the release never takes it.
-  The CMake options of the same names do the same for a hand-made build folder.
-  Known failure there: with `QV_FOCUS_TWIN_TESTS=1` the focus twin check "key 1 without DCS's modules installs nothing"
-  fails since 1073d668 (2026-12-11, before the tests were split): the retired part sets state -1, the check still expects 0.

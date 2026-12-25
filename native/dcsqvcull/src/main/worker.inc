@@ -191,21 +191,6 @@ void TickEngineParts() {
     if (tmp) tmp->Release();
   }
   // (The DLSS parts are not engine parts: TickDlssParts below, outside this tick and the engine kill switch.)
-  // R123 focus twin (opt-in, default 0: nothing installed). The kill switch / a benchmark / key 0 take it out.
-  if (g_cfg.focusTwin || ftwin::g_state.load() == 1) {
-    ftwin::g_shadowKey = g_cfg.suiteFocusTwinShadow;
-    ftwin::g_tapBaseline = g_cfg.suiteFocusTwinTapBaseline;
-    ftwin::g_earlyStop = g_cfg.suiteFocusTwinEarlyStop;
-    ftwin::g_auditEvery = g_cfg.suiteFocusTwinAuditEvery;
-    ftwin::g_trustNeeded = g_cfg.suiteFocusTwinTrust;
-    ftwin::g_island = g_cfg.suiteFocusTwinIsland;
-    ftwin::g_chunk = g_cfg.suiteFocusTwinChunk;
-    ftwin::g_predTol = g_cfg.suiteFocusTwinPredTol;
-    ftwin::g_verifyEvery = g_cfg.suiteFocusTwinVerify;
-    ftwin::g_instKey = g_cfg.focusTwinInstancer;    // R125
-    ftwin::g_patchesKey = g_cfg.suiteFocusTwinPatches;
-    ftwin::Tick(g_cfg.focusTwin, g_engineOff.load(), g_benchRunningFlag.load(), g_quadFrame.load());
-  }
 }
 
 // The DLSS parts (dlss_views.h): the per-view presets (PeripheryPreset, FocusPreset, IgnoreDriverPreset), the edge
@@ -356,12 +341,11 @@ void OnPayloadThreadFault(const void* body) {
   eilever::WorkerDied();  // empty terrain items: every item is DCS's from the next call on
   asubg::g_disabled = true;  // addsubobjects grid (Faster object culling): DCS's own grid from the next dispatch on
   // F5: the levers the worker's tick turns off with a flag store (all off by default): W1 water skip, water merge,
-  // VB pin, focus twin.
+  // VB pin.
   w1::g_mode = 0;
   w1::g_benchMode = -1;
   wmerge::SetMode(0);
   vbpin::g_want = false, vbpin::g_mode = 0;  // as SetEngineOff: the CreateBuffer hook forwards
-  ftwin::g_active = false;  // focus twin: DCS draws everything
   g_pacerLowPowerOn = false;
   pacer::SetLowPower(false);  // the slot back to the PAUSE stub (one interlocked pointer store)
   // Split filter, srv tail trim, lean FX Apply: latched as after a verify mismatch (their hooks forward from now on;
@@ -652,9 +636,6 @@ DWORD WINAPI WorkerThread(void*) {
       // NGModel.dll may load after the payload: retry until the hook installs.
       TickViewFixes();  // PerceptionOnly too
       if (!po) TickEngineParts();
-      // R139 VRS probe ([Suite] VrsProbe, default 0): only its start gate here (steady frames); the probe itself is
-      // a suite phase.
-      if (vrsp::g_keyBlock.load(std::memory_order_relaxed) > 0) vrsp::NoteFrames(g_quadFrame.load());
       // [Bench] FrameAb (measure only, default 0): before ConfigurePerception, which applies [D3D] RtLeanOff unless a
       // frame-block A/B run owns it.
       TickFrameAb(po);

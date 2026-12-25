@@ -78,7 +78,7 @@
 namespace vbsp {
 struct Window;
 }
-namespace bbpk {  // bb_pack.h (included after per_eye_pass.h)
+namespace bbpk {  // bb_pack.h (included after dxbc_container.h)
 bool DrawPre(ID3D11DeviceContext* c, ID3D11Device* d, int K, UINT stride, uint64_t frame, ID3D11Buffer* vb, UINT vbStride,
              UINT vbOff, ID3D11Buffer* ib, DXGI_FORMAT ibFmt, UINT ibOff, ID3D11Buffer* args, UINT argsOff,
              ID3D11Buffer** argsOut, UINT* argsOutOff, bool flat, UINT nVtx = 10, UINT nIdx = 18);

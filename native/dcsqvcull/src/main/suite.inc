@@ -465,11 +465,6 @@ DWORD WINAPI SuiteThread(void*) {
     ducount::Measure(5000, g_quadFrame, g_tscHz, g_benchAbort);
     Chime(1000, 60);
   }
-  if (ok && g_cfg.suitePerEyePassCensus && !g_benchAbort) {  // per_eye_pass.h: file reads and CPU only, nothing installed
-    Log("-- per-eye pass: which vertex shaders of DCS's shader cache can carry a second (focus) position --");
-    pep::SuitePhase(g_benchAbort);
-  }
-  if (ok && !g_benchAbort) pepl::SuitePhase(g_quadFrame);  // per_eye_live.h: returns at once unless a PerEyeC* key is set
   if (ok && g_cfg.suiteFxApplyCount && !g_benchAbort && fxskip::Hooked()) {
     Log("-- FX pass Apply counter skipped: [D3D] FxApplySkip holds the same vtable slot (its \"fx repeat:\" line "
         "reports the repeats every FxApplySkipLogSec) --");
@@ -536,10 +531,6 @@ DWORD WINAPI SuiteThread(void*) {
     gpt::g_statsWanted = g_cfg.suiteGpuPassStats;
     gapat::Measure(g_cfg.suiteGapAttrib * 1000, g_cfg.suiteGapAttribCalEvery, g_quadFrame);
     gpt::g_statsWanted = false;
-    Chime(1000, 60);
-  }
-  if (ok && vrsp::g_keyBlock.load() > 0 && !g_benchAbort) {  // R139: measure-only VRS probe ([Suite] VrsProbe)
-    vrsp::SuitePhase(g_quadFrame);
     Chime(1000, 60);
   }
   if (ok && g_cfg.suiteCascadeCacheTiming && !g_benchAbort) {
@@ -975,19 +966,6 @@ DWORD WINAPI SuiteThread(void*) {
     ok = RunBenchmark(21, false);
     Chime(1000, 60);
   }
-#if DCSQV_DEV_RESEARCH
-  if (ok && g_cfg.suiteBenchTexTable && texbind::g_attached.load() && g_texDedupeOn.load() && !g_benchAbort) {
-    Log("-- A/B: texture dedupe table, 16-byte entries vs previous 24-byte entries --");
-    ok = RunBenchmark(20, false);
-    Chime(1000, 60);
-  }
-#else
-  if (g_cfg.suiteBenchTexTable) {  // the 24-byte table's A/B is research-build only (tex_bind.h)
-    static bool told = false;
-    if (!told) Log("[Suite] BenchTexTable: not in this build");
-    told = true;
-  }
-#endif
   if (ok && g_cfg.suiteBenchShadowTex && shadowtex::Install() && !g_benchAbort) {
     Log("-- shadow-caster texture sets with the skip on (5 s) --");
     {

@@ -476,7 +476,6 @@ bool RunBenchmark(int mode, bool beeps) {
         : mode == 17 ? "bench: mode pacer, OFF = PAUSE spin, ON = MWAITX wait"
         : mode == 18 ? "bench: mode frame heap, OFF = shared cursor, ON = per-thread slabs"
         : mode == 19 ? "bench: mode shadow texture skip, OFF = every texture set, ON = sets no shadow pass reads skipped"
-        : mode == 20 ? "bench: mode texture dedupe table, OFF = previous 24-byte entries, ON = 16-byte entries"
         : mode == 21 ? "bench: mode big model pages, OFF = stock 63.5 KB pages, ON = big pages"
         : mode == 25 ? "bench: mode shadow batching plans, OFF = planned on the render thread, ON = planner threads"
         : mode == 26 ? "bench: mode direct upload, OFF = stock memcpy upload, ON = model data written into mapped pages"
@@ -628,7 +627,6 @@ bool RunBenchmark(int mode, bool beeps) {
     if (engineWasOff) Log("bench: engine optimizations left OFF (the kill switch as before the A/B)");
   }
   if (mode == 18) g_frameHeapOn = g_cfg.frameHeapSlabs && !g_engineOff.load();
-  if (mode == 20) BenchUseCompactTexTable(true);
   if (mode == 21) ApplyBigPages(g_cfg.bigPages && !g_engineOff.load());
   if (mode == 22 || mode == 25) ApplyShadowBatch();
   if (mode == 24) ApplyParUpload(g_cfg.parUpload && !g_engineOff.load());
@@ -701,7 +699,6 @@ bool RunBenchmark(int mode, bool beeps) {
             : mode == 17 ? "Main-thread pacer wait with MWAITX"
             : mode == 18 ? "per-thread slabs for the edCore frame heap"
             : mode == 19 ? "skip shadow-caster texture sets no shadow pass reads"
-            : mode == 20 ? "texture dedupe: 16-byte table vs previous 24-byte table"
             : mode == 21 ? "big model data pages"
             : mode == 22 ? "shadow caster instancing"
             : mode == 24 ? "parallel copy for large structured-buffer uploads"

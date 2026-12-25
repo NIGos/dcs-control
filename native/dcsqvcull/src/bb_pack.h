@@ -105,7 +105,7 @@
 // G-buffer passes used the shared budget first.
 //
 // Counters and the summary: appended to vb_spread.h's window line (" | pack K=..."), notes via vbsp::Note.
-// Included once from main.cpp (main/features.inc) after per_eye_pass.h (uses vbsp, eshd, pep, chainfast, Log, g_dir).
+// Included once from main.cpp (main/features.inc) after dxbc_container.h (uses vbsp, eshd, pep, chainfast, Log, g_dir).
 #pragma once
 
 namespace bbpk {

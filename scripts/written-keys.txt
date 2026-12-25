@@ -277,7 +277,6 @@ DcsQvCull	Suite	BenchShadowTex
 DcsQvCull	Suite	BenchSplitFilter
 DcsQvCull	Suite	BenchSrvTailTrim
 DcsQvCull	Suite	BenchTexDedupe
-DcsQvCull	Suite	BenchTexTable
 DcsQvCull	Suite	BenchThreads
 DcsQvCull	Suite	BenchTimer
 DcsQvCull	Suite	BenchTimerRes

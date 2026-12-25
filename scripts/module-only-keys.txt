@@ -113,8 +113,6 @@ Log	FrameBudget	measure only (audit 2026-12-14 T2 + T3: the "frame budget:" line
 Log	FrameBudgetMaxUs	tuning of FrameBudget (its self-cost guard, us per frame; 0 = no guard); default 20 ships
 Log	LogicWait	measure only (F9: DCS's render-waits-for-logic timer, a line after each perf line, dev ini), default 0 ships
 Log	MaskReplayCensus	measure only (audit 2026-12-14 O1: DLSS mask replay state census, dev ini)
-Model	FocusTwin	opt-in research part (R123, shelved R151), default 0 = nothing installed; no app option
-Model	FocusTwinInstancer	tuning of FocusTwin
 Model	ShadowPlanWaitUs	tuning of ShadowPlanAsync (R90 H1), default ships
 Model	ShadowRecorderNest	opt-in measurement variant of the shadow recorder (perf audit A6 b), default 0
 Model	SmallGpuBundle	opt-in measurement variant of the shadow recorder (perf audit A6), default 0
@@ -160,16 +158,6 @@ Suite	ChainDeriveCensus	measure only (suite / census, dev ini)
 Suite	ChainDeriveCensusMB	measure only (suite / census, dev ini)
 Suite	CheckBoundCacheVerify	measure only (small exact 2: the tone-map check cache verified on hits, dev ini)
 Suite	EarlyShaderCensus	measure only (suite / census, dev ini)
-Suite	FocusTwinAuditEvery	tuning of FocusTwin (research, off)
-Suite	FocusTwinChunk	tuning of FocusTwin (research, off)
-Suite	FocusTwinEarlyStop	tuning of FocusTwin (research, off)
-Suite	FocusTwinIsland	tuning of FocusTwin (research, off)
-Suite	FocusTwinPatches	tuning of FocusTwin (research, off)
-Suite	FocusTwinPredTol	tuning of FocusTwin (research, off)
-Suite	FocusTwinShadow	tuning of FocusTwin (research, off)
-Suite	FocusTwinTapBaseline	tuning of FocusTwin (research, off)
-Suite	FocusTwinTrust	tuning of FocusTwin (research, off)
-Suite	FocusTwinVerify	tuning of FocusTwin (research, off)
 Suite	ForwardSplit	measure only (suite, dev ini)
 Suite	GapAttrib	measure only (GPU map: between-pass gap attribution, suite, dev ini)
 Suite	GapAttribCalEvery	measure only (GPU map: between-pass gap attribution, suite, dev ini)
@@ -186,27 +174,8 @@ Suite	HoldPose	test only (synthetic pose, dev ini)
 Suite	Label	measure only (suite report label, dev ini)
 Suite	PassInfoCacheVerify	measure only (small exact 2: the pass records verified against the stock maps, dev ini)
 Suite	PassTimelineSec	measure only (suite, dev ini)
-Suite	PerEyeC2	parked research (per-eye single pass, per_eye_live.h), default 0 = nothing installed; dev ini
-Suite	PerEyeC4	parked research (per-eye single pass, per_eye_live.h), default 0 = nothing installed; dev ini
-Suite	PerEyeC5	parked research (per-eye single pass, per_eye_live.h), default 0 = nothing installed; dev ini
-Suite	PerEyeC7	parked research (per-eye single pass, per_eye_live.h), default 0 = nothing installed; dev ini
-Suite	PerEyeLogSec	measure only (per-eye single-pass log period, parked research), dev ini
-Suite	PerEyePassCensus	measure only (suite / census, dev ini)
 Suite	PoseRotateDps	test only (synthetic pose, dev ini)
 Suite	PoseWallClock	test only (synthetic pose, dev ini)
-Suite	VrsProbe	R138 VRS study (closed), research builds only (vrs_probe.h under DCSQV_DEV_RESEARCH); dev ini
-Suite	VrsProbeArms	R138 VRS study (closed), research builds only (vrs_probe.h under DCSQV_DEV_RESEARCH); dev ini
-Suite	VrsProbeImage	R138 VRS study (closed), research builds only (vrs_probe.h under DCSQV_DEV_RESEARCH); dev ini
-Suite	VrsProbeImageArms	R138 VRS study (closed), research builds only (vrs_probe.h under DCSQV_DEV_RESEARCH); dev ini
-Suite	VrsProbeImageWaitSec	R138 VRS study (closed), research builds only (vrs_probe.h under DCSQV_DEV_RESEARCH); dev ini
-Suite	VrsProbeInnerDeg	R138 VRS study (closed), research builds only (vrs_probe.h under DCSQV_DEV_RESEARCH); dev ini
-Suite	VrsProbePasses	R138 VRS study (closed), research builds only (vrs_probe.h under DCSQV_DEV_RESEARCH); dev ini
-Suite	VrsProbeRate	R138 VRS study (closed), research builds only (vrs_probe.h under DCSQV_DEV_RESEARCH); dev ini
-Suite	VrsProbeRepeats	R138 VRS study (closed), research builds only (vrs_probe.h under DCSQV_DEV_RESEARCH); dev ini
-Suite	VrsProbeRingDeg	R138 VRS study (closed), research builds only (vrs_probe.h under DCSQV_DEV_RESEARCH); dev ini
-Suite	VrsProbeSettleMs	R138 VRS study (closed), research builds only (vrs_probe.h under DCSQV_DEV_RESEARCH); dev ini
-Suite	VrsProbeStartDelay	R138 VRS study (closed), research builds only (vrs_probe.h under DCSQV_DEV_RESEARCH); dev ini
-Suite	VrsProbeViews	R138 VRS study (closed), research builds only (vrs_probe.h under DCSQV_DEV_RESEARCH); dev ini
 Suite	WaterSkipTiming	measure only (suite, dev ini)
 Suite	WaterSkipTimingFrames	measure only (suite, dev ini)
 TerrainCensus	*	development, not in any build (DCSQV_DEV_TERRAIN_REC 0): what the terrain binders read (terrain_census.h), developer ini
