@@ -307,7 +307,7 @@ Full detail in the focus area, less in the periphery. How much it saves depends 
 
 - **Quad Views**: **Bundled** works with every feature. **Pimax native** is Pimax Play's own and does not work with DLSS 5. **Off** gives one resolution everywhere.
 - **Keep Quad Views on in Pimax Play**, with eye tracking. The bundled one takes over from it for DCS and uses the values you set there.
-- **Focus movement**: **Eye tracked** follows your eyes and needs working eye tracking. **Fixed** does not: the focus area stays in the center, or where Pimax Play puts it.
+- **Focus movement**: **Eye tracked** follows your eyes and needs working eye tracking. **Fixed** does not: the focus area stays in the center, or where Pimax Play puts it. With Pimax's own Quad Views, Pimax Play decides how the focus area moves.
 - **Turbo mode** (off): DCS starts the next frame early. It can help when the processor is the slower one, but the picture lags more in head turns. Not used with frame generation.
 
 **Focus area**
@@ -648,11 +648,11 @@ While DCS runs, settings marked **Live** change within about a second. **Change 
 | DLSS | DLSS improvements | another preset letter and auto exposure: the next mission. A preset on or off: the next launch |
 | DLSS 5 | Intensity, Style and the corrections | the area, the working scale |
 | Color and vision | everything | turning on what follows your eyes, when DCS started without eye tracking for it |
-| Depth | Pupil shift, Depth boost, Eye distance, the strength of Far depth | turning Far depth on or off |
-| Sound | everything | turning it on in VR, an ear profile imported after the launch |
+| Depth | Pupil shift, Depth boost, the strength of Far depth, Eye distance while Pupil shift or Depth boost runs | turning Far depth on or off, Eye distance without them |
+| Sound | everything else | turning it on or off when DCS's speaker setting changes with it, Head tracking between frames, an ear profile imported after the launch |
 | Headset panel | position, FPS counter, Video memory | its key |
 
-*Waits* means the next launch unless noted. If one change in a file has to wait, the others in that file wait with it. Changing DLSS 5 or Motion resolution gives a short hitch in the headset. This is normal.
+*Waits* means the next launch unless noted. If one change in a file has to wait, the others in that file wait with it. A switch also waits when it is the first or the last one to need a component, because components load when DCS starts. Changing DLSS 5 or Motion resolution gives a short hitch in the headset. This is normal.
 
 ### The DCS launcher option
 
