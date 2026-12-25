@@ -1135,6 +1135,7 @@ const RetiredKey kRetiredKeys[] = {
     {L"D3D", L"TerrainPrefetch", kRetTil, kSwitch},
     {L"D3D", L"EmptyItemSkipLean", kRetTil, kSwitch},
     {L"Shadows", L"CascadeCacheNear", kRetTil, kSwitch},
+    {L"Color", L"GlareHalfAlloc", kRetTil, kSwitch},
     {L"Suite", L"FocusGeomProbe", kRetFbc, kSwitch},
     {L"Suite", L"FocusBcastProbe", kRetFbc, kSwitch},
     {L"Suite", L"FocusBcastTiming", kRetFbc, kSwitch},
