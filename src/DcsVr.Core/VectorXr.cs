@@ -62,7 +62,7 @@ public static class VectorXr
         {
             if (!File.Exists(path)) return VectorXrSettings.Unreadable(path, "the settings file is missing");
             // Shared read: VectorXR's app may be writing it.
-            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using var stream = SharedFile.Open(path);
             using var reader = new StreamReader(stream);
             return ParseSettings(reader.ReadToEnd(), path, exe);
         }

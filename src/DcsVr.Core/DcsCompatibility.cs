@@ -82,7 +82,7 @@ public static partial class DcsBuild
         try
         {
             if (path is null || !File.Exists(path)) return null;
-            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using var stream = SharedFile.Open(path);
             using var reader = new StreamReader(stream);
             return moduleLog ? FromModuleLog(Lines(reader).Take(2000)) : FromDcsLog(Lines(reader));
         }

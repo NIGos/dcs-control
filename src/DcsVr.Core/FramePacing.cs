@@ -157,7 +157,7 @@ public static class FramePacing
         {
             var path = Path.Combine(runtimeFolder, "profile.json");
             if (!File.Exists(path)) return null;
-            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using var stream = SharedFile.Open(path);
             using var document = System.Text.Json.JsonDocument.Parse(stream, new() { AllowTrailingCommas = true, CommentHandling = System.Text.Json.JsonCommentHandling.Skip });
             if (document.RootElement.ValueKind != System.Text.Json.JsonValueKind.Object
                 || !document.RootElement.TryGetProperty("dbg_asw_enable", out var value)

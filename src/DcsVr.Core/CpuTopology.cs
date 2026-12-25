@@ -118,7 +118,7 @@ public sealed partial record CpuTopology(
     /// read/write/delete, so a running DCS never causes a sharing violation).</summary>
     public static string ReadLogHead(string path, int maxBytes = LogHeadBytes)
     {
-        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 4096, FileOptions.SequentialScan);
+        using var stream = SharedFile.Open(path, options: FileOptions.SequentialScan);
         var buffer = new byte[maxBytes];
         var total = 0;
         while (total < buffer.Length)
