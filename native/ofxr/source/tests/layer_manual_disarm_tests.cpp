@@ -478,6 +478,27 @@ int main(int argc, char** argv) {
                     replace(live_ini_written);
                     require(unfit_reads(0), "live ini: the key gone, off again (0237)");
                 }
+                // DCS Control (0257): triple_depth_keep, the same way.
+                {
+                    using LiveKeep = int (*)();
+                    const auto live_keep = reinterpret_cast<LiveKeep>(
+                        GetProcAddress(module, "OFXR_LiveTripleDepthKeepV1"));
+                    require(live_keep != nullptr, "triple_depth_keep export (0257)");
+                    const auto keep_reads = [&](int expected) {
+                        const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+                        while (live_keep() != expected && std::chrono::steady_clock::now() < until) {
+                            Sleep(20);
+                        }
+                        return live_keep() == expected;
+                    };
+                    require(keep_reads(0), "live ini: triple_depth_keep is off without the key (0257)");
+                    std::string with_keep = live_ini_written;
+                    with_keep.insert(with_keep.find("[ofxr]\n") + 7, "triple_depth_keep=1\n");
+                    replace(with_keep);
+                    require(keep_reads(1), "live ini: triple_depth_keep=1 reads on (0257)");
+                    replace(live_ini_written);
+                    require(keep_reads(0), "live ini: the key gone, off again (0257)");
+                }
                 // DCS Control (0216): the submission trace's switch is the
                 // watcher's too: off with this file, on with the ini key,
                 // back off, on with the flag file next to the layer, back

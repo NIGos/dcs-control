@@ -168,6 +168,11 @@ enum class BridgeFlightOperation : std::uint32_t {
     // by, 0 the cadence changed or the lead took over, 2 the key was switched
     // live. None is written when a new presenter starts (open then).
     // Only with `[ofxr] release_offset_unfit=1`.
+    // DCS Control (0257): 808, a fixed 3X release came late and the slots it
+    // came late by stay owed (xrfg::latency::triple_hold_owed), at most one
+    // record a second: a the slots owed, b the slots of depth taken, c the
+    // releases with any owed since the last record. Only with `[ofxr]
+    // triple_depth_keep=1`.
     // DCS Control (0042): 960, the presenter thread started: a its OS thread
     // id (GetCurrentThreadId; its start address is in ucrtbase, so tooling
     // finds the thread by this id).
@@ -972,6 +977,9 @@ enum class BridgeFlightOperation : std::uint32_t {
     //     and taken in live: a= the new value (0 or 1), b= the old. Each
     //     session follows it at its next 2X release; switched off, the
     //     offset it kept is slept again (presenter_transition 807, b 2).
+    //   result=1257 (DCS Control 0257), `[ofxr] triple_depth_keep` changed and
+    //     taken in live: a= the new value (0 or 1), b= the old. Each session
+    //     follows it at its next release.
     //   result=5 (DCS Control 0123), what one synthesizer composes with, each
     //     time that is set: a= the quality keys it holds (bits 0-7,
     //     kFgQuality*), why (16-23: 1 made, 2 a quality key set live without

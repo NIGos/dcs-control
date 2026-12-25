@@ -2036,6 +2036,175 @@ struct DepthFeed {
     }
 };
 
+// DCS Control (0257): triple_hold_owed.
+void triple_hold_owed_tests() {
+    using xrfg::latency::triple_hold_owed;
+    require(triple_hold_owed(true, 2, 0) == 0, "owed: nothing late, nothing owed");
+    require(triple_hold_owed(true, 2, 1) == 1 && triple_hold_owed(true, 2, 2) == 2,
+        "owed: the slots it came late by");
+    require(triple_hold_owed(true, 2, 9) == 2, "owed: never more than the depth holds");
+    require(triple_hold_owed(true, 0, 3) == 0, "owed: nothing without a slot taken");
+    using xrfg::latency::triple_owed_anchor;
+    require(triple_owed_anchor(1'000'000, 0, 11'111) == 1'000'000 &&
+            triple_owed_anchor(1'000'000, 2, 11'111) == 977'778 &&
+            triple_owed_anchor(5, 2, 11'111) == 5 && triple_owed_anchor(9, 1, 0) == 9,
+        "owed: the told time is counted from the slot the release belongs to");
+    require(triple_hold_owed(false, 4, 3) == 0, "owed: nothing outside fixed 3X's deeper pipeline");
+}
+
+// DCS Control (0257): fixed 3X at 90 Hz on logged frames: a rig run of
+// 2026-12-09 (96 frames in a row, tenths of a millisecond: the application's
+// own time from its release to its hand-over, and from there to the written
+// output). The presenter's slots, its queue, the hold's count and the depth
+// (TripleDepth itself) are modelled; the frames repeat for five minutes. In
+// `wake_every` frames one hold wakes after the presenter has counted once
+// more (4 ms on: the logged ones had two counts within 1 ms, the presenter
+// catching up). Returns the late first synthetics of each half minute.
+struct TripleHoldRun {
+    std::vector<int> late;
+    std::uint32_t slots{};
+};
+TripleHoldRun triple_hold_run(bool keep, int wake_every, int heavy_frames = 0) {
+    static constexpr int kLogged[][2] = {
+        {226, 96}, {222, 120}, {228, 95}, {237, 106}, {238, 98}, {229, 99}, {227, 94}, {229, 102},
+        {221, 102}, {219, 99}, {227, 103}, {211, 111}, {230, 90}, {228, 104}, {235, 104}, {223, 126},
+        {227, 103}, {233, 98}, {223, 104}, {230, 106}, {238, 98}, {243, 106}, {247, 108}, {263, 91},
+        {254, 99}, {237, 111}, {231, 99}, {230, 107}, {235, 101}, {231, 101}, {225, 100}, {230, 121},
+        {219, 113}, {226, 109}, {218, 123}, {228, 103}, {227, 105}, {221, 118}, {235, 99}, {225, 100},
+        {225, 107}, {227, 99}, {221, 99}, {228, 101}, {222, 97}, {228, 114}, {227, 107}, {225, 100},
+        {224, 109}, {226, 108}, {220, 99}, {228, 93}, {230, 98}, {231, 93}, {221, 100}, {229, 118},
+        {226, 91}, {226, 100}, {231, 95}, {246, 112}, {233, 98}, {260, 96}, {224, 101}, {233, 115},
+        {233, 112}, {222, 104}, {235, 105}, {247, 100}, {239, 105}, {221, 111}, {228, 98}, {231, 100},
+        {236, 81}, {247, 107}, {219, 99}, {224, 101}, {221, 110}, {223, 102}, {236, 86}, {244, 106},
+        {231, 95}, {224, 103}, {226, 103}, {223, 102}, {225, 94}, {224, 111}, {226, 103}, {219, 105},
+        {241, 103}, {232, 96}, {225, 95}, {223, 111}, {237, 102}, {238, 88}, {229, 101}, {242, 106}};
+    constexpr int kFrames = 9000;
+    constexpr double kPeriod = 1000.0 / 90.0;
+    struct Queued { int kind; double written; }; // 1, 2: a synthetic; 0: real
+    TripleHoldRun run;
+    TripleDepth depth;
+    depth.arm(true, 3);
+    std::deque<Queued> queue;
+    const auto own = [&](int frame) {
+        return frame < heavy_frames ? 38.0 : kLogged[frame % std::size(kLogged)][0] / 10.0;
+    };
+    const auto tail = [&](int frame) {
+        return frame < heavy_frames ? 15.0 : kLogged[frame % std::size(kLogged)][1] / 10.0;
+    };
+    std::uint64_t serial = 0;
+    std::uint64_t served = 0;
+    int frame = 0;
+    double arrives = own(0); // the hand-over of `frame`
+    bool handed = false;
+    bool previous_real = true;
+    const auto hand_over = [&] {
+        const double written = arrives + tail(frame);
+        queue.push_back({1, written});
+        queue.push_back({2, written});
+        queue.push_back({0, written});
+        handed = true;
+    };
+    const auto release = [&](double now, bool waited) {
+        std::uint64_t reached = serial;
+        if (waited && wake_every != 0 && frame % wake_every == wake_every - 1) {
+            ++reached;
+            now += 4.0;
+        }
+        const std::uint64_t surplus = reached > served + 3 ? reached - served - 3 : 0;
+        served = reached -
+            (keep ? xrfg::latency::triple_hold_owed(depth.active, depth.slots, surplus) : 0);
+        handed = false;
+        if (++frame < kFrames) {
+            arrives = now + own(frame);
+        }
+    };
+    for (double tick = 0.0; frame < kFrames; tick += kPeriod) {
+        ++serial;
+        while (frame < kFrames && !handed && arrives <= tick) {
+            hand_over();
+            if (serial - 1 < served + 3) {
+                break;
+            }
+            --serial;
+            release(arrives, false);
+            ++serial;
+        }
+        if (handed && serial >= served + 3) {
+            release(tick, true);
+        }
+        if (depth.take(previous_real, queue.empty() || queue.front().kind == 1, true)) {
+            continue;
+        }
+        double submitted = tick;
+        if (queue.empty()) {
+            if (handed) {
+                release(tick, false); // starved: the hold ends
+            }
+            if (frame >= kFrames) {
+                break;
+            }
+            submitted = std::max(tick, arrives);
+            hand_over();
+            if (serial >= served + 3) {
+                release(submitted, false);
+            }
+        }
+        Queued front = queue.front();
+        queue.pop_front();
+        if (front.kind == 1) {
+            if (depth.give_back(front.written <= submitted)) {
+                front = queue.front();
+                queue.pop_front();
+            } else {
+                const bool late = submitted - tick > 2.0;
+                const bool unwritten = front.written > submitted + kPeriod / 2;
+                const std::size_t bin = static_cast<std::size_t>(submitted / 30'000.0);
+                if (run.late.size() <= bin) {
+                    run.late.resize(bin + 1);
+                }
+                run.late[bin] += late ? 1 : 0;
+                static_cast<void>(depth.observe_leader(late || unwritten,
+                    submitted - front.written > kPeriod / 2));
+            }
+        }
+        previous_real = front.kind == 0;
+        if (previous_real && queue.empty() && handed) {
+            release(submitted, false);
+        }
+        while (tick + kPeriod <= submitted) {
+            tick += kPeriod;
+        }
+    }
+    run.slots = depth.slots;
+    return run;
+}
+
+void triple_hold_model_tests() {
+    // No hold wakes late: the same with and without.
+    const auto off = triple_hold_run(false, 0);
+    const auto on = triple_hold_run(true, 0);
+    require(off.late == on.late && off.slots == on.slots, "3X hold: the same with every wake in time");
+    require(off.late.size() >= 10, "3X hold: five minutes");
+    for (std::size_t bin = 1; bin < off.late.size(); ++bin) {
+        require(off.late[bin] <= 5, "3X hold: and at most five late in half a minute");
+    }
+    // One in 780 (every 26 s, as logged): without the key the depth goes
+    // slot by slot until every first synthetic is late, with four slots
+    // counted; with it at most five in half a minute are.
+    for (const int heavy : {0, 300}) {
+        const auto lost = triple_hold_run(false, 780, heavy);
+        const auto kept = triple_hold_run(true, 780, heavy);
+        require(lost.slots == TripleDepth::kMaxSlots, "3X hold: every slot counted as taken");
+        for (std::size_t bin = 5; bin < 9; ++bin) {
+            require(lost.late[bin] > 600, "3X hold: without the key the depth is gone for good");
+        }
+        for (std::size_t bin = 1; bin < 9; ++bin) {
+            require(kept.late[bin] <= 5, "3X hold: with it at most five are late in half a minute");
+        }
+        require(kept.slots <= 2, "3X hold: and no more depth than the frames need");
+    }
+}
+
 void triple_depth_shrink_tests() {
     {
         require(triple_depth_leader_spare(kPeriod / 2 + 1, kPeriod), "past half a period: spare");
@@ -5973,6 +6142,8 @@ int main() {
         cadence_deep_panel_tests(); // DCS Control (0241)
         release_offset_unfit_tests(); // DCS Control (0237)
         release_offset_unfit_model_tests(); // DCS Control (0237)
+        triple_hold_owed_tests(); // DCS Control (0257)
+        triple_hold_model_tests(); // DCS Control (0257)
         std::cout << "Latency control tests passed\n";
         return 0;
     } catch (const std::exception& error) {

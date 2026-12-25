@@ -126,6 +126,10 @@ int exchange_live_reset_prime_private(int value) noexcept;
 // follows it at its next 2X release.
 [[nodiscard]] int live_release_offset_unfit() noexcept;
 
+// DCS Control (0257): `[ofxr] triple_depth_keep`, the same way. Each session
+// follows it at its next release.
+[[nodiscard]] int live_triple_depth_keep() noexcept;
+
 // DCS Control (0220): `[ofxr] free_cadence` (bit 0) and `free_cadence_slots`
 // (bit 1) as the live watcher last read them (each 1 only when the key reads
 // non-zero, as the session's start read them; the slots bit as written, the

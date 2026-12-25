@@ -215,7 +215,9 @@ std::atomic<int> g_live_foveated_single_layer{-1};
 
 int live_diag_vram() noexcept { return g_live_diag_vram.load(std::memory_order_acquire); }
 std::atomic<int> g_live_release_offset_unfit{-1}; // DCS Control (0237)
+std::atomic<int> g_live_triple_depth_keep{-1}; // DCS Control (0257)
 int live_release_offset_unfit() noexcept { return g_live_release_offset_unfit.load(std::memory_order_acquire); } // 0237
+int live_triple_depth_keep() noexcept { return g_live_triple_depth_keep.load(std::memory_order_acquire); } // 0257
 int live_busy_wait_us() noexcept { return g_live_busy_wait_us.load(std::memory_order_acquire); } // 0145
 int live_prime_busy_wait_us() noexcept { return g_live_prime_busy_wait_us.load(std::memory_order_acquire); } // 0256
 int live_cold_busy_wait_us() noexcept { return g_live_cold_busy_wait_us.load(std::memory_order_acquire); } // 0256
@@ -531,6 +533,18 @@ struct LiveIniWatcher::Impl {
                         static_cast<std::uint64_t>(unfit), static_cast<std::uint64_t>(unfit_before), 0);
                 }
             }
+            // DCS Control (0257): triple_depth_keep, the same way:
+            // live_settings result=1257.
+            {
+                const int keep =
+                    GetPrivateProfileIntW(L"ofxr", L"triple_depth_keep", 0, ini.c_str()) != 0 ? 1 : 0;
+                const int keep_before =
+                    g_live_triple_depth_keep.exchange(keep, std::memory_order_acq_rel);
+                if (keep_before >= 0 && keep_before != keep) {
+                    bridge_flight_logger().event(BridgeFlightOperation::live_settings, 1257,
+                        static_cast<std::uint64_t>(keep), static_cast<std::uint64_t>(keep_before), 0);
+                }
+            }
             if (!baseline_known) {
                 baseline = values.start_only;
                 baseline_known = true;
@@ -618,6 +632,12 @@ extern "C" __declspec(dllexport) int OFXR_LiveSubmissionTraceV1() noexcept {
 // the live watcher last read it (-1 none, 0 off, 1 on).
 extern "C" __declspec(dllexport) int OFXR_LiveReleaseOffsetUnfitV1() noexcept {
     return xrfg::embedded::live_release_offset_unfit();
+}
+
+// DCS Control (0257): private, for the live-ini test: triple_depth_keep, the
+// same way.
+extern "C" __declspec(dllexport) int OFXR_LiveTripleDepthKeepV1() noexcept {
+    return xrfg::embedded::live_triple_depth_keep();
 }
 
 // DCS Control (0220): private, for the live-ini test: the free cadence bits as

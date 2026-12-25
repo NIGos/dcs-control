@@ -430,6 +430,12 @@ bool read_release_offset_unfit(
     return read_ofxr_switch(module_directory, L"release_offset_unfit", false);
 }
 
+// DCS Control (0257).
+bool read_triple_depth_keep(
+    const std::filesystem::path& module_directory) noexcept {
+    return read_ofxr_switch(module_directory, L"triple_depth_keep", false);
+}
+
 bool read_diag_vram(const std::filesystem::path& module_directory) noexcept {
     return read_ofxr_switch(module_directory, L"diag_vram", false);
 }

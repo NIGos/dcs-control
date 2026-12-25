@@ -280,6 +280,13 @@ struct ConfiguredNvidiaOptions {
 [[nodiscard]] bool read_release_offset_unfit(
     const std::filesystem::path& module_directory) noexcept;
 
+// DCS Control (0257). `[ofxr] triple_depth_keep`: in fixed 3X with the deeper
+// pipeline, off SteamVR, a release that came a slot late does not cost a slot
+// of the depth for good (xrfg::latency::triple_hold_owed). Off unless set to
+// 1. Taken in live (embedded::live_triple_depth_keep).
+[[nodiscard]] bool read_triple_depth_keep(
+    const std::filesystem::path& module_directory) noexcept;
+
 // DCS VR Control (0007). `[ofxr] diag_vram`: the diagnostic panel shows the
 // GPU's memory ("VRAM 28.4 / 32.0 GB"). Off unless set to 1. Read once per
 // session.

@@ -8317,6 +8317,44 @@ int call_chain_main(int argc, char** argv) {
                 empty_mid <= 1 && repeats_steady == 0 && real_steady >= 200 &&
                 synthetic_steady + 2 >= 2 * real_steady &&
                 g_waited_display_times.empty() && !g_begun_display_time;
+            // DCS Control (0257): the told times of the steady real frames
+            // step by the frame's three slots, a late release or not. The
+            // runtime's own prediction may jitter by less than half a slot.
+            std::size_t told_steps = 0;
+            std::size_t told_uneven = 0;
+            XrTime told_before = -1;
+            for (std::size_t index = triple_deep_steady_from;
+                 index + 6 < records.size(); ++index) {
+                const EndFrameRecord& record = records[index];
+                if (record.layer_count == 0 || record.target != SubmittedTarget::current) {
+                    continue;
+                }
+                const XrTime time = told_for(record.poses[0].position.x);
+                if (time < 0 || time == told_before) {
+                    continue;
+                }
+                if (told_before >= 0) {
+                    const double slots = static_cast<double>(time - told_before) /
+                        static_cast<double>(kFakeDisplayPeriod);
+                    ++told_steps;
+                    told_uneven += std::abs(slots - 3.0) > 0.5 ? 1U : 0U;
+                }
+                told_before = time;
+            }
+            std::cout << "told steps " << told_steps << " uneven " << told_uneven << '\n';
+            if (GetEnvironmentVariableW(L"XRFG_TEST_HOLD_WAKE_LATE", nullptr, 0) != 0 &&
+                GetEnvironmentVariableW(L"XRFG_TEST_TRIPLE_DEEP_REPORT", nullptr, 0) == 0) {
+                // Every 40th release is late: each uneven told time would
+                // give two uneven steps, one in twenty.
+                valid = valid && told_steps >= 200 && told_uneven * 50 <= told_steps;
+            }
+            if (GetEnvironmentVariableW(L"XRFG_TEST_TRIPLE_DEEP_REPORT", nullptr, 0) != 0) {
+                // DCS Control (0257): the depth is lost on purpose; the
+                // flight log is what is judged.
+                valid = sequence_succeeded && teardown_succeeded &&
+                    presenter_seen && violations == 0 && unordered == 0 &&
+                    g_waited_display_times.empty() && !g_begun_display_time;
+            }
             if (g_triple_deep_quad_mode) {
                 // 0008: no depth can be taken, so the shallow pipeline's late
                 // first synthetics are expected; what is checked is that it

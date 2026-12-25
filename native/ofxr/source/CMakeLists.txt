@@ -2214,6 +2214,22 @@ if(WIN32 AND XRFG_BUILD_LAYER)
                     -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/layer_triple_deep.cmake")
             set_tests_properties(xrfg_layer_triple_deep_${deep_case} PROPERTIES TIMEOUT 120)
         endforeach()
+        # DCS Control (0257): the steady case with `triple_depth_keep=1`, and
+        # with every 40th hold waking a slot late (XRFG_TEST_HOLD_WAKE_LATE)
+        # with the key and without it: with it the depth holds.
+        foreach(keep_case plain late late_off)
+            add_test(
+                NAME xrfg_layer_triple_deep_keep_${keep_case}
+                COMMAND "${CMAKE_COMMAND}"
+                    "-DLAYER_DLL=$<TARGET_FILE:XR_APILAYER_XRFrameBridge_diagnostic>"
+                    "-DCALL_CHAIN=$<TARGET_FILE:xrfg_layer_call_chain>"
+                    "-DTRIPLE_DEEP_INI=${CMAKE_CURRENT_SOURCE_DIR}/tests/ofxr_bridge_triple_deep.ini"
+                    "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/triple-deep-keep-${keep_case}"
+                    "-DCASE=steady"
+                    "-DKEEP_CASE=${keep_case}"
+                    -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/layer_triple_deep.cmake")
+            set_tests_properties(xrfg_layer_triple_deep_keep_${keep_case} PROPERTIES TIMEOUT 120)
+        endforeach()
         # DCS VR Control (0009): light -> heavy -> a mission load -> light, as
         # the live flight of 2026-10-05 23:22: in 3X with the deeper pipeline
         # (every slot fresh in each phase, a third slot for the heavy one,
@@ -2649,6 +2665,9 @@ set(XRFG_DCS_ALONE_ONLY_TESTS
         xrfg_layer_triple_deep_steady
         xrfg_layer_triple_deep_jitter
         xrfg_layer_triple_deep_quad
+        xrfg_layer_triple_deep_keep_plain
+        xrfg_layer_triple_deep_keep_late
+        xrfg_layer_triple_deep_keep_late_off
         xrfg_layer_triple_deep_shrink
         xrfg_layer_late_skip_on
         xrfg_layer_late_skip_off

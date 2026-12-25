@@ -1129,6 +1129,36 @@ struct TripleDepth {
     }
 };
 
+// DCS Control (0257): the once-per-frame hold of fixed 3X with the deeper
+// pipeline, and the depth TripleDepth took.
+//
+// The hold ends when the presenter has counted the frame's own slots since
+// the last release, and the next one was counted from where the presenter
+// stood then. A release that comes a slot late - the application's thread
+// woke after the presenter had counted once more, or the application was
+// behind just as a slot was taken - so moved every later release a slot
+// later for good: a slot of the depth was gone, and TripleDepth, which only
+// counts what it took, went on counting it. At kMaxSlots it can take no more,
+// and every first synthetic is late until the next scene change (measured
+// 2026-12-21, 90 Hz, fixed 3X: 30 missed slots a second, the GPU at 45 %).
+//
+// This is how many of the `surplus` slots of a release stay owed: the next
+// hold is counted from that much earlier, so the application makes them up.
+// Never more than the depth holds (`slots`): an application that cannot make
+// them up waits for nothing, as before, and one that recovers has the
+// depth back that was taken, no more. Nothing is owed without a slot taken.
+[[nodiscard]] constexpr std::uint64_t triple_hold_owed(
+    bool active, std::uint32_t slots, std::uint64_t surplus) noexcept {
+    return !active ? 0U : surplus < slots ? surplus : slots;
+}
+// The display time a release `owed` slots late is counted from: that of the
+// slot it would have come in. The frame lands where it would have.
+[[nodiscard]] constexpr std::int64_t triple_owed_anchor(
+    std::int64_t display_time, std::uint64_t owed, std::int64_t period) noexcept {
+    const std::int64_t back = static_cast<std::int64_t>(owed) * period;
+    return period <= 0 || back >= display_time ? display_time : display_time - back;
+}
+
 // ---------------------------------------------------------------------------
 // DCS VR Control (0009): a scene change.
 //

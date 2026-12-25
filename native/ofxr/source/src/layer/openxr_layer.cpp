@@ -2025,6 +2025,20 @@ struct SessionState {
     // While it is closed application_release_offset is kept and not slept.
     bool release_offset_unfit_enabled{};
     xrfg::latency::ReleaseOffsetUnfit release_offset_unfit;
+    // DCS Control (0257): `[ofxr] triple_depth_keep`, read at the session's
+    // creation and followed live; guarded by presenter_mutex. The rest: for
+    // record 808. `test_hold_wake_late`: tests only
+    // (XRFG_TEST_HOLD_WAKE_LATE=<n> set when the session is created): every
+    // n-th fixed 3X hold that waited ends a presenter frame late, as a thread
+    // that woke late does.
+    // `triple_owed`: the slots application_served_serial is counted earlier
+    // by; paid back where the depth they belong to is gone.
+    bool triple_depth_keep_enabled{};
+    std::uint64_t triple_owed{};
+    std::uint64_t triple_owed_releases{};
+    std::chrono::steady_clock::time_point triple_owed_logged_at{};
+    std::uint32_t test_hold_wake_late{};
+    std::uint32_t test_hold_waits{};
     std::uint32_t release_offset_refused_logged{};
     std::chrono::steady_clock::time_point release_offset_refused_at{};
     struct LeaderHandOver {
@@ -8333,6 +8347,18 @@ XrResult layer_create_session_impl(
     // DCS Control (0237): see SessionState::release_offset_unfit_enabled.
     state->release_offset_unfit_enabled = state->release_offset_guard_enabled &&
         xrfg::implicit_layer::read_release_offset_unfit(current_layer_directory());
+    // DCS Control (0257): see SessionState::triple_depth_keep_enabled.
+    state->triple_depth_keep_enabled = !dispatch->steamvr_runtime &&
+        xrfg::implicit_layer::read_triple_depth_keep(current_layer_directory());
+    {
+        wchar_t every[16]{};
+        const DWORD length = GetEnvironmentVariableW(
+            L"XRFG_TEST_HOLD_WAKE_LATE", every, static_cast<DWORD>(std::size(every)));
+        if (length != 0 && length < std::size(every)) {
+            state->test_hold_wake_late =
+                static_cast<std::uint32_t>(std::wcstoul(every, nullptr, 10));
+        }
+    }
     // DCS Control (0079): see SessionState::cadence_accountable_enabled and
     // test_leader_unwritten.
     state->test_leader_unwritten =
@@ -16100,6 +16126,7 @@ void reset_triple_state_locked(SessionState& state) noexcept {
         // wait of this one straight away or never.
         state->presenter_frame_serial = 0;
         state->application_served_serial = 0;
+        state->triple_owed = 0; // DCS Control (0257)
         state->release_rephase_anchor = false; // DCS Control (0079)
         state->release_offset_unfit = {}; // DCS Control (0237)
         // DCS Control (0090): the run of first synthetics handed over late
@@ -16342,6 +16369,29 @@ void stop_continuous_presenter(
                 rephase_turn = 1;
             }
         }
+        // DCS Control (0257): the key as it is now, and what earlier releases
+        // left owed, no more than the depth still holds: nothing with the key
+        // switched off, after a slot was given back that slot less.
+        if (const int live = xrfg::embedded::live_triple_depth_keep();
+            live >= 0 && !state->dispatch->steamvr_runtime) {
+            state->triple_depth_keep_enabled = live != 0;
+        }
+        const bool owed_scope = state->triple_depth_keep_enabled &&
+            state->triple_depth.active &&
+            state->frames_per_application_frame > 2 &&
+            kPresenterFramesPerPair == state->frames_per_application_frame.load();
+        if (const std::uint64_t allowed = xrfg::latency::triple_hold_owed(
+                owed_scope, state->triple_depth.slots, state->triple_owed);
+            allowed != state->triple_owed) {
+            state->application_served_serial += state->triple_owed - allowed;
+            state->triple_owed = allowed;
+        }
+        // DCS Control (0257): tests only; see test_hold_wake_late.
+        const bool test_wake_late = state->test_hold_wake_late != 0 &&
+            state->triple_depth.active &&
+            state->presenter_frame_serial <
+                state->application_served_serial + kPresenterFramesPerPair &&
+            ++state->test_hold_waits % state->test_hold_wake_late == 0;
         // DCS Control (0029): bounded; past the bound the application goes
         // on (see xrfg::latency::GenerationStall).
         bool stall_tripped = false;
@@ -16385,6 +16435,17 @@ void stop_continuous_presenter(
             state->presenter_stop_requested) {
             return false;
         }
+        if (test_wake_late) { // DCS Control (0257)
+            const std::uint64_t woken = state->presenter_frame_serial;
+            bool late_tripped = false;
+            static_cast<void>(wait_presenter_bounded(*state, lock, [&] {
+                return state->presenter_frame_serial > woken ||
+                    (state->presenter_submissions.empty() &&
+                     hold_repeat_locked(*state) == nullptr) ||
+                    XR_FAILED(state->presenter_failure) ||
+                    state->presenter_stop_requested;
+            }, late_tripped));
+        }
         // DCS Control (0079): the re-phase is used, and the run of late
         // first synthetics starts over on the frames that feel it. It moved
         // the release only where the hold ended exactly one presenter frame
@@ -16417,7 +16478,22 @@ void stop_continuous_presenter(
             reached > served + kPresenterFramesPerPair
             ? reached - served - kPresenterFramesPerPair
             : 0;
-        state->application_served_serial = reached;
+        // DCS Control (0257): the slots this release came late by stay owed,
+        // up to the depth taken (xrfg::latency::triple_hold_owed); zero
+        // without `[ofxr] triple_depth_keep`, and everything as before.
+        const std::uint64_t owed = xrfg::latency::triple_hold_owed(
+            owed_scope, state->triple_depth.slots, surplus);
+        state->triple_owed = owed;
+        const std::uint32_t owed_of = state->triple_depth.slots;
+        std::uint64_t owed_releases = 0;
+        if (owed != 0) {
+            ++state->triple_owed_releases;
+            if (entered - state->triple_owed_logged_at >= std::chrono::seconds(1)) {
+                state->triple_owed_logged_at = entered;
+                owed_releases = std::exchange(state->triple_owed_releases, 0U);
+            }
+        }
+        state->application_served_serial = reached - owed;
         if (state->presenter_frame_state_valid) {
             // DCS Control (0078): the frame lands where it would have
             // without the lead (the queue is first in, first out), which is
@@ -16439,6 +16515,16 @@ void stop_continuous_presenter(
                 state->application_release_display_time = add_display_duration(
                     state->application_release_display_time,
                     state->presenter_display_period);
+            }
+            // DCS Control (0257): the frame lands in the slots it would have
+            // had the release come in time, so its told time is counted from
+            // there.
+            if (owed != 0) {
+                state->application_release_display_time =
+                    xrfg::latency::triple_owed_anchor(
+                        state->application_release_display_time,
+                        owed,
+                        state->presenter_display_period);
             }
             state->application_release_serial = state->presenter_frame_serial;
             // DCS Control (0032): and how long this hold lasts.
@@ -16700,6 +16786,11 @@ void stop_continuous_presenter(
                 static_cast<std::uint64_t>(unfit_offset_us),
                 closed ? unfit_count : unfit_why,
                 closed ? static_cast<std::uint64_t>(unfit_own_us) : 0U);
+        }
+        if (owed_releases != 0) { // DCS Control (0257)
+            xrfg::bridge_flight_logger().event(
+                xrfg::BridgeFlightOperation::presenter_transition,
+                808, owed, owed_of, owed_releases);
         }
         // DCS Control (0079): result=802: this hold waited one presenter
         // frame less (ReleaseRephase). a the first synthetics handed over
@@ -21315,6 +21406,9 @@ void apply_scene_change(const std::shared_ptr<SessionState>& state) noexcept {
             std::scoped_lock lock(state->presenter_mutex);
             multiplier = state->frames_per_application_frame;
             slots_before = state->triple_depth.slots;
+            // DCS Control (0257): the old scene's depth is gone, and with it
+            // what was owed of it.
+            state->application_served_serial += std::exchange(state->triple_owed, 0U);
             skip_was_on = state->late_skip.active();
             state->triple_depth.arm(state->deep_pipeline, multiplier);
             reset_triple_state_locked(*state);
@@ -21887,6 +21981,7 @@ void apply_live_frame_multiplier(
                 display_period);
             // The once-per-frame hold counts from here in the new shape.
             state->application_served_serial = state->presenter_frame_serial;
+            state->triple_owed = 0; // DCS Control (0257)
             state->release_rephase_anchor = false; // DCS Control (0079)
             state->application_release_display_time = 0;
             // DCS Control (0032): and adaptive cadence's told time.
