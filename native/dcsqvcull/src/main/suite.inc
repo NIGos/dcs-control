@@ -542,15 +542,6 @@ DWORD WINAPI SuiteThread(void*) {
     vrsp::SuitePhase(g_quadFrame);
     Chime(1000, 60);
   }
-  if (ok && g_cfg.suitePeriphLodTiming > 0 && !g_benchAbort) {
-    Log("-- LOSSY prototype: periphery-only instancer LOD tables x %.2f, GPU timing OFF/ON/OFF/ON/OFF (periph_lod.h, "
-        "5 x 5 s) --",
-        g_cfg.suitePeriphLodTiming / 100.0);
-    gpt::g_statsWanted = g_cfg.suiteGpuPassStats;
-    plod::TimingPhase(g_cfg.suitePeriphLodTiming, g_engineOff.load() ? 0 : g_cfg.peripheralLodScale, g_quadFrame);
-    gpt::g_statsWanted = false;
-    Chime(1000, 60);
-  }
   if (ok && g_cfg.suiteCascadeCacheTiming && !g_benchAbort) {
     Log("-- PROTOTYPE: far shadow cascade cache, GPU timing OFF/ON/OFF/ON/OFF (cascade_cache.h, mask 0x%x, max age %d, "
         "margin %d %%, 5 x 5 s) --",
@@ -594,14 +585,6 @@ DWORD WINAPI SuiteThread(void*) {
                     g_devDir.empty() ? g_dir : g_devDir);
     Chime(1000, 60);
   }
-  if (ok && g_cfg.suiteThreeViewsTiming > 0 && !g_benchAbort) {  // 0.7 three views
-    Log("-- three views: OFF / ON blocks (ON = right periphery strip + cockpit, Quad Views' fill included), %d pairs, %d "
-        "frames per block --",
-        g_cfg.suiteThreeViewsTiming, g_cfg.suiteWaterSkipTimingFrames);
-    tviews::TimingPhase(g_cfg.suiteThreeViewsTiming, g_cfg.suiteWaterSkipTimingFrames, g_quadFrame, g_tscHz,
-                        g_devDir.empty() ? g_dir : g_devDir);
-    Chime(1000, 60);
-  }
   if (ok && g_cfg.suiteShaderFastVerify > 0 && !g_benchAbort) {
     Log("-- PROTOTYPE: wider grids for single-SM kernels, same-frame check against the stock kernels (shader_fast.h, "
         "mask 0x%x, %d s) --",
@@ -623,29 +606,6 @@ DWORD WINAPI SuiteThread(void*) {
     gpt::g_statsWanted = g_cfg.suiteGpuPassStats;
     mkit::GpuBundlePhase(g_cfg.suiteGpuBundleTiming, g_cfg.suiteGpuBundlePairs, g_quadFrame);
     gpt::g_statsWanted = false;
-    Chime(1000, 60);
-  }
-  if (ok && g_cfg.suitePeriphLodImage > 0 && !g_benchAbort && !g_devDir.empty()) {
-    const int pct = g_cfg.suitePeriphLodTiming > 0 ? g_cfg.suitePeriphLodTiming : 50;
-    Log("-- LOSSY prototype: final per-view images (CopyToHMDPass targets), periphery LOD x %.2f, OFF/ON/OFF, %d "
-        "frames each, raw files in the dev folder's plod folder (periph_lod.h) --",
-        pct / 100.0, g_cfg.suitePeriphLodImage);
-    plod::ImagePhase(pct, g_engineOff.load() ? 0 : g_cfg.peripheralLodScale, g_cfg.suitePeriphLodImage, g_devDir);
-    Chime(1000, 60);
-  }
-  if (ok && g_cfg.suiteBenchPeripheralLod && !g_benchAbort) {
-    const int pct = g_cfg.suitePeriphLodTiming > 0 ? g_cfg.suitePeriphLodTiming : 50;
-    Log("-- A/B: periphery-only instancer LOD x %.2f (LOSSY; OFF = stock tables, ON = scaled tables in the peripheral "
-        "views) --",
-        pct / 100.0);
-    plod::Apply(pct);
-    if (plod::WaitReady(3000)) {
-      ok = RunBenchmark(32, false);
-      plod::LogCounters("after the A/B");
-    } else {
-      Log("  periph lod: tables not captured; A/B skipped");
-    }
-    plod::Apply(g_engineOff.load() ? 0 : g_cfg.peripheralLodScale);
     Chime(1000, 60);
   }
   if (ok && g_cfg.suiteVramCount && !g_benchAbort) {

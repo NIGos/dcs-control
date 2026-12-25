@@ -115,7 +115,6 @@ Log	LogicWait	measure only (F9: DCS's render-waits-for-logic timer, a line after
 Log	MaskReplayCensus	measure only (audit 2026-12-14 O1: DLSS mask replay state census, dev ini)
 Model	FocusTwin	opt-in research part (R123, shelved R151), default 0 = nothing installed; no app option
 Model	FocusTwinInstancer	tuning of FocusTwin
-Model	PeripheralLodScale	opt-in LOSSY prototype, default 0 = nothing installed; no app option
 Model	ShadowPlanWaitUs	tuning of ShadowPlanAsync (R90 H1), default ships
 Model	ShadowRecorderNest	opt-in measurement variant of the shadow recorder (perf audit A6 b), default 0
 Model	SmallGpuBundle	opt-in measurement variant of the shadow recorder (perf audit A6), default 0
@@ -154,7 +153,6 @@ Shadows	CascadeCacheNear	not exact, not flown, open defect (moving scenery casts
 Shadows	CascadeCacheVerify	test only (CascadeCache verify), default 0
 Suite	BenchFxApplySkip	measure only (suite / bench, dev ini)
 Suite	BenchGBufferRecorderCockpit	measure only (suite / bench, dev ini)
-Suite	BenchPeripheralLod	measure only (suite / bench, dev ini)
 Suite	BenchPrefetchTableBits	measure only (suite / bench, dev ini)
 Suite	CbShareCount	measure only (suite / census, dev ini)
 Suite	ChainCensusSec	measure only (suite / census, dev ini)
@@ -194,11 +192,8 @@ Suite	PerEyeC5	parked research (per-eye single pass, per_eye_live.h), default 0 
 Suite	PerEyeC7	parked research (per-eye single pass, per_eye_live.h), default 0 = nothing installed; dev ini
 Suite	PerEyeLogSec	measure only (per-eye single-pass log period, parked research), dev ini
 Suite	PerEyePassCensus	measure only (suite / census, dev ini)
-Suite	PeriphLodImage	measure only (suite, dev ini)
-Suite	PeriphLodTiming	measure only (suite, dev ini)
 Suite	PoseRotateDps	test only (synthetic pose, dev ini)
 Suite	PoseWallClock	test only (synthetic pose, dev ini)
-Suite	ThreeViewsTiming	measure only (suite, dev ini)
 Suite	VrsProbe	R138 VRS study (closed), research builds only (vrs_probe.h under DCSQV_DEV_RESEARCH); dev ini
 Suite	VrsProbeArms	R138 VRS study (closed), research builds only (vrs_probe.h under DCSQV_DEV_RESEARCH); dev ini
 Suite	VrsProbeImage	R138 VRS study (closed), research builds only (vrs_probe.h under DCSQV_DEV_RESEARCH); dev ini
@@ -220,10 +215,6 @@ TerrainRec	*	development, not in any build (DCSQV_DEV_TERRAIN_REC 0): the archiv
 Threads	CensusSec	measure only (thread census period)
 Threads	PlaceRecheckMode	lossless infrastructure (R90), default 1 ships; 0 only for an A/B in a dev ini
 Views	FarGroundShade	clear far ground in the periphery (view_fix.h), under what an eye sees there; developer ini, default 0
-Views	ThreeViews	ThreeViews research part (0.7 three_views.h), developer ini, default 0 = nothing installed; no app option
-Views	ThreeViewsIsolate	ThreeViews research part (0.7 three_views.h), developer ini, default 0 = nothing installed; no app option
-Views	ThreeViewsKey	ThreeViews research part (0.7 three_views.h), developer ini, default 0 = nothing installed; no app option
-Views	ThreeViewsStripNdc	ThreeViews research part (0.7 three_views.h), developer ini, default 0 = nothing installed; no app option
 Water	FrustumLogEvery	measure only (F9 water vs main frustum lines, dev ini), default 0 ships
 Water	MergeLogSec	tuning of MergeWaterSample (window line period; default 10)
 Water	MergeWaterSample	F9 research part (water_merge.h, live key for an ABBA in one start), default 0 = nothing installed; no app option

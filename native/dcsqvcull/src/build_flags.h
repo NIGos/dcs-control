@@ -4,9 +4,7 @@
 // of the same name), and the parts' own tests build and run again. DCSQV_DEV_SRVTRIM is 1 in every build since
 // 2026-12-13 (the trim ships on with State filter); 0 only in a hand-made build, which build-release refuses.
 //   DCSQV_DEV_RESEARCH: focus twin (focus_twin.h, [Model] FocusTwin), the per-eye pass live captures (per_eye_live.h,
-//                       [Suite] PerEyeC2 / C4 / C5 / C7), the VRS probe (vrs_probe.h, [Suite] VrsProbe), the three
-//                       views decision half (three_views.h, [Views] ThreeViews) and the periphery LOD prototype's
-//                       table capture (periph_lod.h, [Model] PeripheralLodScale).
+//                       [Suite] PerEyeC2 / C4 / C5 / C7), the VRS probe (vrs_probe.h, [Suite] VrsProbe).
 //   DCSQV_DEV_SRVTRIM:  the setShaderResources tail trim (srv_tail_trim.h, [Model] SrvTailTrim): shipped, 1.
 //   DCSQV_DEV_TERRAIN_REC: the archived terrain recorder and its binder census may hook DCS (terrain_rec.h [TerrainRec],
 //                       terrain_census.h [TerrainCensus]). 0 in every build: the recorder can skip DCS's item call, and the

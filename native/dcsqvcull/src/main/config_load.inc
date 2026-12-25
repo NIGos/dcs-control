@@ -234,10 +234,6 @@ void LoadConfig(bool initial) {
   c.suiteGapAttribCalEvery = (std::max)(0, (std::min)(1000, static_cast<int>(GetPrivateProfileIntW(L"Suite", L"GapAttribCalEvery", 40, ini.c_str()))));
   c.suiteGapAttribDump = GetPrivateProfileIntW(L"Suite", L"GapAttribDump", 0, ini.c_str()) != 0;
   c.gapDev = GetPrivateProfileIntW(L"GapDev", L"Enable", 0, ini.c_str()) != 0;
-  c.peripheralLodScale = (std::max)(0, (std::min)(99, static_cast<int>(GetPrivateProfileIntW(L"Model", L"PeripheralLodScale", 0, ini.c_str()))));
-  c.suitePeriphLodTiming = (std::max)(0, (std::min)(99, static_cast<int>(GetPrivateProfileIntW(L"Suite", L"PeriphLodTiming", 0, ini.c_str()))));
-  c.suitePeriphLodImage = (std::max)(0, (std::min)(120, static_cast<int>(GetPrivateProfileIntW(L"Suite", L"PeriphLodImage", 0, ini.c_str()))));
-  c.suiteBenchPeripheralLod = GetPrivateProfileIntW(L"Suite", L"BenchPeripheralLod", 0, ini.c_str()) != 0;
   {  // R122 [DLSS]: parsed by dlss_views.h (dlssv::ParsePreset) at each worker tick
     wchar_t v[32] = {};
     GetPrivateProfileStringW(L"DLSS", L"PeripheryPreset", L"0", v, 32, ini.c_str());
@@ -305,19 +301,9 @@ void LoadConfig(bool initial) {
   c.billboardPack = static_cast<int>(GetPrivateProfileIntW(L"D3D", L"BillboardPack", 0, ini.c_str()));
   c.billboardPackShippedOnly = static_cast<int>(GetPrivateProfileIntW(L"D3D", L"BillboardPackShippedOnly", 0, ini.c_str()));  // dev
   c.billboardSmallMeshes = static_cast<int>(GetPrivateProfileIntW(L"D3D", L"BillboardSmallMeshes", 0, ini.c_str()));
-  c.threeViews = GetPrivateProfileIntW(L"Views", L"ThreeViews", 0, ini.c_str()) != 0;  // 0.7 three_views.h
-  c.farGroundShade = GetPrivateProfileIntW(L"Views", L"FarGroundShade", 0, ini.c_str()) != 0;  // ... the same
+  c.farGroundShade = GetPrivateProfileIntW(L"Views", L"FarGroundShade", 0, ini.c_str()) != 0;  // view_fix.h, live
   c.sunGlare = GetPrivateProfileIntW(L"Views", L"SunGlare", 0, ini.c_str()) != 0;  // ... the same
   c.lampLight = GetPrivateProfileIntW(L"Views", L"LampLight", 0, ini.c_str()) != 0;  // view_fix.h, live
-  c.threeViewsStripNdc = std::clamp(ReadDouble(L"Views", L"ThreeViewsStripNdc", 0.55, ini), 0.2, 0.9);
-  c.threeViewsIsolate = static_cast<int>(GetPrivateProfileIntW(L"Views", L"ThreeViewsIsolate", 0, ini.c_str())) & 31;
-  {
-    wchar_t hk[64];
-    GetPrivateProfileStringW(L"Views", L"ThreeViewsKey", L"0:0", hk, 64, ini.c_str());
-    if (!ParseHotkey(hk, c.threeViewsKeyVk, c.threeViewsKeyMods) && wcscmp(hk, L"0:0") != 0)
-      Log("config: [Views] ThreeViewsKey=%ls is invalid; key disabled", hk);
-  }
-  c.suiteThreeViewsTiming = (std::max)(0, (std::min)(60, static_cast<int>(GetPrivateProfileIntW(L"Suite", L"ThreeViewsTiming", 0, ini.c_str()))));
   {  // periph_census.h (audit B6): seconds per census line, 0 = off (values 1..4 are taken as 5)
     const int s = static_cast<int>(GetPrivateProfileIntW(L"Suite", L"PeriphCensus", 0, ini.c_str()));
     c.suitePeriphCensus = s <= 0 ? 0 : (std::max)(5, (std::min)(3600, s));

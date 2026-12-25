@@ -86,13 +86,10 @@ const EnginePart kEngineParts[] = {
             QV_REQ(eskiplive::g_v2.load() || eskiplive::g_on.load() || eskiplive::g_hookLive.load()), kGateApplied),
     QV_PART("shadow cascade cache", "[Shadows] CascadeCache", c.cascadeCache, QV_REQ(cascache::g_on.load()),
             kGateApplied),
-    QV_PART("periphery LOD scale", "[Model] PeripheralLodScale", c.peripheralLodScale > 0 && c.peripheralLodScale < 100,
-            QV_REQ(plod::g_pct.load() != 0 || plod::g_swapOn.load()), kGateApplied),
     QV_PART("focus twin", "[Model] FocusTwin", c.focusTwin == 1, QV_REQ(ftwin::g_active.load()), kGateApplied),
     // (The [DLSS] parts are not engine parts since 0.7.4: fixes for DCS's own DLSS, ticked in PerceptionOnly too and
     // outside the kill switch, with their own kill input: worker.inc TickDlssParts, toggle_dlss.flag.)
     QV_PART("worker placement", "[Threads] WorkerPlacement", c.workerPlacement != 0, nullptr, kGateWorkerLoop),
-    QV_PART("three views", "[Views] ThreeViews", c.threeViews, nullptr, kGateWorkerLoop),
     // Research experiments from before the kill switch (no app option; written 0 only in developer mode).
     QV_PART("peripheral exclusion", "[Cull] Enabled", c.enabled, QV_REQ(g_enabled.load()), kGateNone),
     QV_PART("collect threads max", "[Scene] CollectThreadsMax", c.collectThreadsMax > 0, nullptr, kGateNone),

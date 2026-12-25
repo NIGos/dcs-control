@@ -25,7 +25,7 @@
 // frame_flags::display_time and that displayTime), as with the cockpit mask's slots.
 //
 // Identity of the HMD views. The ordinal of the view's CopyToHMDPass in the frame (DCS renders periphery L, periphery
-// R, focus L, focus R, each ending with CopyToHMDPass; the rule fixation_depth.h / periph_lod.h / cockpit_mask.h use),
+// R, focus L, focus R, each ending with CopyToHMDPass; the rule fixation_depth.h / cockpit_mask.h use),
 // checked against DCS's own per-view depth target where it is seen (review 3's B1 rule, terrain_items.h ViewMap: a
 // texture -> view map learnt from a clean four-view frame). Where both are known and differ, the depth identity wins
 // and SelfCheck::depthIdMismatch counts it (view_source::depth set, view_source::ordinal clear).

@@ -896,8 +896,8 @@ bool g_testOpen = false; // the view's predicate is open
 bool g_skipView = false; // mode 3: this view is not submitted (its passes are held, then dropped at the sea)
 ViewPlan g_plan = kPlanTest;  // this view's plan, decided at its mask pass
 uint64_t g_lastCuts = 0;
-// Another feature changed what a view draws (0.7 three views engage / disengage: the right periphery was strip-culled,
-// so the gate learnt it dry): bumped there, the gate re-arms at the next frame like after a camera cut.
+// Something changed what the views draw (main/exports.inc): bumped there, the gate re-arms at the next frame like
+// after a camera cut.
 std::atomic<uint64_t> g_rearms{0};
 uint64_t g_lastRearms = 0;
 int64_t g_lastFrameQpc = 0;

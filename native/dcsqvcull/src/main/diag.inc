@@ -532,7 +532,7 @@ void StereoTick(bool want) {
     s.stereoLast = now, s.stereoFrames = f;
     return;
   }
-  const std::string why = g_cfg.focusTwin || g_cfg.threeViews ? "FocusTwin or ThreeViews changes the periphery views" : spst::Start(ccull::g_dev);
+  const std::string why = g_cfg.focusTwin ? "FocusTwin changes the periphery views" : spst::Start(ccull::g_dev);
   if (!why.empty()) {
     if (why != s.stereoWhy) Log("stereo terrain: NOT running: %s", why.c_str());
     s.stereoWhy = why;

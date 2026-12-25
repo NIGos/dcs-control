@@ -218,7 +218,7 @@ inline int Classify(const char* rtti, const char* inl) {
   return kOther;
 }
 
-// The inline pass name copied by the pass constructor (length at +8, at most 32 chars at +0x10; periph_lod.h KindRaw).
+// The inline pass name copied by the pass constructor (length at +8, at most 32 chars at +0x10; pass_kind.h KindRaw).
 void InlineNameRaw(const void* pass, char* out, size_t cap) {
   out[0] = 0;
   __try {

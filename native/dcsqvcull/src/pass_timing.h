@@ -66,9 +66,9 @@ std::atomic<BoundaryFn> g_boundary{nullptr};
 // boundaries), called before g_boundary at a start and after it at an end;
 // nullptr when unused.
 std::atomic<BoundaryFn> g_flushBoundary{nullptr};
-// Optional third boundary callback (periph_lod.h: per-view LOD table swap and
-// the uav_overlap.h probe), called after g_boundary at a start and before it at
-// an end; nullptr unless [Model] PeripheralLodScale or a suite phase set it.
+// Optional third boundary callback (pass_kind.h: the chain census's probe),
+// called after g_boundary at a start and before it at an end; nullptr unless
+// a suite phase set it.
 std::atomic<BoundaryFn> g_viewBoundary{nullptr};
 // Optional fourth boundary callback (fixation_depth.h: the depth window after
 // a view's G-buffer passes), called after every other one at a start and

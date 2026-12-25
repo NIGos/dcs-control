@@ -251,10 +251,9 @@ extern "C" __declspec(dllexport) void DcsQvPayload_Stop() {
   tcen::Shutdown();     // terrain census: its vtable slots back (no-op unless [TerrainCensus] On ran)
   laterun::Shutdown();  // [D3D] LateDrawRuns: both slots back, a pass in it waited for (no-op unless it ran)
   fxskip::Shutdown();   // A3: SPassBlock Apply slot back to stock (no-op unless [D3D] FxApplySkip was on)
-  plod::Shutdown();     // stock LOD tables back, view callback and vt[24] hook out (no-op unless used)
+  plod::Shutdown();     // the chain census's boundary callback out (no-op unless used)
   rtm::Shutdown();      // rt-audit measurement round: the counters' hooks to pass-through
   cascache::Shutdown(); // R33 cascade cache: SceneRender slot and the innermost execute out, textures released (no-op unless used)
-  tviews::Shutdown();   // 0.7 three views: disengaged, CSSetConstantBuffers entry and CS bind callback out (no-op unless used)
   fixdepth::Shutdown(); // depth callback out and drained, worker joined, D3D objects and file mappings released
   if (!fixdepth::g_keptInside.load()) cpass::Shutdown();  // R42: our shaders and buffers (the draw hooks are out with fixation depth)
   if (!fixdepth::g_keptInside.load()) starsz::Shutdown();  // [Color] StarSize: the same

@@ -15,8 +15,8 @@ namespace potest {
 // Every engine module's install / attach state.
 struct Snap {
   int allocslab, bigpages, frameheap, edtime, shadowinst, shadowbatch, gbbatch, shadowtex, shrec, gbrec, sfilt,
-      srvtrim, pffix, directupload, parupload, pacer, plodState;
-  bool shadowinstGb, timerOn, texAttached, cbSkipAttached, cbUploadAttached, shadowtexAttached, plodSwap;
+      srvtrim, pffix, directupload, parupload, pacer;
+  bool shadowinstGb, timerOn, texAttached, cbSkipAttached, cbUploadAttached, shadowtexAttached;
   const void *timerOrig, *partwOrig, *drawSlot;
   int govStage;
   bool operator==(const Snap& o) const { return memcmp(this, &o, sizeof(*this)) == 0; }
@@ -40,14 +40,12 @@ Snap Take() {
   s.directupload = directupload::g_state.load();
   s.parupload = parupload::g_state.load();
   s.pacer = pacer::g_state.load();
-  s.plodState = plod::g_state;
   s.shadowinstGb = shadowinst::g_gbInstalled.load();
   s.timerOn = timercache::g_on.load();
   s.texAttached = texbind::g_attached.load();
   s.cbSkipAttached = cbskip::g_attached.load();
   s.cbUploadAttached = cbupload::g_attached.load();
   s.shadowtexAttached = shadowtex::g_attached.load();
-  s.plodSwap = plod::g_swapOn.load();
   s.timerOrig = reinterpret_cast<const void*>(timercache::g_orig.load());
   s.partwOrig = reinterpret_cast<const void*>(partw::g_orig);
   s.drawSlot = d3ds::g_rendererDrawSlot;
@@ -69,7 +67,6 @@ const char kEngineAndPerception[] =
     "[Model]\nAllocSlabs=1\nBigModelPages=1\nFrameHeapSlabs=1\nShadowInstancing=1\nShadowBatching=1\n"
     "ShadowPlanAsync=1\nShadowRecorder=1\nGBufferRecorder=1\nGBufferBatching=1\nShadowTextureSkip=1\n"
     "ParallelUpload=1\nDirectUpload=1\nPlainTriangleCounter=1\nSrvTailTrim=1\nPassFlush=0xff\n"
-    "PeripheralLodScale=50\n"
     "[Texture]\nStreamDedupe=1\n[Effects]\nSkipSameConstantBuffer=1\nSkipSameConstantUpload=1\n"
     "[Timing]\nShaderTimeCache=1\nTaskQueueClock=1\n[D3D]\nSplitFilter=1\nFilter=1\nMeter=1\n"
     "[Shadow]\nTightCasters=1\n[Prefetch]\nMode=skip\n[Governor]\nEnabled=1\n"
@@ -117,7 +114,7 @@ void Config_() {
   Check(!c.enabled && !c.debugHole && !c.partitionBoost && !c.costWeights && c.collectThreadsMax == 0 && !c.fineTimer &&
             !c.allocSlabs && !c.bigPages && !c.frameHeapSlabs && !c.shadowInst && !c.shadowBatch && !c.shadowPlanAsync &&
             !c.shadowRecorder && !c.gbufferRecorder && !c.gbufferBatch && !c.shadowTexSkip && !c.parUpload &&
-            !c.directUpload && !c.triPlain && !c.srvTailTrim && c.passFlush == 0 && c.peripheralLodScale == 0 &&
+            !c.directUpload && !c.triPlain && !c.srvTailTrim && c.passFlush == 0 &&
             !c.texDedupe && !c.cbSkip && !c.cbUploadSkip && !c.shaderTimeCache && !c.taskClock && !c.splitFilter &&
             !c.d3dFilter && !c.d3dMeter && !c.shadowTight && c.prefetchMode == 0 && !c.pacerLowPower && !c.diagnostics,
         "perception only: every engine optimization and diagnostics hook of the ini is off in the applied config");

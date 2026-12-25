@@ -485,7 +485,6 @@ bool RunBenchmark(int mode, bool beeps) {
         : mode == 29 ? "bench: mode g-buffer recorder, OFF = DCS draws every item, ON = recorded G-buffer draws from command lists"
         : mode == 30 ? "bench: mode pass flush, OFF = no Flush, ON = Flush at the configured pass boundaries"
         : mode == 31 ? "bench: mode setShaderResources tail trim, OFF = stock call sites, ON = identical tail not rebound"
-        : mode == 32 ? "bench: mode periphery-only instancer LOD (LOSSY), OFF = stock tables, ON = scaled tables in the peripheral views"
         : mode == 33 ? "bench: mode terrain prefetch fix, OFF = observe (every call to the kernel), ON = repeats within WindowMs skipped"
         : mode == 34 ? "bench: mode prefetch repeat table, OFF = 2^16 entries, ON = [Prefetch] TableBits (measurement kit, R41 p95 check)"
         : mode == 35 ? "bench: mode g-buffer recorder cockpit part, OFF = recorder without cockpit items, ON = with them (measurement kit, R24 re-test)"
@@ -680,7 +679,7 @@ bool RunBenchmark(int mode, bool beeps) {
                                       : "the peripheral exclusion is OFF again, as before the test")
             : mode == 11 ? (g_engineOff.load() ? "the engine optimizations stay OFF, as before the test"
                                                : "the engine optimizations are ON again as configured")
-            : mode == 1 || mode == 4 || mode == 32 ? "the tested part is off again"  // tests only, no setting of their own
+            : mode == 1 || mode == 4 ? "the tested part is off again"  // tests only, no setting of their own
             : g_engineOff.load() ? "the tested part is back as it was, the engine optimizations OFF"
                                  : "the tested part is back as configured",
             mode == 1   ? "collect threads (OFF = DCS default, ON = ThreadsB)"
@@ -714,7 +713,6 @@ bool RunBenchmark(int mode, bool beeps) {
             : mode == 29 ? "g-buffer recorder (R18 S3)"
             : mode == 30 ? "Flush at pass boundaries (R20 h)"
             : mode == 31 ? "setShaderResources identical-tail trim (R15 F2)"
-            : mode == 32 ? "periphery-only instancer LOD (R26 13, LOSSY)"
             : mode == 33 ? "terrain prefetch fix (observe vs skip)"
             : mode == 34 ? "prefetch repeat table 2^16 vs TableBits (R41 p95)"
             : mode == 35 ? "g-buffer recorder cockpit part (R24)"

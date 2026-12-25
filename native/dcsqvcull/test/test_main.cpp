@@ -555,7 +555,7 @@ struct NgBuildPin {
 #include "late_run_test.h"  // [D3D] LateDrawRuns: real dx11backend Apply vs the short one, WARP images with planted leaks
 #include "status_word_test.h"
 #include "prefetch_fix_test.h"
-#include "periph_lod_test.h"
+#include "pass_kind_test.h"
 #include "robustness_test.h"
 #include "long_session_test.h"
 #include "gov_test.h"
@@ -564,7 +564,6 @@ struct NgBuildPin {
 #include "scene_cut_test.h"
 #include "far_depth_test.h"  // Far depth engine export to Quad Views (layout, fake layer, WARP copy and push)
 #include "dxgi_trim_test.h"  // f7 item H: [Dev] TrimAfterFlySec trigger and one real Trim
-#include "three_views_test.h"  // 0.7 three views: the fill inside the engine on WARP (colour, depth, motion, state restore)
 #include "r84_test.h"  // R84 (R1b): live-object / handle / VRAM probe of the depth-export reinstall (used by the next)
 #include "cockpit_mask_test.h"  // R65: cockpit mask export (contract, layout, WARP max filter, xrEndFrame commit, reader fence)
 #include "cockpit_ipd_test.h"  // R31 option 3: cockpit at the true eye distance (patch, matcher, WARP pipeline, split)
@@ -1195,7 +1194,7 @@ int main(int argc, char** argv) {
     PrintSummary();
     return g_fail ? 1 : 0;
   }
-  // QV_PLOD_ONLY=1: only the periph_lod.h tests (R26 13).
+  // QV_PLOD_ONLY=1: only the pass_kind.h tests.
   if (getenv("QV_PLOD_ONLY")) {
     plodtest::Run();
     PrintSummary();
@@ -2998,8 +2997,6 @@ int main(int argc, char** argv) {
   // Far depth engine export (contract layout, CPU gProj capture, WARP copy/push, gating, ring, release, hot reload).
   if (QvGroup("fartest")) fartest::Run();
   if (QvGpuGroup("dttest")) dttest::Run();  // f7 item H
-  // 0.7 three views: the fill inside the engine (WARP).
-  if (QvGroup("tvtest")) tvtest::Run();
   // R65 cockpit mask export (contract, layout, WARP max filter vs CPU, sample points, xrEndFrame commit, reader fence).
   if (QvGroup("mask65test")) mask65test::Run();
   // Cockpit at the true eye distance (R31 option 3: patch math, matcher, upload filter, WARP pipeline, stencil split, off path).

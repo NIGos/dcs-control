@@ -116,10 +116,6 @@ struct Config {
   int suiteGapAttribCalEvery = 40;       // [Suite] GapAttribCalEvery (frames between GPU clock calibrations; 0 = none)
   bool suiteGapAttribDump = false;       // [Suite] GapAttribDump (1 = gap_passes.csv in the dev folder: pass intervals on the QPC clock)
   bool gapDev = false;                   // [GapDev] Enable: DEVELOPMENT ONLY (gap_ablate.h / gap_run.h: draw classes and ablation by gap_plan.txt), default 0
-  int peripheralLodScale = 0;            // [Model] PeripheralLodScale (periph_lod.h: LOSSY prototype, periphery instancer LOD factors x percent/100; 0 = off)
-  int suitePeriphLodTiming = 0;          // [Suite] PeriphLodTiming (periph_lod.h: GPU timing OFF/ON x percent; 0 = off)
-  int suitePeriphLodImage = 0;           // [Suite] PeriphLodImage (periph_lod.h: frames of final per-view images per configuration; 0 = off)
-  bool suiteBenchPeripheralLod = false;  // [Suite] BenchPeripheralLod (bench mode 32, scale = PeriphLodTiming or 50)
   std::wstring dlssPeripheryPreset;      // [DLSS] PeripheryPreset (dlss_views.h, R122: LOSSY opt-in; "" / 0 = off, nothing installed; A-F, J-M or the NGX number)
   std::wstring dlssFocusPreset;          // [DLSS] FocusPreset (R122: 0 = the focus keeps DCS's / the driver's preset; with or without PeripheryPreset)
   bool dlssIgnoreDriverPreset = false;   // [DLSS] IgnoreDriverPreset (R122: hide the driver profile's forced preset from DLSS; only before NGX starts)
@@ -149,14 +145,9 @@ struct Config {
   int suiteChainDeriveCensus = 0;        // [Suite] ChainDeriveCensus (chain_derive.h, audit A2/B4: focus chain = filtered periphery chain? measure only; seconds per log line, 0 = off)
   int suiteChainDeriveCensusMB = 24;     // [Suite] ChainDeriveCensusMB: mainBuffer bytes read back per view (1-256 MB)
   uint32_t earlyShaders = 0;             // [D3D] EarlyShaders (early_shaders.h, 0.7: bit 0 SSAO water skip on DCS's SSAO shaders identified at bind time; bit 1 hot-air idle skip (copy / compose passes not run when every HotAirPass of the frame drew nothing); bits 2-4 reserved, refused; default 0 = nothing installed)
-  bool threeViews = false;               // [Views] ThreeViews (three_views.h, 0.7: right periphery = strip + cockpit, the bundled Quad Views fills the rest; default 0)
-  double threeViewsStripNdc = 0.55;      // [Views] ThreeViewsStripNdc (0.2-0.9): the right periphery's world is drawn for NDC x >= it
-  int threeViewsIsolate = 0;             // [Views] ThreeViewsIsolate (dev bitmask, default 0): 1 no post-transparent depth, 2 no engine fill, 4 no terrain chain narrowing, 8 no motion target record, 16 terrain planes in our own constant buffer instead of DCS's
-  int threeViewsKeyVk = 0, threeViewsKeyMods = 0;  // [Views] ThreeViewsKey (vk:mods, default 0:0 = none): toggles it in flight
   bool farGroundShade = false;           // [Views] FarGroundShade (view_fix.h, live): flat far ground no longer shadows itself in the periphery
   bool sunGlare = false;                 // [Views] SunGlare (view_fix.h, live): the focus's sun glare is covered as in the periphery, no edge at its border
   bool lampLight = false;                // [Views] LampLight (view_fix.h, live): the periphery's lamps get the focus's brightness
-  int suiteThreeViewsTiming = 0;         // [Suite] ThreeViewsTiming: OFF / ON pairs (0 = off), [Suite] WaterSkipTimingFrames frames per block
   int billboardVbSpread = 0;             // [D3D] BillboardVbSpread (vb_spread.h, "Faster distant trees": the SpeedTree billboard draws' 720-byte VB rebound to a copy with this stride, 72..4096 multiple of 4; the app writes 256 on, 0 off; default 0 = nothing installed)
   uint32_t billboardVbSpreadPasses = 5;  // [D3D] BillboardVbSpreadPasses: bit 0 G-buffer passes, bit 1 cascade passes, bit 2 the flat shadow pass (default 5 = G-buffer + flat shadows, live GO 2026-12-05/06: F-14B -0.27 ms, F-4E Germany -0.37 ms GPU; the cascades are unmeasured; live)
   uint32_t billboardVbSpreadTimePasses = 0;  // [D3D] BillboardVbSpreadTimePasses (measure only): passes timed / counted with a timing bit, the spread off in them
@@ -1126,6 +1117,7 @@ constexpr const char* kRetPif = "R38 rank 1 periph inst filter, research_archive
 constexpr const char* kRetR40 = "R40 [Color] grading (superseded by R42 Mode), research_archive\\R40_color_grading";
 constexpr const char* kRetGpu = "R26-R29 closed GPU probes, research_archive\\R26_R29_closed_gpu_probes";
 constexpr const char* kRetOvl = "R74b cockpit mask overlay (value 128, producer retired in R107; 128 stays reserved)";
+constexpr const char* kRetView = "three views and periphery LOD, tag archive/2026-12-25/before-cleanup";
 constexpr const char* kRetSig = "S6 hook_sigs.h signature scan (DCS code is always found by content: src/resolve)";
 const RetiredKey kRetiredKeys[] = {
     {L"D3D", L"FocusBroadcast", kRetFbc, kSwitch},
@@ -1160,6 +1152,12 @@ const RetiredKey kRetiredKeys[] = {
     {L"Suite", L"GpuDedupSnap", kRetGpu, kSwitch},
     {L"Suite", L"UavOverlap", kRetGpu, kSwitch},
     {L"Perception", L"CockpitMaskOverlay", kRetOvl, kSwitch},
+    {L"Views", L"ThreeViews", kRetView, kSwitch},
+    {L"Suite", L"ThreeViewsTiming", kRetView, kSwitch},
+    {L"Model", L"PeripheralLodScale", kRetView, kSwitch},
+    {L"Suite", L"PeriphLodTiming", kRetView, kSwitch},
+    {L"Suite", L"PeriphLodImage", kRetView, kSwitch},
+    {L"Suite", L"BenchPeripheralLod", kRetView, kSwitch},
     {L"General", L"SigScan", kRetSig, kTuning},  // the dev ini wrote 1 (the old default): never logged
 };
 // The retired switch keys of `ini` with a non-zero value not logged before (same key and value) in this session:

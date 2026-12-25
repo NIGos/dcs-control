@@ -7,9 +7,7 @@ namespace plod {
 
 ID3D11Device* g_dev = nullptr;
 ID3D11DeviceContext* g_ctx = nullptr;
-void* g_bufVt = nullptr;         // d3d11's ID3D11Buffer vtable
-
-std::unordered_map<void*, int> g_kind;
+std::unordered_map<void*, int> g_kind;  // render thread
 
 enum Kind { kOther, kLights, kHeight, kCascade, kHmd, kGBuffer };
 
@@ -44,20 +42,36 @@ bool EnsureDevice() {
   dev->AddRef();
   g_dev = dev;
   dev->GetImmediateContext(&g_ctx);
-  D3D11_BUFFER_DESC d{};
-  d.ByteWidth = 16;
-  d.Usage = D3D11_USAGE_DEFAULT;
-  d.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-  ID3D11Buffer* b = nullptr;
-  if (SUCCEEDED(dev->CreateBuffer(&d, nullptr, &b)) && b) {
-    g_bufVt = *reinterpret_cast<void**>(b);
-    b->Release();
-  }
   return g_ctx != nullptr;
 }
 
+// The boundary callback the census rides on (render thread).
 using BFn = void (*)(void*, bool, int);
-std::atomic<BFn> g_probe{nullptr};  // uav_overlap.h's callback, chained here
+std::atomic<BFn> g_probe{nullptr};
 std::atomic<bool> g_installedCb{false};
+void OnBoundary(void* pass, bool begin, int depth) {
+  if (GetCurrentThreadId() != ptiming::g_topTid.load(std::memory_order_relaxed)) return;
+  if (BFn pr = g_probe.load(std::memory_order_relaxed)) pr(pass, begin, depth);
+}
+bool InstallCallback() {
+  ptiming::Install();
+  if (!ptiming::g_orig) return false;
+  EnsureDevice();
+  if (!g_ctx) return false;
+  ptiming::g_viewBoundary = &OnBoundary;
+  g_installedCb = true;
+  return true;
+}
+void Shutdown() {
+  if (g_installedCb.load()) {
+    ptiming::BoundaryFn me = &OnBoundary;
+    ptiming::g_viewBoundary.compare_exchange_strong(me, nullptr);
+    Sleep(50);
+  }
+  if (g_ctx) g_ctx->Release();
+  if (g_dev) g_dev->Release();
+  g_ctx = nullptr;
+  g_dev = nullptr;
+}
 
 }  // namespace plod

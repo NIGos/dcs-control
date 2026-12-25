@@ -1132,7 +1132,7 @@ Result Analyze(std::vector<Done>& done, std::string (*nameOf)(uint32_t) = &piden
   return AnalyzeWith(done, [nameOf](void*, uint32_t id) { return nameOf(id); });
 }
 // Named by pass pointer, for callers that classified the pointers themselves while the passes ran (vrs_probe.h's
-// tags, three_views.h, w1_water.h): a key only. Never pass a function that reads the object (ptiming::RttiName):
+// tags, w1_water.h): a key only. Never pass a function that reads the object (ptiming::RttiName):
 // it may have been freed or reused since; use the identity overload.
 Result Analyze(std::vector<Done>& done, std::string (*nameOf)(void*)) {
   return AnalyzeWith(done, [nameOf](void* p, uint32_t) { return nameOf(p); });

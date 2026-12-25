@@ -98,7 +98,6 @@ void TickEngineParts() {
   if (g_cfg.gbufferRecorder && !g_engineOff.load() && gbrec::g_state.load() == 0 && !g_benchRunningFlag.load())
     ApplyGBufferRecorder();
   if (g_cfg.passFlush && !g_engineOff.load() && !pflush::Ready() && !g_benchRunningFlag.load()) ApplyPassFlush();
-  if (!g_benchRunningFlag.load()) plod::Apply(g_engineOff.load() ? 0 : g_cfg.peripheralLodScale);
   if (!g_benchRunningFlag.load() && (g_cfg.cascadeCache || cascache::g_on.load())) ApplyCascadeCache();
   if (!g_benchRunningFlag.load() && (g_cfg.chainFast || chainfast::g_mask.load()))
     chainfast::Apply(g_engineOff.load() ? 0 : g_cfg.chainFast);  // R34 (default 7; off at 0)
@@ -357,12 +356,11 @@ void OnPayloadThreadFault(const void* body) {
   eilever::WorkerDied();  // empty terrain items: every item is DCS's from the next call on
   asubg::g_disabled = true;  // addsubobjects grid (Faster object culling): DCS's own grid from the next dispatch on
   // F5: the levers the worker's tick turns off with a flag store (all off by default): W1 water skip, water merge,
-  // VB pin, three views, focus twin.
+  // VB pin, focus twin.
   w1::g_mode = 0;
   w1::g_benchMode = -1;
   wmerge::SetMode(0);
   vbpin::g_want = false, vbpin::g_mode = 0;  // as SetEngineOff: the CreateBuffer hook forwards
-  tvc::g_engaged = false;  // three views (research builds): the right periphery drawn whole again (vstrip arms only while engaged)
   ftwin::g_active = false;  // focus twin: DCS draws everything
   g_pacerLowPowerOn = false;
   pacer::SetLowPower(false);  // the slot back to the PAUSE stub (one interlocked pointer store)
@@ -545,22 +543,6 @@ DWORD WINAPI WorkerThread(void*) {
       }
       fK = kK;
     }
-    {  // 0.7 three views ([Views] ThreeViews, default 0): engage / disengage, its toggle key, a status line every 10 s
-      if (static_cast<uint32_t>(g_cfg.threeViewsIsolate) != tvc::g_isolate.load()) {
-        tvc::g_isolate = static_cast<uint32_t>(g_cfg.threeViewsIsolate);
-        Log("three views: isolate 0x%x (1 no post-transparent depth, 2 no engine fill, 4 no terrain chain narrowing, 8 no "
-            "motion target record, 16 terrain planes in our own constant buffer)", tvc::g_isolate.load());
-      }
-      const bool tvKey = g_cfg.threeViewsKeyVk > 0 && KeyDown(g_cfg.threeViewsKeyVk) && ModifiersMatch(g_cfg.threeViewsKeyMods);
-      if (g_cfg.threeViews || tvc::g_cfgOn.load() || tviews::vstrip::CbOnTable())
-        tviews::Tick(g_cfg.threeViews && !g_perceptionOnly.load(), g_cfg.threeViewsStripNdc, g_cfg.threeViewsKeyVk,
-                     g_cfg.threeViewsKeyMods, g_engineOff.load() || g_faulted.load(), fixdepth::g_installed.load(), tvKey);
-      static ULONGLONG lastTv = 0;
-      if (tvc::g_cfgOn.load() && GetTickCount64() - lastTv >= 10000) {
-        lastTv = GetTickCount64();
-        tviews::LogStatus();
-      }
-    }
     static bool f8 = false;
     if (k8 && !f8) {
       bool on = !g_shadowDebugInvert.load();
@@ -738,8 +720,6 @@ DWORD WINAPI WorkerThread(void*) {
           lk.refuse = "[Texture] StreamDedupe is off (the texture requests of the items left out go through it)";
         else if (!g_cfg.shaderFast || !g_cfg.chainFast)
           lk.refuse = "ShaderFast or ChainFast is off (the culling chains are seen through their hooks)";
-        else if (g_cfg.peripheralLodScale)
-          lk.refuse = "[Model] PeripheralLodScale is on (it writes the level tables the proof reads)";
         const bool lever = lk.on && lk.refuse.empty();
         if (!lever || eilever::AtRest()) eilever::Tick(lk, g_tscHz);  // off: its hooks out before the oracle's go (its chains are seen through them); at rest in a turn: is it over?
         const bool up = lever && !eilever::AtRest();

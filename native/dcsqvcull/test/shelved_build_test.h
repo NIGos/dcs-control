@@ -2,7 +2,7 @@
 // Shipped build (research flag 0; the SRV trim flag is 1 since 2026-12-13, so its stand-in block below is compiled only
 // in a hand-made build without it): each stand-in, with its key set on, logs "not in this build" exactly once, installs nothing
 // and leaves the state the parts table, the worker and the suite read as off. Developer build: the parts' own tests
-// run instead (srv_tail_trim_test.h, focus_twin_test.h, per_eye_live_test.h, vrs_probe_test.h, periph_lod_test.h).
+// run instead (srv_tail_trim_test.h, focus_twin_test.h, per_eye_live_test.h, vrs_probe_test.h).
 #pragma once
 
 namespace shelvedtest {
@@ -66,31 +66,6 @@ void Run() {
     const std::string log = StopReportCapture();
     Check(Count(log, "pep live: not in this build") == 1,
           "shelved: [Suite] PerEyeC5=3 in a build without it: one \"not in this build\" line");
-  }
-  {
-    tviews::g_notBuiltLogged = false;
-    StartReportCapture();
-    tviews::Tick(false, 0.55, 0, 0, false, true, false);
-    tviews::Tick(true, 0.55, 0, 0, false, true, false);
-    tviews::Tick(true, 0.55, 0, 0, false, true, false);
-    const std::string log = StopReportCapture();
-    Check(Count(log, "three views: not in this build") == 1 && !tvc::g_cfgOn.load() && !tvc::g_engaged.load() &&
-              tvc::g_onPass.load() == nullptr && !tviews::vstrip::CbOnTable(),
-          "shelved: [Views] ThreeViews=1 in a build without it: one \"not in this build\" line, never configured or "
-          "engaged, no pass callback");
-  }
-  {
-    plod::g_notBuiltLogged = false;
-    const auto boundary0 = ptiming::g_viewBoundary.load();
-    StartReportCapture();
-    plod::Apply(50);
-    plod::Apply(50);
-    const std::string log = StopReportCapture();
-    Check(Count(log, "periph lod: not in this build") == 1 && !plod::g_slot && plod::g_pct.load() == 0 &&
-              !plod::g_swapOn.load() && !plod::g_ready.load() && ptiming::g_viewBoundary.load() == boundary0,
-          "shelved: [Model] PeripheralLodScale=50 in a build without the prototype: one \"not in this build\" line, "
-          "nothing hooked, no swap");
-    plod::Apply(0);
   }
   DeleteFileW(ini.c_str());
 #endif
