@@ -2394,6 +2394,30 @@ replace(nr, '''    dispatch_codec(
         gpu->decode_pipeline,''')
 # Fixture: the brightness match on WARP and the hardware GPU (dcs_nr_codec_tests.cpp, run_match_tests).
 
+# DLSS 5 colour of bright pixels (DCS Control; the colour half of upstream f94ec4d9). DLSS 5 sees the scene clipped at
+# paper white. The decode put the clipped part back by scaling the model's colour to the scene's luminance, so a bright
+# saturated colour came back pale even where the model changed nothing: (4, 1, 0.5) became (1.66, 1.66, 0.83). Now it
+# keeps the original and carries over what the model changed, per channel: added where the scene is at or above the
+# proxy (upstream's form), as a ratio where it is below. The two are equal at working scale 1 on unclipped pixels.
+# Upstream adds everywhere: below scale 1 the proxy is a blurred copy, so a dark pixel beside a bright one gets the
+# bright one's change (dark fringes, negative colours); the ratio keeps the change in proportion, never below 0.
+replace(nr_codec, '''    float original_y = Luminance(original);
+    float proxy_y = Luminance(proxy);
+    float neural_y = Luminance(neural);
+    float ratio;
+    if (original_y < proxy_y) {
+        ratio = proxy_y > 0.0 ? original_y / proxy_y : 0.0;
+    } else {
+        float new_y = neural_y + max(0.0, original_y - proxy_y);
+        ratio = neural_y > 0.0 ? new_y / neural_y : 0.0;
+    }
+    return lerp(original, max(neural * ratio, 0.0), TransferStrength);
+''', '''    // DCS Control: the original with the model's change, per channel, so a colour above paper white keeps its hue.
+    const float3 below = neural * (original / max(proxy, 1.0e-20));  // proxy > original >= 0
+    const float3 above = neural + (original - proxy);
+    return lerp(original, original < proxy ? below : above, TransferStrength);
+''')
+
 # Log rotation (dcs_log_roll.hpp): the crash log took no line after 8 MiB, ever (a fault storm of one session hid
 # every later real crash); the first write of each process now rolls one above 1 MiB to .prev.log and writes a header
 # line (time, pid, exe). The runtime logs (-Standalone.log, -Host.log) roll above 8 MiB at runtime start. Tests in

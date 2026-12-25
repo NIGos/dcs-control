@@ -10,7 +10,11 @@
 //    brought back within 0.5 %; equal brightness changes nothing; the gain is bounded to 0.9..1.1; it is steady, glides
 //    at its rate without overshoot, keeps its value over a black frame and snaps on a cut with an NR history reset; per
 //    channel with mode 2. On the hardware GPU it prints the match pass's and the decode's GPU time at the focus size.
-// --match runs only 4 (after the bytecode check). --sampled also measures the rejected alternative: the decode's proxy/neural reads as one filtered fetch each
+// 5. Colours above paper white (HDR): a model that changes nothing gives the original back at every working scale, in
+//    the decode and in the brightness match; the decode before this (by luminance) fails the same checks. Unclipped
+//    pixels at working scale 1 keep their values; below scale 1 the result is never negative and is nearer to the
+//    full-size result than the old decode at the edges of bright areas.
+// --match runs only 4, --colour only 5 (after the bytecode check). --sampled also measures the rejected alternative: the decode's proxy/neural reads as one filtered fetch each
 // (SampleLevel through a linear clamp sampler). It prints its error against the loads and the decode's GPU time,
 // and asserts nothing.
 #include "nr_codec_shader.hpp"
@@ -79,7 +83,9 @@ double half_ulp(double value) {
 // Shader variants, from the shipped source.
 // before_match: the decode as it was before the brightness match (no gain multiply, its own arithmetic inline), so
 // the match off is proven to write the same bits as before.
-enum class Variant { shipped, upstream, sampled, before_match };
+// luminance: the HDR colour as it was: the model's colour scaled to the scene's luminance.
+// additive: upstream's f94ec4d9, the model's change added at every working scale (compared, not shipped).
+enum class Variant { shipped, upstream, sampled, before_match, luminance, additive };
 std::string variant_source(Variant variant) {
     std::string text = cheeky::foveated_dlss::nr_codec_shader;
     const auto replace_all = [&](const std::string& from, const std::string& to, int expected) {
@@ -113,6 +119,22 @@ std::string variant_source(Variant variant) {
         // weights are 1, 0, 0, 0.
         replace_all("[branch] if (any(ProxySize != SourceSize))", "if (true)", 1);
         replace_all("[branch] if (any(ProxySize != RegionSize))", "if (true)", 2);
+    } else if (variant == Variant::luminance || variant == Variant::additive) {
+        replace_all("    const float3 below = neural * (original / max(proxy, 1.0e-20));  // proxy > original >= 0\n"
+            "    const float3 above = neural + (original - proxy);\n"
+            "    return lerp(original, original < proxy ? below : above, TransferStrength);\n",
+            variant == Variant::additive ? "    return original + (neural - proxy) * TransferStrength;\n" :
+            "    float original_y = Luminance(original);\n"
+            "    float proxy_y = Luminance(proxy);\n"
+            "    float neural_y = Luminance(neural);\n"
+            "    float ratio;\n"
+            "    if (original_y < proxy_y) {\n"
+            "        ratio = proxy_y > 0.0 ? original_y / proxy_y : 0.0;\n"
+            "    } else {\n"
+            "        float new_y = neural_y + max(0.0, original_y - proxy_y);\n"
+            "        ratio = neural_y > 0.0 ? new_y / neural_y : 0.0;\n"
+            "    }\n"
+            "    return lerp(original, max(neural * ratio, 0.0), TransferStrength);\n", 1);
     } else if (variant == Variant::sampled) {
         text = "SamplerState DcsLinearClamp : register(s0);\n" + text;
         for (const char* source : {"Source1", "Source2"}) {
@@ -146,6 +168,7 @@ struct Gpu {
     // [variant][0 encode, 1 decode]
     ComPtr<ID3D12PipelineState> pipelines[3][2];
     ComPtr<ID3D12PipelineState> match, decode_before_match;  // brightness match
+    ComPtr<ID3D12PipelineState> decode_luminance, match_luminance, decode_additive;  // HDR colour, the other forms
     std::string name;
     bool hardware{};
 
@@ -195,7 +218,10 @@ void create_pipelines(Gpu& gpu, bool sampled) {
         }
     }
     for (auto [pipeline_out, variant, entry] : {std::tuple{std::addressof(gpu.match), Variant::shipped, "MatchMain"},
-            std::tuple{std::addressof(gpu.decode_before_match), Variant::before_match, "DecodeMain"}}) {
+            std::tuple{std::addressof(gpu.decode_before_match), Variant::before_match, "DecodeMain"},
+            std::tuple{std::addressof(gpu.decode_luminance), Variant::luminance, "DecodeMain"},
+            std::tuple{std::addressof(gpu.match_luminance), Variant::luminance, "MatchMain"},
+            std::tuple{std::addressof(gpu.decode_additive), Variant::additive, "DecodeMain"}}) {
         const auto code = compile(variant, entry);
         D3D12_COMPUTE_PIPELINE_STATE_DESC pipeline{};
         pipeline.pRootSignature = gpu.root.Get();
@@ -858,6 +884,246 @@ int run_match_tests(Gpu& gpu) {
     return failures;
 }
 
+// ---- Colours above paper white (HDR). The scene and the model's picture are linear, 1 = paper white; the proxy is the
+// scene clipped at 1 and resampled as the encode does it.
+struct Image {
+    std::uint32_t size{};
+    std::vector<float> texels;  // rgb
+    float* at(std::uint32_t x, std::uint32_t y) { return texels.data() + (static_cast<std::size_t>(y) * size + x) * 3U; }
+    const float* at(std::uint32_t x, std::uint32_t y) const { return texels.data() + (static_cast<std::size_t>(y) * size + x) * 3U; }
+};
+float srgb_decode(float value) {
+    value = std::clamp(value, 0.0F, 1.0F);
+    return value <= 0.04045F ? value / 12.92F : std::pow((value + 0.055F) / 1.055F, 2.4F);
+}
+// The encode on the CPU: bilinear at the proxy's pixel centres, then sRGB (clipped to 0..1).
+Image encode_proxy(const Image& scene, std::uint32_t size) {
+    Image proxy{size, std::vector<float>(static_cast<std::size_t>(size) * size * 3U)};
+    const float ratio = static_cast<float>(scene.size) / static_cast<float>(size);
+    const auto last = static_cast<int>(scene.size) - 1;
+    for (std::uint32_t y = 0; y < size; ++y)
+        for (std::uint32_t x = 0; x < size; ++x) {
+            const float px = (x + 0.5F) * ratio - 0.5F, py = (y + 0.5F) * ratio - 0.5F;
+            const float fx = px - std::floor(px), fy = py - std::floor(py);
+            const auto x0 = static_cast<int>(std::floor(px)), y0 = static_cast<int>(std::floor(py));
+            const auto sample = [&](int sx, int sy) { return scene.at(static_cast<std::uint32_t>(std::clamp(sx, 0, last)),
+                static_cast<std::uint32_t>(std::clamp(sy, 0, last))); };
+            for (std::uint32_t c = 0; c < 3U; ++c) {
+                const float top = sample(x0, y0)[c] * (1.0F - fx) + sample(x0 + 1, y0)[c] * fx;
+                const float bottom = sample(x0, y0 + 1)[c] * (1.0F - fx) + sample(x0 + 1, y0 + 1)[c] * fx;
+                proxy.at(x, y)[c] = srgb_encode(top * (1.0F - fy) + bottom * fy);
+            }
+        }
+    return proxy;
+}
+// A pointwise model on the proxy: the red up, the blue down, darker, as a colour correction would.
+Image cast_model(const Image& proxy) {
+    Image result = proxy;
+    for (std::size_t i = 0; i < result.texels.size(); ++i)
+        result.texels[i] = std::clamp(result.texels[i] * (i % 3U == 0U ? 1.06F : i % 3U == 1U ? 0.97F : 0.86F), 0.0F, 1.0F);
+    return result;
+}
+std::vector<std::uint16_t> to_texels(const Image& image, float scale) {
+    std::vector<std::uint16_t> texels(static_cast<std::size_t>(image.size) * image.size * 4U, to_half(1.0F));
+    for (std::size_t i = 0; i < image.texels.size() / 3U; ++i)
+        for (std::size_t c = 0; c < 3U; ++c) texels[i * 4U + c] = to_half(image.texels[i * 3U + c] * scale);
+    return texels;
+}
+// Bright saturated lights and a hard bright/dark edge on a dim ground: colours as the scene has them.
+Image bright_scene(std::uint32_t size, std::uint32_t seed) {
+    constexpr float lights[][3]{{4.0F, 1.0F, 0.5F}, {8.0F, 0.2F, 0.05F}, {0.1F, 6.0F, 0.3F}, {0.0F, 0.0F, 12.0F},
+        {40.0F, 30.0F, 2.0F}, {1.2F, 1.1F, 0.9F}, {60.0F, 60.0F, 60.0F}, {1.5F, 0.0F, 0.0F}};
+    std::mt19937 random(seed);
+    std::uniform_real_distribution<float> unit(0.0F, 1.0F);
+    Image image{size, std::vector<float>(static_cast<std::size_t>(size) * size * 3U)};
+    for (std::uint32_t y = 0; y < size; ++y)
+        for (std::uint32_t x = 0; x < size; ++x) {
+            const std::uint32_t cell = x / 16U + (y / 16U) * 5U;
+            const bool lit = ((x / 16U) + (y / 16U)) % 2U == 0U;
+            for (std::uint32_t c = 0; c < 3U; ++c)
+                image.at(x, y)[c] = lit ? lights[cell % 8U][c] * (0.9F + 0.2F * unit(random)) : 0.005F + 0.08F * unit(random);
+        }
+    return image;
+}
+
+int run_colour_tests(Gpu& gpu) {
+    std::printf("Colours above paper white on %s%s\n", gpu.name.c_str(), gpu.hardware ? "" : " (WARP)");
+    int failures{};
+    const auto expect = [&](bool ok, const std::string& what) {
+        std::printf("  %s %s\n", ok ? "pass" : "FAIL", what.c_str());
+        if (!ok) ++failures;
+    };
+    char text[320]{};
+    constexpr float paper = 2.5F;
+    const auto constants_for = [&](const MatchFrame& f, std::uint32_t mode) {
+        auto c = match_constants(f, true, mode, 0U);
+        c.foveation_feather = 0.0F; c.foveation_roundness = 0.0F;  // the whole region at full weight
+        return c;
+    };
+    const auto decode_with = [&](MatchFrame& f, ID3D12PipelineState* pipeline, std::uint32_t mode = 0U) {
+        record(gpu, f.binding, pipeline, constants_for(f, mode), f.region, f.region);
+        gpu.submit_and_wait();
+        return readback(gpu, f.decoded.Get());
+    };
+    // Largest relative difference per channel from the original (values below 0.01 against 0.01).
+    const auto worst_against = [&](const Image& image, const std::vector<float>& decoded) {
+        double worst{};
+        for (std::size_t i = 0; i < image.texels.size() / 3U; ++i)
+            for (std::size_t c = 0; c < 3U; ++c) {
+                const double value = image.texels[i * 3U + c] * paper;
+                worst = std::max(worst, std::fabs(decoded[i * 4U + c] - value) / std::max(value, 0.01));
+            }
+        return worst;
+    };
+    // 1. A model that changes nothing: the original, at scale 1, 0.75 and 0.5. fp16 rounds the upload by up to 1/2048.
+    for (const std::uint32_t proxy_size : {256U, 192U, 128U}) {
+        const auto image = bright_scene(256U, 41U);
+        auto f = match_frame(gpu, 256U, proxy_size);
+        const auto proxy = to_texels(encode_proxy(image, proxy_size), 1.0F);
+        upload(gpu, f.original.Get(), to_texels(image, paper));
+        upload(gpu, f.proxy_texture.Get(), proxy);
+        upload(gpu, f.neural.Get(), proxy);
+        const auto shipped = decode_with(f, gpu.pipelines[0][1].Get()), luminance = decode_with(f, gpu.decode_luminance.Get());
+        const double now = worst_against(image, shipped), before = worst_against(image, luminance);
+        std::snprintf(text, sizeof(text), "unchanged model, working %u of 256: worst channel off by %.5f (by luminance: %.3f)",
+            proxy_size, now, before);
+        expect(now <= 1.0 / 1024.0 && before > 0.3, text);
+        if (proxy_size == 256U) std::printf("    (%.3f, %.3f, %.3f) -> now (%.3f, %.3f, %.3f), by luminance (%.3f, %.3f, %.3f)\n",
+            image.texels[0], image.texels[1], image.texels[2], shipped[0] / paper, shipped[1] / paper, shipped[2] / paper,
+            luminance[0] / paper, luminance[1] / paper, luminance[2] / paper);
+        // The brightness match sees no difference: gain 1 in both modes. By luminance, mode 2 tinted the picture.
+        for (const std::uint32_t mode : {1U, 2U}) {
+            const auto gain_with = [&](ID3D12PipelineState* pipeline) {
+                auto reset = constants_for(f, mode);
+                reset.padding[1] = 1U;
+                record(gpu, f.binding, pipeline, reset, 1U, 1U);
+                gpu.submit_and_wait();
+                return read_state(gpu, f.binding.state.Get());
+            };
+            const auto old_gain = gain_with(gpu.match_luminance.Get()), gain = gain_with(gpu.match.Get());
+            const auto spread = [](const std::array<float, 4>& g) { return std::max({std::fabs(g[0] - 1.0F),
+                std::fabs(g[1] - 1.0F), std::fabs(g[2] - 1.0F)}); };
+            std::snprintf(text, sizeof(text), "unchanged model, working %u, match mode %u: gains %.5f/%.5f/%.5f (by luminance "
+                "%.4f/%.4f/%.4f)", proxy_size, mode, gain[0], gain[1], gain[2], old_gain[0], old_gain[1], old_gain[2]);
+            expect(spread(gain) <= 0.0005F && (mode == 1U || spread(old_gain) > 0.02F), text);
+        }
+    }
+    // 2. A model that darkens bright areas: the match still brings the focus back to the brightness of its surround.
+    for (const std::uint32_t mode : {1U, 2U}) {
+        const auto image = bright_scene(256U, 43U);
+        auto f = match_frame(gpu, 256U, 256U);
+        const auto proxy = encode_proxy(image, 256U);
+        auto neural = proxy;
+        for (auto& value : neural.texels) value = srgb_encode(srgb_decode(value) * 0.95F);
+        upload(gpu, f.original.Get(), to_texels(image, paper));
+        upload(gpu, f.proxy_texture.Get(), to_texels(proxy, 1.0F));
+        upload(gpu, f.neural.Get(), to_texels(neural, 1.0F));
+        // Mean log ratio input / output as the match takes it: of the luminance (mode 1) or per channel (mode 2).
+        const auto mean_log = [&](const std::vector<float>& decoded) {
+            std::array<double, 3> sum{};
+            for (std::size_t i = 0; i < image.texels.size() / 3U; ++i) {
+                const float* in = image.texels.data() + i * 3U;
+                const float* out = decoded.data() + i * 4U;
+                for (std::size_t c = 0; c < 3U; ++c) sum[c] += mode == 2U
+                    ? std::log((in[c] * paper + 0.005) / (out[c] + 0.005))
+                    : std::log(((0.2126 * in[0] + 0.7152 * in[1] + 0.0722 * in[2]) * paper + 0.005) /
+                        (0.2126 * out[0] + 0.7152 * out[1] + 0.0722 * out[2] + 0.005));
+            }
+            for (auto& value : sum) value = std::exp(value / (static_cast<double>(image.texels.size()) / 3.0));
+            return sum;
+        };
+        const auto off = mean_log(decode_with(f, gpu.pipelines[0][1].Get()));
+        record(gpu, f.binding, gpu.match.Get(), constants_for(f, mode), 1U, 1U);
+        gpu.submit_and_wait();
+        const auto gain = read_state(gpu, f.binding.state.Get());
+        const auto on = mean_log(decode_with(f, gpu.pipelines[0][1].Get(), mode));
+        const auto spread = [](const std::array<double, 3>& r) { return std::max({std::fabs(r[0] - 1.0), std::fabs(r[1] - 1.0),
+            std::fabs(r[2] - 1.0)}); };
+        std::snprintf(text, sizeof(text), "output x0.95 with clipped lights, match mode %u: gains %.4f/%.4f/%.4f, input/output "
+            "%.4f/%.4f/%.4f -> %.4f/%.4f/%.4f", mode, gain[0], gain[1], gain[2], off[0], off[1], off[2], on[0], on[1], on[2]);
+        expect(spread(on) <= 0.01 && spread(on) < 0.4 * spread(off), text);
+    }
+    // 3. No channel above paper white, working scale 1: the same values as before, within rounding. The fp16 sRGB proxy
+    //    rounds a linear value by up to 2.5 fp16 ULP; the old decode averaged that over the channels, so 6 for both.
+    {
+        Image image{256U, std::vector<float>(256U * 256U * 3U)};
+        std::mt19937 random(47U);
+        for (std::uint32_t y = 0; y < 256U; ++y)
+            for (std::uint32_t x = 0; x < 256U; ++x)
+                for (std::uint32_t c = 0; c < 3U; ++c) image.at(x, y)[c] = scene(x, y, c, 256U, random);
+        auto f = match_frame(gpu, 256U, 256U);
+        const auto proxy = encode_proxy(image, 256U);
+        upload(gpu, f.original.Get(), to_texels(image, paper));
+        upload(gpu, f.proxy_texture.Get(), to_texels(proxy, 1.0F));
+        upload(gpu, f.neural.Get(), to_texels(cast_model(proxy), 1.0F));
+        const auto difference = compare(decode_with(f, gpu.decode_luminance.Get()), decode_with(f, gpu.pipelines[0][1].Get()));
+        std::snprintf(text, sizeof(text), "nothing above paper white, scale 1: at most %.2f fp16 ULP from the decode before "
+            "(max|d|=%.2g of %.1f)", difference.max_ulps, difference.max_abs, paper);
+        expect(difference.max_ulps <= 6.0, text);
+    }
+    // 4. Working scale below 1, a model with a colour cast: nearer to the full-size result than before, never negative.
+    {
+        const auto image = bright_scene(256U, 53U);
+        auto full = match_frame(gpu, 256U, 256U);
+        const auto full_proxy = encode_proxy(image, 256U);
+        upload(gpu, full.original.Get(), to_texels(image, paper));
+        upload(gpu, full.proxy_texture.Get(), to_texels(full_proxy, 1.0F));
+        upload(gpu, full.neural.Get(), to_texels(cast_model(full_proxy), 1.0F));
+        const auto reference = decode_with(full, gpu.pipelines[0][1].Get());
+        for (const std::uint32_t proxy_size : {192U, 128U}) {
+            auto f = match_frame(gpu, 256U, proxy_size);
+            const auto proxy = encode_proxy(image, proxy_size);
+            upload(gpu, f.original.Get(), to_texels(image, paper));
+            upload(gpu, f.proxy_texture.Get(), to_texels(proxy, 1.0F));
+            upload(gpu, f.neural.Get(), to_texels(cast_model(proxy), 1.0F));
+            // Error in display terms (square root of the clipped value), on the dim ground and on the lights.
+            const auto measure = [&](const std::vector<float>& decoded) {
+                std::array<double, 3> result{};  // rms dark, rms bright, lowest value
+                std::array<double, 2> count{};
+                for (std::size_t i = 0; i < decoded.size(); ++i) {
+                    if (i % 4U == 3U) continue;
+                    result[2] = std::min(result[2], static_cast<double>(decoded[i]));
+                    const std::size_t kind = reference[i] < 0.1F * paper ? 0U : 1U;
+                    const double d = std::sqrt(std::max(decoded[i], 0.0F) / paper) - std::sqrt(std::max(reference[i], 0.0F) / paper);
+                    result[kind] += d * d; ++count[kind];
+                }
+                for (std::size_t kind = 0; kind < 2U; ++kind) result[kind] = std::sqrt(result[kind] / std::max(count[kind], 1.0));
+                return result;
+            };
+            const auto now = measure(decode_with(f, gpu.pipelines[0][1].Get()));
+            const auto before = measure(decode_with(f, gpu.decode_luminance.Get()));
+            const auto added = measure(decode_with(f, gpu.decode_additive.Get()));
+            std::snprintf(text, sizeof(text), "colour cast, working %u of 256, rms error dark/bright: now %.4f/%.4f, by "
+                "luminance %.4f/%.4f, upstream's plain sum %.4f/%.4f", proxy_size, now[0], now[1], before[0], before[1],
+                added[0], added[1]);
+            expect(now[0] <= before[0] && now[1] <= before[1] && now[0] <= added[0] && now[2] >= 0.0, text);
+        }
+    }
+    // 5. Any input: finite and never negative (black, equal, fp16's largest value, unrelated proxy and output).
+    {
+        auto f = match_frame(gpu, 256U, 192U);
+        std::mt19937 random(59U);
+        std::uniform_real_distribution<float> unit(0.0F, 1.0F);
+        const auto noise = [&](std::uint32_t size, float largest) {
+            Image image{size, std::vector<float>(static_cast<std::size_t>(size) * size * 3U)};
+            for (auto& value : image.texels) {
+                const float pick = unit(random);
+                value = pick < 0.2F ? 0.0F : pick < 0.3F ? largest : pick < 0.6F ? unit(random) * 1.0e-4F : unit(random);
+            }
+            return image;
+        };
+        bool good = true;
+        for (int round = 0; round < 8; ++round) {
+            upload(gpu, f.original.Get(), to_texels(noise(256U, 65504.0F), 1.0F));
+            upload(gpu, f.proxy_texture.Get(), to_texels(noise(192U, 1.0F), 1.0F));
+            upload(gpu, f.neural.Get(), to_texels(noise(192U, 1.0F), 1.0F));
+            for (const float value : decode_with(f, gpu.pipelines[0][1].Get())) good = good && std::isfinite(value) && value >= 0.0F;
+        }
+        expect(good, "unrelated random inputs: every output finite and at least 0");
+    }
+    return failures;
+}
+
 // The build embeds d3d_shaders.hpp; it must be the current codec source compiled (patch-cheeky.py regenerates it).
 void check_embedded_bytecode() {
     using namespace cheeky::foveated_dlss;
@@ -881,6 +1147,7 @@ int main(int argc, char** argv) {
         const bool sampled = argc > 1 && std::strcmp(argv[1], "--sampled") == 0;
         // --match: only the brightness match tests (and the bytecode check).
         const bool match_only = argc > 1 && std::strcmp(argv[1], "--match") == 0;
+        const bool colour_only = argc > 1 && std::strcmp(argv[1], "--colour") == 0;  // only the HDR colour tests
         check_embedded_bytecode();
         ComPtr<IDXGIFactory4> factory;
         check(CreateDXGIFactory2(0U, IID_PPV_ARGS(&factory)), "DXGI factory");
@@ -889,8 +1156,9 @@ int main(int argc, char** argv) {
         check(factory->EnumWarpAdapter(IID_PPV_ARGS(&warp)), "WARP adapter");
         {
             auto gpu = make_gpu(warp.Get(), false, sampled);
-            if (!match_only) failures += run_adapter(gpu, sampled);
-            failures += run_match_tests(gpu);
+            if (!match_only && !colour_only) failures += run_adapter(gpu, sampled);
+            if (!colour_only) failures += run_match_tests(gpu);
+            if (!match_only) failures += run_colour_tests(gpu);
         }
         ComPtr<IDXGIAdapter1> adapter;
         for (UINT index = 0; factory->EnumAdapters1(index, &adapter) != DXGI_ERROR_NOT_FOUND; ++index, adapter.Reset()) {
@@ -899,16 +1167,18 @@ int main(int argc, char** argv) {
             if ((desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) ||
                 FAILED(D3D12CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_11_0, __uuidof(ID3D12Device), nullptr))) continue;
             auto gpu = make_gpu(adapter.Get(), true, sampled);
-            if (!match_only) failures += run_adapter(gpu, sampled);
-            failures += run_match_tests(gpu);
+            if (!match_only && !colour_only) failures += run_adapter(gpu, sampled);
+            if (!colour_only) failures += run_match_tests(gpu);
+            if (!match_only) failures += run_colour_tests(gpu);
             break;
         }
         if (failures) {
-            std::fprintf(stderr, "FAIL: %d codec cases (four-load lerp, decode before the match, brightness match)\n", failures);
+            std::fprintf(stderr, "FAIL: %d codec cases (four-load lerp, decode before the match, brightness match, HDR colour)\n", failures);
             return 1;
         }
         std::puts("PASS: NR codec bytecode current, encode and decode bit-identical to upstream's four-load lerp and, with "
-            "the brightness match off, to the decode before it; brightness match within 0.5 %, bounded, stable");
+            "the brightness match off, to the decode before it; brightness match within 0.5 %, bounded, stable; colours above "
+            "paper white kept");
         return 0;
     } catch (const std::exception& error) {
         std::fprintf(stderr, "DCS NR codec test: %s\n", error.what());
