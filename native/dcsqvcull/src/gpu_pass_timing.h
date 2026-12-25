@@ -72,7 +72,7 @@
 // the production features' engagement counters over the timed window.
 //
 // Included once from main.cpp after pass_timing.h, d3dstate.h, shadow_inst.h,
-// split_filter.h, pass_flush.h and the globals it uses (Log, g_qpcToUs, HookSlot).
+// split_filter.h and the globals it uses (Log, g_qpcToUs, HookSlot).
 #pragma once
 
 // Measure-only probes defined later (frame_start.h, run_threads.h); each
@@ -890,7 +890,6 @@ uint64_t __fastcall XrEndHook(void* a, void* b, void* c, void* d) {
     fstart::OnXrEndReturn(tid);
     g_xrWallTicks.fetch_add(static_cast<uint64_t>(w1.QuadPart - w0.QuadPart), std::memory_order_relaxed);
     g_xrWallCalls.fetch_add(1, std::memory_order_relaxed);
-    pflush::NoteXrEnd();  // bench mode 30's frame-start probe
     return r;
   }
   const bool light = g_light.load(std::memory_order_relaxed);
@@ -921,7 +920,6 @@ uint64_t __fastcall XrEndHook(void* a, void* b, void* c, void* d) {
   g_rXrSeen = true;
   QueryPerformanceCounter(&t1);
   g_rOverheadTicks += t1.QuadPart - t0.QuadPart;
-  pflush::NoteXrEnd();
   return r;
 }
 

@@ -185,9 +185,6 @@ void LoadConfig(bool initial) {
   c.suiteTerrain = GetPrivateProfileIntW(L"Suite", L"Terrain", 0, ini.c_str()) != 0;
   c.cbUploadSkip = GetPrivateProfileIntW(L"Effects", L"SkipSameConstantUpload", 0, ini.c_str()) != 0;
   c.suiteBenchCbUpload = GetPrivateProfileIntW(L"Suite", L"BenchCbUpload", 0, ini.c_str()) != 0;
-  c.pacerLowPower = GetPrivateProfileIntW(L"General", L"LowPowerPacer", 0, ini.c_str()) != 0;
-  c.pacerTimeoutUs = GetPrivateProfileIntW(L"General", L"LowPowerPacerTimeoutUs", 10, ini.c_str());
-  c.suiteBenchPacer = GetPrivateProfileIntW(L"Suite", L"BenchPacer", 0, ini.c_str()) != 0;
   c.motionSweep = GetPrivateProfileIntW(L"Suite", L"MotionSweep", 0, ini.c_str()) != 0;
   c.motionProfile = GetPrivateProfileIntW(L"Suite", L"MotionProfile", 0, ini.c_str()) != 0;
   c.motionTaxi = GetPrivateProfileIntW(L"Suite", L"MotionTaxi", 0, ini.c_str()) != 0;
@@ -510,9 +507,6 @@ void LoadConfig(bool initial) {
   c.suiteGBufferRecVerifyStride = GetPrivateProfileIntW(L"Suite", L"GBufferRecVerifyStride", 0, ini.c_str());
   if (c.suiteGBufferRecVerifyStride < 0 || c.suiteGBufferRecVerifyStride == 1) c.suiteGBufferRecVerifyStride = 0;
   c.suiteBenchGBufferRecorder = GetPrivateProfileIntW(L"Suite", L"BenchGBufferRecorder", 0, ini.c_str()) != 0;
-  c.passFlush = qvini::Mask(L"Model", L"PassFlush", 0, 0xff, ini.c_str());  // decimal or 0x hex
-  c.suiteBenchPassFlushMask = qvini::Mask(L"Suite", L"BenchPassFlushMask", 0, 0xff, ini.c_str());
-  c.suiteBenchPassFlush = GetPrivateProfileIntW(L"Suite", L"BenchPassFlush", 0, ini.c_str()) != 0;
   c.srvTailTrim = GetPrivateProfileIntW(L"Model", L"SrvTailTrim", 0, ini.c_str()) != 0;
   c.suiteSrvTailTrimVerify = GetPrivateProfileIntW(L"Suite", L"SrvTailTrimVerify", 0, ini.c_str()) != 0;
   c.suiteSrvTailTrimVerifySec = GetPrivateProfileIntW(L"Suite", L"SrvTailTrimVerifySec", 10, ini.c_str());
@@ -1032,8 +1026,6 @@ void ApplyLoadedConfig(const Config& c) {
   ApplyCostWeights();  // R142: install on a live enable
   g_cbUploadSkipOn = c.cbUploadSkip && !g_engineOff.load();
   ApplyCbUpload();
-  g_pacerLowPowerOn = c.pacerLowPower && !g_engineOff.load();
-  ApplyPacer();
   g_taskClockOn = c.taskClock && !g_engineOff.load();
   ApplyTimerConfig();
   ApplyTaskClock();
@@ -1050,7 +1042,6 @@ void ApplyLoadedConfig(const Config& c) {
   ApplyGBufferBatch();
   ApplyShadowRecorder();
   ApplyGBufferRecorder();
-  ApplyPassFlush();
   ApplySrvTailTrim(c.srvTailTrim && !g_engineOff.load());
   ApplyFxApplySkip(g_engineOff.load() ? 0 : c.fxApplySkip, c.fxApplySkipVerify, c.fxApplySkipVerifyEvery);
   ApplyWaterSkip(g_engineOff.load());  // W1 (hot reload; nothing installed while the key stays 0)

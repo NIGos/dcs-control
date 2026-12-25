@@ -93,7 +93,6 @@ using namespace layout;
 #include "main/views.inc"                     // core includes, timer config, view dump and classification, gaze
 #include "main/features.inc"                  // the feature headers, in their include order
 #include "main/wiring.inc"                    // Apply helpers, census, Quad Views publishing, Install, Apply* wiring
-#include "main/passflush_bench.inc"           // bench mode 30, pass flush (R-class, F18)
 #include "main/engine.inc"                    // shadow texture skip, engine switch, status word, colour tick, toggle, key reading
 #include "main/parts.inc"                     // kEngineParts: every engine part, for the offline invariant tests
 #include "main/xr_state.inc"                  // profile thread, XR state from dcs.log, CheckConfiguration

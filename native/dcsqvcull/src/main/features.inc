@@ -16,7 +16,6 @@ static const bool g_resolveWired = (resolve::ledger::g_hookSlot = &HookSlot, res
 #include "gb_batch.h"
 #include "fx_apply_count.h"
 #include "near_alloc.h"
-#include "pacer.h"
 #include "pose_sweep.h"
 #include "edtime.h"
 #include "srv_span_count.h"
@@ -27,7 +26,6 @@ static const bool g_resolveWired = (resolve::ledger::g_hookSlot = &HookSlot, res
 #include "fx_skip.h"  // A3: FX pass Apply repeat counter and lean Apply ([D3D] FxApplySkip, default 0)
 #include "terrain_census.h"  // terrain recorder feasibility: binder / FX write / draw census ([TerrainCensus] On, measure only, default 0)
 #include "terrain_rec.h"  // terrain shadow recorder, step 1a: observe mode ([TerrainRec] Observe, measure only, default 0)
-#include "pass_flush.h"
 #include "clip_watch.h"  // E1: DCS's ground texture arrays and their writes since creation ([D3D] TerrainTilesWatch, counts only, default 0)
 #include "zero_tiles.h"  // GPU map: what large resources really hold (gap_plan.txt lines "zero" and "hdr", [GapDev] Enable only)
 #include "gap_ablate.h"  // GPU map ([GapDev] Enable, development only, default 0): pass-level draw classes and their ablation

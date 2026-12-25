@@ -1,7 +1,7 @@
 // Two pages (code, data) within rel32 reach of a target: the stub pages of the levers that patch a call site in
 // Scene, Visualizer or dx11backend (task-queue clock, shadow recorder, split filter, srv tail trim, their counters).
-// Moved here unchanged from pacer.h, with its namespace (the callers say pacer::AllocNear).
-// Included once from main.cpp inside its anonymous namespace, before pacer.h.
+// Written for the module's own pacer (removed 2026-12-25), whose namespace it keeps (the callers say pacer::AllocNear).
+// Included once from main.cpp inside its anonymous namespace.
 #pragma once
 
 #include <intrin.h>

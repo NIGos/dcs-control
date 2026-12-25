@@ -70,9 +70,6 @@ struct Config {
   bool suiteTerrain = false;
   bool cbUploadSkip = false;      // [Effects] SkipSameConstantUpload
   bool suiteBenchCbUpload = false;
-  bool pacerLowPower = false;     // [General] LowPowerPacer
-  int pacerTimeoutUs = 10;
-  bool suiteBenchPacer = false;
   bool motionSweep = false;       // [Suite] MotionSweep: synthetic head yaw during run_motion.flag
   bool motionProfile = false;
   bool motionTaxi = false;        // [Suite] MotionTaxi
@@ -300,9 +297,6 @@ struct Config {
   bool suiteGBufferRecVerifyDumpAll = false;  // [Suite] GBufferRecVerifyDumpAll: test only, dump any difference
   int suiteGBufferRecVerifyStride = 0;     // [Suite] GBufferRecVerifyStride: every N-th draw residual (R18 T10)
   bool suiteBenchGBufferRecorder = false;  // [Suite] BenchGBufferRecorder (bench mode 29)
-  uint32_t passFlush = 0;                  // [Model] PassFlush: pass_flush.h mask (0 = off)
-  bool suiteBenchPassFlush = false;        // [Suite] BenchPassFlush (bench mode 30)
-  uint32_t suiteBenchPassFlushMask = 0;    // [Suite] BenchPassFlushMask: the ON mask (0 = [Model] PassFlush)
   bool srvTailTrim = false;                // [Model] SrvTailTrim (srv_tail_trim.h, R15 F2)
   bool suiteSrvTailTrimVerify = false;     // [Suite] SrvTailTrimVerify
   int suiteSrvTailTrimVerifySec = 10;      // [Suite] SrvTailTrimVerifySec
@@ -773,7 +767,6 @@ inline int DiagnosticsLiveAction(bool want, bool prevWant, bool installed, bool 
 void ApplyTriCounter();
 void ApplyCbSkip();
 void ApplyCbUpload();
-void ApplyPacer();
 void ApplyTaskClock();
 void ApplyFrameHeap();
 void ApplyShadowTexSkip();
@@ -782,7 +775,6 @@ void ApplyShadowBatch();
 void ApplyGBufferBatch();
 void ApplyShadowRecorder();
 void ApplyGBufferRecorder();
-void ApplyPassFlush();
 void ApplySrvTailTrim(bool on);
 void ApplyFxApplySkip(int mode, bool verify, int verifyEvery);
 void ApplyWaterSkip(bool engineOff);  // W1 (wiring.inc)
@@ -897,7 +889,6 @@ std::atomic<bool> g_cbSkipOn{false};           // cbskip (tex_bind.h)
 std::atomic<bool> g_costWeightsOn{false};      // part_weights.h
 std::atomic<bool> g_costWeightsSanity{false};
 std::atomic<bool> g_cbUploadSkipOn{false};     // cbupload (tex_bind.h)
-std::atomic<bool> g_pacerLowPowerOn{false};    // pacer.h
 std::atomic<bool> g_taskClockOn{false};        // edtime.h
 std::atomic<bool> g_frameHeapOn{false};        // frame_heap.h
 // Frame-heap generation: +1 at every TFrameMemoryHeap<1>::reset_memory (frame_heap.h's
@@ -1097,7 +1088,6 @@ void PerceptionOnlyFlags() {
   g_cbSkipOn = false;
   g_costWeightsOn = false;
   g_cbUploadSkipOn = false;
-  g_pacerLowPowerOn = false;
   g_taskClockOn = false;
   g_frameHeapOn = false;
   g_shadowTexSkipOn = false;
@@ -1127,6 +1117,7 @@ constexpr const char* kRetR40 = "R40 [Color] grading (superseded by R42 Mode), r
 constexpr const char* kRetGpu = "R26-R29 closed GPU probes, research_archive\\R26_R29_closed_gpu_probes";
 constexpr const char* kRetOvl = "R74b cockpit mask overlay (value 128, producer retired in R107; 128 stays reserved)";
 constexpr const char* kRetSig = "S6 hook_sigs.h signature scan (DCS code is always found by content: src/resolve)";
+constexpr const char* kRetR4 = "closed upload, flush, pacer and water merge experiments, tag archive/2026-12-25/before-cleanup";
 const RetiredKey kRetiredKeys[] = {
     {L"D3D", L"FocusBroadcast", kRetFbc, kSwitch},
     {L"D3D", L"FocusBroadcastArchive", kRetFbc, kTuning},
@@ -1161,6 +1152,10 @@ const RetiredKey kRetiredKeys[] = {
     {L"Suite", L"UavOverlap", kRetGpu, kSwitch},
     {L"Perception", L"CockpitMaskOverlay", kRetOvl, kSwitch},
     {L"General", L"SigScan", kRetSig, kTuning},  // the dev ini wrote 1 (the old default): never logged
+    {L"General", L"LowPowerPacer", kRetR4, kSwitch},
+    {L"Model", L"PassFlush", kRetR4, kSwitch},
+    {L"Suite", L"BenchPacer", kRetR4, kSwitch},
+    {L"Suite", L"BenchPassFlush", kRetR4, kSwitch},
 };
 // The retired switch keys of `ini` with a non-zero value not logged before (same key and value) in this session:
 // logged now. Returns how many.

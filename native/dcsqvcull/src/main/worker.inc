@@ -74,9 +74,8 @@ void TickViewFixes() {
 // The worker's once-a-second engine applies (kill switch, retries until DCS's modules are there; not in PerceptionOnly).
 // A function of its own so the offline invariant tests (test/invariants_test.h) can run it with the kill switch on.
 void TickEngineParts() {
-  // Frame heap and pacer: an install that found a module not loaded yet left the state at 0 ("not yet"): retried.
+  // Frame heap: an install that found a module not loaded yet left the state at 0 ("not yet"): retried.
   if (g_frameHeapOn.load() && frameheap::g_state.load() == 0 && !g_benchRunningFlag.load()) ApplyFrameHeap();
-  if (g_pacerLowPowerOn.load() && pacer::g_state.load() == 0 && !g_benchRunningFlag.load()) ApplyPacer();
   if (g_shadowTexSkipOn.load() && (shadowtex::g_state.load() == 0 || shadowinst::g_state.load() == 0) &&
       !g_benchRunningFlag.load())
     ApplyShadowTexSkip();
@@ -97,7 +96,6 @@ void TickEngineParts() {
     ApplyShadowRecorder();
   if (g_cfg.gbufferRecorder && !g_engineOff.load() && gbrec::g_state.load() == 0 && !g_benchRunningFlag.load())
     ApplyGBufferRecorder();
-  if (g_cfg.passFlush && !g_engineOff.load() && !pflush::Ready() && !g_benchRunningFlag.load()) ApplyPassFlush();
   if (!g_benchRunningFlag.load()) plod::Apply(g_engineOff.load() ? 0 : g_cfg.peripheralLodScale);
   if (!g_benchRunningFlag.load() && (g_cfg.cascadeCache || cascache::g_on.load())) ApplyCascadeCache();
   if (!g_benchRunningFlag.load() && (g_cfg.chainFast || chainfast::g_mask.load()))
@@ -364,8 +362,6 @@ void OnPayloadThreadFault(const void* body) {
   vbpin::g_want = false, vbpin::g_mode = 0;  // as SetEngineOff: the CreateBuffer hook forwards
   tvc::g_engaged = false;  // three views (research builds): the right periphery drawn whole again (vstrip arms only while engaged)
   ftwin::g_active = false;  // focus twin: DCS draws everything
-  g_pacerLowPowerOn = false;
-  pacer::SetLowPower(false);  // the slot back to the PAUSE stub (one interlocked pointer store)
   // Split filter, srv tail trim, lean FX Apply: latched as after a verify mismatch (their hooks forward from now on;
   // the call sites stay patched until DcsQvPayload_Stop, which no longer needs the worker).
   if (!sfilt::g_disabled.exchange(true)) sfilt::g_live = nullptr;
@@ -382,7 +378,7 @@ void OnPayloadThreadFault(const void* body) {
   // A suite or A/B on its own thread would put the engine back on at its end (SetEngineOff(false)): stop it.
   g_benchAbort = true;
   Log("payload: the worker thread died; status words detached, engine optimizations latched OFF for this session "
-      "(recorders, batching, split filter, srv trim, FX Apply skip, pacer, timer cache and task clock pass through)");
+      "(recorders, batching, split filter, srv trim, FX Apply skip, timer cache and task clock pass through)");
 }
 
 DWORD WINAPI WorkerThread(void*) {
@@ -417,8 +413,8 @@ DWORD WINAPI WorkerThread(void*) {
           ps.files, ps.dirs, ps.bytes / 1048576.0, static_cast<unsigned long long>(GetTickCount64() - t0),
           prune::kKeepFiles, static_cast<unsigned>(prune::kQvcCapBytes >> 20), prune::kQvcCapFiles);
   }
-  // The TSC calibration before the first config apply: LoadConfig(true) runs the Apply chain (the pacer installs
-  // with g_tscHz), so a 0 there latched a too-early install.
+  // The TSC calibration before the first config apply: LoadConfig(true) runs the Apply chain (what installs there
+  // reads g_tscHz), so a 0 there latched a too-early install.
   {
     LARGE_INTEGER a, b;
     QueryPerformanceCounter(&a);

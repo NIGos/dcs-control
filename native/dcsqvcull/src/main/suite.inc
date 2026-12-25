@@ -947,17 +947,6 @@ DWORD WINAPI SuiteThread(void*) {
     }
     Chime(1000, 60);
   }
-  if (ok && g_cfg.suiteBenchPassFlush && !g_benchAbort) {
-    const uint32_t mask = g_cfg.suiteBenchPassFlushMask ? g_cfg.suiteBenchPassFlushMask : g_cfg.passFlush;
-    Log("-- A/B: Flush at pass boundaries (OFF = no Flush, ON = mask 0x%x: %s); GPU timestamps (light) and the "
-        "frame-start probe run in both --",
-        mask, pflush::MaskText(mask).c_str());
-    if (!mask)
-      Log("  nothing to compare: [Suite] BenchPassFlushMask and [Model] PassFlush are 0");
-    else
-      ok = PassFlushBench(mask);
-    Chime(1000, 60);
-  }
   if (ok && g_cfg.suiteBenchShadowPlanAsync && shadowbatch::Install() && !g_benchAbort) {
     Log("-- A/B: shadow batching plans on planner threads --");
     if (!shadowbatch::g_on.load()) Log("  shadow batching is off ([Model] ShadowBatching or the kill switch)");
@@ -1056,11 +1045,6 @@ DWORD WINAPI SuiteThread(void*) {
   if (ok && g_cfg.suiteBenchFrameHeap && frameheap::Install() && !g_benchAbort) {
     Log("-- A/B: per-thread slabs for the edCore frame heap --");
     ok = RunBenchmark(18, false);
-    Chime(1000, 60);
-  }
-  if (ok && g_cfg.suiteBenchPacer && pacer::Install(g_tscHz, g_cfg.pacerTimeoutUs) && !g_benchAbort) {
-    Log("-- A/B: Main-thread pacer wait with MWAITX instead of PAUSE spinning --");
-    ok = RunBenchmark(17, false);
     Chime(1000, 60);
   }
   if (ok && g_cfg.suiteBenchCbUpload && cbupload::Install() && !g_benchAbort) {

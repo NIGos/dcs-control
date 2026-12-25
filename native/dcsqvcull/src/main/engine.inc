@@ -55,8 +55,6 @@ void SetEngineOff(bool off) {
   ApplyCostWeights();  // R142
   g_cbUploadSkipOn = g_cfg.cbUploadSkip && !off;
   ApplyCbUpload();
-  g_pacerLowPowerOn = g_cfg.pacerLowPower && !off;
-  ApplyPacer();
   g_taskClockOn = g_cfg.taskClock && !off;
   ApplyTimerConfig();
   ApplyTaskClock();
@@ -72,7 +70,6 @@ void SetEngineOff(bool off) {
   ApplyGBufferBatch();
   ApplyShadowRecorder();
   ApplyGBufferRecorder();
-  ApplyPassFlush();
   ApplySrvTailTrim(g_cfg.srvTailTrim && !off);
   ApplyFxApplySkip(off ? 0 : g_cfg.fxApplySkip, g_cfg.fxApplySkipVerify, g_cfg.fxApplySkipVerifyEvery);
   ApplyWaterSkip(off);  // W1 (nothing installed while the key stays 0)

@@ -473,7 +473,6 @@ bool RunBenchmark(int mode, bool beeps) {
         : mode == 14 ? "bench: mode micro, OFF = both off, ON = constant buffer skip + plain triangle counter"
         : mode == 15 ? "bench: mode cost weights, OFF = DCS weights, ON = measured per-object cost"
         : mode == 16 ? "bench: mode constant-buffer upload, OFF = every upload, ON = identical uploads skipped"
-        : mode == 17 ? "bench: mode pacer, OFF = PAUSE spin, ON = MWAITX wait"
         : mode == 18 ? "bench: mode frame heap, OFF = shared cursor, ON = per-thread slabs"
         : mode == 19 ? "bench: mode shadow texture skip, OFF = every texture set, ON = sets no shadow pass reads skipped"
         : mode == 20 ? "bench: mode texture dedupe table, OFF = previous 24-byte entries, ON = 16-byte entries"
@@ -483,7 +482,6 @@ bool RunBenchmark(int mode, bool beeps) {
         : mode == 27 ? "bench: mode split-path D3D11 state filter, OFF = stock (no patch or hook), ON = redundant state calls skipped at the dx11backend sites"
         : mode == 28 ? "bench: mode shadow recorder, OFF = DCS draws every caster, ON = recorded casters from a worker's command list"
         : mode == 29 ? "bench: mode g-buffer recorder, OFF = DCS draws every item, ON = recorded G-buffer draws from command lists"
-        : mode == 30 ? "bench: mode pass flush, OFF = no Flush, ON = Flush at the configured pass boundaries"
         : mode == 31 ? "bench: mode setShaderResources tail trim, OFF = stock call sites, ON = identical tail not rebound"
         : mode == 32 ? "bench: mode periphery-only instancer LOD (LOSSY), OFF = stock tables, ON = scaled tables in the peripheral views"
         : mode == 33 ? "bench: mode terrain prefetch fix, OFF = observe (every call to the kernel), ON = repeats within WindowMs skipped"
@@ -637,7 +635,6 @@ bool RunBenchmark(int mode, bool beeps) {
   if (mode == 27) ApplySplitFilter(g_cfg.splitFilter && !g_engineOff.load());
   if (mode == 28) ApplyShadowRecorder();
   if (mode == 29) ApplyGBufferRecorder();
-  if (mode == 30) ApplyPassFlush();
   if (mode == 31) ApplySrvTailTrim(g_cfg.srvTailTrim && !g_engineOff.load());
   if (mode == 33 || mode == 34) ApplyPrefetch();
   if (mode == 35) ApplyGBufferRecorder();
@@ -646,10 +643,6 @@ bool RunBenchmark(int mode, bool beeps) {
   if (mode == 19) {
     g_shadowTexSkipOn = g_cfg.shadowTexSkip && !g_engineOff.load();
     ApplyShadowTexSkip();
-  }
-  if (mode == 17) {
-    g_pacerLowPowerOn = g_cfg.pacerLowPower && !g_engineOff.load();
-    ApplyPacer();
   }
   if (mode == 16) g_cbUploadSkipOn = g_cfg.cbUploadSkip && !g_engineOff.load();
   if (mode == 15) g_costWeightsOn = g_cfg.costWeights && !g_engineOff.load();
@@ -699,7 +692,6 @@ bool RunBenchmark(int mode, bool beeps) {
             : mode == 14 ? "micro: constant buffer skip + plain triangle counter"
             : mode == 15 ? "culling partition weighted by measured cost"
             : mode == 16 ? "skip identical constant-buffer uploads"
-            : mode == 17 ? "Main-thread pacer wait with MWAITX"
             : mode == 18 ? "per-thread slabs for the edCore frame heap"
             : mode == 19 ? "skip shadow-caster texture sets no shadow pass reads"
             : mode == 20 ? "texture dedupe: 16-byte table vs previous 24-byte table"
@@ -712,7 +704,6 @@ bool RunBenchmark(int mode, bool beeps) {
             : mode == 27 ? "split-path D3D11 state filter"
             : mode == 28 ? "shadow recorder (R17 S3)"
             : mode == 29 ? "g-buffer recorder (R18 S3)"
-            : mode == 30 ? "Flush at pass boundaries (R20 h)"
             : mode == 31 ? "setShaderResources identical-tail trim (R15 F2)"
             : mode == 32 ? "periphery-only instancer LOD (R26 13, LOSSY)"
             : mode == 33 ? "terrain prefetch fix (observe vs skip)"

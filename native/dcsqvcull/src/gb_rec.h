@@ -4517,7 +4517,6 @@ int ExecSegment(PassCtx& pc, int k) {
     sfilt::NotifyEcl(g_ctx);  // d3d11 toggled the context table's draw / update entries (in-pass hooks repair)
     t_segExecuted = true;
     pc.executeNs += NsSince(e0);
-    pflush::AfterExecute();  // [Model] PassFlush 0x20 (one relaxed load when off)
     if (t9) {
       defrec::Capture(g_ctx, &after);
       if (!defrec::Equal(before, after)) pc.stateBad = true;

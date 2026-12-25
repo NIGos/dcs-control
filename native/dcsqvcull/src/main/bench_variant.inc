@@ -49,10 +49,6 @@ void SetBenchVariant(bool on) {
     gbrec::g_on = on;
     return;
   }
-  if (g_benchActiveMode.load() == 30) {
-    pflush::SetMask(on ? g_passFlushBenchMask.load() : 0);
-    return;
-  }
   if (g_benchActiveMode.load() == 32) {
     plod::g_swapOn = on;
     return;
@@ -105,11 +101,6 @@ void SetBenchVariant(bool on) {
   }
   if (g_benchActiveMode.load() == 18) {
     g_frameHeapOn = on;
-    return;
-  }
-  if (g_benchActiveMode.load() == 17) {
-    g_pacerLowPowerOn = on;
-    ApplyPacer();
     return;
   }
   if (g_benchActiveMode.load() == 16) {

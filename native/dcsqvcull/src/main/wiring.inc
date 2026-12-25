@@ -502,11 +502,6 @@ void ApplyTaskClock() {
   edtime::SetOn(g_taskClockOn.load());
 }
 
-void ApplyPacer() {
-  if (g_pacerLowPowerOn.load() && !pacer::Install(g_tscHz, g_cfg.pacerTimeoutUs)) return;
-  pacer::SetLowPower(g_pacerLowPowerOn.load());
-}
-
 void ApplyCbUpload() {
   if ((g_cbUploadSkipOn.load() || g_hookMeasure.load()) && !cbupload::Install()) return;
   cbupload::SetAttached(g_cbUploadSkipOn.load() || g_hookMeasure.load());
@@ -888,26 +883,6 @@ void ApplyGBufferRecorder() {
   gbrec::g_on = on;
 }
 
-// pass_flush.h: DCS's immediate context and the pass execute hook. The device
-// comes from shadow_inst ([Model] ShadowInstancing) or the split filter.
-bool PassFlushPrepare() {
-  if (pflush::Ready()) return true;
-  ptiming::Install();
-  ID3D11Device* dev = shadowinst::g_device;
-  if (dev)
-    dev->AddRef();
-  else if (sfilt::Ctx* c = sfilt::g_ctx.load())
-    c->GetDevice(&dev);
-  const bool ok = dev && pflush::Prepare(dev, &g_quadFrame);
-  if (dev) dev->Release();
-  return ok;
-}
-
-std::atomic<bool> g_passFlushPhase{false};  // bench mode 30 running: its xrBeginFrame hook stays
-
-// R20 (h) [Model] PassFlush: Flush at the chosen pass boundaries; waits for
-// DCS's device and GraphicsCore (retried every second). 0 = callback removed,
-// xrBeginFrame hook removed: as without pass_flush.h.
 // R33 [Shadows] CascadeCache (cascade_cache.h, prototype): on/off with the
 // configured parameters; installs on first use (retried every second while
 // GraphicsCore or the terrain module are not loaded). Counters every 60 s.
@@ -927,18 +902,4 @@ void ApplyCascadeCache() {
   }
 }
 
-void ApplyPassFlush() {
-  static uint32_t logged = 0;
-  const uint32_t mask = g_engineOff.load() ? 0 : g_cfg.passFlush;
-  if (mask && !PassFlushPrepare()) return;  // retried
-  if (mask & pflush::kAfterXrBegin)
-    pflush::InstallXr();
-  else if (!g_passFlushPhase.load())
-    pflush::UninstallXr();
-  pflush::SetMask(mask);
-  if (pflush::g_mask.load() != logged) {
-    logged = pflush::g_mask.load();
-    Log("pass flush: mask 0x%x (%s)", logged, pflush::MaskText(logged).c_str());
-  }
-}
 

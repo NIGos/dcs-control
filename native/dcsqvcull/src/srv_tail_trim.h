@@ -53,7 +53,7 @@
 // log line; the sites are checked again before every patch. Found by content
 // on any build (srv_span_count.h ResolveIn).
 // Included once from main.cpp inside its anonymous namespace, after
-// srv_span_count.h (constants), pacer.h (AllocNear), pose_sweep.h
+// srv_span_count.h (constants), near_alloc.h (AllocNear), pose_sweep.h
 // (PatchAllSuspended), shadow_tex.h (CodeIs) and alloc_slab.h (ReadBytes).
 #pragma once
 
