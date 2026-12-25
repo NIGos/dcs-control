@@ -53,7 +53,7 @@ witness must show 0 false hits for them; the memory is safe either way, the pict
   index 0 only, 0xb85d0 / 0xb9abd), and the buffer LOD 1 gets (+0xc8 of the dispatch's second object, 0xb4473). Both are in now.
 - The third change: the check follows a pointer only where DCS's call follows it (count and arguments of an empty LOD, the 8 bytes
   behind +0x50).
-- Binder inputs are those of the recorder's earlier study (`terrain_rec.h`, its header). The binders' own render functions are not
+- Binder inputs are those of the recorder's earlier study (the header of `terrain_rec.h`, tag `archive/2026-12-25/before-cleanup`). The binders' own render functions are not
   hashed by the resolver: the classes are, by name. [?] The census's witness is the test of this part.
 
 **Can DCS run render thread tasks inside a terrain call?** No path found. In the seven modules looked at, three functions call the pump (edtg41 0xddca0,
@@ -70,7 +70,7 @@ Neither answer makes the copy unsafe.
 One question since 2026-12-15: what share of the commands of the later G-buffer views is the same as in an earlier view of the same frame, in runs a replay
 could use. Six vtable slots: the terrain render call, the item call of both materials, FX Apply, the renderer's draw and indirect draw. The frame boundary
 (`diag_kit.h`) and the streaming request hook (`tex_bind.h`) are the payload's own. The rule is in `tools/live/readers/readout_thold.py`, written before
-any flight. The archived recorder and its binder census cannot be installed in any build (`DCSQV_DEV_TERRAIN_REC` 0).
+any flight. The recorder and its binder census are out of the source (tag `archive/2026-12-25/before-cleanup`).
 
 The first three slots have one shared hook, `src/terrain_slots.h`; the census is its observer, and only one observer is taken at a time. `[D3D] TerrainPrefetch`
 and its timer use the same hook and must be off: frames with either on are counted and the reader says INVALID. Checked against the first review: the observer

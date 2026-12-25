@@ -60,7 +60,6 @@ void OnMissionEvent(uint32_t event) {
   town::NoteMission();      // own terrain census: what it remembers is this mission's
   vitem::NoteMission();     // [Diag] VertItems: the same
   scopec::NoteMission();    // [Diag] TerrainItemsScope: the same
-  trec::NoteMissionEvent();  // terrain recorder: records, plans and caches name this mission's objects
   thold::NoteMission();      // terrain item census: the frame with the event in it does not count
   eiskip::NoteMission();     // EmptyItemsSkip: ended for the session, its list is of this mission
   vrfx::NoteMissionEvent();  // R58: VrFx's G / DoF state belongs to the previous mission or aircraft
@@ -247,8 +246,6 @@ extern "C" __declspec(dllexport) void DcsQvPayload_Stop() {
   tride::Shutdown();    // [TerrainHold] WithSkip: the slot back to the lever's observer (no-op unless it ran)
   eilever::Shutdown();  // [D3D] EmptyItemSkip: its hooks out (no-op unless it ran)
   eiskip::Shutdown();   // EmptyItemsSkip: slots back (no-op unless it ran)
-  trec::Shutdown();     // terrain rec observe: its vtable slots back (no-op unless [TerrainRec] Observe ran)
-  tcen::Shutdown();     // terrain census: its vtable slots back (no-op unless [TerrainCensus] On ran)
   laterun::Shutdown();  // [D3D] LateDrawRuns: both slots back, a pass in it waited for (no-op unless it ran)
   fxskip::Shutdown();   // A3: SPassBlock Apply slot back to stock (no-op unless [D3D] FxApplySkip was on)
   plod::Shutdown();     // stock LOD tables back, view callback and vt[24] hook out (no-op unless used)

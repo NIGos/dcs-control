@@ -542,9 +542,7 @@ struct NgBuildPin {
 #include "srv_tail_trim_test.h"
 #endif
 #include "terrain_rig.h"  // what the terrain item tests share: a WARP target with one triangle, DCS's renderer and constant buffer objects
-#include "terrain_census_test.h"  // terrain binder census: off = nothing, the analysis, hook bodies on fakes, DCS's setupParams
-#include "terrain_rec_test.h"  // terrain shadow recorder observe mode: off, item guard on fakes, comparison, the hook path
-#include "terrain_rec_q23_test.h"  // Q23: the two exact trims (SegCheck, InheritedOk in place) and the offline gate bench
+#include "terrain_plan_test.h"  // terrain shader plan: the binder walk, DCS's own order, what has a plan and what has none
 #include "terrain_hold_test.h"  // [TerrainHold] On: the census of terrain item copies and its challenge tests
 #include "empty_item_skip_test.h"  // [RtMeasure] EmptyItemsSkip: the list, each guard, the check and the read-back
 #include "empty_item_vert_test.h"  // ... the third class of terrain items in the same lever
@@ -918,10 +916,8 @@ int main(int argc, char** argv) {
     PrintSummary();
     return g_fail ? 1 : 0;
   }
-  if (getenv("QV_TCEN_ONLY")) {  // only the terrain census and terrain recorder tests
-    tcentest::Run();
-    trectest::Run();
-    trecq23::Run();
+  if (getenv("QV_TCEN_ONLY")) {  // only the terrain shader plan and terrain census tests
+    tplantest::Run();
     tholdtest::Run();
     PrintSummary();
     return g_fail ? 1 : 0;
@@ -3188,9 +3184,7 @@ int main(int argc, char** argv) {
   }
   if (QvGroup("shcattest")) shcattest::Run(false);  // f7 [Diag] ShaderCatalog pure parts (the hook path: QV_SHCAT_ONLY=1)
   if (QvGroup("rtmtest")) rtmtest::Run();  // rt-audit 2026-12-05 measurement round ([RtMeasure]: off = stock; counts on WARP, the fake parse, DCS's own walk)
-  if (QvGroup("tcentest")) tcentest::Run();  // [TerrainCensus]: the terrain binder census
-  if (QvGroup("trectest")) trectest::Run();  // [TerrainRec]: the archived terrain shadow recorder
-  if (QvGroup("trecq23")) trecq23::Run();  // ... its two trims (Q23)
+  if (QvGroup("tplantest")) tplantest::Run();  // the plan of a terrain shader (terrain_plan.h)
   if (QvGroup("tholdtest")) tholdtest::Run();  // [TerrainHold] On: the census of terrain item copies
   if (QvGroup("eiskiptest")) eiskiptest::Run();  // [RtMeasure] EmptyItemsSkip
   if (QvGroup("invtest")) invtest::Run();  // engine parts: all off and the kill switch = stock, the app's ini read back, defaults (last: it reloads the config)

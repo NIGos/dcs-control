@@ -19,26 +19,10 @@ constexpr uint32_t kGeoVt = 0x152f80, kSubGeoVt = 0x153790, kMatBindVt = 0x1532c
 constexpr uint32_t kStaticVt = 0xdc420;                       // metaShader StaticBinder
 constexpr uint32_t kRendererVt = 0xb2a60;                     // dx11backend DX11Renderer
 
-// ---------------------------------------------------------------------------
-// Hashing
-// ---------------------------------------------------------------------------
-struct H {
+struct H {  // FNV-1a over 64-bit words
   uint64_t v = 1469598103934665603ull;
   void U(uint64_t x) { v = (v ^ x) * 1099511628211ull; }
   void P(const void* p) { U(reinterpret_cast<uintptr_t>(p)); }
-  void B(const uint8_t* p, size_t n) {  // 8 bytes per step (the guard hashes many small values per item)
-    size_t i = 0;
-    for (; i + 8 <= n; i += 8) {
-      uint64_t w;
-      memcpy(&w, p + i, 8);
-      U(w);
-    }
-    if (i < n) {
-      uint64_t w = 0;
-      memcpy(&w, p + i, n - i);
-      U(w ^ (static_cast<uint64_t>(n - i) << 56));
-    }
-  }
 };
 
 // ---------------------------------------------------------------------------
@@ -68,8 +52,8 @@ inline BinderKind KindOf(const Env& e, void* vt) {
 }
 
 // The binder map walk, exactly as DCS's loop advances (MSVC tree successor, _Isnil at +0x19) [V 0x723cd-0x7247a].
-// Returns the number of binders (at most max), -1 on a fault or an implausible map (a damaged one can hold a cycle: every
-// walk has a step limit).
+// Returns the number of binders (at most max), -1 on an implausible map (a damaged one can hold a cycle: every walk has a
+// step limit).
 constexpr int kMaxTreeDepth = 64;
 int WalkBindersRaw(void* impl, void** out, int max) {
   auto* p = static_cast<uint8_t*>(impl);
@@ -102,7 +86,8 @@ int WalkBindersRaw(void* impl, void** out, int max) {
   return n < max ? n : max;
 }
 
-enum GuardWhy : int { kGOk = 0, kGContext, kGVirtualParam, kGUnknownParam, kGFault, kGTexture, kGShape, kGuardWhys };
+// Why a shader has no plan: a binder of another class, a getter's parameter (type 13), an unknown type, a fault, an implausible shape.
+enum PlanWhy : int { kGOk = 0, kGContext, kGVirtualParam, kGUnknownParam, kGFault, kGShape };
 
 // Element bytes of BaseBinder parameter types (0 = not a value read from the sub-item).
 inline int ParamArray(int type, uint32_t* off, uint32_t* size) {
@@ -123,12 +108,8 @@ inline int ParamArray(int type, uint32_t* off, uint32_t* size) {
   }
 }
 
-// ---- The static part of the guard, per shader (MetaShaderImpl2): the binder map, each binder's class and shader
-// sub-item, BaseBinder's parameter list (type, handle, index, aux, the array and element size it reads, the texture
-// variable's type) and GeometryBinder's record counts. Built once per shader and reused; rebuilt when the map's head
-// or first node changes, and every 256 frames (bounds how long a changed list could go unseen; the metashader
-// parameter lists are built with the shader and not edited afterwards). The per-item part reads only the render
-// sub-items' values. Render thread only.
+// The plan: the binders in the map's order, each binder's class, BaseBinder's parameters (the array and element each reads) and GeometryBinder's record
+// counts. The metashader's parameter lists are built with the shader and not edited afterwards.
 struct ParamPlan {
   int32_t kind;  // ParamArray: 1 value, 2 texture triple, 3 texture pair
   uint32_t off, size;
@@ -142,11 +123,7 @@ struct BinderPlan {
   uint32_t n50 = 0, n68 = 0;      // GeometryBinder: buffer / stream records of the shader sub-item
 };
 struct ShaderPlan {
-  uint8_t* head = nullptr;
-  uint8_t* first = nullptr;
-  uint64_t built = 0;  // frame
-  uint64_t staticHash = 0;
-  int why = kGOk;
+  uint64_t staticHash = 0;  // of all that the plan read; its reads are part of the proof: a fault in one is kGFault
   int nTex = 0;
   std::vector<BinderPlan> b;
 };

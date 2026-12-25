@@ -190,19 +190,6 @@ struct Config {
   bool ownCensusOn = false;              // [OwnCensus] On: terrain items our own code could draw, what a record of them relies on, their price
   int ownCensusLogSec = 10;              // [OwnCensus] LogSec: seconds per report (2..3600)
   int ownCensusBlock = 0;                // [OwnCensus] Block: the runner's block tag (a change closes the window)
-  // Terrain binder census (terrain_census.h; measure only, developer ini, all live; default 0 = nothing installed)
-  bool tcenOn = false;                   // [TerrainCensus] On: one window per Block value: binders, FX writes, sampled terrain draws
-  int tcenSec = 30;                      // [TerrainCensus] Sec: window length (5..300)
-  int tcenEvery = 30;                    // [TerrainCensus] Every: frames between sampled frame pairs (2..1000)
-  int tcenBlock = 0;                     // [TerrainCensus] Block: the runner's block tag (a change starts a new window)
-  // Terrain shadow recorder, observe mode (terrain_rec.h; measure only, developer ini, live; default 0 = nothing installed)
-  bool trecObserve = false;              // [TerrainRec] Observe: guards and predicted state of every terrain shadow draw against DCS's own
-  bool trecReplay = false;               // [TerrainRec] Replay (developer, bench-only stage): guarded shadow items drawn from command lists
-  bool trecVerify = false;               // [TerrainRec] Verify (developer): same-frame stock / replay / stock compare of one shadow call
-  int trecVerifySec = 2;                 // [TerrainRec] VerifySec: seconds between verified calls (0 = every call)
-  bool trecAlternate = false;            // [TerrainRec] Alternate (developer, measure): replay on / off every 32 frames, paired times
-  int trecLogSec = 10;                   // [TerrainRec] LogSec: seconds per line (2..3600)
-  int trecBlock = 0;                     // [TerrainRec] Block: the runner's block tag (a change starts a new window)
   // Terrain items across the views of a frame, the census (terrain_hold.h; measure only, developer ini, live; default 0)
   bool tholdOn = false;                  // [TerrainHold] On: what share of the later views' commands repeats an earlier view's, in runs
   bool tholdWithSkip = false;            // [TerrainHold] WithSkip: what repeats across the views of the items [D3D] EmptyItemSkip leaves to DCS (terrain_hold_ride.h)
@@ -1125,6 +1112,7 @@ constexpr const char* kRetFbc = "R53 / R38 rank 2 focus broadcast, research_arch
 constexpr const char* kRetPif = "R38 rank 1 periph inst filter, research_archive\\R38_periph_inst_filter";
 constexpr const char* kRetR40 = "R40 [Color] grading (superseded by R42 Mode), research_archive\\R40_color_grading";
 constexpr const char* kRetGpu = "R26-R29 closed GPU probes, research_archive\\R26_R29_closed_gpu_probes";
+constexpr const char* kRetTrc = "terrain recorder and its binder census, tag archive/2026-12-25/before-cleanup";
 constexpr const char* kRetOvl = "R74b cockpit mask overlay (value 128, producer retired in R107; 128 stays reserved)";
 constexpr const char* kRetSig = "S6 hook_sigs.h signature scan (DCS code is always found by content: src/resolve)";
 const RetiredKey kRetiredKeys[] = {
@@ -1159,6 +1147,9 @@ const RetiredKey kRetiredKeys[] = {
     {L"Suite", L"GpuDedupHashCap", kRetGpu, kTuning},
     {L"Suite", L"GpuDedupSnap", kRetGpu, kSwitch},
     {L"Suite", L"UavOverlap", kRetGpu, kSwitch},
+    {L"TerrainRec", L"Observe", kRetTrc, kSwitch},
+    {L"TerrainRec", L"Replay", kRetTrc, kSwitch},
+    {L"TerrainCensus", L"On", kRetTrc, kSwitch},
     {L"Perception", L"CockpitMaskOverlay", kRetOvl, kSwitch},
     {L"General", L"SigScan", kRetSig, kTuning},  // the dev ini wrote 1 (the old default): never logged
 };

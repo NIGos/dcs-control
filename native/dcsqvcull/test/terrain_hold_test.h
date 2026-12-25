@@ -752,8 +752,6 @@ void Off() {
   const uint32_t users = dpass::g_users.load();
   thold::Tick(Keys{}, true, 1e9);
   Check(!Wanted() && g_nHooked == 0 && !g_on.load() && dpass::g_users.load() == users, "terrain hold: On=0 (the default) installs nothing");
-  // the archived parts that can skip DCS's call or hook targets nobody verified
-  Check(!DCSQV_DEV_TERRAIN_REC && !trec::Install() && !tcen::Install(), "terrain recorder and binder census: never installed in this build");
 }
 
 void Installed() {
