@@ -174,8 +174,6 @@ void LoadConfig(bool initial) {
   g_costWeightsSanity = GetPrivateProfileIntW(L"Scene", L"CostWeightsSanity", 0, ini.c_str()) != 0;
   c.suiteBenchCostWeights = GetPrivateProfileIntW(L"Suite", L"BenchCostWeights", 0, ini.c_str()) != 0;
   c.suiteTerrain = GetPrivateProfileIntW(L"Suite", L"Terrain", 0, ini.c_str()) != 0;
-  c.cbUploadSkip = GetPrivateProfileIntW(L"Effects", L"SkipSameConstantUpload", 0, ini.c_str()) != 0;
-  c.suiteBenchCbUpload = GetPrivateProfileIntW(L"Suite", L"BenchCbUpload", 0, ini.c_str()) != 0;
   c.pacerLowPower = GetPrivateProfileIntW(L"General", L"LowPowerPacer", 0, ini.c_str()) != 0;
   c.pacerTimeoutUs = GetPrivateProfileIntW(L"General", L"LowPowerPacerTimeoutUs", 10, ini.c_str());
   c.suiteBenchPacer = GetPrivateProfileIntW(L"Suite", L"BenchPacer", 0, ini.c_str()) != 0;
@@ -1018,7 +1016,6 @@ void ApplyLoadedConfig(const Config& c) {
   ApplyCbSkip();
   g_costWeightsOn = c.costWeights && !g_engineOff.load();
   ApplyCostWeights();  // R142: install on a live enable
-  g_cbUploadSkipOn = c.cbUploadSkip && !g_engineOff.load();
   ApplyCbUpload();
   g_pacerLowPowerOn = c.pacerLowPower && !g_engineOff.load();
   ApplyPacer();

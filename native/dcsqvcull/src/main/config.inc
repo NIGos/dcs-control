@@ -58,8 +58,6 @@ struct Config {
   bool costWeights = false;       // [Scene] CostWeights
   bool suiteBenchCostWeights = false;
   bool suiteTerrain = false;
-  bool cbUploadSkip = false;      // [Effects] SkipSameConstantUpload
-  bool suiteBenchCbUpload = false;
   bool pacerLowPower = false;     // [General] LowPowerPacer
   int pacerTimeoutUs = 10;
   bool suiteBenchPacer = false;
@@ -882,7 +880,6 @@ std::atomic<bool> g_triPlainOn{false};         // tricount (alloc_slab.h)
 std::atomic<bool> g_cbSkipOn{false};           // cbskip (tex_bind.h)
 std::atomic<bool> g_costWeightsOn{false};      // part_weights.h
 std::atomic<bool> g_costWeightsSanity{false};
-std::atomic<bool> g_cbUploadSkipOn{false};     // cbupload (tex_bind.h)
 std::atomic<bool> g_pacerLowPowerOn{false};    // pacer.h
 std::atomic<bool> g_taskClockOn{false};        // edtime.h
 std::atomic<bool> g_frameHeapOn{false};        // frame_heap.h
@@ -1063,7 +1060,6 @@ void PerceptionOnlyFlags() {
   g_triPlainOn = false;
   g_cbSkipOn = false;
   g_costWeightsOn = false;
-  g_cbUploadSkipOn = false;
   g_pacerLowPowerOn = false;
   g_taskClockOn = false;
   g_frameHeapOn = false;

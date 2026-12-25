@@ -70,7 +70,7 @@ const char kEngineAndPerception[] =
     "ShadowPlanAsync=1\nShadowRecorder=1\nGBufferRecorder=1\nGBufferBatching=1\nShadowTextureSkip=1\n"
     "ParallelUpload=1\nDirectUpload=1\nPlainTriangleCounter=1\nSrvTailTrim=1\nPassFlush=0xff\n"
     "PeripheralLodScale=50\n"
-    "[Texture]\nStreamDedupe=1\n[Effects]\nSkipSameConstantBuffer=1\nSkipSameConstantUpload=1\n"
+    "[Texture]\nStreamDedupe=1\n[Effects]\nSkipSameConstantBuffer=1\n"
     "[Timing]\nShaderTimeCache=1\nTaskQueueClock=1\n[D3D]\nSplitFilter=1\nFilter=1\nMeter=1\n"
     "[Prefetch]\nMode=skip\n[Governor]\nEnabled=1\n"
     "[Hotkeys]\nToggle=122:6\nDeveloperKeys=1\n[Bench]\nAutoStartSec=5\n"
@@ -118,7 +118,7 @@ void Config_() {
             !c.allocSlabs && !c.bigPages && !c.frameHeapSlabs && !c.shadowInst && !c.shadowBatch && !c.shadowPlanAsync &&
             !c.shadowRecorder && !c.gbufferRecorder && !c.gbufferBatch && !c.shadowTexSkip && !c.parUpload &&
             !c.directUpload && !c.triPlain && !c.srvTailTrim && c.passFlush == 0 && c.peripheralLodScale == 0 &&
-            !c.texDedupe && !c.cbSkip && !c.cbUploadSkip && !c.shaderTimeCache && !c.taskClock && !c.splitFilter &&
+            !c.texDedupe && !c.cbSkip && !c.shaderTimeCache && !c.taskClock && !c.splitFilter &&
             !c.d3dFilter && !c.d3dMeter && c.prefetchMode == 0 && !c.pacerLowPower && !c.diagnostics,
         "perception only: every engine optimization and diagnostics hook of the ini is off in the applied config");
   Check(!c.govEnabled && c.toggleVk == 0 && !c.developerKeys && c.benchAutoStartSec == 0 && !c.suiteBenchEngine &&
@@ -131,7 +131,7 @@ void Config_() {
         "perception only: the [Perception] keys (fixation depth, DepthGrid, far depth, option 3, ownship) are kept");
   Check(!g_enabled.load() && !g_debugHole.load() && !g_partitionBoost.load() && !g_allocSlabsOn.load() &&
             !g_texDedupeOn.load() && !g_triPlainOn.load() && !g_cbSkipOn.load() && !g_costWeightsOn.load() &&
-            !g_cbUploadSkipOn.load() && !g_pacerLowPowerOn.load() && !g_taskClockOn.load() && !g_frameHeapOn.load() &&
+            !g_pacerLowPowerOn.load() && !g_taskClockOn.load() && !g_frameHeapOn.load() &&
             !g_shadowTexSkipOn.load() && g_d3dMode.load() == 0 && !g_engineOff.load(),
         "perception only: every engine runtime flag off");
   Check(Take() == before, "perception only: the config read installs or attaches no engine module");

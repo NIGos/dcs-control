@@ -122,7 +122,7 @@ const NotParts kNotParts[] = {
      "profileSeconds profileThreads profilePeriodMs profilePayload suiteProfile suiteSelfTest suiteBenchPartition "
      "diagnostics suiteBenchAllocSlabs suiteBenchTexDedupe suiteBenchEngine "
      "motionSeconds suiteQuick suiteBenchTriPlain suiteBenchCbSkip suiteBenchMicro suiteBenchCostWeights suiteTerrain "
-     "suiteBenchCbUpload suiteBenchPacer motionSweep motionProfile motionTaxi suiteBenchShadowTex suiteBenchTexTable "
+     "suiteBenchPacer motionSweep motionProfile motionTaxi suiteBenchShadowTex suiteBenchTexTable "
      "suiteBenchBigPages suiteBenchParUpload suiteDirectUploadVerify suiteBenchDirectUpload motionCounters "
      "suiteShadowInstCompile suiteGBufferInstCompile suiteGBufferTexCount suiteFxApplyCount suiteCbShareCount terrainPrefetchSpanSec suitePerEyePassCensus "
      "suiteDirectUploadCount suiteSrvSpanCount suiteJoinTailCount suiteShadowRecCount suiteGBufferRecCount "
@@ -532,7 +532,7 @@ struct KeyVal {
 const KeyVal kModuleOnlyOn[] = {
     {L"Model", L"ParallelUpload", L"1"},  {L"Model", L"DirectUpload", L"1"},     {L"Model", L"SrvTailTrim", L"1"},
     {L"Model", L"PassFlush", L"0xff"},    {L"Model", L"PeripheralLodScale", L"50"}, {L"Model", L"FocusTwin", L"1"},
-    {L"Effects", L"SkipSameConstantUpload", L"1"}, {L"General", L"LowPowerPacer", L"1"}, {L"D3D", L"FxApplySkip", L"2"},
+    {L"General", L"LowPowerPacer", L"1"}, {L"D3D", L"FxApplySkip", L"2"},
     {L"Views", L"LampLight", L"1"}, {L"Views", L"FarGroundShade", L"1"}, {L"Views", L"SunGlare", L"1"},  // view_fix.h (default 0)
     {L"Views", L"ThreeViews", L"1"},       {L"Cull", L"Enabled", L"1"},
     {L"D3D", L"Filter", L"1"},            {L"General", L"Diagnostics", L"0"},
@@ -541,7 +541,7 @@ const KeyVal kModuleOnlyOn[] = {
 };
 // "On" by hand where the off path is a plain assignment, so the kill switch must clear it (offline nothing installs).
 void PresetRequested() {
-  g_allocSlabsOn = g_frameHeapOn = g_triPlainOn = g_taskClockOn = g_texDedupeOn = g_cbSkipOn = g_cbUploadSkipOn = true;
+  g_allocSlabsOn = g_frameHeapOn = g_triPlainOn = g_taskClockOn = g_texDedupeOn = g_cbSkipOn = true;
   g_costWeightsOn = g_partitionBoost = g_pacerLowPowerOn = g_shadowTexSkipOn = true;
   timercache::g_on = true;
   shadowbatch::g_on = gbbatch::g_on = shrec::g_on = gbrec::g_on = parupload::g_on = directupload::g_on = true;

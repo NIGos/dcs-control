@@ -112,10 +112,6 @@ void SetBenchVariant(bool on) {
     ApplyPacer();
     return;
   }
-  if (g_benchActiveMode.load() == 16) {
-    g_cbUploadSkipOn = on;
-    return;
-  }
   if (g_benchActiveMode.load() == 15) {
     g_costWeightsOn = on;
     return;

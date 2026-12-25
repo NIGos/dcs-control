@@ -1063,19 +1063,6 @@ DWORD WINAPI SuiteThread(void*) {
     ok = RunBenchmark(17, false);
     Chime(1000, 60);
   }
-  if (ok && g_cfg.suiteBenchCbUpload && cbupload::Install() && !g_benchAbort) {
-    Log("-- A/B: skip constant-buffer uploads identical to the last one --");
-    g_hookMeasure = true;  // count identical uploads (the hook stays attached in OFF blocks too)
-    ApplyCbUpload();
-    uint64_t c0 = cbupload::g_calls.load(), s0 = cbupload::g_same.load();
-    ok = RunBenchmark(16, false);
-    uint64_t c = cbupload::g_calls.load() - c0, sm = cbupload::g_same.load() - s0;
-    g_hookMeasure = false;
-    ApplyCbUpload();
-    Log("  constant-buffer uploads seen: %llu, identical to the last upload: %.1f%%",
-        static_cast<unsigned long long>(c), c ? 100.0 * sm / c : 0.0);
-    Chime(1000, 60);
-  }
   if (ok && g_cfg.suiteBenchCostWeights && partw::Install() && !g_benchAbort) {
     Log("-- A/B: culling partition weighted by measured per-object cost --");
     Sleep(1500);  // let the per-object costs fill in

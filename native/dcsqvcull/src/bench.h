@@ -469,7 +469,6 @@ bool RunBenchmark(int mode, bool beeps) {
         : mode == 13 ? "bench: mode FX constant buffer, OFF = every set, ON = same buffer skipped"
         : mode == 14 ? "bench: mode micro, OFF = both off, ON = constant buffer skip + plain triangle counter"
         : mode == 15 ? "bench: mode cost weights, OFF = DCS weights, ON = measured per-object cost"
-        : mode == 16 ? "bench: mode constant-buffer upload, OFF = every upload, ON = identical uploads skipped"
         : mode == 17 ? "bench: mode pacer, OFF = PAUSE spin, ON = MWAITX wait"
         : mode == 18 ? "bench: mode frame heap, OFF = shared cursor, ON = per-thread slabs"
         : mode == 19 ? "bench: mode shadow texture skip, OFF = every texture set, ON = sets no shadow pass reads skipped"
@@ -642,7 +641,6 @@ bool RunBenchmark(int mode, bool beeps) {
     g_pacerLowPowerOn = g_cfg.pacerLowPower && !g_engineOff.load();
     ApplyPacer();
   }
-  if (mode == 16) g_cbUploadSkipOn = g_cfg.cbUploadSkip && !g_engineOff.load();
   if (mode == 15) g_costWeightsOn = g_cfg.costWeights && !g_engineOff.load();
   if (mode == 14) {
     g_cbSkipOn = g_cfg.cbSkip && !g_engineOff.load();
@@ -685,7 +683,6 @@ bool RunBenchmark(int mode, bool beeps) {
             : mode == 13 ? "skip setting the same FX constant buffer again"
             : mode == 14 ? "micro: constant buffer skip + plain triangle counter"
             : mode == 15 ? "culling partition weighted by measured cost"
-            : mode == 16 ? "skip identical constant-buffer uploads"
             : mode == 17 ? "Main-thread pacer wait with MWAITX"
             : mode == 18 ? "per-thread slabs for the edCore frame heap"
             : mode == 19 ? "skip shadow-caster texture sets no shadow pass reads"

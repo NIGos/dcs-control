@@ -53,7 +53,6 @@ void SetEngineOff(bool off) {
   ApplyCbSkip();
   g_costWeightsOn = g_cfg.costWeights && !off;
   ApplyCostWeights();  // R142
-  g_cbUploadSkipOn = g_cfg.cbUploadSkip && !off;
   ApplyCbUpload();
   g_pacerLowPowerOn = g_cfg.pacerLowPower && !off;
   ApplyPacer();

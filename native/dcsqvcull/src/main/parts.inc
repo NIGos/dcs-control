@@ -34,8 +34,6 @@ const EnginePart kEngineParts[] = {
     QV_PART("texture stream dedupe", "[Texture] StreamDedupe", c.texDedupe, QV_REQ(g_texDedupeOn.load()), kGateApplied),
     QV_PART("effect constant buffer skip", "[Effects] SkipSameConstantBuffer", c.cbSkip, QV_REQ(g_cbSkipOn.load()),
             kGateApplied),
-    QV_PART("effect constant upload skip", "[Effects] SkipSameConstantUpload", c.cbUploadSkip,
-            QV_REQ(g_cbUploadSkipOn.load()), kGateApplied),
     QV_PART("culling cost weights", "[Scene] CostWeights", c.costWeights, QV_REQ(g_costWeightsOn.load()), kGateApplied),
     QV_PART("culling partition boost", "[Scene] PartitionBoost", c.partitionBoost, QV_REQ(g_partitionBoost.load()),
             kGateApplied),

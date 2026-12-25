@@ -495,8 +495,8 @@ void ApplyPacer() {
 }
 
 void ApplyCbUpload() {
-  if ((g_cbUploadSkipOn.load() || g_hookMeasure.load()) && !cbupload::Install()) return;
-  cbupload::SetAttached(g_cbUploadSkipOn.load() || g_hookMeasure.load());
+  if (g_hookMeasure.load() && !cbupload::Install()) return;
+  cbupload::SetAttached(g_hookMeasure.load());
 }
 
 void ApplyCbSkip() {
