@@ -8,7 +8,7 @@ send stereo to OFXR. It was introduced in the 0.2 preview and has been flown sin
 
 ## Contracts
 
-The manager deploys source-built Cheeky host/runtime binaries and their matching OpenXR layer. The standalone loader (`dxgi.dll`) is DCS Control's build of Cheeky's (`patches/cheeky/dcs_dxgi_proxy.cpp`, GitHub #80) for both Cheeky routes. Each local component has a SHA-256 sidecar checked before deployment. The combined preset requires the bundled Quad-Views-Foveated provider and rejects an alternative provider path.
+The manager deploys source-built Cheeky host/runtime binaries and their matching OpenXR layer. The standalone loader (`dxgi.dll`) is DCS Control's build of Cheeky's (`native/cheeky/source/bootstrap/dxgi_proxy.cpp`, GitHub #80) for both Cheeky routes. Each local component has a SHA-256 sidecar checked before deployment. The combined preset requires the bundled Quad-Views-Foveated provider and rejects an alternative provider path.
 
 `DCSVR_QUAD_FOCUS=1` is set only for a combined profile's child process. When absent or zero, upstream stereo selection and guards remain active; profiles with DLSS 5 and no Quad Views run this same build that way, and foveated DLSS alone keeps the release's host and runtime. `XR_ENABLE_API_LAYERS` orders the adapted Cheeky layer, Quad Views compositor, and OFXR. Pimax and SteamVR runtime manifests are selected privately through `XR_RUNTIME_JSON`.
 
@@ -39,13 +39,13 @@ Cheeky's optional pre-instance extension probing is suppressed in adapter mode b
 - Manager fixtures verify component hashes, ordered manifests, per-process configuration, and apply/restore through both runtime selections.
 
 ```powershell
-py -3 scripts/patch-cheeky.py
-py -3 scripts/test-adapter-patch.py
+./scripts/cheeky-source.ps1
+./scripts/test-cheeky-source.ps1
 ./scripts/msvc.cmd cmake --build artifacts/native/cheeky --parallel 4
 ctest --test-dir artifacts/native/cheeky --output-on-failure -R DcsQuadFocusLayerTests
 ./scripts/test-loader.ps1
 ```
 
-The patch script uses exact source anchors and fails on an unexpected checkout. A separate reproduction test starts from pristine files at the pinned commit, verifies all 25 resulting files against the built checkout, and confirms that applying the patch again changes nothing. The corresponding source archive includes modified upstream files, the adapter headers/tests and the reproducible patch script.
+`scripts/cheeky-source.ps1` writes the files of `native/cheeky/source` over the pinned checkout in `external/cheeky` and stops at another commit or a file edited there by hand. A separate reproduction test starts from a fresh checkout of the pinned commit, compares every resulting file with the built checkout, and confirms that a second run writes nothing. The corresponding source archive includes the modified upstream files, the adapter headers and tests, and the scripts.
 
 These tests do not call a real NVIDIA DLSS 5 neural runtime or run DCS. They establish routing, layer negotiation and deployment behavior. Real DCS resource mapping, feature ABI, focus history under gaze motion, neural appearance, synthetic pixels and headset timing remain separate acceptance gates.

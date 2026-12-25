@@ -34,7 +34,45 @@ git worktree add -b release/0.6.6.1 ..\DcsControl-0.6.6 v0.6.6-preview
 ```
 
 `external\`, `artifacts\native\` and the build stamps then belong to that line. Switching branches in one folder
-instead leaves `external\` patched for the other line, and the next build starts with the 20-minute OFXR rebuild.
+instead leaves `external\` as the other line's sources, and the next build starts with a long OFXR rebuild.
+
+## The three patched layers
+
+OFXR, Quad Views and Cheeky are upstream projects with our changes. Every file of theirs we change, and every file we
+add, is kept whole at its upstream path in `native\ofxr\source`, `native\quadviews\source` and `native\cheeky\source`
+(Quad Views' `dcsvr_*` files lie beside its `source`). The build scripts write them over a checkout of the pinned upstream
+commit in `external\` (`scripts/layer-source.ps1`; the pins are at its top).
+
+- **Edit** in `native\<layer>`, never in `external\`: that is a product. The build, the release preflight and the sources
+  ZIP stop at a file edited there by hand and name it.
+- **An upstream file that is not in `source` yet**: commit it first as upstream has it, then change it. So the change can
+  be read, and `git blame` tells upstream's lines from ours.
+- **Say why** in the commit message, and in a comment where the code needs it. There are no patch files and no patch
+  numbers any more (`scripts/test-no-patch-folders.ps1` fails when a patch folder comes back). An old number ("OFXR 0258",
+  "Quad Views 0049") is found with [native/ofxr/HISTORY.md](../native/ofxr/HISTORY.md) and
+  [native/quadviews/HISTORY.md](../native/quadviews/HISTORY.md).
+- **Build** with the layer's own script ([BUILDING](BUILDING.md#build-and-test)). Only files that differ are written to
+  `external\`, so only what you changed is compiled.
+- **See the difference against upstream** after a build: `git -C external\ofxr-djules75 diff HEAD` (or `quadviews`,
+  `cheeky`), and `git -C external\ofxr-djules75 status --short` for the files we added.
+- **Take a new upstream version**: let git merge it. Fetch it into the checkout in `external\`, then, on a topic branch with
+  a clean tree (OFXR here; run it at the repository root, in PowerShell):
+
+  ```powershell
+  git switch -c upstream-files
+  foreach ($commit in '<pinned commit>', '<new commit>') {
+      git -C external\ofxr-djules75 archive -o "$PWD\artifacts\upstream.tar" $commit
+      tar -xf artifacts\upstream.tar -C native\ofxr\source
+      git add --update native/ofxr/source   # only the files we keep there
+      git commit -m "OFXR: upstream's files at $commit"
+  }
+  git clean -fdq native/ofxr/source         # upstream's other files
+  git switch -
+  git cherry-pick upstream-files            # what upstream changed between the two, merged into our files
+  ```
+
+  Solve the conflicts, look whether upstream dropped a file we keep, move the pin (`git grep` its first seven characters),
+  build and run the layer's tests, delete the branch `upstream-files`.
 
 ## Working in parallel (people, agents, scripts)
 
@@ -43,7 +81,7 @@ instead leaves `external\` patched for the other line, and the next build starts
   never together with `obj`, `bin` or the CMake build folders. Those hold absolute paths to the folder they were
   made in, and MSBuild's Clean follows them: a Clean in the copy once deleted the build outputs of the checkout it
   was copied from.
-- No git command and no build command inside another checkout's `external\`. The build scripts reset and patch those
+- No git command and no build command inside another checkout's `external\`. The build scripts reset and write those
   trees; a second hand in them changes what the first one builds.
 - Never lend untracked inputs (`.tools`, `.cache`, `external`, `artifacts\native`, a built release) to a worktree with
   directory junctions: on 2026-12-05 removing worktrees deleted through such links and emptied the main checkout's
@@ -104,7 +142,7 @@ Take them with the functions, never by writing the file: `Enter-QuietLock` / `Ex
   pilot uses the PC (or with `DCSC_SKIP_TIMING_TESTS=1`) they leave the second run out, print
   `TIMING TESTS NOT VERIFIED` and record no test pass or stamp, so the next build runs everything again.
   `build-release.ps1` refuses to sign on that line and warns otherwise. A new timing check goes in a test with the
-  label (OFXR: `XRFG_DCS_ALONE_ONLY_TESTS`, Cheeky: `patch-cheeky.py`), never in an unlabelled one.
+  label (OFXR: `XRFG_DCS_ALONE_ONLY_TESTS`, Cheeky: its `CMakeLists.txt` and `cmake/Standalone.cmake`), never in an unlabelled one.
 - A flight also needs DCS and the headset: one flight at a time on a machine, and no test suite while `DCS.exe` runs.
 
 A machine has one lane, whatever the number of checkouts: the scripts find the main checkout's, and
@@ -120,10 +158,8 @@ that dot-source `quiet-lock.ps1` find it with `DCSC_QUIET_LOCK_SCRIPT`.
   programs however many jobs there are. The timing tests (label `alone`) are the exception: each build script raises
   itself to Normal for that run and goes back after it (`Enter-TimingPriority`, `scripts/quiet-lock.ps1`), because a
   microsecond limit measured at BelowNormal fails on any busy moment. The job count never changes what is built.
-- Quad Views is reset and patched again only when its patches or its own sources (`native/quadviews`) changed, or the
-  checkout is no longer exactly as the last apply left it (a record in its `.git` folder). It is built again only
-  when those inputs, the folder, the compiler or the MSBuild options changed, or its outputs are not the ones the last
-  build left (a record in `obj`); that build is always a full one (`obj` and `bin\x64\Release` deleted first). An
+- Quad Views is built again only when its sources (`native/quadviews`), the folder, the compiler or the MSBuild options
+  changed, or its outputs are not the ones the last build left (a record in `obj`); that build is always a full one (`obj` and `bin\x64\Release` deleted first). An
   incremental MSBuild run would relink every time (the project's pre-build step rewrites `version.h`) and a relink
   does not give the same bytes as a full link.
 - Every native test suite is skipped when nothing it reads changed since it last passed (`scripts/test-cache.ps1`:
