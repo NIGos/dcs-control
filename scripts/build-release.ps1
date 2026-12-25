@@ -120,7 +120,7 @@ $env:NUGET_PACKAGES=Join-Path $workspaceRoot '.cache/nuget'
 # a change needs). DCSC_BUILD_KIND tells the test records what this build is (scripts/test-cache.ps1): "release" counts
 # no pass that is only good enough for this PC. -ForceTests runs everything again.
 . (Join-Path $PSScriptRoot 'native-builds.ps1')
-$nativeEnvironment = @{ DCSC_BUILD_KIND = $(if ($Sign) { 'release' } elseif ($LocalOnly) { 'local-only' } else { '' }) }
+$nativeEnvironment = @{ DCSC_BUILD_KIND = $Sign ? 'release' : $LocalOnly ? 'local-only' : '' }
 if ($ForceTests) { $nativeEnvironment.DCSC_FORCE_TESTS = '1' }
 # A file's SHA-256 next to it as <file>.sha256 (lower case, one line): the components' own hashes, the ZIP's and the setup's.
 function Write-Sha256Sidecar([string]$Path) {
