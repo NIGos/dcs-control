@@ -41,6 +41,22 @@ std::string ReadText(const std::wstring& path) {
   fclose(f);
   return s;
 }
+// A source of the module (its path below src) with its parts put in where it includes them: #include "<name>/<part>.inc",
+// the folder named after the file (fixation_depth.h, src\fixation_depth).
+std::string ReadSource(const std::string& name) {
+  auto wide = [](const std::string& x) { return std::wstring(x.begin(), x.end()); };
+  std::string s = ReadText(SrcDir() + wide(name));
+  const std::string stem = name.substr(0, name.find_last_of('.'));
+  const std::string inc = "#include \"" + stem + "/";
+  for (size_t at = 0; (at = s.find(inc, at)) != std::string::npos;) {
+    const size_t from = at + inc.size(), quote = s.find('"', from), end = s.find('\n', from);
+    if (quote == std::string::npos || end == std::string::npos) break;
+    const std::string part = ReadText(SrcDir() + wide(stem + "\\" + s.substr(from, quote - from)));
+    s.replace(at, end - at, part);
+    at += part.size();
+  }
+  return s;
+}
 std::set<std::string> Words(const char* list) {
   std::set<std::string> s;
   std::string w;
