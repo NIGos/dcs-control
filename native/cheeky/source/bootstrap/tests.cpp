@@ -83,6 +83,7 @@ int wmain(int argc, wchar_t** argv) {
     // errors to the assertions instead of opening a blocking Windows dialog.
     SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);
     try {
+        const bool chromium_child = std::wstring(argv[1]) == L"chromium-child";
         require(argc == 5 || argc == 6, "Usage: bootstrap-tests proxy|version|asi|missing|chain|broken-chain|loop-chain <proxy.dll> <plugin.asi> <fake-host.dll> [external-chain.dll]");
         const bool asi = std::wstring(argv[1]) == L"asi";
         const bool version = std::wstring(argv[1]) == L"version";
@@ -104,7 +105,10 @@ int wmain(int argc, wchar_t** argv) {
         if (!missing) fs::copy_file(argv[4], host_path);
         const auto chain_path = directory / L"dxgi2.dll";
         if (chain) fs::copy_file(argv[4], chain_path);
-        if (argc == 6) fs::copy_file(argv[5], chain_path);
+        if (argc == 6 && !chromium_child) fs::copy_file(argv[5], chain_path);
+        // DCS Control: "foreign-image" puts a DCS.exe beside the proxy; this test program is another image.
+        const bool foreign_image = std::wstring(argv[1]) == L"foreign-image";
+        if (foreign_image) std::ofstream(directory / L"DCS.exe") << "MZ";
         if (broken_chain) std::ofstream(chain_path) << "Not a DLL";
 
         const auto caller = GetCurrentThreadId();
@@ -173,6 +177,23 @@ int wmain(int argc, wchar_t** argv) {
                 require(value && value(4) >= 3, "factory calls bypassed dxgi2.dll");
                 const auto thunk = reinterpret_cast<HRESULT (WINAPI*)()>(GetProcAddress(loader, "DXGIDeclareAdapterRemovalSupport"));
                 require(thunk && thunk() == 0x1234 && thunk() == 0x1234, "ASM calls bypassed dxgi2.dll");
+            }
+            if (chromium_child) {
+                require(std::wstring(GetCommandLineW()).find(L" --type=") != std::wstring::npos, "test run without --type=");
+                require(status() == 4U, "Chromium child: the host must not start (bootstrap status 4)");
+                require(!fs::exists(directory / L"CheekyFoveatedDLSS-Loader.log"), "Chromium child: no loader log");
+                require(GetModuleHandleW(host_path.c_str()) == nullptr, "Chromium child: the host must not load");
+                FreeLibrary(loader);
+                std::puts("PASS bootstrap in a Chromium child process: DXGI forwarded, Cheeky not started");
+                return 0;
+            }
+            if (foreign_image) {
+                require(status() == 4U, "Another program beside DCS.exe: the host must not start (bootstrap status 4)");
+                require(!fs::exists(directory / L"CheekyFoveatedDLSS-Loader.log"), "Another program beside DCS.exe: no loader log");
+                require(GetModuleHandleW(host_path.c_str()) == nullptr, "Another program beside DCS.exe: the host must not load");
+                FreeLibrary(loader);
+                std::puts("PASS bootstrap in a program other than DCS.exe beside it: DXGI forwarded, Cheeky not started");
+                return 0;
             }
             require(fs::file_size(directory / L"CheekyFoveatedDLSS-Loader.log") > 2, "loader log missing");
             require(wait_for_start(status) == (missing ? 3U : 2U), "proxy host startup status");

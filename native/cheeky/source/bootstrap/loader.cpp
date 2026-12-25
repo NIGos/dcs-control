@@ -86,12 +86,50 @@ DWORD WINAPI start_host(void*) noexcept {
 }
 }
 
+bool cheeky_bootstrap_chromium_child() noexcept {
+    const wchar_t* line = GetCommandLineW();
+    for (const wchar_t* at = line ? wcsstr(line, L"--type=") : nullptr; at; at = wcsstr(at + 1, L"--type="))
+        if (at > line && (at[-1] == L' ' || at[-1] == L'\t' || at[-1] == L'"')) return true;
+    return false;
+}
+
+// A program other than the game that loaded this module while DCS.exe lies beside it. Without DCS.exe in the folder
+// (another game, the tests) nothing changes.
+static bool cheeky_bootstrap_foreign_image() noexcept {
+    HMODULE self{};
+    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+            reinterpret_cast<LPCWSTR>(&cheeky_bootstrap_foreign_image), &self)) return false;
+    wchar_t path[4096]{}, image[4096]{};
+    const DWORD length = GetModuleFileNameW(self, path, ARRAYSIZE(path));
+    const DWORD image_length = GetModuleFileNameW(nullptr, image, ARRAYSIZE(image));
+    if (!length || length >= ARRAYSIZE(path) || !image_length || image_length >= ARRAYSIZE(image)) return false;
+    auto* filename = wcsrchr(path, L'\\');
+    constexpr wchar_t game[] = L"DCS.exe";
+    if (!filename || static_cast<size_t>(filename + 1 - path) + ARRAYSIZE(game) > ARRAYSIZE(path)) return false;
+    wcscpy_s(filename + 1, ARRAYSIZE(path) - static_cast<size_t>(filename + 1 - path), game);
+    const DWORD attributes = GetFileAttributesW(path);
+    if (attributes == INVALID_FILE_ATTRIBUTES || (attributes & FILE_ATTRIBUTE_DIRECTORY)) return false;
+    const wchar_t* name = wcsrchr(image, L'\\');
+    return _wcsicmp(name ? name + 1 : image, game) != 0;
+}
+
+bool cheeky_bootstrap_helper_process() noexcept {
+    return cheeky_bootstrap_chromium_child() || cheeky_bootstrap_foreign_image();
+}
+
 void cheeky_bootstrap_attach(HMODULE module) noexcept {
     g_module = module;
-    enable_local_vulkan(module);
+    if (!cheeky_bootstrap_helper_process()) enable_local_vulkan(module);
 }
 
 void cheeky_bootstrap_start(CheekyBootstrapHost host) noexcept {
+    if (cheeky_bootstrap_helper_process()) {
+        if (InterlockedCompareExchange(&g_state, 4, 0) == 0)
+            report(cheeky_bootstrap_chromium_child()
+                ? L"Cheeky: a Chromium child process (--type=): not started; DXGI is only forwarded.\n"
+                : L"Cheeky: not DCS.exe (another program beside it): not started; DXGI is only forwarded.\n");
+        return;
+    }
     if (InterlockedCompareExchange(&g_state, 1, 0) != 0) return;
 
     // Keep the worker's code mapped even if a host calls FreeLibrary straight

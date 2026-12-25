@@ -124,6 +124,48 @@ foreach(mode proxy asi missing)
     add_test(NAME CheekyBootstrap-${mode} COMMAND CheekyBootstrapTests ${mode}
         $<TARGET_FILE:CheekyStandaloneProxy> $<TARGET_FILE:CheekyOptiScaler> $<TARGET_FILE:CheekyBootstrapFakeHost>)
 endforeach()
+add_test(NAME CheekyBootstrap-chromium-child COMMAND CheekyBootstrapTests chromium-child
+    $<TARGET_FILE:CheekyStandaloneProxy> $<TARGET_FILE:CheekyOptiScaler> $<TARGET_FILE:CheekyBootstrapFakeHost> --type=gpu-process)
+add_test(NAME CheekyBootstrap-foreign-image COMMAND CheekyBootstrapTests foreign-image
+    $<TARGET_FILE:CheekyStandaloneProxy> $<TARGET_FILE:CheekyOptiScaler> $<TARGET_FILE:CheekyBootstrapFakeHost>)
+# DCS Control (GitHub #80): the loader's start-up robustness tests.
+add_library(CheekyStandaloneProxyTestHooks MODULE bootstrap/loader.cpp bootstrap/dxgi_proxy.cpp
+    bootstrap/dxgi_exports.asm bootstrap/dxgi.def)
+target_compile_definitions(CheekyStandaloneProxyTestHooks PRIVATE CHEEKY_DCSC_LOADER_TEST_HOOKS)
+add_executable(CheekyLoaderTests bootstrap/dcs_loader_tests.cpp)
+add_library(CheekyLoaderFakeSystemDxgi MODULE bootstrap/dcs_loader_fake_system.cpp)
+add_library(CheekyLoaderEarly MODULE bootstrap/dcs_loader_early.cpp)
+add_executable(CheekyLoaderImport WIN32 bootstrap/dcs_loader_import.cpp)
+target_link_libraries(CheekyLoaderImport PRIVATE dxgi)
+foreach(target CheekyStandaloneProxyTestHooks CheekyLoaderTests CheekyLoaderFakeSystemDxgi CheekyLoaderEarly CheekyLoaderImport)
+    target_compile_features(${target} PRIVATE cxx_std_20)
+    target_compile_definitions(${target} PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE)
+    target_compile_options(${target} PRIVATE $<$<COMPILE_LANGUAGE:CXX>:/W4;/permissive-;/utf-8>)
+    set_target_properties(${target} PROPERTIES CXX_EXTENSIONS OFF PREFIX ""
+        MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>"
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin/$<CONFIG>"
+        LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin/$<CONFIG>")
+endforeach()
+# Away from the test executables, like the shipping loader (a dxgi.dll beside them would load before main()).
+set_target_properties(CheekyStandaloneProxyTestHooks PROPERTIES OUTPUT_NAME dxgi
+    ARCHIVE_OUTPUT_NAME CheekyStandaloneProxyTestHooks PDB_NAME CheekyStandaloneProxyTestHooks
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin/$<CONFIG>/standalone-loader-test"
+    LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin/$<CONFIG>/standalone-loader-test")
+add_dependencies(CheekyLoaderTests CheekyStandaloneProxy CheekyStandaloneProxyTestHooks CheekyBootstrapFakeHost
+    CheekyLoaderFakeSystemDxgi CheekyLoaderEarly CheekyLoaderImport)
+add_test(NAME CheekyLoader-compat-layer COMMAND CheekyLoaderTests compat-layer
+    $<TARGET_FILE:CheekyStandaloneProxy> $<TARGET_FILE:CheekyBootstrapFakeHost> $<TARGET_FILE:CheekyLoaderImport>)
+foreach(mode race early)
+    add_test(NAME CheekyLoader-${mode} COMMAND CheekyLoaderTests ${mode}
+        $<TARGET_FILE:CheekyStandaloneProxy> $<TARGET_FILE:CheekyBootstrapFakeHost> $<TARGET_FILE:CheekyLoaderEarly>)
+endforeach()
+foreach(mode reentrant private-first before-attach missing missing-export)
+    add_test(NAME CheekyLoader-${mode} COMMAND CheekyLoaderTests ${mode}
+        $<TARGET_FILE:CheekyStandaloneProxyTestHooks> $<TARGET_FILE:CheekyBootstrapFakeHost> $<TARGET_FILE:CheekyLoaderFakeSystemDxgi>)
+endforeach()
+foreach(mode race early compat-layer reentrant private-first before-attach missing missing-export)
+    set_tests_properties(CheekyLoader-${mode} PROPERTIES TIMEOUT 120)
+endforeach()
 add_test(NAME CheekyRuntimeStandalone-DX12 COMMAND CheekyRuntimeHostTests)
 add_test(NAME CheekyRuntimeStandalone-DX11 COMMAND CheekyRuntimeHostTests --dx11)
 add_test(NAME CheekyRuntimeOptiScaler-DX12 COMMAND CheekyRuntimeHostTests --optiscaler)
