@@ -2843,18 +2843,43 @@ replace('cmake/Standalone.cmake', '''    add_test(NAME CheekyRuntimeStandalone-T
 # whole session (~2.8 % of a core in DCS, the loader lock thousands of times a second). The hooks depend only on the
 # loaded modules and Cheeky already counts DLL loads/unloads (LdrRegisterDllNotification): scan on every tick for 20 s
 # after start and for 5 s after any load or unload, otherwise every 10 s; every tick as before when the notification
-# is not registered (dcs_hook_scan_policy.hpp). The OpenVR/LibOVR polls and the loader event drain keep their cadence.
-# Tests: dcs_hook_scan_policy_test (--dcs-status); the late-load runtime host fixtures (OTA, deferred) end to end.
+# is not registered (dcs_hook_scan_policy.hpp). The OpenVR poll and the loader event drain keep their cadence.
+# LibOVR's search (poll_libovr_hooks: every loaded module asked for LibOVR's exports once a second for the whole session,
+# on every headset without LibOVR) runs under the same policy, still at most once a second (upstream bda3c6d9 and 84a418fd
+# skip it while the module list is the same). What follows once LibOVR is found keeps its cadence.
+# Tests: dcs_hook_scan_policy_test (--dcs-status); the late-load runtime host fixtures (OTA, deferred) end to end;
+# --libovr-idle: no search while nothing loads, and a LibOVR loaded then is hooked within a second or two.
 shutil.copyfile(root / 'patches/cheeky/dcs_hook_scan_policy.hpp', source / 'src/dcs_hook_scan_policy.hpp')
 replace(hooks, '#include "dcs_log_roll.hpp"\n', '#include "dcs_log_roll.hpp"\n#include "dcs_hook_scan_policy.hpp"\n')
 replace(hooks, '''    std::uint32_t worker_tick{};
 ''', '''    std::uint32_t worker_tick{};
     cheeky::dcsvr::DcsHookScanPolicy dcs_scan_policy{}; // DCS Control (P1): module rescans only when needed.
 ''')
+replace(hooks, '''        poll_libovr_hooks();
+''', '''        const bool dcs_scan = dcs_scan_policy.due(hook_debug_loader_cookie.load(std::memory_order_acquire) != nullptr,
+            hook_debug_loader_event_sequence.load(std::memory_order_acquire), GetTickCount64());
+        poll_libovr_hooks(dcs_scan);
+''')
+libovr = source / 'src/libovr_gaze.cpp'
+replace('src/libovr_gaze.hpp', '''void poll_libovr_hooks() noexcept;
+''', '''// DCS Control (P1): search = false leaves out the search for a runtime that is not found yet.
+void poll_libovr_hooks(bool search) noexcept;
+''')
+replace(libovr, 'ULONGLONG next_scan{};\n', 'ULONGLONG next_scan{};\nstd::atomic<unsigned long long> module_searches{}; // DCS Control (P1), in the snapshot\n')
+replace(libovr, 'void poll_libovr_hooks() noexcept {', 'void poll_libovr_hooks(const bool search) noexcept {')
+replace(libovr, '''            if (now < next_scan) return;
+            next_scan = now + 1000;
+''', '''            if (!search || now < next_scan) return;
+            next_scan = now + 1000;
+            module_searches.fetch_add(1);
+''')
+replace(libovr, '''    out << ",\\"calibration_pair_deferrals\\":" << calibration_deferrals.load();
+''', '''    out << ",\\"module_searches\\":" << module_searches.load();
+    out << ",\\"calibration_pair_deferrals\\":" << calibration_deferrals.load();
+''')
 replace(hooks, '''        if (worker_tick < 20U) trace_event("HOOKDBG worker tick=%u begin tid=%lu", worker_tick, static_cast<unsigned long>(GetCurrentThreadId()));
 ''', '''        if (worker_tick < 20U) trace_event("HOOKDBG worker tick=%u begin tid=%lu", worker_tick, static_cast<unsigned long>(GetCurrentThreadId()));
-        if (!dcs_scan_policy.due(hook_debug_loader_cookie.load(std::memory_order_acquire) != nullptr,
-                hook_debug_loader_event_sequence.load(std::memory_order_acquire), GetTickCount64())) {
+        if (!dcs_scan) {
             if (dcs_scan_policy.skipped == 1U || dcs_scan_policy.skipped % 14400U == 0U)
                 trace_event("Module rescan idle: no DLL loaded or unloaded (scans=%llu skipped=%llu; safety rescan every %llu s)",
                     static_cast<unsigned long long>(dcs_scan_policy.scans),
@@ -4918,6 +4943,42 @@ replace(nr_source, '''    if (!create_feature(view, frame, settings, working_wid
             view.failed_result = diagnostics.last_result;
             view.failed_reason = diagnostics.skip_reason;
         }
+''')
+
+# LibOVR's search under the scan policy (P1 above), end to end: 21 s without a DLL load, then the LibOVR fixture.
+replace('tests/runtime_host_tests.cpp', '''            else if (arg == "--libovr-late") libovr_mode = 5;
+''', '''            else if (arg == "--libovr-late") libovr_mode = 5;
+            else if (arg == "--libovr-idle") dcs_libovr_idle = true; // DCS Control (P1)
+''')
+replace('tests/runtime_host_tests.cpp', '''        unsigned openvr_version{}, libovr_mode{};
+''', '''        unsigned openvr_version{}, libovr_mode{};
+        bool dcs_libovr_idle{};
+''')
+replace('tests/runtime_host_tests.cpp', '''        if (libovr_mode) {
+            verify_libovr(''', '''        if (dcs_libovr_idle) {
+            const auto searches = [&] { return field(snapshot(get), "module_searches"); };
+            Sleep(cheeky::dcsvr::dcs_hook_scan_startup_ms + 1000U);
+            const auto quiet = searches();
+            require(quiet >= 15, "LibOVR is searched for every second after the start");
+            Sleep(8000);
+            require(searches() <= quiet + 1, "No DLL loaded: at most the safety search in 8 s, not one a second");
+            require(LoadLibraryW((bin / "test-fixtures" / "LibPVRClient64.dll").c_str()) &&
+                LoadLibraryW((bin / "test-fixtures" / "LibOVRRT64_1.dll").c_str()), "Load the LibOVR fixtures late");
+            const auto loaded = GetTickCount64();
+            while (!contains(snapshot(get), "\\"hooked\\":true") && GetTickCount64() - loaded < 5000U) Sleep(20);
+            require(contains(snapshot(get), "\\"hooked\\":true"), "A LibOVR loaded in flight is found and hooked");
+            detach(attachment);
+            printf("PASS: LibOVR searched %.0f times in 21 s, then idle; hooked %llu ms after it loaded\\n",
+                static_cast<double>(quiet), GetTickCount64() - loaded);
+            return 0;
+        }
+        if (libovr_mode) {
+            verify_libovr(''')
+replace('tests/runtime_host_tests.cpp', '#include "runtime_api.hpp"\n', '#include "runtime_api.hpp"\n#include "dcs_hook_scan_policy.hpp"\n')
+replace('cmake/Standalone.cmake', '''foreach(mode libovr libovr-legacy libovr-late libovr-borrowed libovr-copied-table)
+''', '''add_test(NAME CheekyRuntimeStandalone-libovr-idle COMMAND CheekyRuntimeHostTests --libovr-idle)
+set_tests_properties(CheekyRuntimeStandalone-libovr-idle PROPERTIES TIMEOUT 120)
+foreach(mode libovr libovr-legacy libovr-late libovr-borrowed libovr-copied-table)
 ''')
 
 # The D3D shaders are embedded as bytecode (src/d3d_shaders.hpp, generated by Cheeky's scripts/build-d3d-shaders.py
