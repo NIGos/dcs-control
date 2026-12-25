@@ -4672,6 +4672,15 @@ replace('tests/runtime_host_tests.cpp', '''        if (dcs_layer_fix_scenario) {
         }
         if (dcs_layer_fix_scenario) { // DCS Control: dcs_layer_fix_tests.inc
 ''')
+# The calibration tests wait 3 to 10 s of wall clock for readbacks to finish, and end the wait as soon as they have. Beside
+# other work on the PC that was too short (CheekyGazeTests, "All submitted D3D12 captures must finish verification",
+# 2026-12-25): up to a minute now, the checks after the waits unchanged.
+for name, count in (('eye_calibration_tests.cpp', 9), ('openxr_calibration_tests.cpp', 10)):
+    path = source / 'tests' / name
+    value, found = re.subn(r'GetTickCount64\(\) \+ (?:3000|5000|10000);', 'GetTickCount64() + 60000;', path.read_text(encoding='utf-8'))
+    if found != count:
+        raise RuntimeError(f'tests/{name}: expected {count} waits, found {found}')
+    path.write_text(value, encoding='utf-8', newline='\n')
 # The DLSS 5 key without Quad Views and without foveated DLSS: the view goes from the private DX12 DLSS to the game's own
 # and back, and either starts its history again (dcs_key_handover.hpp). Fixture: --transport-dcs-exposure.
 shutil.copyfile(root / 'patches/cheeky/dcs_key_handover.hpp', source / 'src/dcs_key_handover.hpp')
