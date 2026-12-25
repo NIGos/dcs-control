@@ -166,11 +166,6 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
             .Any(e => Path.GetFileName(e.Path).Equals(NeuralRuntimeStore.FileName, StringComparison.OrdinalIgnoreCase) && e.InstalledSha256 == saved.Sha256) == true;
     }
 
-    /// <summary>The plan Launch DCS (or Apply without launching) writes for <paramref name="profile"/>. Read-only. An
-    /// applied profile, its files or another program's files never stop it: Apply overwrites them (originals are
-    /// backed up the first time a path is written).</summary>
-    /// <param name="fovea">Pimax Play's values as already read by the caller (so a stamp it keeps matches the plan);
-    /// read now when omitted.</param>
     /// <summary>
     /// Another program's dxgi.dll in DCS's bin folder (ReShade, an overlay) that the profile's loader would set aside
     /// while it is applied: not one of this app's loaders and not the one the applied profile installed. Null when the
@@ -233,6 +228,11 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException) { return null; }
     }
 
+    /// <summary>The plan Launch DCS (or Apply without launching) writes for <paramref name="profile"/>. Read-only. An
+    /// applied profile, its files or another program's files never stop it: Apply overwrites them (originals are
+    /// backed up the first time a path is written).</summary>
+    /// <param name="fovea">Pimax Play's values as already read by the caller (so a stamp it keeps matches the plan);
+    /// read now when omitted.</param>
     /// <param name="live">Only for Live mode (<see cref="ApplyLive"/> and its signatures): the copied files are planned
     /// without reading them (<see cref="DeploymentPlanner.Build"/>'s live). The profile, path and reparse-point checks
     /// are the same; Launch, Apply and Preview keep the full verification.</param>
@@ -1185,8 +1185,8 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
 
     /// <summary>The planned files Live mode never writes, each with what decides it (the owned options.lua settings, a
     /// component's owned INI values, otherwise the bytes): profile.json and pimax-fovea.json are left out (Launch DCS
-    /// writes them anyway), as are the live files.</summary>
-    /// <paramref name="ignoreCap"/>: DCS's frame limit (graphics.maxFPS) is left out (<see cref="FrameCapHolds"/>).
+    /// writes them anyway), as are the live files. <paramref name="ignoreCap"/>: DCS's frame limit (graphics.maxFPS) is
+    /// left out (<see cref="FrameCapHolds"/>).</summary>
     private static Dictionary<string, string> NonLiveSignature(ApplyPlan plan, IReadOnlySet<string> blocked, bool ignoreCap = false) =>
         Signature(plan.Files.Select(f => (f.Path, f.LuaChanges, f.IniValues, IsLaunchFile(f.Path) ? WithoutPanelKeyNames(f.Content) ?? f.Source.Sha256 : f.Source.Sha256)), blocked, ignoreCap);
     private static Dictionary<string, string> InstalledSignature(TransactionJournal journal, IReadOnlySet<string> blocked, bool ignoreCap = false) =>
@@ -1267,8 +1267,6 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
         catch (Exception e) when (e is IOException or InvalidDataException or UnauthorizedAccessException or System.Text.Json.JsonException) { return null; }
     }
 
-    /// <summary>The installed profile differs only in owned DCS settings of options.lua: every other check of
-    /// <see cref="VerifyInstalled"/> passes.</summary>
     /// <summary>DCS's frame limit follows the headset's refresh rate (Match refresh, read from the headset). Why the applied
     /// limit is out of date, or null: the rate changed since, it is known now and was not then, or it is not known now and
     /// the limit of an earlier reading would hold DCS below a headset switched to a higher rate since (DCS then gets the
@@ -1298,18 +1296,6 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
             && PimaxFovea.ReadApplied(profile.Path) is { } written && !PimaxFovea.SameFovea(now.Profile, written);
     }
 
-    /// <summary>
-    /// This version's writers would install other component settings for the applied draft than the applied record
-    /// holds: an earlier version wrote them, or a new setting's default (read into the older profile.json) reaches the
-    /// files. Compared with the hash each journal entry recorded of the bytes it installed, records of 0.5.10 included
-    /// (new journal fields would make 0.5.10 refuse baseline.json, and Back to stock DCS after a downgrade must work).
-    /// The writers hold no timestamps and their machine-specific content (the DCS folder, the CPU count) is the same at
-    /// every launch, so the re-apply happens once: it records the new hashes. <paramref name="plan"/> is the plan when
-    /// it differs, for that re-apply. The same holds for the component files the draft copies into place (.dll, and the
-    /// engine hook .lua): after an app update that changed only those (a fixed OFXR, Quad Views or engine module build
-    /// with the same settings), the earlier version's files would otherwise stay in use until a setting changed.
-    /// <paramref name="reason"/> says which of the two it was.
-    /// </summary>
     private (string Key, bool Pending) _updatePending = ("", false);
     /// <summary>The applied profile's files were installed by an earlier DCS Control and this version would install other
     /// ones (<see cref="WritersChanged"/>): until the next Launch DCS or Apply, a DCS started any other way runs the
@@ -1336,6 +1322,18 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
         return pending;
     }
 
+    /// <summary>
+    /// This version's writers would install other component settings for the applied draft than the applied record
+    /// holds: an earlier version wrote them, or a new setting's default (read into the older profile.json) reaches the
+    /// files. Compared with the hash each journal entry recorded of the bytes it installed, records of 0.5.10 included
+    /// (new journal fields would make 0.5.10 refuse baseline.json, and Back to stock DCS after a downgrade must work).
+    /// The writers hold no timestamps and their machine-specific content (the DCS folder, the CPU count) is the same at
+    /// every launch, so the re-apply happens once: it records the new hashes. <paramref name="plan"/> is the plan when
+    /// it differs, for that re-apply. The same holds for the component files the draft copies into place (.dll, and the
+    /// engine hook .lua): after an app update that changed only those (a fixed OFXR, Quad Views or engine module build
+    /// with the same settings), the earlier version's files would otherwise stay in use until a setting changed.
+    /// <paramref name="reason"/> says which of the two it was.
+    /// </summary>
     /// <param name="preview">The plan built for the check, also when nothing differs; null when it could not be built.</param>
     private bool WritersChanged(VrProfile draft, InventorySnapshot inventory, TransactionJournal journal, out ApplyPlan? plan, out string? reason, out ApplyPlan? preview)
     {
@@ -1383,6 +1381,8 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
         return false;
     }
 
+    /// <summary>The installed profile differs only in owned DCS settings of options.lua: every other check of
+    /// <see cref="VerifyInstalled"/> passes.</summary>
     private static bool LuaDriftOnly(TransactionJournal journal)
     {
         try { VerifyInstalled(journal, ignoreLuaValues: true); return true; }
@@ -1727,16 +1727,16 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
         return p;
     }
 }
-/// <param name="Journal">The applied profile's record (installed files and hashes).</param>
-/// <param name="Executable">DCS.exe from the applied launch.json.</param>
-/// <param name="OptionsPath">The options.lua the profile changed; null when it left options.lua untouched.</param>
-/// <param name="Fovea">pimax-fovea.json: Pimax Play's converted values written at Apply; null when not used.</param>
 /// <summary>Another program's dxgi.dll in DCS's bin folder; Product is its name from the file's version information, if any.</summary>
 public sealed record ForeignDxgi(string Path, string? Product, string Sha256)
 {
     public string Name => Product ?? "another program";
 }
 
+/// <param name="Journal">The applied profile's record (installed files and hashes).</param>
+/// <param name="Executable">DCS.exe from the applied launch.json.</param>
+/// <param name="OptionsPath">The options.lua the profile changed; null when it left options.lua untouched.</param>
+/// <param name="Fovea">pimax-fovea.json: Pimax Play's converted values written at Apply; null when not used.</param>
 public sealed record AppliedProfile(TransactionJournal Journal, VrProfile Profile, string ProfilePath, string? Executable, string? OptionsPath, AppliedFovea? Fovea)
 {
     /// <summary>The applied profile's folder (managed root\profiles\&lt;id&gt;) where the record put it: the status pages
