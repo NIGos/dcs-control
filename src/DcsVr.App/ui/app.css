@@ -184,8 +184,8 @@ aside.info dd{color:var(--so);font-size:13px}
 .live-tag.now{color:var(--gr);background:var(--grd)}
 .setting-help{font-size:13px;color:var(--so)}
 .setting-help>p{display:inline}
-.more-toggle{margin-left:5px;font-size:12px;color:var(--mu);text-decoration:underline;text-underline-offset:3px}
-.more-toggle:hover{color:var(--amh)}
+.more-toggle,.compare-open{margin-left:5px;font-size:12px;color:var(--mu);text-decoration:underline;text-underline-offset:3px}
+.more-toggle:hover,.compare-open:hover{color:var(--amh)}
 .setting-more{font-size:13px;color:var(--mu);border-left:2px solid var(--ln2);padding-left:10px;margin-top:4px}
 .mean{font-size:13px;color:var(--mu);margin-top:3px}
 .mean b{color:var(--so)}
@@ -451,6 +451,17 @@ dialog::backdrop{background:#000a}
 .dialog{width:min(520px,calc(100vw - 40px));max-height:calc(100vh - 40px)}
 .dialog.wide{width:min(700px,calc(100vw - 40px))}
 .dialog[open]{display:flex;flex-direction:column}
+.compare-dialog{width:min(1040px,calc(100vw - 40px))}
+.compare-stage{--at:50%;position:relative;overflow:hidden;border-radius:6px;background:#000;aspect-ratio:16/7;min-height:0}
+.compare-stage img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;user-select:none}
+#compare-on{clip-path:inset(0 0 0 var(--at))}
+.compare-bar{position:absolute;top:0;bottom:0;left:var(--at);width:2px;margin-left:-1px;background:var(--am);pointer-events:none}
+.compare-bar::after{content:"";box-sizing:border-box;position:absolute;top:50%;left:50%;width:26px;height:26px;margin:-13px;border-radius:50%;border:2px solid var(--am);background:#000a}
+.compare-tag{position:absolute;top:10px;left:10px;padding:4px 9px;border-radius:4px;font-size:12px;font-weight:700;color:var(--tx);background:#000a;pointer-events:none}
+.compare-tag.is-on{left:auto;right:10px}
+.compare-stage input[type=range]{position:absolute;inset:0;width:100%;height:100%;margin:0;opacity:0;cursor:ew-resize}
+.compare-stage:has(input:focus-visible){outline:2px solid var(--am);outline-offset:2px}
+.compare-dialog .fine{margin-top:10px}
 .dialog h2{font-size:23px;margin-bottom:8px}
 .dialog-body{min-height:0;margin:0 -6px;padding:0 6px;overflow:auto;scrollbar-width:thin}
 .dialog-head{display:flex;align-items:center;gap:12px;margin-bottom:8px}

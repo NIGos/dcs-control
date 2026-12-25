@@ -5113,6 +5113,15 @@ Test("Unload menu hangar is written only when on: an earlier version still loads
     var on = JsonData.Serialize(new VrProfile { UnloadMenuHangar = true });
     Require(on.Contains("\"unloadMenuHangar\"") && JsonData.Deserialize<VrProfile>(on).UnloadMenuHangar && !JsonData.Serialize(new VrProfile()).Contains("MenuHangar", StringComparison.OrdinalIgnoreCase), on);
 });
+Test("Low-memory frame generation: off by default, saved only when on, waits for DCS's next start, and the advice for a card short of memory names it where the foveated kind cannot run", () =>
+{
+    var on = JsonData.Serialize(new VrProfile { FrameGenLowMemory = true });
+    Require(!new VrProfile().FrameGenLowMemory && on.Contains("\"frameGenLowMemory\"") && JsonData.Deserialize<VrProfile>(on).FrameGenLowMemory && !JsonData.Serialize(new VrProfile()).Contains("LowMemory", StringComparison.OrdinalIgnoreCase), on);
+    Require(!LiveSettings.IsLiveKey(LiveSettings.FlowFile, "ofxr.composed_ring_textures", null, "1") && !LiveSettings.IsLiveKey(LiveSettings.FlowFile, "ofxr.composed_ring_textures", "1", null), "read once per session");
+    var fg = new VrProfile { FrameGen = FrameGeneration.Nvidia, QuadViews = QuadProvider.None };
+    Require(VramAdvice.Lighter(fg).Contains("Low-memory frame generation") && !VramAdvice.Lighter(fg with { FrameGenLowMemory = true }).Contains("Low-memory")
+        && !VramAdvice.Lighter(fg with { QuadViews = QuadProvider.QuadViewsFoveated }).Contains("Low-memory"), VramAdvice.Lighter(fg));
+});
 Test("The occlusion fill of the 0.7.1 development builds is gone: a profile with it (a mode, a bool, frameGenOcclusionFillOverHud) loads without it", () =>
 {
     foreach (var json in new[] { "{\"frameGenOcclusionFill\":true}", "{\"frameGenOcclusionFill\":true,\"frameGenOcclusionFillOverHud\":true}",
@@ -10634,7 +10643,7 @@ Test("The levers of 0.8 per kind of profile: optimizations only, 2D, Quad Views,
         Require(LiveSettings.IsLiveKey(LiveSettings.EngineFile, key, null, "1") && LiveSettings.IsLiveKey(LiveSettings.EngineFile, key, "1", null), key + " is live");
 
     // OFXR's: with frame generation only, by backend; one texture per slot and a flow fence per eye with Foveated frame generation; the option only when on.
-    string[] Fg(VrProfile p) => Of(ConfigurationWriters.Ofxr(p.ForLaunch()), "release_offset_unfit", "cold_busy_wait_us", "prime_busy_wait_us", "flow_input_fill", "flow_input_srgb", "private_ring_textures", "flow_fence_per_eye", "triple_depth_keep");
+    string[] Fg(VrProfile p) => Of(ConfigurationWriters.Ofxr(p.ForLaunch()), "release_offset_unfit", "cold_busy_wait_us", "prime_busy_wait_us", "flow_input_fill", "flow_input_srgb", "private_ring_textures", "flow_fence_per_eye", "composed_ring_textures", "triple_depth_keep");
     var fg = on with { FrameGen = FrameGeneration.Nvidia };
     var foveated = fg with { QuadViews = QuadProvider.QuadViewsFoveated, FrameGenFoveated = true };
     Require(foveated.UsesFoveatedFrameGen, "the foveated fixture");
@@ -10644,6 +10653,9 @@ Test("The levers of 0.8 per kind of profile: optimizations only, 2D, Quad Views,
         ("NVIDIA", fg, ["release_offset_unfit=1", "cold_busy_wait_us=10000", "prime_busy_wait_us=10000", "flow_input_fill=1"]),
         ("FidelityFX", foveated with { FrameGen = FrameGeneration.FidelityFx }, ["release_offset_unfit=1", "cold_busy_wait_us=10000", "prime_busy_wait_us=10000", "flow_input_srgb=1"]),
         ("foveated", foveated, ["private_ring_textures=1", "flow_fence_per_eye=1", "release_offset_unfit=1", "cold_busy_wait_us=10000", "prime_busy_wait_us=10000", "flow_input_fill=1"]),
+        ("low-memory", fg with { FrameGenLowMemory = true }, ["composed_ring_textures=1", "release_offset_unfit=1", "cold_busy_wait_us=10000", "prime_busy_wait_us=10000", "flow_input_fill=1"]),
+        ("low-memory with FidelityFX", fg with { FrameGenLowMemory = true, FrameGen = FrameGeneration.FidelityFx }, ["composed_ring_textures=1", "release_offset_unfit=1", "cold_busy_wait_us=10000", "prime_busy_wait_us=10000", "flow_input_srgb=1"]),
+        ("low-memory does nothing with foveated", foveated with { FrameGenLowMemory = true }, Fg(foveated)), ("nor without frame generation", on with { FrameGenLowMemory = true }, []), ("nor on a monitor", fg with { FrameGenLowMemory = true, Desktop = true }, []),
         ("the 3X option", fg with { FrameGenTripleDepthKeep = true }, ["release_offset_unfit=1", "cold_busy_wait_us=10000", "prime_busy_wait_us=10000", "flow_input_fill=1", "triple_depth_keep=1"]),
     })
         Require(Fg(p).SequenceEqual(want), name + ": " + string.Join(" ", Fg(p)));

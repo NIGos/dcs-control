@@ -44,6 +44,7 @@ public static class VramAdvice
         if (profile.FrameGen != FrameGeneration.Off)
             steps.Add(profile.UsesFoveatedFrameGen ? "turn off frame generation"
                 : CanUseFoveatedFrameGen(profile) ? "turn on Foveated frame generation, or turn frame generation off"
+                : !profile.FrameGenLowMemory ? "turn on Low-memory frame generation (up to 2 GB), then turn off frame generation (4-7 GB)"
                 : "turn off frame generation (4-7 GB)");
         return string.Join(", then ", steps) + ".";
     }

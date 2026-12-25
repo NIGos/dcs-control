@@ -230,6 +230,13 @@ public sealed record VrProfile
     /// <summary>The two halves (Quad Views and OFXR) are written together or not at all: two layers without OFXR's rule
     /// give a wrong image on generated frames. Every route (Pimax, Sboys, Quest 3 VD).</summary>
     public bool UsesFoveatedFrameGen => FrameGenFoveated && FrameGen == FrameGeneration.Nvidia && !Desktop && UsesBundledQuadViews;
+    /// <summary>Low-memory frame generation (OFXR <c>composed_ring_textures</c>, fork patch 0277): one runtime swapchain per
+    /// eye shows textures of the layer's own. Flown 2026-12-24 at 5424 × 5356: 2,670 to 668 MB in 2X and 3X, for one copy
+    /// more per image shown (0.29 ms both eyes on an RTX 5090, tools/bench/copybench). Off by default: a choice for cards
+    /// short of memory.</summary>
+    [WrittenWhenChanged] public bool FrameGenLowMemory { get; init; }
+    /// <summary>It runs: frame generation in VR without the foveated kind, which holds textures of its own already.</summary>
+    [JsonIgnore] public bool UsesLowMemoryFrameGen => FrameGenLowMemory && FrameGen != FrameGeneration.Off && !Desktop && !UsesFoveatedFrameGen;
     /// <summary>OFXR smooth_cursor (fork patch 0010): generated frames find DCS's mouse cursor in the two real frames
     /// and draw it at its in-between position, so it moves at the headset's rate instead of fading between two places.
     /// Only the generated frames change; where a click lands does not. Off by default until flown.</summary>

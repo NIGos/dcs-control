@@ -73,7 +73,7 @@ window.runWebSmoke = async function(userGuide) {
     'frameGen','frameGenFactor','frameGenAdaptiveCadence','frameGenFoveated','frameGenPassThrough','frameGenDeepPipeline','frameGenTripleDepthKeep','frameGenParallelEyes','fpsLimit','renderedFpsCap','refreshFromHeadset','headsetRefreshHz','disableDcsVSync',
     'frameGenHelmetSymbols','frameGenHudSymbology','smoothCursor','frameGenSkyOcclusion','frameGenCover','frameGenHudGuard','frameGenEdgeChoice','frameGenMaskBand','nvidiaFlowScale','flowPreset','bidirectionalFlow','showOverlay','diagnosticRecorder','diagnosticFrameRecords','frameGenAsyncArm',
     'cpuBoost','boostDcsPriority','boostMoveVrRuntime','boostMoveBackgroundApps','boostBackgroundApps','boostElevated','freeVram','freeVramApps','freeVramReopen',
-    'freeVramForce','pauseTobiiDesktop','smallDcsWindow','unloadMenuHangar','lowerMonitor','flightDisplayMode',
+    'freeVramForce','frameGenLowMemory','pauseTobiiDesktop','smallDcsWindow','unloadMenuHangar','lowerMonitor','flightDisplayMode',
     'engineOptimizations','engineRecordersEmulatedLists','engineGBufferRecorder','engineModelAllocator','engineShaderTimeCache','engineTaskQueueClock','boostPrefetch','engineShadowRecorder',
     'engineShadowInstancing','engineCostWeights','enginePartitionBoost','engineTextureDedupe','engineEffectBufferSkip','enginePlainCounter','engineFrameHeap',
     'engineStateFilter','engineEmptyItemSkip','engineComputeCull','engineFastShaderPaths','engineBillboardSpread','engineBillboardPack','engineTreeCull','engineAsubGpuGrid','engineBeeps','engineShadowCache','engineWaterSkip','engineIdleEffectSkip','engineCpuOptInflate','engineCpuOptTerrain','engineCpuOptGroundRoutes','engineCpuOptLowPowerPacer','engineCpuOptSoundCull','engineShaderCachePrewarm','engineShaderCompileWorkers','engineTimerRefreshUs','engineDevMode','engineDevPayloadPath','engineDevIniPath','engineDiagnosticHooks',
@@ -608,6 +608,19 @@ window.runWebSmoke = async function(userGuide) {
         edit('quadViews','PimaxNative'); const native = parts.every(usable) && dot(); edit('evenLightsCity',false); const alone = parts.every(usable) && dot(); edit('evenLightsStars',false); edit('evenLightsSun',false); const off = !dot();
         parts.forEach(k => edit(k,true)); edit('quadViews','None'); const none = !parts.some(usable) && !dot() && parts.every(k => why(k) === 'Turn on Quad Views first.'); edit('quadViews',provider);
         check('The light fixes are three switches on a tab of their own, on, each on its own, for every Quad Views provider, and say what they wait for',parts.every(k => $('group-lights').contains($('setting-'+k)) && !$('setting-'+k).closest('details')) && $('group-lights').querySelectorAll('.setting').length === 3 && fresh && native && alone && off && none); }
+      // Compare: no picture is loaded or shown until it is opened; then the same moment off and on, one slider between them, and back to the button.
+      { const buttons = [...document.querySelectorAll('.compare-open')], compared = Object.keys(UI.settings).filter(k => UI.settings[k].compare), dialog = $('compareDialog'), range = $('compareRange');
+        check('Compare stands beside the settings with pictures, and nothing is loaded before it is opened',buttons.length === compared.length && compared.length >= 2 && buttons.every(b => compared.includes(b.dataset.compare) && $('setting-'+b.dataset.compare).contains(b) && !b.getAttribute('aria-expanded')) && !dialog.open && !$('compare-off').getAttribute('src'));
+        for (const b of buttons) {
+          b.click(); const pictures = [$('compare-off'),$('compare-on')]; await Promise.all(pictures.map(i => i.decode()));
+          const same = pictures[0].naturalWidth > 1000 && pictures[0].naturalWidth === pictures[1].naturalWidth && pictures[0].naturalHeight === pictures[1].naturalHeight, shown = at => { range.value = at; range.dispatchEvent(new Event('input',{bubbles:true})); return $('compareStage').style.getPropertyValue('--at'); };
+          check('Compare shows both pictures of '+b.dataset.compare+' with one slider',dialog.open && same && pictures.every(i => i.alt) && $('compareTitle').textContent === UI.settings[b.dataset.compare].name && $('compareNote').textContent && shown(20) === '20%' && shown(80) === '80%' && document.activeElement === range);
+          $('compareClose').click(); check('Compare closes',!dialog.open); } }
+      // Low-memory frame generation: with the other memory helpers, off, for normal frame generation only, and it says why it waits.
+      { const before = ['quadViews','frameGen','frameGenFoveated'].map(k => [k,ui.profile[k]]), f = ui.fields.find(x => x.path === 'frameGenLowMemory'), why = () => [].concat(f.why(ui.profile))[0], usable = () => !$('input-frameGenLowMemory').disabled;
+        const off = ui.profile.frameGenLowMemory !== true; edit('frameGen','Off'); const waits = !usable() && why() === 'Turn on Frame generation first.'; edit('quadViews','QuadViewsFoveated'); edit('frameGen','Nvidia'); edit('frameGenFoveated',false); const normal = usable();
+        edit('frameGenFoveated',true); const foveated = !usable() && why() === 'Foveated frame generation already saves this memory.'; before.forEach(([k,v]) => edit(k,v));
+        check('Low-memory frame generation is a memory helper, off, for normal frame generation only, and says what it waits for',$('group-helpers').contains(f.element) && off && waits && normal && foveated,[off,waits,normal,foveated].join()); }
       // DLSS improvements: one switch on the DLSS card beside the presets, its five parts in its fold, greyed out while it
       // is off (saying why) and counted by it; each part runs on its own: Wing vapour trails alone, with Canopy frame and aircraft
       // trails off, stays usable and counted.
@@ -937,7 +950,7 @@ window.runWebSmoke = async function(userGuide) {
         f.input.value = '120'; f.input.dispatchEvent(new Event('input',{bubbles:true}));
         check('Vertical offset refuses a value outside -100 to 100',f.element.classList.contains('invalid') && f.error.textContent === 'Enter a whole number from -100 to 100.' && ui.profile.quadVerticalOffset === .2);
         edit('pimaxVerticalOffset',-20); show({gaze:'EyeTracked'}); edit('foveaSource','PimaxPlay');
-        check('With values from Pimax Play the offset is hidden, kept in the profile and not drawn',f.element.hidden && ui.profile.quadVerticalOffset === -.1 && ui.effectiveFovea(ui.profile).offset === 0 && top(50) && $('coverageGaze').textContent === (fineFixture ? 'Follows your eyes, 11.5% toward the nose (left eye shown)' : 'Follows your eyes'));
+        check('With values from Pimax Play the offset is hidden, kept in the profile and not drawn',f.element.hidden && ui.profile.quadVerticalOffset === -.1 && ui.effectiveFovea(ui.profile).offset === 0 && top(50) && $('coverageGaze').textContent === (fineFixture ? 'Follows your eyes, 8.6% toward the nose (left eye shown)' : 'Follows your eyes'));
         edit('foveaSource','Profile');
         check('Set here again shows it with its value',!f.element.hidden && f.input.value === '-20' && top(55));
         { const native = Object.assign(JSON.parse(JSON.stringify(ui.profile)),{quadViews:'PimaxNative'}), other = Object.assign(JSON.parse(JSON.stringify(ui.profile)),{quadViewsLayerDirectory:'C:\\qv'});
@@ -956,7 +969,7 @@ window.runWebSmoke = async function(userGuide) {
         show({gaze:'EyeTracked'});
         check('With eye tracking it is greyed out, kept and not drawn',f.input.disabled && f.element.classList.contains('inactive') && [].concat(f.why(ui.profile))[0] === 'Needs a fixed focus.' && ui.profile.quadHorizontalOffset === .15 && ui.effectiveFovea(ui.profile).side === 0 && left(50));
         show({gaze:'Fixed'}); edit('foveaSource','PimaxPlay');
-        check('With values from Pimax Play it is hidden and not drawn',f.element.hidden && ui.effectiveFovea(ui.profile).side === (fineFixture ? -.23 : 0) && left(fineFixture ? 61.5 : 50));
+        check('With values from Pimax Play it is hidden and not drawn',f.element.hidden && ui.effectiveFovea(ui.profile).side === (fineFixture ? -.172 : 0) && left(fineFixture ? 58.6 : 50));
         edit('foveaSource','Profile'); edit('pimaxHorizontalOffset',0); show({gaze}); check('Horizontal offset 0 puts the focus area back in the middle',ui.profile.quadHorizontalOffset === 0 && left(50)); }
       Object.assign(ui.profile,{foveaWidth:before.w,foveaHeight:before.h,quadFocusScale:before.c,peripheralScale:before.p}); ui.invalidate(); ui.showProfile(); edit('foveaSource','PimaxPlay'); }
     const vramDefaults = ui.profile.freeVramApps.join('\n');

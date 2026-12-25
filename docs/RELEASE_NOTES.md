@@ -8,6 +8,9 @@ City lights, stars and sun glare fixed with Quad Views, and cleaner frame genera
   under Color and vision, also with Pimax's own Quad Views.
 - **Unload the menu hangar:** removes DCS's VR menu hangar while you fly and brings it back after the mission, without changing
   DCS's files. Off by default, under Flight helpers.
+- **Low-memory frame generation:** up to 2 GB less video memory for a little more GPU time, with the same picture. For cards
+  that run out of memory. Off by default, under Flight helpers.
+- **Compare:** see Light fixes off and on in a picture, side by side, before you choose.
 - **Move focus with head angle:** on a Meta Quest 3, the fixed focus area shifts as you turn or tilt your head. Off by
   default, under Advanced (GitHub #84).
 - **From Pimax Play:** the bundled Quad Views now also follows the focus position you set in Pimax Play: Vertical Offset, and

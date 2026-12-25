@@ -293,6 +293,7 @@ DCS needs to have run once on this PC, because the ranking of the cores comes fr
 Changes at launch, undone when DCS exits. All off by default, and usable without CPU Boost.
 
 - **Free video memory** closes the programs in **Programs to close** when DCS starts. They get a normal close request; **Force close** ends the ones that do not close within 5 seconds, and unsaved work in them is lost. **Reopen after DCS exits** starts them again. Leave out voice chat and recording tools you use in flight.
+- **Low-memory frame generation** trades GPU time for video memory; the picture stays the same. Frame generation holds fewer copies of the picture and copies each one once more before you see it. On an RTX 5090 at 5424 × 5356 pixels per eye and 90 Hz, that is about 2 GB less for about 3% of the GPU's time. A lower resolution saves and costs less; a slower card pays more GPU time. Turn it on when video memory is full and DCS stutters; with memory to spare, leave it off. It is for normal frame generation: the foveated kind already saves this memory. Applies at the next DCS start.
 - **Pause the desktop Tobii**: a Tobii Eye Tracker 5 or 4C on the desk can take hold of the headset's eye tracker, and the focus area then stops following your eyes. This stops the desk tracker's services while DCS runs and starts them again afterwards. Windows asks at launch.
 - **Smaller mirror window** runs the DCS window on the monitor at 1280×720. The picture in the headset stays the same.
 - **Unload the menu hangar** removes the hangar and aircraft of DCS's VR main menu from memory while you fly. They load again when the mission ends, so the menu may take a moment to show them. No DCS file is changed.
@@ -314,7 +315,7 @@ Full detail in the focus area, less in the periphery. How much it saves depends 
 - **Focus area settings**: **From Pimax Play** (default) reads your values at every launch and shows them as Pimax Play does. It follows the tab that is active there, Quick or Fine. **Set here** uses the values below.
 - In Pimax Play's **Quick** mode, FOV 30 gives a focus area 30% of the view wide.
 - In Pimax Play's **Fine** (Detail) mode each slider moves one edge of the focus area in from the edge of the view, so higher values make it smaller: left 33 and right 10 leave a focus area 57% wide. The page shows the resulting size. A profile that flew a smaller area with these sliders keeps it, under **Set here**.
-- The focus area also sits where Pimax Play puts it: **Vertical Offset** moves it up or down, and in Fine mode two sides that are not equal move it to one side. Left 33 and right 10 bring it 11.5% of the view toward the nose. The page and **Coverage preview** show where it ends up. For a focus area centered on the point you look at, set opposite sliders to the same value, or choose **Set here**.
+- The focus area also sits where Pimax Play puts it: **Vertical Offset** moves it up or down, and in Fine mode two sides that are not equal move it to one side. Left 33 and right 10 bring it 8.6% of the view toward the nose. The page and **Coverage preview** show where it ends up. For a focus area centered on the point you look at, set opposite sliders to the same value, or choose **Set here**.
 - **Focus width** and **Focus height** are shares of the view, as in Pimax Play's Quick mode: 25 is a quarter of the view.
 - **Focus resolution** above 100% adds detail and load. **Periphery resolution** lowers the load; the bundled Quad Views needs at least 16%.
 - **Vertical position** moves the focus area up or down. For cockpit gauges, try −10 to −20. **Horizontal position** moves a fixed focus area toward the nose (negative) or outward. For both, 0 is straight ahead and 100 is a quarter of the view.
@@ -464,6 +465,10 @@ With Quad Views, DCS renders some lights differently inside and outside the focu
 - **Fix city lights**: same brightness inside and outside the focus area.
 - **Fix stars**: same size inside and outside the focus area.
 - **Fix sun glare**: no visible cut at the edge of the focus area.
+
+**Compare** beside a fix shows the same moment with it off and on. Drag the line to move between the two.
+
+![Compare: city lights with the fix off and on](screenshots/lights-compare.png)
 
 They work with the bundled Quad Views and with Pimax's own, also without Engine Optimizations, and can be switched while you fly.
 
@@ -790,7 +795,7 @@ The first flights on a PC take longest. Later flights use what was prepared befo
 
 - On a card with 16 GB or less, Checks suggests what to turn off first: DLSS 5, then foveated frame generation or frame generation.
 - Turn on **Video memory** under Keys and panel to see it in the headset.
-- Under Performance, Flight helpers: **Free video memory**, **Smaller mirror window**, **Change the monitor mode**. **At launch on this PC** shows how much the listed programs hold now.
+- Under Performance, Flight helpers: **Free video memory**, **Low-memory frame generation**, **Smaller mirror window**, **Change the monitor mode**. **At launch on this PC** shows how much the listed programs hold now.
 - Foveated frame generation needs less video memory than normal frame generation. **Leave out tiny terrain triangles** uses 156 MB.
 - Frame generation reserves a fixed amount of memory, sized by the headset image it receives; it does not grow during a flight. DCS's own texture and terrain settings are the other big lever.
 

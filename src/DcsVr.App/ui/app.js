@@ -444,7 +444,7 @@ function featureSummary(key, p) {
   }
   // The flight helpers on the same page run with or without CPU Boost.
   const vr = !p.desktop;
-  const helpers = [p.freeVram ? 'video memory freed' : null, vr && !vdRoute(p) && p.pauseTobiiDesktop ? 'desktop Tobii paused' : null, vr && p.smallDcsWindow ? 'small DCS window' : null, usesMenuHangarUnload(p) ? 'menu hangar unloaded' : null, vr && p.lowerMonitor ? `monitor at ${p.flightDisplayWidth}×${p.flightDisplayHeight}` : null];
+  const helpers = [p.freeVram ? 'video memory freed' : null, vr && !vdRoute(p) && p.pauseTobiiDesktop ? 'desktop Tobii paused' : null, vr && p.smallDcsWindow ? 'small DCS window' : null, usesLowMemoryFg(p) ? 'low-memory frame generation' : null, usesMenuHangarUnload(p) ? 'menu hangar unloaded' : null, vr && p.lowerMonitor ? `monitor at ${p.flightDisplayWidth}×${p.flightDisplayHeight}` : null];
   if (!p.cpuBoost) return ['Windows runs DCS as usual', ...helpers].filter(Boolean).join(' · ');
   const apps = p.boostMoveBackgroundApps ? (p.boostBackgroundApps || []).length : 0;
   return ['DCS at ' + (PRIORITY[p.boostDcsPriority] || p.boostDcsPriority), apps ? `${apps} app${apps > 1 ? 's' : ''} moved aside` : null, ...helpers].filter(Boolean).join(' · ');
@@ -467,6 +467,7 @@ function featureNotes(p) {
   if (gb && p.neuralRendering) notes.dlss.push(['info',`${gb} GB card: DLSS 5 adds about 1.5 GB.`]);
   if (gb && p.frameGen !== 'Off') notes.framegen.push(foveatedFgCan(p) && !p.frameGenFoveated
     ? ['info',`${gb} GB card: Foveated FG can save VRAM.`,'frameGenFoveated','Open']
+    : !usesFoveatedFg(p) && !p.frameGenLowMemory ? ['info',`${gb} GB card: Low-memory FG can help.`,'frameGenLowMemory','Open']
     : ['info',`${gb} GB card: may run short of memory.`]);
   // What is not in the flight of a DCS started without Launch DCS (the applied profile's parts).
   const missed = state?.launchNotice;
@@ -527,6 +528,14 @@ const nameOf = path => UI.settings[path]?.name ?? DLSS_PART_LIST.find(x => x.jso
 const tabOf = group => UI.sections.flatMap(s => s.tabs).find(tab => UI.tabGroups(tab).includes(group)) ?? null;
 // More always stays on the line of the lead's last word, never alone on a line (.setting-help>p::after).
 const moreButton = id => `<button type="button" class="more-toggle" aria-expanded="false" aria-controls="${id}">More</button>`;
+/** Compare: a setting's pictures with it off and on (catalog `compare`), loaded when the dialog opens. */
+const compareButton = (path, title) => `<button type="button" class="compare-open" data-compare="${path}" aria-label="Compare: ${title}">Compare</button>`;
+function openCompare(path) {
+  const {name, compare} = UI.settings[path]; $('compareTitle').textContent = name; $('compareNote').textContent = `${compare.note} Both pictures are brightened alike.`;
+  for (const side of ['off','on']) { const img = $('compare-'+side); img.src = `compare/${compare.pictures}-${side}.webp`; img.alt = `${name} ${side}`; }
+  slideCompare(50); $('compareDialog').showModal(); $('compareRange').focus();
+}
+function slideCompare(at) { const r = $('compareRange'); r.value = at; r.setAttribute('aria-valuetext',`${100-at}% on`); $('compareStage').style.setProperty('--at',at+'%'); }
 /** Every More button is named with its own text plus the title it belongs to, so a screen reader says "More Smoothness
  *  buffer" rather than only "More". */
 function nameMoreButtons() {
@@ -608,7 +617,7 @@ function field(path,type,values = null,condition = null,unit = '',hide = null,ma
   const id = 'input-'+path, facts = [info.gain, info.for && 'For '+info.for, info.cost].filter(Boolean).join(' · ');
   const described = 'help-'+path+(detail ? ' more-'+path : '')+(facts ? ' facts-'+path : '')+(choices ? ' mean-'+path : '')+' why-'+path;
   const text = `<div class="setting-text"><div class="setting-title"><label class="setting-label" id="label-${path}" for="${id}">${title}</label><span class="live-tag" id="live-${path}" hidden></span>${detail && !lead ? moreButton('more-'+path) : ''}</div>`
-    + `<div class="setting-help"${lead ? '' : ' hidden'}><p id="help-${path}">${lead}</p>${detail && lead ? moreButton('more-'+path) : ''}</div>${detail ? `<p class="setting-more" id="more-${path}" hidden>${detail}</p>` : ''}`
+    + `<div class="setting-help"${lead ? '' : ' hidden'}><p id="help-${path}">${lead}</p>${detail && lead ? moreButton('more-'+path) : ''}${info.compare ? compareButton(path,title) : ''}</div>${detail ? `<p class="setting-more" id="more-${path}" hidden>${detail}</p>` : ''}`
     + (choices ? `<p class="mean" id="mean-${path}" hidden></p>` : '')+(facts ? `<p class="facts" id="facts-${path}">${facts}</p>` : '')+`<span class="why" id="why-${path}" hidden></span><p class="was" id="was-${path}" hidden></p></div>`;
   const control = {
     toggle: () => `<input id="${id}" class="switch" type="checkbox" role="switch" aria-describedby="${described}">`,
@@ -1033,6 +1042,7 @@ function buildFields() {
   field('boostBackgroundApps', 'list', null, p => boost(p) && p.boostMoveBackgroundApps);
   const vram = p => p.freeVram;
   field('freeVramApps', 'list', null, vram);
+  field('frameGenLowMemory', 'toggle', null, p => !p.desktop && p.frameGen !== 'Off' && !usesFoveatedFg(p), '', p => p.desktop);
   field('pauseTobiiDesktop', 'toggle', null, p => !p.desktop, '', p => p.desktop || vdRoute(p));
   field('smallDcsWindow', 'toggle', null, p => !p.desktop, '', p => p.desktop);
   field('unloadMenuHangar', 'toggle', null, p => !p.desktop, '', p => p.desktop);
@@ -1239,6 +1249,7 @@ function buildFields() {
   because(at('boostBackgroundApps'),p => on(boost(p) ? 'boostMoveBackgroundApps' : 'cpuBoost'));
   because(f => f.condition === boost,on('cpuBoost'));
   because(f => f.condition === vram,on('freeVram'));
+  because(at('frameGenLowMemory'),p => fgOff(p) ? on('frameGen') : ['Foveated frame generation already saves this memory.','frameGenFoveated']);
   because(at('flightDisplayMode'),on('lowerMonitor'));
   because(at('eyeDistanceMm'),['Set Eye distance to Set here first.','eyeDistance']);
   because(at('pupilShift','depthBoost'),'Quest 3 has no eye tracking.');
@@ -1452,6 +1463,8 @@ const foveatedFgCan = p => Boolean(!p.desktop && p.frameGen === 'Nvidia' && p.qu
 /** The settings for working on DCS Control are hidden unless the profile has developerOptions (VrProfile.DeveloperOptions). */
 const devHidden = p => !p.developerOptions;
 const usesFoveatedFg = p => Boolean(p.frameGenFoveated && foveatedFgCan(p));
+/** Low-memory frame generation runs (VrProfile.UsesLowMemoryFrameGen): not with the foveated kind. */
+const usesLowMemoryFg = p => Boolean(p.frameGenLowMemory && p.frameGen !== 'Off' && !p.desktop && !usesFoveatedFg(p));
 const usesDepthBoost = p => Boolean(p.depthBoost && eyeTrackedVr(p));
 /** Sharp HUD runs (VrProfile.UsesHudSymbology): a VR flight with frame generation (no Depth boost needed since 0.7). */
 const usesHudSymbology = p => Boolean(p.frameGenHudSymbology && p.frameGen !== 'Off' && !p.desktop);
@@ -2905,6 +2918,8 @@ document.addEventListener('click', e => {
   const b = e.target.closest('.more-toggle'); if (!b) return; const detail = $(b.getAttribute('aria-controls')); if (!detail) return;
   const open = b.getAttribute('aria-expanded') !== 'true'; b.setAttribute('aria-expanded',String(open)); detail.hidden = !open; b.textContent = open ? 'Less' : 'More';
 });
+document.addEventListener('click', e => { const b = e.target.closest('.compare-open'); if (b) openCompare(b.dataset.compare); });
+$('compareRange').addEventListener('input', e => slideCompare(Number(e.target.value))); $('compareClose').addEventListener('click', () => $('compareDialog').close());
 // Keep this size: on the Coverage preview's warning and on Home's line.
 document.addEventListener('click', e => { if (e.target.closest('[data-keep-focus]')) keepLargeFocus(); });
 document.addEventListener('click', e => { const stage = e.target.closest('[data-open-page]'); if (stage && !busy) navigate(stage.dataset.openPage); });

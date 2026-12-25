@@ -149,6 +149,9 @@ internal static partial class WebVerification
         await Shot("quad-views-eye-tracking", "quad", CloseFolds() + OpenFoldOf("quadLostGazeEase") + ScrollTo("more-quad", "start"));
         await Shot("quad-views-hide-edge", "quad", CloseFolds() + OpenFoldOf("quadGazeGlideMs") + ScrollTo("setting-quadGazeGlideMs", "start"));
         await Shot("lights-fix", "lights", CloseFolds() + ScrollTo("setting-evenLightsCity"));
+        await Shot("lights-compare", "lights", "document.querySelector('#setting-evenLightsCity .compare-open').click();");
+        await Shot("lights-compare-stars", null, "document.getElementById('compareClose').click();document.querySelector('#setting-evenLightsStars .compare-open').click();");
+        await Shot("flight-helpers", "helpers", "document.getElementById('compareClose').click();(b=>{if(b.getAttribute('aria-expanded')!=='true')b.click();})(document.querySelector('#setting-frameGenLowMemory .more-toggle'));" + ScrollTo("setting-freeVram", "start"));
         await Step("(()=>{" + CloseFolds() + EditField + "edit('farDepth',true);edit('colorMode','Enhanced');})()");
         await Shot("perception", "far", "");
         await Shot("visual-realism", "color", "");

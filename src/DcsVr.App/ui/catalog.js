@@ -9,6 +9,8 @@
  *   under Developer options until it is on. Its `gain` and `for` (who gets it) stand under its name.
  *   (The profile property, its writer and LiveSettings are C#; an engine part also belongs in ENGINE_PARTS or
  *   GPU_SAVINGS in app.js, and a test names it when it is missing there.)
+ * `compare` puts Compare beside its text: two pictures of the same moment in a dialog, compare/<pictures>-off.webp and
+ *   -on.webp, with one line about them. Real captures only, both treated the same.
  * A group lists its settings in page order: main on the page, adv behind Advanced, dev there with Developer options. */
 window.UI = (() => {
   const DLSS_PRESETS = [[0,'Same as DCS','','Default'],[11,'K','More detail, more GPU time.'],[12,'L','More detail, more GPU time.'],[13,'M','More detail, more GPU time.'],[5,'E','Lighter on the GPU.']];
@@ -39,7 +41,7 @@ window.UI = (() => {
     boost: {name:'CPU Boost', line:'DCS goes first while you fly. Undone when DCS exits.', get:'Steadier frames when other programs compete.', cost:'Nothing visible.', picture:'Same', feature:'cpuBoost',
       main:['cpuBoost','boostDcsPriority'], adv:['boostMoveVrRuntime','boostMoveBackgroundApps','boostBackgroundApps','boostElevated'], dev:[]},
     helpers: {name:'Flight helpers', line:'Changes at launch, undone when DCS exits.',
-      main:['freeVram','freeVramApps','pauseTobiiDesktop','smallDcsWindow','unloadMenuHangar','lowerMonitor','flightDisplayMode'], adv:['freeVramReopen','freeVramForce'], dev:[]},
+      main:['freeVram','freeVramApps','frameGenLowMemory','pauseTobiiDesktop','smallDcsWindow','unloadMenuHangar','lowerMonitor','flightDisplayMode'], adv:['freeVramReopen','freeVramForce'], dev:[]},
 
     quad: {name:'Quad Views', line:'Full detail in the focus area, less in the periphery.', get:'Usually the biggest gain in VR.', cost:'A softer periphery, where thin lines can shimmer.', picture:'Slightly softer', feature:'quadViews', on:'QuadViewsFoveated', vr:true,
       main:['quadViews','gaze','quadTurbo','foveaSource','quadFocusScale','pimaxPeripheral','pimaxHorizontalFov','pimaxVerticalFov','pimaxVerticalOffset','quadHideFocusEdge','quadSharpening','quadPeripheryContrast'],
@@ -152,6 +154,7 @@ window.UI = (() => {
     freeVramApps: {name:'Programs to close', lead:'Process names from Task Manager, one per line, without .exe.', more:'Wildcards * and ? work. Leave out voice chat and recording tools you use in flight.'},
     freeVramReopen: {name:'Reopen after DCS exits', needs:['freeVram']},
     freeVramForce: {name:'Force close', was:'Force close unresponsive programs', lead:'Ends programs that do not close within 5 seconds.', cost:'Unsaved work in them is lost.', needs:['freeVram']},
+    frameGenLowMemory: {name:'Low-memory frame generation', lead:'Less video memory for a little more GPU time.', more:'Frame generation holds fewer copies of the picture and copies each one once more before you see it. On an RTX 5090 at 5424 × 5356 pixels per eye and 90 Hz, that is about 2 GB less for about 3% of the GPU’s time. A lower resolution saves and costs less; a slower card pays more GPU time. Turn it on when video memory is full and DCS stutters. With memory to spare, leave it off.', cost:'Same picture. Applies at the next DCS start.', words:'vram gpu fg full stutter save'},
     pauseTobiiDesktop: {name:'Pause the desktop Tobii', was:'Pause the desktop Tobii eye tracker', lead:'Keeps an Eye Tracker 5 or 4C from disturbing the eye tracking of the headset.', cost:'Windows asks at launch.', words:'eye tracker 5 4c'},
     unloadMenuHangar: {name:'Unload the menu hangar', lead:'Removes the VR menu hangar while you fly.', more:'It loads again when the mission ends. No DCS file is changed.', cost:'Same picture in flight.', words:'vr hangar remove menu scene vram fps memory'},
     smallDcsWindow: {name:'Smaller mirror window', was:'Smaller VR mirror window', lead:'The DCS window on the monitor runs at 1280×720.', cost:'Same picture in the headset.', words:'mirror faster vram fps'},
@@ -170,8 +173,8 @@ window.UI = (() => {
     pimaxVerticalOffset: {name:'Vertical position', was:'Vertical offset', lead:'Negative values move the focus area down.', more:'100 is a quarter of the view height. For cockpit gauges, try −10 to −20. With a fixed focus it counts from the center.'},
     pimaxHorizontalOffset: {name:'Horizontal position', was:'Horizontal offset', lead:'Negative values move the fixed focus area toward the nose.', more:'Mirrored for the two eyes. 100 is a quarter of the view width.'},
     quadHideFocusEdge: {name:'Hide the focus edge', lead:'Fewer visible flashes at the edge after a glance.', words:'flash flicker square rectangle'},
-    evenLightsCity: {name:'Fix city lights', lead:'Same brightness inside and outside the focus area.', words:'even quad views lamps night lamps city bright flicker periphery'},
-    evenLightsStars: {name:'Fix stars', lead:'Same size inside and outside the focus area.', words:'even quad views night stars bright flicker periphery'},
+    evenLightsCity: {name:'Fix city lights', lead:'Same brightness inside and outside the focus area.', compare:{pictures:'city-lights', note:'A city at night in one eye, with the focus area in the middle.'}, words:'even quad views lamps night lamps city bright flicker periphery'},
+    evenLightsStars: {name:'Fix stars', lead:'Same size inside and outside the focus area.', compare:{pictures:'stars', note:'The sky in one eye, with the focus area at the bottom center.'}, words:'even quad views night stars bright flicker periphery'},
     evenLightsSun: {name:'Fix sun glare', lead:'No visible cut at the edge of the focus area.', words:'even quad views sun glare bright periphery'},
     quadSharpening: {name:'Focus sharpening', lead:'0 is off.', words:'blurry soft sharp unsharp'},
     quadPeripheryContrast: {name:'Periphery contrast', lead:'0 is off.', cost:'High values add shimmer.'},
