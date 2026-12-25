@@ -197,11 +197,12 @@ if ($forBuild) {
         $notRun = @($skips.Problems) + @($skips.Missing | ForEach-Object { "not recorded: $_" })
         if ($notRun.Count -and $AcceptDcsSkips) { Warn "tests that did not run, accepted by -AcceptDcsSkips '$AcceptDcsSkips': $($notRun -join '; ')" }
         elseif ($notRun.Count) { $stale++; FailRelease "tests that did not run for a prebuilt component: $($notRun -join '; '). Run its build script where they can run, list them in scripts/release-skip-allow.txt, or build with -AcceptDcsSkips `"<why>`"" }
-        # The sources ZIP needs the OFXR fork to carry exactly the patches checked out here (scripts/assert-components-current.ps1).
-        $fork = Join-Path $root 'external/ofxr-djules75'
-        $marker = try { Get-OfxrPatchMarkerPath $fork 2>$null } catch { $null }
-        $recorded = if ($marker -and (Test-Path -LiteralPath $marker)) { (Get-Content -LiteralPath $marker -Raw).Trim() } else { $null }
-        if ($recorded -ne (Get-OfxrPatchSetHash)) { $stale++; FailRelease 'external/ofxr-djules75 does not carry the patches checked out here: run scripts/build-ofxr-djules75.ps1' }
+        # The sources ZIP needs the checkouts to be the pin plus our sources of today (scripts/assert-components-current.ps1).
+        . (Join-Path $checkoutScripts 'layer-source.ps1')
+        foreach ($layer in Get-SourceLayers) {
+            $drift = @(Get-LayerSourceDrift $layer)
+            if ($drift.Count) { $stale++; FailRelease "the $($layer.Name) checkout is not the pinned commit plus our sources ($(($drift | Select-Object -First 4) -join '; ')$(if ($drift.Count -gt 4) { '; ...' })): run its build script" }
+        }
         if (-not $stale) { Pass 'Quad Views, OFXR and Cheeky were built from the sources and patches here; their stamps name the DLLs there now; OFXR pacing retries: none, or accepted above' }
     }
     Check 'pins' {

@@ -1,5 +1,5 @@
 #Requires -Version 7
-# -Force: patch-cheeky.py discards local edits in external/cheeky instead of refusing to reset them.
+# -Force: scripts/cheeky-source.ps1 also writes over files edited by hand in external/cheeky, instead of stopping.
 param([ValidateSet('ofxr-core','cheeky')][string]$Component = 'ofxr-core', [switch]$Force)
 # Every key the app writes for this component must be read by it (scripts/written-keys.txt).
 & (Join-Path $PSScriptRoot 'check-written-keys.ps1')
@@ -12,11 +12,9 @@ $nativeSource = Join-Path $workspaceRoot ('external/' + $(if ($Component -eq 'of
 $nativeBuild = Join-Path $workspaceRoot ('artifacts/native/' + $Component)
 $nativeOptions = @('-DCMAKE_BUILD_TYPE=Release')
 if ($Component -eq 'cheeky') {
-    $patchOptions = @(if ($Force) { '--force' })
+    & (Join-Path $PSScriptRoot 'cheeky-source.ps1') -Force:$Force
     # The Python launcher, not plain "python" (on a PC without Python on PATH that is the Store stub): scripts/python.ps1.
     . (Join-Path $PSScriptRoot 'python.ps1')
-    Invoke-Python (Join-Path $PSScriptRoot 'patch-cheeky.py') @patchOptions
-    if ($LASTEXITCODE -ne 0) { throw 'Cheeky adaptation failed.' }
 }
 if ($Component -eq 'ofxr-core') { $nativeOptions += @('-DXRFG_BUILD_LAYER=OFF','-DXRFG_BUILD_STANDALONE=OFF') }
 & $nativeWrapper cmake -S $nativeSource -B $nativeBuild -G Ninja @nativeOptions
@@ -29,14 +27,14 @@ if ($Component -eq 'cheeky') {
     Invoke-Python (Join-Path $PSScriptRoot 'cheeky-stereo-runtime.py')
     if ($LASTEXITCODE -ne 0) { throw 'The runtime of the profiles without Quad Views was not made.' }
 }
-$testOptions = @('--test-dir',$nativeBuild,'--output-on-failure','--parallel','2')
+$testOptions = @('--test-dir',$nativeBuild,'--no-tests=error','--output-on-failure','--parallel','2')
 # These upstream tests show windows and exercise input capture. The user has
 # explicitly requested verification without desktop interaction.
 if ($Component -eq 'cheeky') {
     # Mixed WARP calibration is slow under concurrent GPU tests on this host.
     $testOptions += @('-E','([Oo]verlay|MixedCalibration)')
     $testFile = Join-Path $nativeBuild 'CTestTestfile.cmake'
-    # patch-cheeky.py already raises it to 300 in CMakeLists.txt; this pins it whatever the generated value is, and
+    # Our CMakeLists.txt already raises it to 300; this pins it whatever the generated value is, and
     # fails loudly when CMake's output no longer has the anchor (the old silent Replace never matched).
     # CMake quotes the test name as [=[...]=] or "..." depending on its version: both are taken.
     $timeoutAnchor = [regex]'(CheekyMixedCalibrationTests(?:\]=\]|")\s+PROPERTIES\s+TIMEOUT )"\d+"'
@@ -71,7 +69,7 @@ $ctest = (& $nativeWrapper where ctest | Select-Object -First 1)
 if (-not $ctest) { throw 'ctest not found.' }
 . (Join-Path $PSScriptRoot 'quiet-lock-gate.ps1')
 # Two runs: the tests without wall-clock verdicts beside other builds (a shared quiet-lock hold), then the timing ones
-# (label alone, patch-cheeky.py) with the machine to themselves (the exclusive lock). While the pilot uses the PC the
+# (label alone, native/cheeky/source) with the machine to themselves (the exclusive lock). While the pilot uses the PC the
 # timing run is left out: the build passes unrecorded (no test pass, no build stamp), as OFXR's pacing phase.
 $timingSkip = Get-TimingSkipReason
 # The next build empties the test folders: a failed run's logs are copied out first (scripts/keep-failed-tests.ps1).
@@ -95,10 +93,10 @@ foreach ($phase in @(@('-LE', 'alone'), @('-L', 'alone'))) {
 }
 if ($Component -eq 'cheeky') {
     # Through msvc.cmd: its gate waits again for a lock taken while the first run was going.
-    & $nativeWrapper ctest --test-dir $nativeBuild --output-on-failure --parallel 1 -R MixedCalibration
+    & $nativeWrapper ctest --test-dir $nativeBuild --no-tests=error --output-on-failure --parallel 1 -R MixedCalibration
     if ($LASTEXITCODE -ne 0) { Stop-FailedTests 'Mixed calibration tests failed.' }
 }
 if ($timingSkip -and @(Get-CtestTimingTests ($testOptions + @('-L', 'alone'))).Count) { return }   # timing tests not run: nothing recorded
 Save-NativeTestsPassed $nativeBuild $testFingerprint
-# Built and tested: build-release.ps1 ships the Cheeky DLLs only while their sources and patches match this stamp.
+# Built and tested: build-release.ps1 ships the Cheeky DLLs only while their sources match this stamp.
 if ($Component -eq 'cheeky') { . (Join-Path $PSScriptRoot 'build-stamp.ps1'); Save-BuildStamp 'cheeky' }

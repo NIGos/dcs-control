@@ -215,7 +215,7 @@ Test("Neural ABI compatibility is explicit", () =>
     foreach (var version in new string?[] { null, "310.2.1.0", "310.10.0.0", "311.0.0.0", "junk", "310.80.0.0", "310.90.0.0" }) Require(!NativeBinary.SupportsNeuralContract(version));
 });
 Test("Unknown JSON settings rejected", () => Throws<System.Text.Json.JsonException>(() => JsonData.Deserialize<VrProfile>("{\"fakeSetting\":1}")));
-Test("Cheeky uses real settings schema", () => { var schema = File.ReadAllText(Path.Combine(workspace, "external/cheeky/uevr/settings_fields.inc")); foreach (var key in ConfigurationWriters.Cheeky(new()).Split('\n').Where(l => l.Contains('=')).Select(l => l.Split('=')[0].Trim()).Where(k => k != "SchemaVersion")) Require(schema.Contains(key, StringComparison.Ordinal), key); });
+Test("Cheeky uses real settings schema", () => { var schema = File.ReadAllText(Path.Combine(workspace, "native/cheeky/source/uevr/settings_fields.inc")); foreach (var key in ConfigurationWriters.Cheeky(new()).Split('\n').Where(l => l.Contains('=')).Select(l => l.Split('=')[0].Trim()).Where(k => k != "SchemaVersion")) Require(schema.Contains(key, StringComparison.Ordinal), key); });
 Test("The headset panel's corner is written for OFXR, upper right unless chosen (also for a profile saved without it)", () =>
 {
     Require(ConfigurationWriters.Ofxr(new() { FrameGen = FrameGeneration.Nvidia }).Contains("panel_position=upper_right"), "the default is where the panel always was");
@@ -861,7 +861,7 @@ Test("Setup: deleting the settings needs Back to stock first; DCS's updater and 
     // GitHub #62: a DCS.exe started as a dedicated server is such a server.
     Require(busy.IndexOf("if (!binHelpers)", StringComparison.Ordinal) < busy.IndexOf("Running(L\"DCS.exe\"))", StringComparison.Ordinal), "a dedicated server only when DCS is restored");
 });
-Test("Release scripts: a local-only package is refused with -Sign and never signed; the OFXR patch set is hashed in one place", () =>
+Test("Release scripts: a local-only package is refused with -Sign and never signed; each upstream layer is described in one place", () =>
 {
     string Script(string name) => File.ReadAllText(Path.Combine(workspace, "scripts", name));
     var release = Script("build-release.ps1");
@@ -875,16 +875,15 @@ Test("Release scripts: a local-only package is refused with -Sign and never sign
     // A sources ZIP of an earlier build of this version would be compared with this checkout by the release test.
     Require(release.Contains("\"artifacts/release/DcsControl-$version-sources.zip\", \"artifacts/release/DcsControl-$version-sources.zip.sha256\")"), "an earlier build's sources ZIP goes with its signatures");
     Require(Script("package-sources.py").Contains("verify-release-archives.ps1"), "the sources ZIP is checked when it is made");
-    // One definition of "this patch set": the build that records it and the check that compares it cannot drift apart.
-    var stamp = Script("build-stamp.ps1");
-    Require(stamp.Contains("function Get-OfxrPatchSetHash") && stamp.Contains("function Get-OfxrPatchMarkerPath"), "scripts/build-stamp.ps1 defines both");
-    foreach (var name in new[] { "build-ofxr-djules75.ps1", "assert-components-current.ps1" })
-    {
-        var text = Script(name);
-        Require(text.Contains("= Get-OfxrPatchSetHash") && text.Contains("= Get-OfxrPatchMarkerPath ") && !text.Contains("ComputeHash") && !text.Contains("dcs-control-patches"), name + " uses the shared functions and has no hash of its own");
-    }
+    // One description of a layer (pin, sources, scope, files left alone): the build that writes the checkout and the two
+    // checks before a release cannot disagree on what it must be.
+    var stamp = Script("build-stamp.ps1"); var layers = Script("layer-source.ps1");
+    foreach (var (name, function) in new[] { ("build-ofxr-djules75.ps1", "Get-OfxrLayer"), ("build-quadviews.ps1", "Get-QuadViewsLayer"), ("cheeky-source.ps1", "Get-CheekyLayer") })
+        Require(layers.Contains("function " + function + " {") && Script(name).Contains("= " + function) && Script(name).Contains("Sync-LayerSource $"), name + " takes the layer from layer-source.ps1");
+    foreach (var name in new[] { "assert-components-current.ps1", "release-preflight.ps1" })
+        Require(Script(name).Contains("foreach ($layer in Get-SourceLayers)") && Script(name).Contains("Get-LayerSourceDrift $layer"), name + " compares every layer's checkout with its sources");
     // Cheeky's build stamp covers scripts/build-upstream.ps1: a line changed there asks for a Cheeky rebuild before a release.
-    Require(stamp.Contains("cheeky    = @('scripts/build-upstream.ps1', 'scripts/patch-cheeky.py', 'scripts/cheeky-stereo-runtime.py', 'patches/cheeky')"), "the inputs of Cheeky's stamp, as scripts/python.ps1 describes them");
+    Require(stamp.Contains("cheeky    = @('scripts/build-upstream.ps1', 'scripts/cheeky-source.ps1', 'scripts/layer-source.ps1', 'scripts/cheeky-stereo-runtime.py', 'native/cheeky/source')"), "the inputs of Cheeky's stamp");
 });
 Test("Release scripts: a signed release is uploaded only after test-release.ps1 -Publish passed for exactly those files", () =>
 {
@@ -10551,8 +10550,7 @@ Test("Every value the profile checks accept is written inside the range its comp
     // profiles that write every block; a value ProfileValidation accepts (no error the base profile does not have already)
     // must reach the file inside the range the component clamps that key to, read from the component's own source, so the
     // app never shows one number while the component quietly uses another (Cheeky would also rewrite its INI). The engine
-    // module's other keys are read back by its own invariant test; OFXR takes fixed sets. A component whose sources are
-    // not here (an external checkout missing) is skipped.
+    // module's other keys are read back by its own invariant test; OFXR takes fixed sets.
     static VrProfile AllOn(VrProfile p)
     {
         object o = p with { };
@@ -10565,11 +10563,8 @@ Test("Every value the profile checks accept is written inside the range its comp
     // writer \t section \t key (section empty: any section) -> the range the component keeps; two sources of one key: both hold.
     var ranges = new Dictionary<string, (double Lo, double Hi)>(StringComparer.OrdinalIgnoreCase);
     void Range(string id, double lo, double hi) => ranges[id] = ranges.TryGetValue(id, out var r) ? (Math.Max(r.Lo, lo), Math.Min(r.Hi, hi)) : (lo, hi);
-    var missing = new List<string>();
-    // Quad Views: its start-up parse (layer.cpp, external checkout) and the live reload's mirror (native/quadviews/dcsvr_live.h).
-    var quad = new[] { Read("external/quadviews/openxr-api-layer/layer.cpp"), Read("native/quadviews/dcsvr_live.h") };
-    if (quad[0] is null) missing.Add("Quad Views start-up parse (external/quadviews)");
-    foreach (var text in quad.OfType<string>())
+    // Quad Views: its start-up parse (layer.cpp) and the live reload's mirror (dcsvr_live.h).
+    foreach (var text in new[] { Read("native/quadviews/source/openxr-api-layer/layer.cpp"), Read("native/quadviews/dcsvr_live.h") }.OfType<string>())
         foreach (System.Text.RegularExpressions.Match m in System.Text.RegularExpressions.Regex.Matches(text, @"name == ""(\w+)""\)\s*\{\s*(?:if \(!ToFloat\(value, f\)\) return false;\s*)?[^;{}]*?std::(clamp|max)\(([^;]*?)\);"))
         {
             var args = m.Groups[3].Value.Split(',');
@@ -10599,14 +10594,13 @@ Test("Every value the profile checks accept is written inside the range its comp
         foreach (System.Text.RegularExpressions.Match m in System.Text.RegularExpressions.Regex.Matches(audioTable, @"\{L""(\w+)"", KeyType::(?:Int|Float), [-\d.]+, ([-\d.]+), ([-\d.]+),"))
             if (Bound(m.Groups[2].Value) is { } lo && Bound(m.Groups[3].Value) is { } hi) Range("DcsQvCull\tAudio\t" + m.Groups[1].Value, lo, hi);
     // Cheeky: addon.cpp reads "Key" into settings.field, settings.cpp stores std::clamp(settings.field, lo, hi).
-    if (Read("external/cheeky/src/addon.cpp") is { } addon && Read("external/cheeky/src/settings.cpp") is { } stored)
+    if (Read("native/cheeky/source/src/addon.cpp") is { } addon && Read("native/cheeky/source/src/settings.cpp") is { } stored)
     {
         var clamps = System.Text.RegularExpressions.Regex.Matches(stored, @"std::clamp\(\s*settings\.(\w+),\s*([-\d.]+F?),\s*([-\d.]+F?)\s*\)").Where(m => Bound(m.Groups[2].Value) is not null && Bound(m.Groups[3].Value) is not null)
             .GroupBy(m => m.Groups[1].Value).ToDictionary(g => g.Key, g => (Bound(g.First().Groups[2].Value)!.Value, Bound(g.First().Groups[3].Value)!.Value));
         foreach (System.Text.RegularExpressions.Match m in System.Text.RegularExpressions.Regex.Matches(addon, @"get_config_value\(\s*nullptr,\s*config_section,\s*""(\w+)"",\s*settings\.(\w+)\s*\)"))
             if (clamps.TryGetValue(m.Groups[2].Value, out var c)) Range("Cheeky\tCheekyFoveatedDLSS\t" + m.Groups[1].Value, c.Item1, c.Item2);
     }
-    else missing.Add("Cheeky (external/cheeky)");
     var vr = AllOn(new VrProfile { FrameGen = FrameGeneration.Nvidia, QuadViews = QuadProvider.QuadViewsFoveated, Gaze = GazeMode.EyeTracked, Runtime = RuntimeKind.Pimax, ColorMode = ColorMode.Enhanced });
     VrProfile[] bases = [vr, vr with { Runtime = RuntimeKind.VirtualDesktop, QuestPro = false, Gaze = GazeMode.Fixed }, vr with { DepthBoostMode = DepthBoostMode.Enhanced, Gaze = GazeMode.Fixed }, vr with { QuadViews = QuadProvider.None }];
     double[] grid = [-1000, -100, -20, -10, -5, -4, -3, -2, -1.5, -1, -0.6, -0.5, -0.25, -0.1, 0, 0.0004, 0.0005, 0.001, 0.01, 0.05, 0.1, 0.12, 0.15, 0.19, 0.2, 0.25, 0.3, 0.45,
@@ -10650,10 +10644,9 @@ Test("Every value the profile checks accept is written inside the range its comp
     }
     int Count(string writer) => checkedKeys.Count(k => k.StartsWith(writer + "\t", StringComparison.Ordinal));
     // Each source still yields its ranges (a changed source format would otherwise make this test pass on nothing).
-    Require(accepted > 500 && Count("QuadViews") >= (quad[0] is null ? 10 : 15) && Count("PupilShift") >= 15 && Count("DcsQvCull") >= 25 && (missing.Any(m => m.StartsWith("Cheeky")) || Count("Cheeky") >= 15),
+    Require(accepted > 500 && Count("QuadViews") >= 15 && Count("PupilShift") >= 15 && Count("DcsQvCull") >= 25 && Count("Cheeky") >= 15,
         $"too few values checked: {accepted} accepted; keys QuadViews {Count("QuadViews")}, PupilShift {Count("PupilShift")}, DcsQvCull {Count("DcsQvCull")}, Cheeky {Count("Cheeky")}");
     Require(problems.Count == 0, string.Join("\n", problems.Distinct().Take(30)));
-    if (missing.Count > 0) Skip("sources not here, not checked: " + string.Join(", ", missing));
 });
 Test("The engine module's invariant fixtures are what the app writes for every Engine option off and on (native/dcsqvcull/test/app_ini)", () =>
 {
@@ -13824,7 +13817,7 @@ Test("Live phase 2: the key lists match the components, and the tags follow the 
     Require(!LiveSettings.IsLiveKey(LiveSettings.FlowFile, "ofxr.backend", "nvidia", null) && !LiveSettings.IsLiveKey(LiveSettings.FlowFile, "ofxr.triple_frame_gen", "1", null, fgMode: false) && !LiveSettings.IsLiveKey(LiveSettings.FlowFile, "ofxr.nvidia_preset", "fast", null, current: false));
     // Cheeky: the seventeen keys of dcs_live_keys, each one Cheeky's writer emits (the model only for Original); its start-only keys never.
     var cheeky = IniFile.Parse(ConfigurationWriters.Cheeky(new VrProfile { FoveatedDlss = true, NeuralModel = NeuralModel.Original }));
-    var hpp = File.ReadAllText(Path.Combine(workspace, "patches/cheeky/dcs_live_reload.hpp"));
+    var hpp = File.ReadAllText(Path.Combine(workspace, "native/cheeky/source/uevr/dcs_live_reload.hpp"));
     var liveKeys = cheeky.Keys.Where(k => LiveSettings.IsLiveKey(LiveSettings.NeuralFile, k, "1", null)).ToArray();
     Require(liveKeys.Length == 17 && liveKeys.All(k => hpp.Contains('"' + k[(k.IndexOf('.') + 1)..] + '"')), "Cheeky live keys: " + string.Join(", ", liveKeys));
     foreach (var key in new[] { "Enabled", "D3D11D3D12Transport", "NrEnabled", "NrFoveated", "NrUseSrFoveation", "NrProcessingOrder", "PeripheralDlaa", "CenterPreset", "D3D12LowerHook", "NrWidth", "NrHeight", "NrWorkingScale", "Width", "Height", "PeripheralDlaaScale", "CenterMode", "AutoStereoAlignment", "EyeCalibrationContinuous" })

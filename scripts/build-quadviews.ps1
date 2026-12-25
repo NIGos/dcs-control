@@ -3,65 +3,32 @@
 # with a local-only stamp carrying <why> and the failure, instead of stopping without one. build-release.ps1 refuses a
 # local-only stamp (scripts/build-stamp.ps1), so nothing built this way can be published. The build itself and the
 # check of the DLL's content must still pass. When everything passes the stamp is a full one, -LocalOnly or not.
-# -PatchOnly: the pinned sources reset and patched, then stop: nothing is built, tested or stamped. With -Checkout the
-# checkout patched is that folder instead of external/quadviews (a scratch copy, to compare two patched trees).
+# -PatchOnly: DCS Control's sources written over the pinned ones, then stop: nothing is built, tested or stamped. With
+# -Checkout the checkout written is that folder instead of external/quadviews (a scratch copy, to compare two trees).
 param([string]$LocalOnly, [switch]$PatchOnly, [string]$Checkout)
 $ErrorActionPreference = 'Stop'
 $workspaceRoot = Split-Path -Parent $PSScriptRoot
 . (Join-Path $PSScriptRoot 'build-jobs.ps1')  # Get-BuildJobs: the compile jobs at once
-$quadRoot = Join-Path $workspaceRoot 'external/quadviews'
+. (Join-Path $PSScriptRoot 'layer-source.ps1')  # the pin, and the files DCS Control changes in Quad Views or adds to it
+$quadLayer = Get-QuadViewsLayer
+if ($Checkout) { $quadLayer.Checkout = [IO.Path]::GetFullPath($Checkout) }
+$quadRoot = $quadLayer.Checkout
 # Every key the app writes for this component must be read by it (scripts/written-keys.txt).
 & (Join-Path $PSScriptRoot 'check-written-keys.ps1')
 if ($LASTEXITCODE -ne 0) { throw 'The app writes a key this component never reads (check-written-keys.ps1).' }
-if ($Checkout) { $quadRoot = [IO.Path]::GetFullPath($Checkout) }
 if (-not (Test-Path -LiteralPath $quadRoot)) {
     & git clone --depth 1 --branch 1.1.3 https://github.com/mbucchia/Quad-Views-Foveated.git $quadRoot
     if ($LASTEXITCODE -ne 0) { throw 'Quad Views download failed.' }
 }
-if ((& git -C $quadRoot rev-parse HEAD) -ne '957ff0327185ea29acc41fc86c4cdc3caf428fb9') { throw 'Unexpected Quad Views revision.' }
+if ((& git -C $quadRoot rev-parse HEAD) -ne $quadLayer.Pin) { throw 'Unexpected Quad Views revision.' }
 & git -C $quadRoot submodule update --init --depth 1 external/OpenXR-SDK external/OpenXR-SDK-Source external/OpenXR-MixedReality external/FidelityFX-CAS external/fmt
 if ($LASTEXITCODE -ne 0) { throw 'Quad Views dependencies failed.' }
 . (Join-Path $PSScriptRoot 'build-stamp.ps1')
-# DCS Control's changes to Quad Views are source patches in patches/quadviews, applied in name order to the pinned
-# sources, plus whole files of its own from native/quadviews (see below).
-$quadPatches = @(Get-ChildItem -LiteralPath (Join-Path $workspaceRoot 'patches/quadviews') -Filter '*.patch' -File -ErrorAction SilentlyContinue | Sort-Object Name)
-if ($quadPatches.Count -eq 0) { throw 'No Quad Views patches found in patches/quadviews: the build would ship Quad Views without DCS Control''s changes.' }
-$ownSources = @('dcsvr_gaze.h', 'dcsvr_focus_area.h', 'dcsvr_headtrack.h', 'dcsvr_perception.h', 'dcsvr_temporal_cs.hlsl', 'dcsvr_depthwarp.h', 'dcsvr_depthwarp_cs.hlsl', 'dcsvr_coverage_cs.hlsl',
-    'dcsvr_depthwarp_ps.hlsli', 'dcsvr_depth_import.h', 'dcsvr_depth_export.h', 'dcsvr_live.h', 'dcsvr_twolayer_ps.hlsl',
-    'dcsvr_threeviews.h', 'dcsvr_bandmatch.h', 'dcsvr_bandmatch_cs.hlsl', 'dcsvr_paths.h')
-# What the patched tree is made from: every patch (name and LF text) and every own source, as one hash.
-function Get-QuadPatchInputs {
-    $parts = @($quadPatches | ForEach-Object { 'patch ' + $_.Name + "`n" + [IO.File]::ReadAllText($_.FullName).Replace("`r`n", "`n") })
-    $parts += @($ownSources | ForEach-Object { 'own ' + $_ + "`n" + [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([IO.File]::ReadAllBytes((Join-Path $workspaceRoot "native/quadviews/$_")))) })
-    return [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes(($parts -join "`n"))))
-}
-# The state of openxr-api-layer against the pin: the diff of its tracked files and every untracked file with its hash.
-function Get-QuadTreeState {
-    $diff = @(& git -C $quadRoot diff HEAD --binary --no-color --no-ext-diff -- openxr-api-layer)
-    if ($LASTEXITCODE -ne 0) { throw 'Quad Views tree state could not be read (git diff).' }
-    $untracked = @(& git -C $quadRoot ls-files --others --exclude-standard -- openxr-api-layer)
-    if ($LASTEXITCODE -ne 0) { throw 'Quad Views tree state could not be read (git ls-files).' }
-    $lines = $diff + @($untracked | Sort-Object | ForEach-Object { 'untracked ' + $_ + ' ' + [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([IO.File]::ReadAllBytes((Join-Path $quadRoot $_)))) })
-    return [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes(($lines -join "`n"))))
-}
-# The patches are made against the pinned sources: a build starts from them, whatever an earlier build (or an older
-# version of this script) left in the checkout. The one exception: the checkout is exactly what applying these same
-# patches and sources gave last time (a record in its .git folder holds both hashes). Then nothing is reset or copied,
-# its files keep their times and the build below is incremental. Any other state, a hand edit in the checkout included,
-# resets it. -PatchOnly and -Checkout always reset.
-$patchInputs = Get-QuadPatchInputs
-$patchMarker = Join-Path "$(& git -C $quadRoot rev-parse --absolute-git-dir)".Trim() 'dcs-control-patches'
-$recordedPatch = if (Test-Path -LiteralPath $patchMarker) { (Get-Content -LiteralPath $patchMarker -Raw).Trim() } else { $null }
-$keepTree = -not $PatchOnly -and -not $Checkout -and $recordedPatch -and $recordedPatch -eq "$patchInputs $(Get-QuadTreeState)"
-if ($keepTree) {
-    Write-Host 'Quad Views patches and own sources unchanged since they were applied, and the checkout as they left it: kept.'
-} else {
-    Remove-Item -LiteralPath $patchMarker -Force -ErrorAction SilentlyContinue
-    & git -C $quadRoot checkout -- openxr-api-layer
-    if ($LASTEXITCODE -ne 0) { throw 'Quad Views source reset failed.' }
-    & git -C $quadRoot clean -fdq openxr-api-layer
-    if ($LASTEXITCODE -ne 0) { throw 'Quad Views source reset failed.' }
-}
+# DCS Control's changes to Quad Views are whole files: the ones it changes in native/quadviews/source, its own in
+# native/quadviews (the tests below compile them from there). Only what differs from the checkout is written; an edit
+# made by hand in external/quadviews stops the build here.
+Sync-LayerSource $quadLayer
+$layerInputs = Get-LayerSourceHash $quadLayer
 $wilVersion = '1.0.220201.1'
 $wilRoot = Join-Path $quadRoot "packages/Microsoft.Windows.ImplementationLibrary.$wilVersion"
 if (-not (Test-Path -LiteralPath $wilRoot)) {
@@ -81,47 +48,23 @@ if (-not (Test-Path -LiteralPath $wilRoot)) {
     Move-Item -LiteralPath $wilPartial -Destination $wilRoot
 }
 $solutionDir = $quadRoot + '\'
-# The patches are applied here in name order to the pinned sources reset above. What each one does and why is written
-# at the head of its file. Each was made against the pin plus the ones before it (later ones anchor on lines earlier ones
-# add): a patch that does not apply means upstream's sources or an earlier patch changed, and the build stops instead of
-# building without it.
-# Until 2026-11 this script made the same changes itself, as about 110 text replacements; the patches give the same
-# tree byte for byte (compared with -PatchOnly before the replacements were removed).
-if (-not $keepTree) {
-    foreach ($quadPatch in $quadPatches) {
-        # Patches are LF; a checkout with core.autocrlf may have turned them into CRLF.
-        $normalizedPatch = [IO.Path]::GetTempFileName()
-        try {
-            [IO.File]::WriteAllText($normalizedPatch, [IO.File]::ReadAllText($quadPatch.FullName).Replace("`r`n", "`n"))
-            & git -C $quadRoot apply --whitespace=nowarn $normalizedPatch
-            if ($LASTEXITCODE -ne 0) { throw "Quad Views patch $($quadPatch.Name) does not apply to the pinned sources in $quadRoot." }
-        } finally { Remove-Item -LiteralPath $normalizedPatch -Force -ErrorAction SilentlyContinue }
-        Write-Host "Applied Quad Views patch $($quadPatch.Name)."
-    }
-    # The sources DCS Control adds are whole files in native/quadviews, copied beside the patched ones: the tests below
-    # compile them from there, so a patch would only hold a second copy.
-    foreach ($ownSource in $ownSources) {
-        Copy-Item -LiteralPath (Join-Path $workspaceRoot "native/quadviews/$ownSource") -Destination (Join-Path $quadRoot "openxr-api-layer/$ownSource") -Force
-    }
-    if (-not $Checkout) { Set-Content -LiteralPath $patchMarker -Value "$patchInputs $(Get-QuadTreeState)" -Encoding ascii }
-}
 $layerSource = Join-Path $quadRoot 'openxr-api-layer/layer.cpp'
 # Log(std::string) passes the text to vsnprintf as the format: a lone '%' there ends DCS without a trace.
 $unescapedPercent = [IO.File]::ReadAllLines($layerSource) | Where-Object { $_ -match 'Log\(fmt::format\(' -and ($_ -replace '%%', '') -match '%' }
 if ($unescapedPercent) { throw "Quad Views Log text with an unescaped '%' (write '%%'): $($unescapedPercent -join ' | ')" }
-# A thread the layer starts must hold a reference to the DLL and drop it with FreeLibraryAndExitThread (patch 0033):
+# A thread the layer starts must hold a reference to the DLL and drop it with FreeLibraryAndExitThread (0033):
 # a loader unloading the layer while it runs would otherwise leave it in freed code.
 $layerText = [IO.File]::ReadAllText($layerSource)
 $threadStarts = [regex]::Matches($layerText, '\bCreateThread\s*\(').Count
 $threadEnds = [regex]::Matches($layerText, '\bFreeLibraryAndExitThread\s*\(').Count
 if ($threadStarts -gt $threadEnds) { throw "Quad Views layer starts $threadStarts thread(s) but only $threadEnds drop a DLL reference as they end (FreeLibraryAndExitThread)." }
 if ($PatchOnly) {
-    Write-Host "Quad Views sources patched in $quadRoot (-PatchOnly): nothing built."
+    Write-Host "Quad Views sources written in $quadRoot (-PatchOnly): nothing built."
     return
 }
 if ($Checkout) { throw '-Checkout is for -PatchOnly: a build always uses external/quadviews.' }
-# dispatch.gen.cpp and .h are made by the layer's generator (patch 0038 is in it) and ignored by git, so the reset above
-# leaves an old one. The project's pre-build step runs it with plain "python": where that is the Microsoft Store's stub,
+# dispatch.gen.cpp and .h are made by the layer's generator (0038 is in it) and ignored by git, so nothing above
+# touches an old one. The project's pre-build step runs it with plain "python": where that is the Microsoft Store's stub,
 # the step fails without stopping the build, and on 2026-12-24 a file of November was built in without 0038's guard.
 # So they are made here, by the Python the scripts use, and their hash is part of the build record below.
 . (Join-Path $PSScriptRoot 'python.ps1')
@@ -129,7 +72,7 @@ $dispatchFiles = @('dispatch.gen.cpp', 'dispatch.gen.h' | ForEach-Object { Join-
 Remove-Item -LiteralPath $dispatchFiles -Force -ErrorAction SilentlyContinue
 Invoke-Python (Join-Path $quadRoot 'openxr-api-layer/framework/dispatch_generator.py')
 if ($LASTEXITCODE -ne 0 -or @($dispatchFiles | Where-Object { -not (Test-Path -LiteralPath $_) }).Count) { throw 'The Quad Views dispatch code was not generated (dispatch_generator.py).' }
-if (-not [IO.File]::ReadAllText($dispatchFiles[0]).Contains('XR_ERROR_FUNCTION_UNSUPPORTED')) { throw 'The generated Quad Views dispatch code lacks the guard of patch 0038.' }
+if (-not [IO.File]::ReadAllText($dispatchFiles[0]).Contains('XR_ERROR_FUNCTION_UNSUPPORTED')) { throw 'The generated Quad Views dispatch code lacks the guard of 0038 (native/quadviews/source/openxr-api-layer/framework/dispatch_generator.py).' }
 $dispatchHash = @($dispatchFiles | ForEach-Object { (Get-FileHash -LiteralPath $_ -Algorithm SHA256).Hash }) -join ' '
 # The error-check macros compile __FILE__ in: /d1trimfile keeps the build machine's folder (a user name) out of the DLL.
 # The flag reaches every compile through a props file MSBuild imports (it ignores the CL/_CL_ variables' changes).
@@ -144,7 +87,7 @@ if (-not (Test-Path -LiteralPath $trimProps) -or [IO.File]::ReadAllText($trimPro
 $msbuildArguments = @("$quadRoot/openxr-api-layer/openxr-api-layer.vcxproj", '/t:Build', '/p:Configuration=Release', '/p:Platform=x64', '/p:PlatformToolset=v145',
     '/p:SolutionName=XR_APILAYER_MBUCCHIA_quad_views_foveated', "/p:SolutionDir=$solutionDir", "/p:ForceImportBeforeCppTargets=$trimProps")
 # The DLL is built again only when something it is made from changed; then the build is a full one. A record in obj
-# names what the last successful build was made from (this checkout's folder, the patches and own sources, the props
+# names what the last successful build was made from (this checkout's folder, DCS Control's sources, the props
 # file, the MSBuild arguments, the compiler) and the hash of every file it left in bin/x64/Release and of the shader
 # header the tests read. When all of that is still so, MSBuild is not started: the outputs are the ones that build made.
 # Anything else deletes obj and bin/x64/Release first (by this script, never by MSBuild's Clean) and builds everything:
@@ -159,7 +102,7 @@ $msbuildArguments = @("$quadRoot/openxr-api-layer/openxr-api-layer.vcxproj", '/t
 $quadIntermediate = Join-Path $quadRoot 'obj'
 $quadOutput = Join-Path $quadRoot 'bin/x64/Release'
 $buildRecordPath = Join-Path $quadIntermediate 'dcs-control-build.txt'
-$buildInputs = @("folder $quadRoot", "inputs $patchInputs", "props $trimText", "dispatch $dispatchHash", "msbuild $($msbuildArguments -join ' ')", "toolset $(Get-BuildToolset)")
+$buildInputs = @("folder $quadRoot", "inputs $layerInputs", "props $trimText", "dispatch $dispatchHash", "msbuild $($msbuildArguments -join ' ')", "toolset $(Get-BuildToolset)")
 function Get-QuadBuildOutputs {
     $outputs = @(if (Test-Path -LiteralPath $quadOutput) { Get-ChildItem -LiteralPath $quadOutput -Recurse -File | Where-Object Name -ne 'tests-passed.stamp' })
     $shaderHeader = Join-Path $quadIntermediate 'x64/Release/ProjectionPS.h'
@@ -185,17 +128,17 @@ foreach ($builtText in @([Text.Encoding]::ASCII.GetString($builtBytes), [Text.En
     if ($builtText.IndexOf($repoRoot, [StringComparison]::OrdinalIgnoreCase) -ge 0) { throw "The Quad Views DLL still contains $repoRoot." }
 }
 # The tests below are skipped when nothing they read changed since they last passed in full (scripts/test-cache.ps1):
-# the DLL, the patched layer sources and shaders the composition and Far depth tests compile, the shader header the
+# the DLL, the layer sources and shaders the composition and Far depth tests compile, the shader header the
 # build made, the tests' own sources and the scripts. DCSC_FORCE_TESTS=1 runs them. The record is kept next to the DLL,
 # so a full build (which deletes that folder) always runs them.
 . (Join-Path $PSScriptRoot 'test-cache.ps1')
 $testSources = @('tests/quadviews-composition', 'tests/quadviews-gaze', 'tests/quadviews-locate', 'tests/quadviews-frame', 'tests/quadviews-turbo', 'tests/quadviews-live', 'tests/quadviews-paths', 'tests/perception', 'tests/threeviews', 'tests/depthwarp',
     'scripts/build-depthwarp-test.ps1', 'native/quadviews' | ForEach-Object { Join-Path $workspaceRoot $_ })
 $testSources += @((Join-Path $quadRoot 'openxr-api-layer'), (Join-Path $quadRoot 'external/FidelityFX-CAS/ffx-cas'), (Join-Path $quadRoot 'obj/x64/Release/ProjectionPS.h'))
-# OFXR's foveated single layer (patches/ofxr-djules75/0099): its composition of the two layers is checked against this
-# composition too, where the OFXR checkout (patched by scripts/build-ofxr-djules75.ps1) has it; the test says when not.
-$foveatedCompose = Join-Path $workspaceRoot 'external/ofxr-djules75/src/d3d12/foveated_compose.hlsl'
-if (Test-Path -LiteralPath $foveatedCompose) { $testSources += $foveatedCompose }
+# OFXR's foveated single layer (OFXR 0099): its composition of the two layers is checked against this composition too.
+$foveatedCompose = Join-Path $workspaceRoot 'native/ofxr/source/src/d3d12/foveated_compose.hlsl'
+if (-not (Test-Path -LiteralPath $foveatedCompose)) { throw "$foveatedCompose is missing: the composition test compares with it." }
+$testSources += $foveatedCompose
 Assert-FullTestRun 'Quad Views'
 $testFingerprint = Get-NativeTestFingerprint $quadOutput $testSources -NoDcs
 $skipRecord = Join-Path $quadOutput 'tests-skipped.txt'  # what that pass did not run: the stamp's "skipped" line
@@ -238,16 +181,16 @@ function Invoke-QvTest([string]$Name, [string[]]$Arguments) {
 # without Far depth, both as source and as the DLL's own bytecode.
 Invoke-QvTest 'qv_composition_test' @((Join-Path $quadRoot 'openxr-api-layer'), (Join-Path $quadRoot 'external/FidelityFX-CAS/ffx-cas'), (Join-Path $quadRoot 'obj/x64/Release/ProjectionPS.h'), $foveatedCompose)
 # The saccade lead and the fixation deadzone on simulated gaze (2X and 3X frame times, tracker noise, blinks); which
-# focus area a frame was drawn with and the log's line on it (patch 0054); which eyes' views a frame has (patch 0055).
+# focus area a frame was drawn with and the log's line on it (0054); which eyes' views a frame has (0055).
 # Live settings: the parser against Quad Views' section rules and file order, non-live keys never applied, no parse
 # while the files' stamps stay, the non-blocking hand-over and the thread-pool poll (C++17, as the layer).
-# The layer's own log and folders by their wide paths (patch 0040): the log opens and is written under Polish and
+# The layer's own log and folders by their wide paths (0040): the log opens and is written under Polish and
 # CJK LOCALAPPDATA folders, paths reach the log as UTF-8 without throwing (C++17, as the layer).
 # The built DLL before a pretend runtime (a WARP device, no loader): the focus views are filled with and without a valid
-# view pose (patch 0045); whole frames with one sharpened picture for both eyes and with one per eye, the submitted
-# images the same to the byte and the memory counted (patch 0046), and with another frame's focus area handed back, as DCS
-# can (patch 0054), and with other fields of view from the runtime in flight and in a new session (patch 0055, also in
-# the focus views, with a session begun while nothing is tracked); Turbo with one thread and with two, no call held up and every frame in the runtime's order (patch 0053).
+# view pose (0045); whole frames with one sharpened picture for both eyes and with one per eye, the submitted
+# images the same to the byte and the memory counted (0046), and with another frame's focus area handed back, as DCS
+# can (0054), and with other fields of view from the runtime in flight and in a new session (0055, also in
+# the focus views, with a session begun while nothing is tracked); Turbo with one thread and with two, no call held up and every frame in the runtime's order (0053).
 $cpuOnly = @(@{ Name = 'qv_gaze_test' }, @{ Name = 'qv_live_test' }, @{ Name = 'qv_paths_test'; Arguments = @((Join-Path $qvTest 'paths')) },
     @{ Name = 'qv_locate_test'; Arguments = @($builtDll, (Join-Path $qvTest 'locate')) },
     @{ Name = 'qv_frame_test'; Arguments = @($builtDll, (Join-Path $qvTest 'frame')) },
@@ -280,8 +223,7 @@ Invoke-QvTest 'threeviews_test' @()
     return
 }
 # Built and tested: build-release.ps1 ships this DLL only while its sources match this stamp.
-# The composition test prints "OFXR single layer: skipped" without OFXR's foveated_compose.hlsl in the checkout.
-$notRun = @(Get-TestSkips $testOutput) + @($testOutput | Where-Object { $_ -cmatch '^OFXR single layer: skipped' } | ForEach-Object { "SKIP $($_.Trim())" })
+$notRun = @(Get-TestSkips $testOutput)
 $notRun = if ($notRun.Count) { $notRun -join '; ' } else { 'none' }
 if ($notRun -ne 'none') { Write-Warning "Quad Views tests not run, recorded in the build stamp: $notRun" }
 Set-Content -LiteralPath $skipRecord -Value $notRun -Encoding utf8
