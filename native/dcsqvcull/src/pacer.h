@@ -34,7 +34,6 @@ struct CodePage {
   uint8_t* site;
 };
 constexpr uint32_t kMagic = 0x31435044;  // "DPC1"
-constexpr size_t kPage = 4096;
 
 CodePage* g_code = nullptr;
 void** g_slot = nullptr;  // data page, next to the code page
@@ -48,22 +47,6 @@ bool HasMonitorx() {
   if (static_cast<unsigned>(r[0]) < 0x80000001u) return false;
   __cpuid(r, 0x80000001);
   return (r[2] >> 29) & 1;  // ECX bit 29: MONITORX/MWAITX
-}
-
-// Allocates the code+data pages within +-2 GB of `target` (rel32 reach).
-uint8_t* AllocNear(uint8_t* target) {
-  SYSTEM_INFO si;
-  GetSystemInfo(&si);
-  const uintptr_t gran = si.dwAllocationGranularity;
-  uintptr_t start = reinterpret_cast<uintptr_t>(target);
-  for (uintptr_t off = gran; off < (1ull << 30); off += gran) {
-    for (int dir = -1; dir <= 1; dir += 2) {
-      uintptr_t a = (dir < 0 ? start - off : start + off) & ~(gran - 1);
-      void* p = VirtualAlloc(reinterpret_cast<void*>(a), 2 * kPage, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
-      if (p) return static_cast<uint8_t*>(p);
-    }
-  }
-  return nullptr;
 }
 
 void Emit(uint8_t*& p, std::initializer_list<uint8_t> bytes) {
