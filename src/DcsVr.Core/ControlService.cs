@@ -731,18 +731,18 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
             // An OpenXR layer registered in Windows (Ultraleap hand tracking, the eye-tracker bridge) was turned on or off
             // since the last launch: the layers DCS loads, and their order, follow it only when the profile is applied
             // again (GitHub #35: turned on afterwards, Ultraleap loaded above Quad Views as in #20).
-            else if (preview is not null && LayerChange(InstalledEnvironment(applied.Journal), preview.LaunchEnvironment, [.. OwnQuadViewsVariables(inventory), .. OtherLayers.AllDisableVariables(inventory)]) is { } layers) { planned = preview; reason = layers; }
+            else if (preview is not null && InstalledComparison.LayerChange(InstalledComparison.InstalledEnvironment(applied.Journal), preview.LaunchEnvironment, [.. InstalledComparison.OwnQuadViewsVariables(inventory), .. OtherLayers.AllDisableVariables(inventory)]) is { } layers) { planned = preview; reason = layers; }
             // Who gives DCS its quad views changed outside the app (VectorXR's Quadviews module turned on or off, GitHub
             // #82): the layers can stay the same, and only DCS's own option differs.
-            else if (preview is not null && QuadViewOption(preview.Files.Select(f => f.LuaChanges)) != QuadViewOption(applied.Journal.Entries.Select(e => e.LuaChanges)))
+            else if (preview is not null && InstalledComparison.QuadViewOption(preview.Files.Select(f => f.LuaChanges)) != InstalledComparison.QuadViewOption(applied.Journal.Entries.Select(e => e.LuaChanges)))
             { planned = preview; reason = "DCS's quad views option follows your Quad Views layers"; }
-            else if (FrameCapOutOfDate(draft, applied.Journal, inventory) is { } cap) reason = cap;
+            else if (InstalledComparison.FrameCapOutOfDate(draft, applied.Journal, inventory) is { } cap) reason = cap;
             else
             {
                 var journal = originals.ReadCurrent() ?? applied.Journal;
                 try
                 {
-                    VerifyInstalled(journal);
+                    InstalledComparison.VerifyInstalled(journal);
                     return new(fovea is null ? LaunchSyncKind.Unchanged : LaunchSyncKind.FoveaUpdated, fovea ?? "The applied profile is up to date.", journal);
                 }
                 catch (Exception e) when (e is IOException or InvalidDataException) // InvalidDataException: options.lua no longer parses
@@ -750,12 +750,12 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
                     reason = e.Message.TrimEnd('.');
                     // Only the profile's own DCS settings changed (DCS rewrote Max FPS, for example): they are set back in
                     // options.lua in place, keeping everything else DCS changed.
-                    if (e is IOException && LuaDriftOnly(journal) && originals.RealignLuaValues() is { Count: > 0 } realigned)
+                    if (e is IOException && InstalledComparison.LuaDriftOnly(journal) && originals.RealignLuaValues() is { Count: > 0 } realigned)
                     {
                         try
                         {
                             journal = originals.ReadCurrent() ?? journal;
-                            VerifyInstalled(journal);
+                            InstalledComparison.VerifyInstalled(journal);
                             var keys = realigned.Select(r => r[(r.IndexOf(": ", StringComparison.Ordinal) + 2)..]).ToArray();
                             var settings = afterMonitor && keys.All(MonitorSettings.Contains)
                                 ? "The profile's window and frame settings are back in options.lua (Launch in 2D had set yours for the monitor)."
@@ -891,7 +891,7 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
         var fgMode = LiveSettings.FgModeInstalled(journal) && LiveSettings.FgModeSwitchable(applied.Profile.ForLaunch())
             && !LiveSettings.FgMultiplierHeld()
             && (!nativeChanges || LiveSettings.FgNativeInstalled(journal))
-            && (!modeChanges || FrameCapHolds(launchDraft, journal, inventory));
+            && (!modeChanges || InstalledComparison.FrameCapHolds(launchDraft, journal, inventory));
         var ignoreCap = fgMode && modeChanges;
         var audioOnLive = !applied.Profile.ForLaunch().UsesCpuOptSoundCull && (launchDraft.Desktop || !launchDraft.BinauralLateHeadTracking)
             && inventory.DcsSettings.TryGetValue("sound.main_layout", out var audioLayout) && Binaural.LayoutValue(audioLayout).Equals(Binaural.StereoLayout, StringComparison.OrdinalIgnoreCase);
@@ -939,7 +939,7 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
             // (options.lua) changes only at the next launch: until then the layer keeps the eye distance in effect, so a
             // Pupil shift or Depth boost turned off in flight does not drop the pilot's custom IPD (the rest still applies).
             if (!selfWritten && name.Equals(LiveSettings.PupilFile, StringComparison.OrdinalIgnoreCase)
-                && CustomIpdChanges(plan.Files.Select(f => f.LuaChanges)) != CustomIpdChanges(journal.Entries.Select(e => e.LuaChanges))
+                && InstalledComparison.CustomIpdChanges(plan.Files.Select(f => f.LuaChanges)) != InstalledComparison.CustomIpdChanges(journal.Entries.Select(e => e.LuaChanges))
                 && IniFile.Parse(IniFile.Decode(bytes)).TryGetValue(PupilIpdKey, out var ipdInEffect))
                 content = IniFile.Encode(IniFile.SetValues(IniFile.Decode(content), new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { [PupilIpdKey] = ipdInEffect }), content);
             // OFXR's Fine-tune keys as the engine module runs the edge repair. One that changes only because that rule
@@ -1014,14 +1014,14 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
         string[] dormant = FineTuneRuns() ? [] : ConfigurationWriters.FineTuneKeys.Select(k => k.Field).Where(fromApplied.Union(fromEffect).Contains).ToArray();
         var already = fromApplied.Where(p => !fromEffect.Contains(p) && !dormant.Contains(p)).ToList();
         var fresh = fromEffect.Where(p => available.Contains(p) && !dormant.Contains(p) && LiveSettings.Find(p)!.In.All(f => !blocked.Contains(f))).ToList();
-        var planned = NonLiveSignature(plan, blocked, ignoreCap);
-        if (fresh.Count > 0 && !SameSignature(planned, InstalledSignature(journal, blocked, ignoreCap)))
+        var planned = InstalledComparison.NonLiveSignature(plan, blocked, ignoreCap);
+        if (fresh.Count > 0 && !InstalledComparison.SameSignature(planned, InstalledComparison.InstalledSignature(journal, blocked, ignoreCap)))
         {
             var all = already.Concat(fresh).ToList();
             var without = TryNonLiveSignature(Revert(liveDraft, applied.Profile, all), live, blocked, ignoreCap);
             if (without is null) fresh.Clear();
-            else if (!SameSignature(without, planned))
-                fresh = [.. fresh.Where(p => TryNonLiveSignature(Revert(liveDraft, applied.Profile, all.Where(o => o != p)), live, blocked, ignoreCap) is { } one && SameSignature(one, without))];
+            else if (!InstalledComparison.SameSignature(without, planned))
+                fresh = [.. fresh.Where(p => TryNonLiveSignature(Revert(liveDraft, applied.Profile, all.Where(o => o != p)), live, blocked, ignoreCap) is { } one && InstalledComparison.SameSignature(one, without))];
         }
         var inEffect = fromApplied.Union(fromEffect).Where(p => already.Contains(p) || fresh.Contains(p)).ToArray();
         var waiting = fromEffect.Where(p => !fresh.Contains(p)).Union(dormant).ToArray();
@@ -1182,34 +1182,6 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
         foreach (var name in settings) a[name] = b[name]?.DeepClone();
         return JsonData.Deserialize<VrProfile>(a.ToJsonString());
     }
-
-    /// <summary>The planned files Live mode never writes, each with what decides it (the owned options.lua settings, a
-    /// component's owned INI values, otherwise the bytes): profile.json and pimax-fovea.json are left out (Launch DCS
-    /// writes them anyway), as are the live files. <paramref name="ignoreCap"/>: DCS's frame limit (graphics.maxFPS) is
-    /// left out (<see cref="FrameCapHolds"/>).</summary>
-    private static Dictionary<string, string> NonLiveSignature(ApplyPlan plan, IReadOnlySet<string> blocked, bool ignoreCap = false) =>
-        Signature(plan.Files.Select(f => (f.Path, f.LuaChanges, f.IniValues, IsLaunchFile(f.Path) ? WithoutPanelKeyNames(f.Content) ?? f.Source.Sha256 : f.Source.Sha256)), blocked, ignoreCap);
-    private static Dictionary<string, string> InstalledSignature(TransactionJournal journal, IReadOnlySet<string> blocked, bool ignoreCap = false) =>
-        Signature(journal.Entries.Select(e => (e.Path, e.LuaChanges, e.IniValues, IsLaunchFile(e.Path) ? InstalledLaunchFile(e) : e.InstalledSha256)), blocked, ignoreCap);
-    private static bool IsLaunchFile(string path) => Path.GetFileName(path).Equals("launch.json", StringComparison.OrdinalIgnoreCase);
-    /// <summary>launch.json as Live mode compares it: everything but the panel's names of the in-flight keys
-    /// (<see cref="LiveSettings.PanelKeyNames"/>). Null when it does not read.</summary>
-    private static string? WithoutPanelKeyNames(byte[] content)
-    {
-        try
-        {
-            var launch = JsonData.Deserialize<LaunchConfiguration>(System.Text.Encoding.UTF8.GetString(content));
-            return JsonData.Serialize(launch with { Environment = launch.Environment.Where(v => !LiveSettings.PanelKeyNames.Contains(v.Key, StringComparer.OrdinalIgnoreCase)).ToDictionary() });
-        }
-        catch (Exception e) when (e is System.Text.Json.JsonException or InvalidDataException) { return null; }
-    }
-    /// <summary>The installed one, read back; its record's hash when the file is gone or was changed.</summary>
-    private static string InstalledLaunchFile(JournalEntry entry)
-    {
-        try { var bytes = File.ReadAllBytes(entry.Path); return Hashing.BytesSha256(bytes) == entry.InstalledSha256 ? WithoutPanelKeyNames(bytes) ?? entry.InstalledSha256 : entry.InstalledSha256; }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return entry.InstalledSha256; }
-    }
-    private const string FrameCapPath = "graphics.maxFPS";
     /// <summary>The inventory <see cref="FramePacing"/> judges <paramref name="resolved"/> by: with the pilot's own frame limit
     /// while the refresh rate is not known (<see cref="WithOwnFrameCap"/>).</summary>
     public InventorySnapshot PacingInventory(VrProfile resolved, InventorySnapshot inventory) => resolved.RefreshUnknown ? WithOwnFrameCap(inventory) : inventory;
@@ -1217,69 +1189,19 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
     /// when a profile writes none (<see cref="VrProfile.RefreshUnknown"/>).</summary>
     public InventorySnapshot WithOwnFrameCap(InventorySnapshot inventory)
     {
-        if (inventory.OptionsPath is not { } options || Originals.RecordedSettings(options) is not { } owned || !owned.TryGetValue(FrameCapPath, out var own)) return inventory;
+        if (inventory.OptionsPath is not { } options || Originals.RecordedSettings(options) is not { } owned || !owned.TryGetValue(InstalledComparison.FrameCapPath, out var own)) return inventory;
         var settings = new Dictionary<string, string>(inventory.DcsSettings);
-        if (own is null) settings.Remove(FrameCapPath); else settings[FrameCapPath] = own;
+        if (own is null) settings.Remove(InstalledComparison.FrameCapPath); else settings[InstalledComparison.FrameCapPath] = own;
         return inventory with { DcsSettings = settings };
     }
-    /// <summary>DCS's frame limit as it started (what the applied profile wrote, else what options.lua has) lets DCS
-    /// render what <paramref name="launchDraft"/>'s generated-frame mode asks of it: the refresh rate divided by
-    /// <see cref="FramePacing.CapDivider"/>. No limit holds any mode. A lower limit (3X's third of the refresh rate, then
-    /// 2X) would hold DCS under the new mode until the next launch, so the mode waits. A refresh rate not known now counts
-    /// as the highest one (240 Hz).</summary>
-    internal static bool FrameCapHolds(VrProfile launchDraft, TransactionJournal journal, InventorySnapshot inventory)
-    {
-        var raw = journal.Entries.Where(e => e.LuaChanges is not null).SelectMany(e => e.LuaChanges!).LastOrDefault(c => c.Path == FrameCapPath)?.InstalledRaw
-            ?? inventory.DcsSettings.GetValueOrDefault(FrameCapPath);
-        if (raw is null) return true;
-        if (FramePacing.PositiveNumber(raw) is not { } cap) return false;
-        var resolved = HeadsetRefresh.Resolve(launchDraft);
-        var needs = (resolved.RefreshUnknown ? 240 : resolved.HeadsetRefreshHz) / FramePacing.CapDivider(launchDraft);
-        return cap + 0.01 >= needs;
-    }
-    /// <summary>A live file that could not be written live (<paramref name="blocked"/>) counts like any other file: a
-    /// setting that changes it waits (Quad Views' edge blend that also turns Cheeky's edge fade on, for example).</summary>
-    private static Dictionary<string, string> Signature(IEnumerable<(string Path, IReadOnlyList<LuaValueChange>? Lua, IReadOnlyDictionary<string, string>? Ini, string Sha)> files, IReadOnlySet<string> blocked, bool ignoreCap = false)
-    {
-        var skip = new HashSet<string>(LiveSettings.Files.Where(f => !blocked.Contains(f)).Append("profile.json").Append(AppliedFovea.FileName), StringComparer.OrdinalIgnoreCase);
-        var result = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var (path, lua, ini, sha) in files)
-        {
-            if (skip.Contains(Path.GetFileName(path))) continue;
-            result[Path.GetFullPath(path)] = lua is not null ? string.Join("\n", lua.Where(c => !ignoreCap || c.Path != FrameCapPath).Select(c => c.Path + "=" + LuaLiteral(c.InstalledRaw)).Order(StringComparer.Ordinal))
-                : ini is not null ? string.Join("\n", ini.Select(p => p.Key.ToLowerInvariant() + "=" + p.Value).Order(StringComparer.Ordinal)) : sha;
-        }
-        return result;
-    }
     private const string PupilIpdKey = "PupilShift.Ipd";
-    /// <summary>The owned options.lua values of DCS's custom IPD (VR.custom_IPD_enable, VR.custom_IPD), planned or installed.</summary>
-    private static string CustomIpdChanges(IEnumerable<IReadOnlyList<LuaValueChange>?> changes) => string.Join("\n", changes.SelectMany(c => c ?? [])
-        .Where(c => c.Path.StartsWith("VR.custom_IPD", StringComparison.Ordinal)).Select(c => c.Path + "=" + LuaLiteral(c.InstalledRaw)).Distinct().Order(StringComparer.Ordinal));
-    /// <summary>An options.lua value as it is compared (<see cref="LuaOptions.NormalizeLiteral"/>); unchanged when it does not read.</summary>
-    private static string? LuaLiteral(string raw) { try { return LuaOptions.NormalizeLiteral(raw); } catch (InvalidDataException) { return raw; } }
-    private static bool SameSignature(Dictionary<string, string> a, Dictionary<string, string> b) => a.Count == b.Count && a.All(p => b.TryGetValue(p.Key, out var v) && v == p.Value);
     /// <summary>Tests: Live mode plans as Launch does (every file read and verified), to compare its outcome with the
     /// light plans.</summary>
     internal bool FullLivePlans { get; set; }
     private Dictionary<string, string>? TryNonLiveSignature(VrProfile profile, InventorySnapshot inventory, IReadOnlySet<string> blocked, bool ignoreCap = false)
     {
-        try { return NonLiveSignature(Preview(profile, inventory, live: !FullLivePlans), blocked, ignoreCap); }
+        try { return InstalledComparison.NonLiveSignature(Preview(profile, inventory, live: !FullLivePlans), blocked, ignoreCap); }
         catch (Exception e) when (e is IOException or InvalidDataException or UnauthorizedAccessException or System.Text.Json.JsonException) { return null; }
-    }
-
-    /// <summary>DCS's frame limit follows the headset's refresh rate (Match refresh, read from the headset). Why the applied
-    /// limit is out of date, or null: the rate changed since, it is known now and was not then, or it is not known now and
-    /// the limit of an earlier reading would hold DCS below a headset switched to a higher rate since (DCS then gets the
-    /// pilot's own limit back).</summary>
-    private static string? FrameCapOutOfDate(VrProfile draft, TransactionJournal journal, InventorySnapshot inventory)
-    {
-        if (draft.Desktop) return null;
-        var resolved = HeadsetRefresh.Resolve(draft.ForLaunch());
-        var set = journal.Entries.Where(e => e.LuaChanges is not null).SelectMany(e => e.LuaChanges!).LastOrDefault(c => c.Path == FrameCapPath)?.InstalledRaw;
-        if (FramePacing.RequestedCap(resolved) is not { } wanted) return resolved.RefreshUnknown && set is not null ? "the headset's refresh rate is not known now, so DCS keeps your own frame limit" : null;
-        // What the profile wrote, or (when it wrote none) what DCS has now.
-        if (FramePacing.PositiveNumber(set ?? inventory.DcsSettings.GetValueOrDefault(FrameCapPath)) is { } had && Math.Abs(had - wanted) <= 0.01) return null;
-        return set is null ? "the headset's refresh rate is known now" : "the headset's refresh rate changed";
     }
 
     /// <summary>The component settings DCS Control generates (not copied files): OFXR, the engine module, Cheeky, the
@@ -1381,62 +1303,6 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
         return false;
     }
 
-    /// <summary>The installed profile differs only in owned DCS settings of options.lua: every other check of
-    /// <see cref="VerifyInstalled"/> passes.</summary>
-    private static bool LuaDriftOnly(TransactionJournal journal)
-    {
-        try { VerifyInstalled(journal, ignoreLuaValues: true); return true; }
-        catch (Exception e) when (e is IOException or InvalidDataException or System.Text.Json.JsonException or UnauthorizedAccessException) { return false; }
-    }
-
-    /// <summary>The DCS environment the applied launch.json holds; null when it cannot be read.</summary>
-    private static IReadOnlyDictionary<string, string>? InstalledEnvironment(TransactionJournal journal)
-    {
-        try
-        {
-            return journal.Entries.FirstOrDefault(e => Path.GetFileName(e.Path).Equals("launch.json", StringComparison.OrdinalIgnoreCase)) is { } entry && File.Exists(entry.Path)
-                ? new Dictionary<string, string>(JsonData.Deserialize<LaunchConfiguration>(File.ReadAllText(entry.Path)).Environment, StringComparer.OrdinalIgnoreCase) : null;
-        }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Text.Json.JsonException) { return null; }
-    }
-
-    private static string[] LayerList(IReadOnlyDictionary<string, string>? environment) =>
-        environment?.GetValueOrDefault("XR_ENABLE_API_LAYERS") is { Length: > 0 } list ? list.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries) : [];
-
-    /// <summary>
-    /// Why the OpenXR layers DCS would load differ from the applied launch: which layers, their order, and which registered
-    /// layers are turned off for DCS (XR_ENABLE_API_LAYERS, XR_API_LAYER_PATH, every DISABLE_ variable and those in
-    /// <paramref name="disableVariables"/>, which a manifest may name as it likes). Null when they are the same. A
-    /// registered layer turned on or off in Windows is named; anything else reads as a changed layer list.
-    /// </summary>
-    internal static string? LayerChange(IReadOnlyDictionary<string, string>? installed, IReadOnlyDictionary<string, string> wanted, IReadOnlyCollection<string>? disableVariables = null)
-    {
-        static string Value(IReadOnlyDictionary<string, string>? environment, string key) => environment?.GetValueOrDefault(key) ?? "";
-        var keys = (installed?.Keys ?? []).Concat(wanted.Keys)
-            .Where(k => k.Equals("XR_ENABLE_API_LAYERS", StringComparison.OrdinalIgnoreCase) || k.Equals("XR_API_LAYER_PATH", StringComparison.OrdinalIgnoreCase) || k.StartsWith("DISABLE_", StringComparison.OrdinalIgnoreCase)
-                || disableVariables?.Contains(k, StringComparer.OrdinalIgnoreCase) == true)
-            .Distinct(StringComparer.OrdinalIgnoreCase);
-        if (keys.All(k => Value(installed, k) == Value(wanted, k))) return null;
-        var before = LayerList(installed); var after = LayerList(wanted);
-        return DescribeRegisteredChange(after.Except(before, StringComparer.OrdinalIgnoreCase), before.Except(after, StringComparer.OrdinalIgnoreCase))
-            ?? "the OpenXR layers registered in Windows changed";
-    }
-
-    /// <summary>The variables that turn off the registered Quad-Views-Foveated installs, as their manifests name them.</summary>
-    private static string[] OwnQuadViewsVariables(InventorySnapshot inventory) => [.. inventory.Layers.Select(DeploymentPlanner.OwnQuadViewsDisable).OfType<string>()];
-    /// <summary>The value a plan or a record writes into DCS's quad views option; null when it leaves the option alone.</summary>
-    private static string? QuadViewOption(IEnumerable<IReadOnlyList<LuaValueChange>?> changes) =>
-        changes.SelectMany(c => c ?? []).LastOrDefault(c => c.Path == "VR.openxr_quadView")?.InstalledRaw.Trim();
-
-    /// <summary>"Ultraleap hand tracking was turned on in Windows" for the registered layers among <paramref name="on"/> and
-    /// <paramref name="off"/> (<see cref="DeploymentPlanner.RegisteredLayerTitle"/>); null when none is one.</summary>
-    private static string? DescribeRegisteredChange(IEnumerable<string> on, IEnumerable<string> off)
-    {
-        var parts = on.Select(DeploymentPlanner.RegisteredLayerTitle).OfType<string>().Select(t => t + " was turned on in Windows")
-            .Concat(off.Select(DeploymentPlanner.RegisteredLayerTitle).OfType<string>().Select(t => t + " was turned off in Windows")).ToArray();
-        return parts.Length == 0 ? null : string.Join(" and ", parts);
-    }
-
     /// <summary>The Engine page's facts for a draft, from the profile's own rule (GitHub #34): Runs, Engine Optimizations run
     /// in DCS (<see cref="VrProfile.EngineRuns"/>); NothingToRun, on with no part on; ModuleUsed, Launch DCS installs the
     /// module (the planner's condition: frame generation's exports or Even lights alone need the bundled component).</summary>
@@ -1457,22 +1323,22 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
     /// For the Checks and Live mode: a registered OpenXR layer the applied profile moves (Ultraleap hand tracking below Quad
     /// Views, the eye-tracker bridge below the add-ons) was turned on or off in Windows after the last launch, so the
     /// applied launch no longer matches it. Cheap (no plan is built): only the registered layers count; Launch DCS compares
-    /// the whole layer environment (<see cref="LayerChange"/>). Null when nothing changed or no profile is applied.
+    /// the whole layer environment (<see cref="InstalledComparison.LayerChange"/>). Null when nothing changed or no profile is applied.
     /// </summary>
     public string? RegisteredLayerChange(InventorySnapshot inventory)
     {
-        if (ReadAppliedProfile() is not { } applied || InstalledEnvironment(applied.Journal) is not { } installed) return null;
+        if (ReadAppliedProfile() is not { } applied || InstalledComparison.InstalledEnvironment(applied.Journal) is not { } installed) return null;
         var launchProfile = applied.Profile.ForLaunch();
         // A profile on the bundled Quad Views records that copy under the same layer name as the pilot's own: not theirs.
         // An earlier version recorded the launch without the pilot's own Quad Views in the chain (moved there in 0.7.7,
         // #65): until Launch DCS applies again, wanting it is the update's doing, not a change in Windows.
         var bundledQuad = launchProfile.QuadViews == QuadProvider.QuadViewsFoveated
             || !string.Equals(applied.Journal.AppVersion, ProductInfo.Version, StringComparison.Ordinal);
-        var recorded = LayerList(installed).Where(n => DeploymentPlanner.RegisteredLayerTitle(n) is not null
+        var recorded = InstalledComparison.LayerList(installed).Where(n => DeploymentPlanner.RegisteredLayerTitle(n) is not null
             && !(bundledQuad && n.Equals(DeploymentPlanner.QuadViewsLayerName, StringComparison.OrdinalIgnoreCase))).ToArray();
         var wanted = DeploymentPlanner.RegisteredLayersLoaded(launchProfile, inventory, File.Exists(Path.Combine(DistributionRoot, "components/pupilshift/XR_APILAYER_DCSVR_pupil_shift.dll")))
             .Where(n => !(bundledQuad && n.Equals(DeploymentPlanner.QuadViewsLayerName, StringComparison.OrdinalIgnoreCase))).ToArray();
-        var change = DescribeRegisteredChange(wanted.Except(recorded, StringComparer.OrdinalIgnoreCase), recorded.Except(wanted, StringComparer.OrdinalIgnoreCase));
+        var change = InstalledComparison.DescribeRegisteredChange(wanted.Except(recorded, StringComparer.OrdinalIgnoreCase), recorded.Except(wanted, StringComparer.OrdinalIgnoreCase));
         if (change is null) return null;
         change = char.ToUpperInvariant(change[0]) + change[1..];
         return inventory.DcsRunning
@@ -1620,7 +1486,7 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
         // DCS is closed: a 3D audio kill-switch flag the module never took would start this session switched off.
         foreach (var module in current.Entries.Where(e => Path.GetFileName(e.Path).Equals("DcsQvCull.dll", StringComparison.OrdinalIgnoreCase)))
             if (Path.GetDirectoryName(module.Path) is { } folder && Binaural.RemoveStaleKillFlag(folder)) Originals.AppendLog("Removed a 3D audio switch flag left from the last DCS session.");
-        var launch = VerifyInstalled(current);
+        var launch = InstalledComparison.VerifyInstalled(current);
         if (!File.Exists(launch.Executable)) throw new IOException("DCS executable is missing: " + launch.Executable);
         if (LaunchSafety.LauncherRestartBlocked && KeepsLauncher(current)) throw new InvalidOperationException(LaunchSafety.LauncherBlockedMessage);
         LaunchSafety.EnsureNotElevated(launch.Executable);
@@ -1648,40 +1514,6 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
         var saved = journal.Entries.FirstOrDefault(e => Path.GetFileName(e.Path).Equals("profile.json", StringComparison.OrdinalIgnoreCase));
         try { return saved is not null && File.Exists(saved.Path) ? JsonData.Deserialize<VrProfile>(File.ReadAllText(saved.Path)) : null; }
         catch (Exception e) when (e is IOException or InvalidDataException or System.Text.Json.JsonException or UnauthorizedAccessException) { return null; }
-    }
-
-    /// <summary>Every installed file still holds what the profile installed and every external dependency is unchanged;
-    /// returns the saved launch configuration. Throws <see cref="IOException"/> naming what changed.</summary>
-    /// <param name="ignoreLuaValues">Skip the owned DCS settings of options.lua (the file must still exist).</param>
-    private static LaunchConfiguration VerifyInstalled(TransactionJournal journal, bool ignoreLuaValues = false)
-    {
-        foreach (var entry in journal.Entries)
-        {
-            if (!File.Exists(entry.Path)) throw new IOException("An installed file is missing: " + entry.Path + ". If an antivirus removed it (check its quarantine), restore it there and add an exclusion for that folder; Launch DCS writes it again otherwise.");
-            if (entry.LuaChanges is { Count: > 0 })
-            {
-                if (ignoreLuaValues) continue;
-                var lua = new LuaOptions(File.ReadAllText(entry.Path));
-                if (entry.LuaChanges.Any(change => LuaOptions.NormalizeLiteral(lua.Get(change.Path.Split('.'))) != LuaOptions.NormalizeLiteral(change.InstalledRaw)))
-                    throw new IOException("DCS changed the profile's settings in options.lua");
-            }
-            else if (entry.IniValues is { Count: > 0 })
-            {
-                // Cheeky rewrites its INI on first start (defaults, float formatting); only owned values matter.
-                if (!IniFile.Matches(File.ReadAllText(entry.Path), entry.IniValues))
-                    throw new IOException("The profile's component settings changed: " + entry.Path);
-            }
-            else if (Hashing.FileSha256(entry.Path) != entry.InstalledSha256) throw new IOException("An installed file changed: " + entry.Path);
-        }
-        var launchEntry = journal.Entries.FirstOrDefault(e => Path.GetFileName(e.Path).Equals("launch.json", StringComparison.OrdinalIgnoreCase))
-            ?? throw new IOException("The applied profile has no launch.json.");
-        var launch = JsonData.Deserialize<LaunchConfiguration>(File.ReadAllText(launchEntry.Path));
-        foreach (var dependency in launch.Dependencies ?? [])
-            if (!File.Exists(dependency.Key) || Hashing.FileSha256(dependency.Key) != dependency.Value)
-                throw new IOException("An external runtime, provider or pacing configuration changed: " + dependency.Key);
-        foreach (var absent in launch.AbsentDependencies ?? [])
-            if (File.Exists(absent)) throw new IOException("A new pacing configuration appeared: " + absent);
-        return launch;
     }
 
     /// <param name="savedGamesPaths">The applied files; when they are in a Saved Games folder other than the one DCS uses
