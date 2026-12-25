@@ -5024,6 +5024,108 @@ replace('cmake/Standalone.cmake', '''            add_test(NAME CheekyHost-${host
     endforeach()
 ''')
 
+# Upstream 303c30a5 (its first part): the layer creates its gaze and menu spaces after their action sets are attached.
+# Virtual Desktop's runtime (VDXR) refuses xrCreateActionSpace before xrAttachSessionActionSets; the space stayed null and
+# with it the gaze for the whole session. Both ways of attaching (DCS's own, and the one for RealVR) create them now.
+# Test: openxr_input_tests.cpp with a runtime that refuses early spaces.
+layer = source / 'openxr_layer/openxr_layer.cpp'
+replace(layer, '''// Called under state_mutex before reading gaze, once per distinct display time.
+''', '''// DCS Control (upstream 303c30a5): called under state_mutex once the action sets are attached.
+void create_attached_spaces_locked(const InstanceState& instance, SessionState& state) noexcept {
+    const auto create = instance.dispatch.create_action_space;
+    if (create == nullptr) return;
+    XrActionSpaceCreateInfo space_info{XR_TYPE_ACTION_SPACE_CREATE_INFO};
+    space_info.poseInActionSpace.orientation.w = 1.0F;
+    if (state.gaze_space == XR_NULL_HANDLE && state.system_supported && instance.gaze_action != XR_NULL_HANDLE) {
+        space_info.action = instance.gaze_action;
+        state.input.space_result = create(state.session, &space_info, &state.gaze_space);
+    }
+    if (instance.menu_aim_action == XR_NULL_HANDLE) return;
+    space_info.action = instance.menu_aim_action;
+    for (std::size_t hand{}; hand < state.menu_aim_spaces.size(); ++hand) {
+        if (state.menu_aim_spaces[hand] != XR_NULL_HANDLE) continue;
+        space_info.subactionPath = instance.menu_hand_paths[hand];
+        static_cast<void>(create(state.session, &space_info, &state.menu_aim_spaces[hand]));
+    }
+}
+
+// Called under state_mutex before reading gaze, once per distinct display time.
+''')
+replace(layer, '''    const bool gaze_available = state.system_supported && instance.gaze_action != XR_NULL_HANDLE &&
+        state.gaze_space != XR_NULL_HANDLE;
+    const bool menu_available''', '''    const bool gaze_available = state.system_supported && instance.gaze_action != XR_NULL_HANDLE;
+    const bool menu_available''')
+replace(layer, '''        state.action_attached = XR_SUCCEEDED(state.input.attach_result);
+        if (menu_available) report''', '''        state.action_attached = XR_SUCCEEDED(state.input.attach_result);
+        if (state.action_attached) create_attached_spaces_locked(instance, state);
+        if (menu_available) report''')
+replace(layer, '''    if (gaze_available && instance.gaze_binding_submitted) active[count++] = {instance.action_set, XR_NULL_PATH};
+    if (menu_available) active[count++] = {instance.menu_action_set, XR_NULL_PATH};
+''', '''    if (gaze_available && instance.gaze_binding_submitted && state.gaze_space != XR_NULL_HANDLE)
+        active[count++] = {instance.action_set, XR_NULL_PATH};
+    if (menu_available) active[count++] = {instance.menu_action_set, XR_NULL_PATH};
+    if (!count) return;
+''')
+replace(layer, '''    if (session_state.system_supported &&
+        instance_state->gaze_action != XR_NULL_HANDLE &&
+        instance_state->dispatch.create_action_space != nullptr) {
+        XrActionSpaceCreateInfo space_info{XR_TYPE_ACTION_SPACE_CREATE_INFO};
+        space_info.action = instance_state->gaze_action;
+        space_info.poseInActionSpace.orientation.w = 1.0F;
+        session_state.input.space_result = instance_state->dispatch.create_action_space(
+            *session, &space_info, &session_state.gaze_space
+        );
+    }
+''', '')
+replace(layer, '''    if (instance_state->menu_aim_action != XR_NULL_HANDLE &&
+        instance_state->dispatch.create_action_space) {
+        for (std::size_t hand{}; hand < 2; ++hand) {
+            XrActionSpaceCreateInfo space_info{XR_TYPE_ACTION_SPACE_CREATE_INFO};
+            space_info.action = instance_state->menu_aim_action;
+            space_info.subactionPath = instance_state->menu_hand_paths[hand];
+            space_info.poseInActionSpace.orientation.w = 1.F;
+            static_cast<void>(instance_state->dispatch.create_action_space(
+                *session, &space_info, &session_state.menu_aim_spaces[hand]));
+        }
+    }
+''', '')
+replace(layer, '''            if (XR_SUCCEEDED(result)) iterator->second.action_attached = true;
+''', '''            if (XR_SUCCEEDED(result)) {
+                iterator->second.action_attached = true;
+                if (const auto* instance = find_instance_for_session_locked(session)) create_attached_spaces_locked(*instance, iterator->second);
+            }
+''')
+input_tests = source / 'tests/openxr_input_tests.cpp'
+replace(input_tests, '    inline static bool attached{}, synced{}, injected{};\n',
+    '    inline static bool attached{}, synced{}, injected{};\n    inline static bool strict{}; // DCS Control: VDXR, no action space before the attach\n    inline static unsigned early_spaces{}, spaces{};\n')
+replace(input_tests, '        attached = synced = injected = false;\n', '        attached = synced = injected = strict = false; early_spaces = spaces = 0;\n')
+replace(input_tests, '''            if (XR_SUCCEEDED(space_result)) *space''', '''            early_spaces += !attached; if (strict && !attached) return XR_ERROR_CALL_ORDER_INVALID;
+            ++spaces;
+            if (XR_SUCCEEDED(space_result)) *space''')
+replace(input_tests, '''        // Load the existing version-resource fixture under a supported proxy name.
+''', '''        // DCS Control (upstream 303c30a5): a runtime that refuses a space before the attach (Virtual Desktop's).
+        for (bool strict : {true, false}) {
+            Runtime::reset(); Runtime::strict = strict;
+            Layer layer; const auto host = layer.create_host_set();
+            require(!Runtime::early_spaces && !Runtime::spaces, "No action space before the action sets are attached");
+            require(layer.attach(host) == XR_SUCCESS && Runtime::spaces >= 1, "The gaze space comes with the attach");
+            layer.sync(host);
+            require(valid(layer.locate(1)) && layer.diagnostics().space_result == XR_SUCCESS, "Gaze after the host's attach");
+            const auto made = Runtime::spaces;
+            require(layer.attach(host) == XR_ERROR_ACTIONSETS_ALREADY_ATTACHED && Runtime::spaces == made, "Made once");
+        }
+        // Load the existing version-resource fixture under a supported proxy name.
+''')
+replace(input_tests, '''        Runtime::reset();
+        {
+            Layer layer;
+            require(Runtime::injected, "Layer must enable gaze extension when app did not request it");
+''', '''        Runtime::reset(); Runtime::strict = true;
+        {
+            Layer layer;
+            require(Runtime::injected, "Layer must enable gaze extension when app did not request it");
+''')
+
 # The D3D shaders are embedded as bytecode (src/d3d_shaders.hpp, generated by Cheeky's scripts/build-d3d-shaders.py
 # with the Windows SDK fxc); the build never compiles HLSL. Regenerate it whenever the patched shader sources no
 # longer match it, so the shader patches above reach the GPU. (Until 2026-10-18 nothing did this: the 2026-10-07
