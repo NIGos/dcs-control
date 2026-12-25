@@ -1,5 +1,6 @@
 // The pretend runtime under the built Quad Views DLL (no loader, no headset): what the layer needs to begin a quad views
-// session and locate its views, and the start of the layer itself. Used by qv_locate_test and qv_frame_test.
+// session and locate its views, and the start of the layer itself. Used by qv_locate_test, qv_frame_test and
+// qv_turbo_test.
 #pragma once
 #include "view_layouts.h"
 
@@ -145,6 +146,12 @@ namespace {
     PFN_xrWaitSwapchainImage g_waitImage = nullptr;
     PFN_xrReleaseSwapchainImage g_releaseImage = nullptr;
     PFN_xrEndFrame g_endFrame = nullptr;
+    // A runtime that keeps the frames' order and pace has its own (qv_turbo_test).
+    PFN_xrBeginSession g_beginSession = BeginSession;
+    PFN_xrEndSession g_endSession = nullptr;
+    PFN_xrDestroySession g_destroySession = DestroySession;
+    PFN_xrWaitFrame g_waitFrame = WaitFrame;
+    PFN_xrBeginFrame g_beginFrame = BeginFrame;
     XrResult XRAPI_CALL Unused() { return XR_ERROR_RUNTIME_FAILURE; }
 
     XrResult XRAPI_CALL RuntimeProc(XrInstance, const char* name, PFN_xrVoidFunction* function) {
@@ -156,13 +163,13 @@ namespace {
         FN("xrGetSystemProperties", GetSystemProperties)
         FN("xrEnumerateViewConfigurationViews", EnumerateViews)
         FN("xrCreateSession", CreateSession)
-        FN("xrBeginSession", BeginSession)
-        FN("xrDestroySession", DestroySession)
+        FN("xrBeginSession", g_beginSession)
+        FN("xrDestroySession", g_destroySession)
         FN("xrDestroyInstance", DestroyInstance)
         FN("xrCreateReferenceSpace", CreateReferenceSpace)
         FN("xrDestroySpace", DestroySpace)
-        FN("xrWaitFrame", WaitFrame)
-        FN("xrBeginFrame", BeginFrame)
+        FN("xrWaitFrame", g_waitFrame)
+        FN("xrBeginFrame", g_beginFrame)
         FN("xrLocateViews", LocateViews)
         if (g_tracker) {
             FN("xrCreateEyeTrackerFB", CreateEyeTracker)
@@ -170,6 +177,7 @@ namespace {
             FN("xrGetEyeGazesFB", EyeGazes)
         }
         if (g_endFrame) FN("xrEndFrame", g_endFrame)
+        if (g_endSession) FN("xrEndSession", g_endSession)
         if (g_createSwapchain) {
             FN("xrCreateSwapchain", g_createSwapchain)
             FN("xrDestroySwapchain", g_destroySwapchain)
