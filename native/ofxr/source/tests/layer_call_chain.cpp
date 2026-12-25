@@ -392,6 +392,44 @@ bool g_unused_swapchain_mode = false;
 // projection layer names (an overlay's), gives it back, and replaces the ones
 // it submits.
 bool g_live_swapchains = false;
+// DCS Control (0291): XRFG_TEST_HOLD_PANEL=quad, cylinder or cube, in
+// dcs-deep-hold: that layer on a swapchain of its own beside the projection on
+// every frame, its image renewed every third one (g_application_unused_swapchain).
+// XRFG_TEST_HOLD_PANEL_GPU=1: a last stretch renews it on every frame, behind
+// GPU work that ends after the frame's xrEndFrame. Also in dcs-triple-deep and
+// dcs-late-skip, 3X's held slots.
+XrStructureType g_hold_panel = XR_TYPE_UNKNOWN;
+bool g_hold_panel_gpu = false;
+std::atomic<bool> g_hold_panel_destroyed{false};
+std::atomic<std::uint64_t> g_hold_panel_released{0};
+// Signalled on the application's queue with the number of the release after it.
+Microsoft::WRL::ComPtr<ID3D12Fence> g_hold_panel_done;
+// 1: the presenter's next repeat with the panel stays in the runtime's
+// xrEndFrame for 30 ms; 2 meanwhile; 3 once it has left.
+std::atomic<int> g_hold_panel_inside{0};
+std::atomic<std::uint32_t> g_hold_panel_checked{0};
+std::atomic<std::uint32_t> g_hold_panel_unordered{0};
+// DCS Control (0291): XRFG_TEST_HOLD_PANEL_BRIDGE=1: the application is a D3D11
+// one on the bridge, as DCS is (here on WARP), and paints its panel anew for
+// every release. The runtime's queue reads the panel's newest image at every
+// submission of the presenter's that names it (queued frames, repeats), and
+// again as a repeat leaves its 30 ms in xrEndFrame. A read is stale if the
+// image is not what the application released: the bridge had yet to copy it.
+bool g_hold_panel_bridge = false;
+std::array<Microsoft::WRL::ComPtr<ID3D12Resource>, 3> g_hold_panel_images;
+std::mutex g_hold_panel_mutex;
+std::uint32_t g_hold_panel_acquires = 0;
+std::deque<std::uint32_t> g_hold_panel_outstanding;
+int g_hold_panel_newest = -1;
+std::uint8_t g_hold_panel_newest_red = 0;
+std::uint8_t g_hold_panel_red = 0; // the application's last release
+constexpr std::size_t kPanelQueued = 0;
+constexpr std::size_t kPanelRepeat = 1;
+constexpr std::size_t kPanelLeaving = 2;
+std::array<std::atomic<std::uint32_t>, 3> g_hold_panel_reads{};
+std::array<std::atomic<std::uint32_t>, 3> g_hold_panel_stale{};
+void hold_panel_read(std::size_t kind);
+void hold_panel_harvest(bool wait);
 [[nodiscard]] bool d3d12_image_first_red(ID3D12Resource* image, std::uint8_t* red);
 [[nodiscard]] bool create_fake_d3d12_images();
 // vulkan: the application binds a real Vulkan device, so the layer's Vulkan
@@ -986,6 +1024,8 @@ struct EndFrameRecord {
     bool passthrough_layer_preserved{};
     std::uint32_t passthrough_layer_index{
         std::numeric_limits<std::uint32_t>::max()};
+    std::uint32_t panel_layer_count{}; // DCS Control (0291): any other kind
+    std::uint32_t presenter_submission{}; // 0291: its number on the presenter's thread
     std::uint32_t quad_layer_count{};
     std::uint32_t quad_layer_index{
         std::numeric_limits<std::uint32_t>::max()};
@@ -1906,17 +1946,53 @@ XRAPI_ATTR XrResult XRAPI_CALL fake_begin_frame(XrSession, const XrFrameBeginInf
     return XR_SUCCESS;
 }
 
+// DCS Control (0291): the runtime takes the image the application released
+// last. Its queue may not get here before that release's own GPU work is done.
+void hold_panel_check_order() {
+    if (!g_hold_panel_gpu || !g_runtime_queue || !g_hold_panel_done) {
+        return;
+    }
+    static ComPtr<ID3D12Fence> reached;
+    static std::uint64_t number = 0;
+    const std::uint64_t released = g_hold_panel_released.load(std::memory_order_acquire);
+    if (g_hold_panel_done->GetCompletedValue() >= released) {
+        return;
+    }
+    if ((!reached && FAILED(g_device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(reached.GetAddressOf())))) ||
+        FAILED(g_runtime_queue->Signal(reached.Get(), ++number))) {
+        return;
+    }
+    g_hold_panel_checked.fetch_add(1);
+    const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(3);
+    while (reached->GetCompletedValue() < number && std::chrono::steady_clock::now() < until) {
+        std::this_thread::yield();
+    }
+    if (reached->GetCompletedValue() >= number && g_hold_panel_done->GetCompletedValue() < released) {
+        g_hold_panel_unordered.fetch_add(1);
+    }
+}
+
 // DCS Control (0263): XRFG_TEST_REFUSE_SUBMISSIONS="n,n,...[,repeat]": the
 // runtime refuses these of the presenter's submissions with a projection
 // (counted from 1) as an invalid layer, and with `repeat` the first real frame
 // submitted a second time after the 400th. The frame is over all the same.
-[[nodiscard]] bool refuse_submission(const EndFrameRecord& record) {
+// DCS Control (0291): with `panel` every real frame with a panel submitted a
+// second time after the 400th, as a handle that is not valid any more; with
+// `panel_seed` every one before (the presenter's first, of the frame it started
+// with); with `panel_slot` every one but that first.
+[[nodiscard]] bool hold_panel_refused() {
+    char text[256]{};
+    const DWORD length = GetEnvironmentVariableA("XRFG_TEST_REFUSE_SUBMISSIONS", text, sizeof(text));
+    return length != 0 && length < sizeof(text) && std::strstr(text, "panel") != nullptr;
+}
+
+[[nodiscard]] bool refuse_submission(EndFrameRecord& record) {
     static const std::string plan = [] {
         char text[256]{};
         const DWORD length = GetEnvironmentVariableA("XRFG_TEST_REFUSE_SUBMISSIONS", text, sizeof(text));
         return length != 0 && length < sizeof(text) ? "," + std::string(text) + "," : std::string();
     }();
-    if (plan.empty() || record.target == SubmittedTarget::none ||
+    if ((plan.empty() && g_hold_panel == XR_TYPE_UNKNOWN) || record.target == SubmittedTarget::none || // 0291
         GetCurrentThreadId() == g_test_application_thread_id) {
         return false;
     }
@@ -1924,9 +2000,33 @@ XRAPI_ATTR XrResult XRAPI_CALL fake_begin_frame(XrSession, const XrFrameBeginInf
     static std::uint32_t count = 0;
     static bool repeat_refused = false;
     static std::optional<float> last_real;
-    ++count;
+    static XrSwapchain last_named = XR_NULL_HANDLE;
+    record.presenter_submission = ++count;
     const bool repeat = record.target == SubmittedTarget::current && last_real == record.poses[0].position.x;
-    if (record.target == SubmittedTarget::current) last_real = record.poses[0].position.x;
+    // DCS Control (0291): and of the same private image: two frames told
+    // times a nanosecond apart have one pose, too.
+    const bool same_image = repeat && last_named == record.current_named;
+    if (record.target == SubmittedTarget::current) {
+        last_real = record.poses[0].position.x;
+        last_named = record.current_named;
+    }
+    if (record.panel_layer_count != 0) { // DCS Control (0291)
+        hold_panel_read(same_image ? kPanelRepeat : kPanelQueued);
+    }
+    if (same_image && record.panel_layer_count != 0) { // DCS Control (0291)
+        hold_panel_check_order();
+        if (int armed = 1; g_hold_panel_inside.compare_exchange_strong(armed, 2)) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(30));
+            if (g_hold_panel_destroyed.load()) {
+                ++g_submission_after_destroy;
+            } else {
+                hold_panel_read(kPanelLeaving);
+            }
+            g_hold_panel_inside.store(3);
+        }
+        if (plan.find(count > 400U ? ",panel," : ",panel_seed,") != std::string::npos ||
+            (count > 2U && plan.find(",panel_slot,") != std::string::npos)) return true;
+    }
     if (plan.find("," + std::to_string(count) + ",") != std::string::npos) return true;
     if (repeat && count > 400U && !repeat_refused && plan.find(",repeat,") != std::string::npos) {
         repeat_refused = true;
@@ -1973,6 +2073,20 @@ XRAPI_ATTR XrResult XRAPI_CALL fake_end_frame(
                 layer->type == XR_TYPE_COMPOSITION_LAYER_QUAD) {
                 ++record.quad_layer_count;
                 record.quad_layer_index = layer_index;
+            }
+            // DCS Control (0291): nothing given back, by its swapchain or space.
+            if (g_hold_panel != XR_TYPE_UNKNOWN && layer != nullptr && layer->type == g_hold_panel) {
+                ++record.panel_layer_count;
+                const XrSwapchain named = layer->type == XR_TYPE_COMPOSITION_LAYER_QUAD
+                    ? reinterpret_cast<const XrCompositionLayerQuad*>(layer)->subImage.swapchain
+                    : layer->type == XR_TYPE_COMPOSITION_LAYER_CYLINDER_KHR
+                        ? reinterpret_cast<const XrCompositionLayerCylinderKHR*>(layer)->subImage.swapchain
+                        : reinterpret_cast<const XrCompositionLayerCubeKHR*>(layer)->swapchain;
+                if (named != g_application_unused_swapchain || g_hold_panel_destroyed.load() ||
+                    layer->space != g_valid_composition_space.load(std::memory_order_acquire)) {
+                    ++g_submission_after_destroy;
+                    return XR_ERROR_HANDLE_INVALID;
+                }
             }
             if (layer == nullptr || layer->type != XR_TYPE_COMPOSITION_LAYER_PROJECTION) {
                 continue;
@@ -2114,7 +2228,9 @@ XRAPI_ATTR XrResult XRAPI_CALL fake_end_frame(
             }
         }
     }
-    if (refuse_submission(record)) return XR_ERROR_LAYER_INVALID; // DCS Control (0263)
+    if (refuse_submission(record)) { // DCS Control (0263)
+        return record.panel_layer_count != 0 ? XR_ERROR_HANDLE_INVALID : XR_ERROR_LAYER_INVALID; // 0291
+    }
     {
         std::scoped_lock lock(g_end_records_mutex);
         g_end_records.push_back(record);
@@ -2274,6 +2390,12 @@ XRAPI_ATTR XrResult XRAPI_CALL fake_create_swapchain(
     if (g_unused_swapchain_mode && create_info != nullptr && create_info->width == 6 && // DCS Control (0123)
         (create_info->usageFlags & XR_SWAPCHAIN_USAGE_TRANSFER_DST_BIT) == 0) {
         *swapchain = g_application_unused_swapchain;
+        if (g_hold_panel_bridge) { // DCS Control (0291): a lazy one is made again
+            std::scoped_lock lock(g_hold_panel_mutex);
+            g_hold_panel_destroyed.store(false);
+            g_hold_panel_outstanding.clear();
+            g_hold_panel_newest = -1;
+        }
         return XR_SUCCESS;
     }
     // DCS VR Control (0008): on the bridge the application's colour
@@ -2560,6 +2682,9 @@ XRAPI_ATTR XrResult XRAPI_CALL fake_destroy_swapchain(XrSwapchain swapchain) {
             }
         }
     }
+    if (g_hold_panel != XR_TYPE_UNKNOWN && swapchain == g_application_unused_swapchain) { // 0291
+        g_hold_panel_destroyed.store(true);
+    }
     g_swapchain_destroyed.store(true, std::memory_order_release);
     g_destroy_swapchain_calls.fetch_add(1, std::memory_order_relaxed);
     if (g_swapchain_budget_mode &&
@@ -2669,6 +2794,8 @@ XRAPI_ATTR XrResult XRAPI_CALL fake_enumerate_swapchain_images(
             selected_images = &g_synthetic_swapchain_right_b_images;
         } else if (swapchain == g_composed_swapchain) { // DCS Control (0099)
             selected_images = &g_composed_images;
+        } else if (g_hold_panel_bridge && swapchain == g_application_unused_swapchain) { // 0291
+            selected_images = &g_hold_panel_images;
         }
         d3d12_images[index].texture = (*selected_images)[index].Get();
     }
@@ -2709,6 +2836,12 @@ XRAPI_ATTR XrResult XRAPI_CALL fake_acquire_swapchain_image(
             g_two_layer_outstanding[slot].push_back(static_cast<int>(*index));
             two_layer_note_image(slot, 'A', static_cast<int>(*index));
         }
+        return XR_SUCCESS;
+    }
+    if (g_hold_panel_bridge && swapchain == g_application_unused_swapchain) { // DCS Control (0291)
+        std::scoped_lock lock(g_hold_panel_mutex);
+        *index = g_hold_panel_acquires++ % 3U;
+        g_hold_panel_outstanding.push_back(*index);
         return XR_SUCCESS;
     }
     if (g_concurrent_acquire_mode.load(std::memory_order_acquire)) {
@@ -2803,6 +2936,15 @@ XRAPI_ATTR XrResult XRAPI_CALL fake_release_swapchain_image(
         if (synthetic &&
             g_fail_next_synthetic_release.exchange(false, std::memory_order_acq_rel)) {
             return XR_ERROR_RUNTIME_FAILURE;
+        }
+        return XR_SUCCESS;
+    }
+    if (g_hold_panel != XR_TYPE_UNKNOWN && swapchain == g_application_unused_swapchain) { // 0291
+        g_hold_panel_released.fetch_add(1, std::memory_order_acq_rel);
+        if (std::scoped_lock lock(g_hold_panel_mutex); !g_hold_panel_outstanding.empty()) {
+            g_hold_panel_newest = static_cast<int>(g_hold_panel_outstanding.front());
+            g_hold_panel_newest_red = g_hold_panel_red;
+            g_hold_panel_outstanding.pop_front();
         }
         return XR_SUCCESS;
     }
@@ -3016,6 +3158,21 @@ template <typename Function>
             }
         }
     }
+    if (g_hold_panel_bridge) { // DCS Control (0291)
+        D3D12_RESOURCE_DESC panel_description = texture_description;
+        panel_description.Width = 6;
+        panel_description.Height = 6;
+        panel_description.DepthOrArraySize = 1;
+        panel_description.MipLevels = 1;
+        for (auto& image : g_hold_panel_images) {
+            if (FAILED(g_device->CreateCommittedResource(
+                    &heap_properties, D3D12_HEAP_FLAG_NONE, &panel_description,
+                    D3D12_RESOURCE_STATE_RENDER_TARGET, nullptr, IID_PPV_ARGS(image.ReleaseAndGetAddressOf())))) {
+                std::cerr << "failed to create a fake runtime panel image\n";
+                return false;
+            }
+        }
+    }
     if (g_d3d11_bridge_mode) {
         // The depth swapchain, in the packed format (Ready or Not's).
         D3D12_RESOURCE_DESC depth_description = texture_description;
@@ -3043,7 +3200,7 @@ template <typename Function>
     D3D_FEATURE_LEVEL feature_level{};
     if (FAILED(D3D11CreateDevice(
             nullptr,
-            D3D_DRIVER_TYPE_HARDWARE,
+            g_hold_panel_bridge ? D3D_DRIVER_TYPE_WARP : D3D_DRIVER_TYPE_HARDWARE, // 0291
             nullptr,
             D3D11_CREATE_DEVICE_BGRA_SUPPORT |
                 (g_single_threaded_mode ? D3D11_CREATE_DEVICE_SINGLETHREADED : 0U) |
@@ -3679,6 +3836,120 @@ template <typename Record>
     const D3D12_RANGE none{0, 0};
     readback->Unmap(0, &none);
     return true;
+}
+
+// DCS Control (0291): see g_hold_panel_bridge. The runtime's queue copies the
+// image's first row out and nobody waits for it; what it found is compared
+// once the queue has got there.
+struct HoldPanelRead {
+    ComPtr<ID3D12CommandAllocator> allocator;
+    ComPtr<ID3D12GraphicsCommandList> list;
+    ComPtr<ID3D12Resource> readback;
+    std::uint64_t value{};
+    std::uint8_t expected{};
+    std::size_t kind{};
+};
+std::mutex g_hold_panel_read_mutex;
+std::deque<HoldPanelRead> g_hold_panel_pending;
+ComPtr<ID3D12Fence> g_hold_panel_read_fence;
+std::uint64_t g_hold_panel_read_value = 0;
+
+void hold_panel_harvest(bool wait) {
+    std::scoped_lock lock(g_hold_panel_read_mutex);
+    const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(wait ? 5 : 0);
+    while (!g_hold_panel_pending.empty()) {
+        const HoldPanelRead& read = g_hold_panel_pending.front();
+        if (g_hold_panel_read_fence->GetCompletedValue() < read.value) {
+            if (std::chrono::steady_clock::now() >= until) {
+                return;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            continue;
+        }
+        void* mapped = nullptr;
+        const D3D12_RANGE range{0, 1};
+        const std::uint8_t found = SUCCEEDED(read.readback->Map(0, &range, &mapped))
+            ? *static_cast<const std::uint8_t*>(mapped) : std::uint8_t{0};
+        g_hold_panel_reads[read.kind].fetch_add(1);
+        if (mapped == nullptr || found != read.expected) {
+            g_hold_panel_stale[read.kind].fetch_add(1);
+            if (!g_log_path.empty()) {
+                std::ofstream stream(g_log_path, std::ios::out | std::ios::app);
+                stream << "[XRFG-FAKE] panel image stale: kind=" << read.kind << " expected="
+                       << static_cast<int>(read.expected) << " found=" << static_cast<int>(found) << '\n';
+            }
+        }
+        g_hold_panel_pending.pop_front();
+    }
+}
+
+void hold_panel_read(std::size_t kind) {
+    if (!g_hold_panel_bridge) {
+        return;
+    }
+    hold_panel_harvest(false);
+    ID3D12Resource* image = nullptr;
+    HoldPanelRead read{};
+    {
+        std::scoped_lock lock(g_hold_panel_mutex);
+        if (g_hold_panel_newest < 0) {
+            return;
+        }
+        image = g_hold_panel_images[static_cast<std::size_t>(g_hold_panel_newest)].Get();
+        read.expected = g_hold_panel_newest_red;
+    }
+    read.kind = kind;
+    const D3D12_RESOURCE_DESC description = image->GetDesc();
+    D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint{};
+    UINT64 total = 0;
+    g_device->GetCopyableFootprints(&description, 0, 1, 0, &footprint, nullptr, nullptr, &total);
+    D3D12_HEAP_PROPERTIES heap{};
+    heap.Type = D3D12_HEAP_TYPE_READBACK;
+    D3D12_RESOURCE_DESC buffer{};
+    buffer.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+    buffer.Width = total;
+    buffer.Height = 1;
+    buffer.DepthOrArraySize = 1;
+    buffer.MipLevels = 1;
+    buffer.SampleDesc.Count = 1;
+    buffer.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+    if (FAILED(g_device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &buffer,
+            D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(read.readback.GetAddressOf()))) ||
+        FAILED(g_device->CreateCommandAllocator(
+            D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(read.allocator.GetAddressOf()))) ||
+        FAILED(g_device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, read.allocator.Get(),
+            nullptr, IID_PPV_ARGS(read.list.GetAddressOf())))) {
+        return;
+    }
+    D3D12_RESOURCE_BARRIER barrier{};
+    barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+    barrier.Transition.pResource = image;
+    barrier.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+    barrier.Transition.StateBefore = D3D12_RESOURCE_STATE_RENDER_TARGET;
+    barrier.Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_SOURCE;
+    read.list->ResourceBarrier(1, &barrier);
+    D3D12_TEXTURE_COPY_LOCATION source{};
+    source.pResource = image;
+    source.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+    D3D12_TEXTURE_COPY_LOCATION destination{};
+    destination.pResource = read.readback.Get();
+    destination.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+    destination.PlacedFootprint = footprint;
+    read.list->CopyTextureRegion(&destination, 0, 0, 0, &source, nullptr);
+    std::swap(barrier.Transition.StateBefore, barrier.Transition.StateAfter);
+    read.list->ResourceBarrier(1, &barrier);
+    std::scoped_lock lock(g_hold_panel_read_mutex);
+    if (FAILED(read.list->Close()) ||
+        (!g_hold_panel_read_fence && FAILED(g_device->CreateFence(
+            0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(g_hold_panel_read_fence.GetAddressOf()))))) {
+        return;
+    }
+    ID3D12CommandList* const lists[] = {read.list.Get()};
+    g_runtime_queue->ExecuteCommandLists(1, lists);
+    read.value = ++g_hold_panel_read_value;
+    if (SUCCEEDED(g_runtime_queue->Signal(g_hold_panel_read_fence.Get(), read.value))) {
+        g_hold_panel_pending.push_back(std::move(read));
+    }
 }
 
 // Two layers: one frame's alpha into every slice of the application's focus
@@ -4722,6 +4993,16 @@ int call_chain_main(int argc, char** argv) {
         g_deep_hold_mode = argc == 4 && std::strcmp(argv[3], "dcs-deep-hold") == 0;
         g_release_offset_mode = // 0081
             argc == 4 && std::strcmp(argv[3], "dcs-release-offset") == 0;
+        if (char panel[16]{}; (g_deep_hold_mode || g_triple_deep_mode || g_late_skip_mode) && // 0291
+            GetEnvironmentVariableA("XRFG_TEST_HOLD_PANEL", panel, sizeof(panel)) != 0) {
+            g_hold_panel = std::strcmp(panel, "quad") == 0 ? XR_TYPE_COMPOSITION_LAYER_QUAD
+                : std::strcmp(panel, "cylinder") == 0      ? XR_TYPE_COMPOSITION_LAYER_CYLINDER_KHR
+                                                           : XR_TYPE_COMPOSITION_LAYER_CUBE_KHR;
+            g_hold_panel_gpu = GetEnvironmentVariableA("XRFG_TEST_HOLD_PANEL_GPU", nullptr, 0) != 0;
+            g_hold_panel_bridge = GetEnvironmentVariableA("XRFG_TEST_HOLD_PANEL_BRIDGE", nullptr, 0) != 0;
+            g_d3d11_bridge_mode = g_d3d11_bridge_mode || g_hold_panel_bridge;
+            g_unused_swapchain_mode = true;
+        }
         g_deep_hold_mode = g_deep_hold_mode || g_release_offset_mode;
         g_async_arm_mode = argc == 4 && std::strcmp(argv[3], "dcs-async-arm") == 0;
         g_slow_private_create_ms = g_async_arm_mode ? 80 : 0;
@@ -4814,7 +5095,12 @@ int call_chain_main(int argc, char** argv) {
             L"ofxr", L"late_frame_skip", 0, ini.wstring().c_str()) != 0;
         // DCS Control (0050): off unless the ini says 1, as the layer.
         g_deep_hold_expected = GetPrivateProfileIntW(
-            L"ofxr", L"pipelined_deep_hold", 0, ini.wstring().c_str()) != 0;
+            L"ofxr", L"pipelined_deep_hold", 0, ini.wstring().c_str()) != 0 &&
+            // DCS Control (0291): with a panel, unless the ini says 0.
+            (g_hold_panel == XR_TYPE_UNKNOWN ||
+             (g_hold_panel != XR_TYPE_COMPOSITION_LAYER_CUBE_KHR && GetPrivateProfileIntW(
+                 L"ofxr", L"pipelined_deep_hold_panels", 1, ini.wstring().c_str()) != 0)) &&
+            !hold_panel_refused();
         g_async_arm_expected = GetPrivateProfileIntW(
             L"ofxr", L"async_arm", 0, ini.wstring().c_str()) != 0;
         // Adaptive 2X/3X reserves 3X's ring from the start, on a binding 3X
@@ -5652,6 +5938,53 @@ int call_chain_main(int argc, char** argv) {
         reinterpret_cast<const XrCompositionLayerBaseHeader*>(&projection),
         reinterpret_cast<const XrCompositionLayerBaseHeader*>(&flight_quad),
     };
+    // DCS Control (0291): see g_hold_panel.
+    XrSwapchain hold_panel_swapchain = XR_NULL_HANDLE;
+    XrCompositionLayerCylinderKHR hold_panel_cylinder{XR_TYPE_COMPOSITION_LAYER_CYLINDER_KHR};
+    XrCompositionLayerCubeKHR hold_panel_cube{XR_TYPE_COMPOSITION_LAYER_CUBE_KHR};
+    std::array<XrSwapchainImageD3D11KHR, 3> hold_panel_d3d11_images{};
+    for (auto& image : hold_panel_d3d11_images) {
+        image.type = XR_TYPE_SWAPCHAIN_IMAGE_D3D11_KHR;
+    }
+    if (g_hold_panel != XR_TYPE_UNKNOWN) {
+        XrSwapchainCreateInfo panel_info = swapchain_info;
+        panel_info.width = 6;
+        panel_info.height = 6;
+        if (g_hold_panel_bridge) {
+            panel_info.arraySize = 1;
+            panel_info.mipCount = 1;
+        }
+        std::array<XrSwapchainImageD3D12KHR, 3> panel_images{};
+        for (auto& image : panel_images) {
+            image.type = XR_TYPE_SWAPCHAIN_IMAGE_D3D12_KHR;
+        }
+        std::uint32_t panel_count = 0;
+        if (XR_FAILED(create_swapchain(session, &panel_info, &hold_panel_swapchain)) ||
+            XR_FAILED(enumerate_images(hold_panel_swapchain, 3, &panel_count,
+                g_hold_panel_bridge
+                    ? reinterpret_cast<XrSwapchainImageBaseHeader*>(hold_panel_d3d11_images.data())
+                    : reinterpret_cast<XrSwapchainImageBaseHeader*>(panel_images.data()))) ||
+            FAILED(g_device->CreateFence(
+                0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(g_hold_panel_done.GetAddressOf())))) {
+            std::cerr << "hold panel: its swapchain could not be made\n";
+            return EXIT_FAILURE;
+        }
+        flight_quad.subImage.swapchain = hold_panel_swapchain;
+        hold_panel_cylinder.space = application_space;
+        hold_panel_cylinder.subImage = flight_quad.subImage;
+        hold_panel_cylinder.pose = flight_quad.pose;
+        hold_panel_cylinder.radius = 1.0F;
+        hold_panel_cylinder.centralAngle = 1.0F;
+        hold_panel_cylinder.aspectRatio = 1.0F;
+        hold_panel_cube.space = application_space;
+        hold_panel_cube.swapchain = hold_panel_swapchain;
+        hold_panel_cube.orientation.w = 1.0F;
+        layers[1] = g_hold_panel == XR_TYPE_COMPOSITION_LAYER_QUAD
+            ? reinterpret_cast<const XrCompositionLayerBaseHeader*>(&flight_quad)
+            : g_hold_panel == XR_TYPE_COMPOSITION_LAYER_CYLINDER_KHR
+                ? reinterpret_cast<const XrCompositionLayerBaseHeader*>(&hold_panel_cylinder)
+                : reinterpret_cast<const XrCompositionLayerBaseHeader*>(&hold_panel_cube);
+    }
     // Two layers: the focus layer over the periphery layer.
     std::array<XrCompositionLayerProjectionView, 2> two_layer_views{};
     for (std::uint32_t index = 0; index < two_layer_views.size(); ++index) {
@@ -5681,6 +6014,47 @@ int call_chain_main(int argc, char** argv) {
 
     // DCS Control (0274): XRFG_TEST_HELMET_VIEWS: an engine that reports
     // helmet symbols in the right eye's views before every frame.
+    // DCS Control (0291): on the bridge: the panel painted and released, and
+    // whether the next frames show it and renew it (0 every third, 1 each, -1
+    // none).
+    bool hold_panel_show = true;
+    int hold_panel_renew = 0;
+    const auto release_hold_panel = [&] {
+        static std::uint32_t painted = 0;
+        const auto red = static_cast<std::uint8_t>(1U + painted++ % 250U);
+        std::uint32_t index = 0;
+        if (XR_FAILED(acquire_image(hold_panel_swapchain, &acquire_info, &index)) || index >= 3 ||
+            XR_FAILED(wait_image(hold_panel_swapchain, &image_wait_info)) ||
+            !paint_d3d11_image(hold_panel_d3d11_images[index].texture, red)) {
+            return false;
+        }
+        {
+            std::scoped_lock lock(g_hold_panel_mutex);
+            g_hold_panel_red = red;
+        }
+        return XR_SUCCEEDED(release_image(hold_panel_swapchain, &release_info));
+    };
+    // A fence the application's D3D11 queue waits for: its work until then.
+    ComPtr<ID3D12Fence> hold_panel_gate;
+    ComPtr<ID3D11Fence> hold_panel_gate_d3d11;
+    ComPtr<ID3D11DeviceContext4> hold_panel_context;
+    std::uint64_t hold_panel_gate_value = 0;
+    if (g_hold_panel_bridge) {
+        ComPtr<ID3D11Device5> device5;
+        HANDLE shared = nullptr;
+        const bool made = SUCCEEDED(g_device->CreateFence(0, D3D12_FENCE_FLAG_SHARED,
+                IID_PPV_ARGS(hold_panel_gate.GetAddressOf()))) &&
+            SUCCEEDED(g_device->CreateSharedHandle(hold_panel_gate.Get(), nullptr, GENERIC_ALL, nullptr, &shared)) &&
+            SUCCEEDED(g_d3d11_device.As(&device5)) && SUCCEEDED(g_d3d11_context.As(&hold_panel_context)) &&
+            SUCCEEDED(device5->OpenSharedFence(shared, IID_PPV_ARGS(hold_panel_gate_d3d11.GetAddressOf())));
+        if (shared != nullptr) {
+            CloseHandle(shared);
+        }
+        if (!made) {
+            std::cerr << "hold panel: no fence for the D3D11 queue\n";
+            return EXIT_FAILURE;
+        }
+    }
     const auto helmet_control = std::getenv("XRFG_TEST_HELMET_VIEWS") != nullptr
         ? reinterpret_cast<unsigned (*)(unsigned) noexcept>(GetProcAddress(module, "OFXR_HelmetControlV2"))
         : nullptr;
@@ -5728,8 +6102,29 @@ int call_chain_main(int argc, char** argv) {
         frame_end_info.layerCount = g_submit_no_layers
             ? 0
             : (g_flight_simulator_mode || g_triple_deep_quad_mode ||
+                       hold_panel_swapchain != XR_NULL_HANDLE || // 0291
                        c23_panel ? 2 : 1); // 0241
         frame_end_info.layers = layers;
+        if (g_hold_panel_bridge && hold_panel_swapchain != XR_NULL_HANDLE) { // 0291
+            static std::uint32_t bridge_frames = 0;
+            frame_end_info.layerCount = hold_panel_show ? 2 : 1;
+            if ((hold_panel_renew > 0 || (hold_panel_renew == 0 && bridge_frames++ % 3 == 0)) &&
+                !release_hold_panel()) {
+                std::cerr << "hold panel: its D3D11 image could not be handed over\n";
+                return false;
+            }
+        } else if (hold_panel_swapchain != XR_NULL_HANDLE) { // 0291
+            static std::uint32_t panel_frames = 0;
+            std::uint32_t panel_index = 0;
+            if (((g_late_gpu_ms > 0 && g_hold_panel_gpu) || panel_frames++ % 3 == 0) &&
+                (FAILED(g_queue->Signal(g_hold_panel_done.Get(), g_hold_panel_released.load() + 1)) ||
+                 XR_FAILED(acquire_image(hold_panel_swapchain, &acquire_info, &panel_index)) ||
+                 XR_FAILED(wait_image(hold_panel_swapchain, &image_wait_info)) ||
+                 XR_FAILED(release_image(hold_panel_swapchain, &release_info)))) {
+                std::cerr << "hold panel: its image could not be handed over\n";
+                return false;
+            }
+        }
         // Two layers: the frame's focus image (its field of view from this
         // frame's views; in "two:dcs" its alpha written), then both layers.
         // Bugfix round: once, while the runtime is making private
@@ -6063,7 +6458,7 @@ int call_chain_main(int argc, char** argv) {
     }
 
     if (g_single_threaded_mode || g_vulkan_mode || g_swapchain_budget_mode ||
-        g_d3d11_bridge_mode) {
+        (g_d3d11_bridge_mode && !g_hold_panel_bridge)) { // 0291
         // Every frame from this one thread, as an application with a
         // single-threaded device must and a Vulkan application always does:
         // the runtime submits on the queue the application handed it. In the
@@ -6546,6 +6941,11 @@ int call_chain_main(int argc, char** argv) {
         // Ends the pending frame, having issued the next wait either before
         // (overlapping) or after (plain) the begin. Leaves the next frame
         // pending.
+        bool hold_panel_give_back = false; // DCS Control (0291)
+        // On the bridge: done instead of the next frame's render time; and the
+        // next frame's GPU work waits for hold_panel_gate.
+        std::function<bool()> hold_panel_instead;
+        bool hold_panel_gate_closes = false;
         auto run_frame = [&](bool overlapping) {
             XrFrameState next{XR_TYPE_FRAME_STATE};
             XrResult next_wait_result = XR_ERROR_RUNTIME_FAILURE;
@@ -6628,7 +7028,23 @@ int call_chain_main(int argc, char** argv) {
                 g_two_layer_join_us.fetch_add(static_cast<long long>(phases[3] * 1000.0), std::memory_order_relaxed);
                 g_two_layer_before_begin_us.fetch_add(static_cast<long long>((phases[1] + phases[2]) * 1000.0), std::memory_order_relaxed);
                 const auto render_started = std::chrono::steady_clock::now();
-                if (g_simulated_render_us > 0) {
+                if (hold_panel_give_back) { // DCS Control (0291)
+                    hold_panel_give_back = false;
+                    // A late frame: its missed slot shows the frame before
+                    // again, and the panel is destroyed while the runtime's
+                    // xrEndFrame has that one (30 ms).
+                    g_hold_panel_inside.store(1);
+                    for (int waited = 0; g_hold_panel_inside.load() == 1 && waited < 200; ++waited) {
+                        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                    }
+                    const int before = g_hold_panel_inside.load();
+                    ok = XR_SUCCEEDED(destroy_swapchain(std::exchange(hold_panel_swapchain, XR_NULL_HANDLE))) && ok;
+                    const int after = g_hold_panel_inside.load();
+                    std::cout << "hold panel: destroyed beside its repeat " << before << " -> " << after << '\n';
+                    ok = ok && before == 2 && after == 3;
+                } else if (hold_panel_instead) { // DCS Control (0291)
+                    ok = std::exchange(hold_panel_instead, nullptr)() && ok;
+                } else if (g_simulated_render_us > 0) {
                     precise_sleep(std::chrono::microseconds(g_simulated_render_us));
                 } else if (g_simulated_render_ms > 0) {
                     precise_sleep(std::chrono::milliseconds(g_simulated_render_ms));
@@ -6653,6 +7069,18 @@ int call_chain_main(int argc, char** argv) {
                     if (g_gpu_simulator) {
                         g_throughput_phases.push_back(phases);
                     }
+                } else if (g_hold_panel_bridge) {
+                    // DCS Control (0291): as DCS, which does not wait for its
+                    // queue. The gate: this frame's work ends when it opens.
+                    if (std::exchange(hold_panel_gate_closes, false)) {
+                        ok = SUCCEEDED(hold_panel_context->Wait(
+                            hold_panel_gate_d3d11.Get(), ++hold_panel_gate_value)) && ok;
+                    }
+                    ok = ok && XR_SUCCEEDED(next_wait_result) &&
+                        XR_SUCCEEDED(acquire_image(swapchain, &acquire_info, &acquired_index)) &&
+                        XR_SUCCEEDED(wait_image(swapchain, &image_wait_info)) &&
+                        XR_SUCCEEDED(release_image(swapchain, &release_info)) &&
+                        submit_frame(pending.predictedDisplayTime);
                 } else if (g_late_gpu_ms > 0 && g_gpu_simulator) {
                     // DCS VR Control (0009): dcs-triple-scenes' heavy phase.
                     // The frame's GPU work goes in as its CPU part ends and
@@ -6997,7 +7425,10 @@ int call_chain_main(int argc, char** argv) {
                 std::scoped_lock lock(g_end_records_mutex);
                 late_skip_heavy_from = g_end_records.size();
             }
-            g_simulated_render_ms = 15;
+            // DCS Control (0291): after a stall of the machine the application runs a
+            // slot further ahead and 15 ms make nothing late. The runs with a panel
+            // need the skip, not its limit.
+            g_simulated_render_ms = g_hold_panel != XR_TYPE_UNKNOWN ? 25 : 15;
             for (int index = 0; sequence_succeeded && index < 150; ++index) {
                 sequence_succeeded = run_frame(true);
             }
@@ -7736,6 +8167,9 @@ int call_chain_main(int argc, char** argv) {
         // for layer_pipelined_deep_hold.cmake to find in the flight log
         // (projection_mapping's a).
         std::size_t deep_hold_destroy_from = 0;
+        std::size_t deep_hold_steady_from = 0; // DCS Control (0291)
+        std::size_t hold_panel_hidden_from = 0;
+        int hold_panel_caught = 0;
         bool deep_hold_swapchain_destroyed = false;
         // dcs-release-offset (0081): see g_release_offset_mode.
         if (g_release_offset_mode) {
@@ -7828,19 +8262,92 @@ int call_chain_main(int argc, char** argv) {
             constexpr int kSteadyUs = 12'000;
             constexpr int kLateUs = 10'000;
             g_simulated_render_us = kSteadyUs;
-            for (int index = 0; sequence_succeeded && index < 300; ++index) {
+            // 0291: on the bridge the stretch that matters comes after these.
+            for (int index = 0; sequence_succeeded && index < (g_hold_panel_bridge ? 160 : 300); ++index) {
                 if (index == 150) {
                     std::cout << "DEEP_HOLD_STEADY_FROM=" << pending.predictedDisplayTime << '\n';
+                    std::scoped_lock lock(g_end_records_mutex);
+                    deep_hold_steady_from = g_end_records.size(); // 0291
                 }
                 sequence_succeeded = run_frame(true);
             }
             std::cout << "DEEP_HOLD_LATE_FROM=" << pending.predictedDisplayTime << '\n';
-            for (int index = 0; sequence_succeeded && index < 500; ++index) {
+            for (int index = 0; sequence_succeeded && index < (g_hold_panel_bridge ? 150 : 500); ++index) {
                 g_simulated_render_us = index % 50 == 25 ? kSteadyUs + kLateUs : kSteadyUs;
                 sequence_succeeded = run_frame(true);
             }
             g_simulated_render_us = kSteadyUs;
             std::cout << "DEEP_HOLD_LATE_TO=" << pending.predictedDisplayTime << '\n';
+            // DCS Control (0291): on the bridge, a panel the application hides
+            // for some frames and goes on painting: its releases are left
+            // uncopied (0006) until a frame names it again.
+            if (g_hold_panel_bridge) {
+                const auto run = [&](int count) {
+                    for (int index = 0; sequence_succeeded && index < count; ++index) {
+                        sequence_succeeded = run_frame(true);
+                    }
+                };
+                {
+                    std::scoped_lock lock(g_end_records_mutex);
+                    hold_panel_hidden_from = g_end_records.size();
+                }
+                for (int cycle = 0; sequence_succeeded && cycle < 13; ++cycle) {
+                    hold_panel_show = true;
+                    hold_panel_renew = 1;
+                    run(2);
+                    // Hidden, and its GPU work long: the frame before it, with
+                    // the panel, is shown again. The next frame releases the
+                    // panel: while the runtime has that repeat, or (every third
+                    // cycle) before one is chosen.
+                    hold_panel_show = false;
+                    hold_panel_renew = -1;
+                    hold_panel_gate_closes = true;
+                    run(1);
+                    hold_panel_instead = [&, before = cycle % 3 == 2] {
+                        bool released = !before || release_hold_panel();
+                        g_hold_panel_inside.store(1);
+                        const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(60);
+                        while (g_hold_panel_inside.load() == 1 && std::chrono::steady_clock::now() < until) {
+                            std::this_thread::sleep_for(std::chrono::microseconds(200));
+                        }
+                        hold_panel_caught += g_hold_panel_inside.load() == 2 ? 1 : 0;
+                        released = (before || release_hold_panel()) && released;
+                        int armed = 1;
+                        static_cast<void>(g_hold_panel_inside.compare_exchange_strong(armed, 0));
+                        return SUCCEEDED(hold_panel_gate->Signal(hold_panel_gate_value)) && released;
+                    };
+                    run(1);
+                    // Painted on while hidden (the last cycle past the 30
+                    // frames after which the bridge skips it), then shown
+                    // again as it is, one frame late.
+                    hold_panel_renew = 1;
+                    run(cycle == 12 ? 45 : 4);
+                    hold_panel_show = true;
+                    hold_panel_renew = -1;
+                    run(3);
+                    g_simulated_render_us = kSteadyUs + kLateUs;
+                    run(1);
+                    g_simulated_render_us = kSteadyUs;
+                    run(3);
+                }
+                hold_panel_renew = 0;
+            }
+            if (g_hold_panel_gpu) { // DCS Control (0291)
+                g_gpu_simulator = std::make_unique<GpuWorkSimulator>();
+                sequence_succeeded = sequence_succeeded && g_gpu_simulator->initialize();
+                // Every tenth frame's GPU work takes 30 ms and the frame after
+                // it comes late: its slot is held while the panel's newest
+                // image is still being drawn.
+                for (int index = 0; sequence_succeeded && index < 200; ++index) {
+                    g_late_gpu_ms = index % 10 == 4 ? 30 : 1;
+                    g_simulated_render_us = index % 10 == 5 ? kSteadyUs + kLateUs : kSteadyUs;
+                    sequence_succeeded = run_frame(true);
+                }
+                g_simulated_render_us = kSteadyUs;
+                g_late_gpu_ms = 0;
+                sequence_succeeded = wait_for_queue_idle() && sequence_succeeded;
+                g_gpu_simulator.reset();
+            }
             {
                 std::scoped_lock lock(g_end_records_mutex);
                 deep_hold_destroy_from = g_end_records.size();
@@ -7851,10 +8358,26 @@ int call_chain_main(int argc, char** argv) {
                 XR_SUCCEEDED(destroy_space(application_space));
             application_space = fake_handle<XrSpace>(0x405);
             projection.space = application_space;
+            flight_quad.space = application_space; // 0291
+            hold_panel_cylinder.space = application_space;
+            hold_panel_cube.space = application_space;
             g_valid_composition_space.store(application_space, std::memory_order_release);
             for (int index = 0; sequence_succeeded && index < 60; ++index) {
                 sequence_succeeded = run_frame(true);
             }
+            // DCS Control (0291): the panel's swapchain: the same, and with
+            // the hold while a repeat that names it is in xrEndFrame.
+            if (hold_panel_swapchain != XR_NULL_HANDLE) {
+                // At 2X, which adaptive control may have left by now.
+                hold_panel_give_back = g_deep_hold_expected &&
+                    pending.predictedDisplayPeriod == 2 * kFakeDisplayPeriod;
+                sequence_succeeded = sequence_succeeded && (hold_panel_give_back ||
+                    XR_SUCCEEDED(destroy_swapchain(std::exchange(hold_panel_swapchain, XR_NULL_HANDLE))));
+                for (int index = 0; sequence_succeeded && index < 60; ++index) {
+                    sequence_succeeded = run_frame(true);
+                }
+            }
+            hold_panel_harvest(true); // DCS Control (0291)
             // The swapchain: the same, and nothing after it.
             g_swapchain_destroyed.store(false, std::memory_order_release);
             g_deep_hold_destroy_check.store(true, std::memory_order_release);
@@ -8040,6 +8563,9 @@ int call_chain_main(int argc, char** argv) {
             std::size_t empty = 0;
             std::size_t repeats = 0;
             std::size_t repeat_overwritten = 0;
+            std::size_t panel_repeats = 0; // DCS Control (0291)
+            std::size_t panel_lost = 0;
+            std::size_t panel_back = 0;
             std::size_t first_empty = 0;
             {
                 std::scoped_lock lock(g_end_records_mutex);
@@ -8064,6 +8590,12 @@ int call_chain_main(int argc, char** argv) {
                             record.poses[0].position.x &&
                         previous_current->current_named == record.current_named) {
                         ++repeats;
+                        panel_repeats += index >= deep_hold_steady_from && // 0291: not the seed's, nor one before the
+                                (!hold_panel_refused() || record.presenter_submission > 400U) && // refusals start
+                                record.panel_layer_count != 0 ? 1U : 0U;
+                        panel_back += hold_panel_hidden_from != 0 && index >= hold_panel_hidden_from &&
+                                record.panel_layer_count != 0 ? 1U : 0U;
+                        panel_lost += record.panel_layer_count != previous_current->panel_layer_count ? 1U : 0U;
                         if (previous_current->current_named_acquires !=
                             record.current_named_acquires) {
                             ++repeat_overwritten;
@@ -8079,6 +8611,12 @@ int call_chain_main(int argc, char** argv) {
             valid = sequence_succeeded && teardown_succeeded && presenter_seen &&
                 violations == 0 && g_submission_after_destroy.load() == 0 &&
                 empty == 0 && repeat_overwritten == 0 && synthetic_total > 0 &&
+                panel_lost == 0 && g_hold_panel_unordered.load() == 0 && // 0291
+                (g_hold_panel == XR_TYPE_UNKNOWN || (panel_repeats > 0) == g_deep_hold_expected) &&
+                (!g_hold_panel_gpu || !g_deep_hold_expected || g_hold_panel_checked.load() > 0) &&
+                g_hold_panel_stale[kPanelRepeat].load() == 0 && g_hold_panel_stale[kPanelLeaving].load() == 0 &&
+                (!g_hold_panel_bridge || !g_deep_hold_expected ||
+                 (hold_panel_caught >= 3 && panel_back >= 10 && g_hold_panel_reads[kPanelLeaving].load() >= 3)) &&
                 arm_bound_kept &&
                 (!g_deep_hold_mode || !g_deep_hold_expected ||
                  g_release_offset_mode || repeats > 0); // 0081
@@ -8089,7 +8627,18 @@ int call_chain_main(int argc, char** argv) {
                     << " empty=" << empty << " (first " << first_empty << ")"
                     << " repeats=" << repeats
                     << " repeat-overwritten=" << repeat_overwritten
-                    << " synthetics=" << synthetic_total
+                    << " panel-repeats=" << panel_repeats << " (panel lost " << panel_lost // 0291
+                    << ", before its GPU work " << g_hold_panel_unordered.load() << " of "
+                    << g_hold_panel_checked.load() << ')';
+            if (g_hold_panel_bridge) { // DCS Control (0291)
+                summary << " panel images not the application's: queued " << g_hold_panel_stale[kPanelQueued].load()
+                        << " of " << g_hold_panel_reads[kPanelQueued].load() << ", repeats "
+                        << g_hold_panel_stale[kPanelRepeat].load() << " of " << g_hold_panel_reads[kPanelRepeat].load()
+                        << ", released beside a repeat " << g_hold_panel_stale[kPanelLeaving].load() << " of "
+                        << g_hold_panel_reads[kPanelLeaving].load() << " (" << hold_panel_caught
+                        << " caught); repeats from hiding it on " << panel_back;
+            }
+            summary << " synthetics=" << synthetic_total
                     << " longest-end-frame-ms=" << g_longest_end_frame_ms
                     << " (frame " << g_longest_end_frame_at << " of "
                     << g_end_frames_timed << ")";
@@ -8912,6 +9461,57 @@ int call_chain_main(int argc, char** argv) {
                       << " passed through after it, then generation re-armed in flight ("
                       << synthetic_after_stall << " synthetics)\n";
             return EXIT_SUCCESS;
+        }
+        // DCS Control (0291): 3X with a panel (XRFG_TEST_HOLD_PANEL): the
+        // slots it re-presents - the deeper pipeline's, the late-frame skip's -
+        // show a frame with the panel when the key says so and never without
+        // it; a refused one ends that, not the session. Judged on this alone,
+        // not on the pacing.
+        if (g_hold_panel != XR_TYPE_UNKNOWN && (g_triple_deep_mode || g_late_skip_mode)) {
+            hold_panel_harvest(true);
+            std::vector<EndFrameRecord> records;
+            {
+                std::scoped_lock lock(g_end_records_mutex);
+                records = g_end_records;
+            }
+            std::size_t panel_repeats = 0;
+            std::size_t panel_lost = 0;
+            std::size_t overwritten = 0;
+            std::size_t empty_mid = 0;
+            std::size_t synthetics = 0;
+            const EndFrameRecord* real = nullptr;
+            for (std::size_t index = 0; index < records.size(); ++index) {
+                const EndFrameRecord& record = records[index];
+                empty_mid += record.layer_count == 0 && index + 1 < records.size() ? 1U : 0U;
+                synthetics += record.target == SubmittedTarget::synthetic ? 1U : 0U;
+                if (record.target != SubmittedTarget::current) {
+                    continue;
+                }
+                if (real != nullptr && real->poses[0].position.x == record.poses[0].position.x &&
+                    real->current_named == record.current_named) {
+                    // The frame the presenter starts with, shown twice, is no
+                    // held slot.
+                    panel_repeats += record.presenter_submission > 2U && record.panel_layer_count != 0 ? 1U : 0U;
+                    panel_lost += record.panel_layer_count != real->panel_layer_count ? 1U : 0U;
+                    overwritten += record.current_named_acquires != real->current_named_acquires ? 1U : 0U;
+                }
+                real = &record;
+            }
+            valid = sequence_succeeded && teardown_succeeded && presenter_seen && violations == 0 &&
+                g_submission_after_destroy.load() == 0 && empty_mid <= 1 && panel_lost == 0 && overwritten == 0 &&
+                synthetics >= 200 && (panel_repeats > 0) == g_deep_hold_expected &&
+                g_hold_panel_stale[kPanelRepeat].load() == 0 &&
+                g_waited_display_times.empty() && !g_begun_display_time;
+            (valid ? std::cout : std::cerr)
+                << "3X with a panel " << (valid ? "passed" : "failed") << ": sequence=" << sequence_succeeded
+                << " teardown=" << teardown_succeeded << " promoted=" << presenter_seen << " violations="
+                << violations << " after-destroy=" << g_submission_after_destroy.load() << " empty-mid=" << empty_mid
+                << " panel-repeats=" << panel_repeats << " (expected " << (g_deep_hold_expected ? "some" : "none")
+                << ", panel lost " << panel_lost << ") overwritten=" << overwritten << " synthetics=" << synthetics
+                << " panel images not the application's: repeats " << g_hold_panel_stale[kPanelRepeat].load()
+                << " of " << g_hold_panel_reads[kPanelRepeat].load() << ", queued "
+                << g_hold_panel_stale[kPanelQueued].load() << " of " << g_hold_panel_reads[kPanelQueued].load() << '\n';
+            return valid ? EXIT_SUCCESS : EXIT_FAILURE;
         }
         if (g_triple_deep_mode) {
             // 0007: over the steady stretch, every slot a fresh frame - two

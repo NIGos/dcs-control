@@ -627,6 +627,11 @@ bool read_pipelined_deep_hold(const std::filesystem::path& module_directory) noe
     return read_ofxr_switch(module_directory, L"pipelined_deep_hold", false);
 }
 
+// DCS Control (0291).
+bool read_pipelined_deep_hold_panels(const std::filesystem::path& module_directory) noexcept {
+    return read_ofxr_switch(module_directory, L"pipelined_deep_hold_panels", true);
+}
+
 bool read_async_arm(const std::filesystem::path& module_directory) noexcept {
     return read_ofxr_switch(module_directory, L"async_arm", false);
 }

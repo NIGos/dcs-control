@@ -2388,6 +2388,9 @@ struct RepeatCandidate {
     bool present{};
     bool synthetic{};
     std::size_t composition_layers{}; // layers other than projections
+    // DCS Control (0291): of those, the panels (quad, cylinder) a repeat may
+    // carry (`[ofxr] pipelined_deep_hold_panels`).
+    std::size_t panels{};
     std::size_t projections{};
     std::uint32_t layer_count{};
     // The application frame whose capture wrote the private images it names,
@@ -2395,10 +2398,11 @@ struct RepeatCandidate {
     std::uint64_t capture_epoch{};
 };
 
-// A real frame made of projection layers only (skip_repeat_safe's test).
-[[nodiscard]] constexpr bool projection_only_real(const RepeatCandidate& frame) noexcept {
-    return frame.present && !frame.synthetic && frame.composition_layers == 0 &&
-        frame.projections != 0 && frame.layer_count == frame.projections;
+// A real frame made of projection layers only (skip_repeat_safe's test), or,
+// since 0291, of those and panels a repeat may carry.
+[[nodiscard]] constexpr bool repeatable_real(const RepeatCandidate& frame) noexcept {
+    return frame.present && !frame.synthetic && frame.composition_layers == frame.panels &&
+        frame.projections != 0 && frame.layer_count == frame.projections + frame.panels;
 }
 
 // Whether a later frame's capture may already be writing the private images
@@ -2443,7 +2447,7 @@ struct CaptureEpochStep {
         return DeepHoldRepeat::last_frame;
     }
     if (!enabled || !deep_pipeline || frames_per_application_frame > 2 ||
-        !pipelined || !projection_only_real(skip_repeat) ||
+        !pipelined || !repeatable_real(skip_repeat) ||
         capture_slot_reused(skip_repeat.capture_epoch, capture_epoch, current_slots)) {
         return DeepHoldRepeat::none;
     }

@@ -2299,6 +2299,11 @@ struct SessionState {
     // fixed for the session.
     bool pipelined_deep_hold{};
     bool async_arm{};
+    // DCS Control (0291): `[ofxr] pipelined_deep_hold_panels` with the above:
+    // what the hold re-presents may carry panels (take_repeat_panels). The
+    // presenter turns it off for the rest of the session when the runtime
+    // refuses such a repeat.
+    std::atomic<bool> hold_panels{false};
     // Start-up stall (round 5): `[ofxr] warm_private_images`, fixed for the
     // session (see add_private_warm_layers).
     bool warm_private_images{};
@@ -3110,11 +3115,12 @@ void note_free_slots(SessionState& state, const FreeSlotsPlan& plan, XrTime disp
 
 // The application has released one of its images: mark where its queue
 // stands, for the join before a downstream xrEndFrame that names it. See
-// SessionState::binding_queue. Nothing waits here.
-void mark_application_release(SessionState* state) noexcept {
+// SessionState::binding_queue. Nothing waits here. DCS Control (0291): returns
+// the value marked, 0 when there is none to wait for.
+std::uint64_t mark_application_release(SessionState* state) noexcept {
     if (state == nullptr || !state->binding_queue || !state->app_release_fence ||
         !state->d3d12_queue) {
-        return;
+        return 0;
     }
     try {
         std::scoped_lock lock(state->binding_join_mutex);
@@ -3122,9 +3128,11 @@ void mark_application_release(SessionState* state) noexcept {
         if (SUCCEEDED(state->d3d12_queue->Signal(
                 state->app_release_fence.Get(), value))) {
             state->app_release_counter = value;
+            return value;
         }
     } catch (...) {
     }
+    return 0;
 }
 
 // The runtime has made one of the application's images safe to write, on the
@@ -4354,6 +4362,20 @@ void log_completed_nvidia_gpu_timings(
 
 struct SwapchainState;
 
+// DCS Control (0291): the image the runtime shows of an application's
+// swapchain, the one released last: `value` is mark_application_release's for
+// it (0: nothing to wait for), `behind` that the bridge has not copied into it
+// yet (its release copies are deferred). Shared by the swapchain and the kept
+// frames with a panel on it, which the presenter re-presents without a lock:
+// it reads `behind`, then `value`. A release stores the value and a `behind` of
+// true before the runtime has the image, and one of false only once it does,
+// since until then its newest may be one that was left uncopied. A catch-up
+// stores the value first: who sees the copy made also waits for it.
+struct PanelRelease {
+    std::atomic<std::uint64_t> value{0};
+    std::atomic<bool> behind{false};
+};
+
 enum class SwapchainEligibilityReason : std::int64_t {
     ready = 0,
     no_d3d12_binding = 1,
@@ -4467,6 +4489,7 @@ struct SwapchainState {
     std::atomic<bool> private_textures_wanted{false};
     // DCS Control (0277): under the session's private_textures_mutex.
     std::weak_ptr<SharedShown> shared_shown;
+    const std::shared_ptr<PanelRelease> panel_release = std::make_shared<PanelRelease>(); // DCS Control (0291)
     // DCS Control (0089): the role last written to the flight log for this
     // swapchain (0 none, 1 periphery, 2 focus); under `mutex`.
     std::uint32_t foveated_role_logged{};
@@ -8522,6 +8545,8 @@ XrResult layer_create_session_impl(
     // DCS Control (0050).
     state->pipelined_deep_hold =
         xrfg::implicit_layer::read_pipelined_deep_hold(current_layer_directory());
+    state->hold_panels = state->pipelined_deep_hold && // DCS Control (0291)
+        xrfg::implicit_layer::read_pipelined_deep_hold_panels(current_layer_directory());
     state->async_arm =
         xrfg::implicit_layer::read_async_arm(current_layer_directory());
     // Start-up stall (round 5).
@@ -11399,8 +11424,20 @@ XrResult layer_release_swapchain_image_impl(
     // below, so a frame that names it again cannot generate from history
     // older than its release; note_bridged_submissions restarts continuity
     // when it comes back.
+    bool behind = bridge != nullptr; // DCS Control (0291)
     if (bridge && candidate_index) {
+        // DCS Control (0291): never left uncopied under a frame that has it as
+        // a panel and that the presenter still holds (queued, kept or going
+        // out; each has a share of panel_release): shown again, it shows this
+        // image. update_bridged_copy_deferral defers the copies again after
+        // the next frame without it.
+        if (!state->lazy.active && state->panel_release.use_count() > 1 && bridge->defers_copies()) {
+            bridge->set_defer_copies(false);
+            xrfg::bridge_flight_logger().event(
+                xrfg::BridgeFlightOperation::d3d11_bridge, 7, handle_value(state->handle), 0, 0);
+        }
         const HRESULT copy_result = bridge->release(*candidate_index);
+        behind = copy_result != S_OK || bridge->defers_copies();
         if (copy_result == S_FALSE) {
             history.reset();
             interop.reset();
@@ -11473,7 +11510,15 @@ XrResult layer_release_swapchain_image_impl(
 
     // Where the application's queue stands with this image rendered, for the
     // binding queue to wait on before a frame that names it goes down.
-    mark_application_release(state->session.get());
+    const std::uint64_t marked = mark_application_release(state->session.get());
+    // DCS Control (0291): see PanelRelease. A lazy swapchain's own image is
+    // released by its catch-up.
+    if (!state->lazy.active) {
+        state->panel_release->value.store(marked);
+        if (behind) {
+            state->panel_release->behind.store(true);
+        }
+    }
     XrResult result = XR_ERROR_RUNTIME_FAILURE;
     try {
         // DCS VR Control (0008): a lazy swapchain's release ends here.
@@ -11491,6 +11536,9 @@ XrResult layer_release_swapchain_image_impl(
     }
 
     if (XR_SUCCEEDED(result)) {
+        if (!behind && !state->lazy.active) { // DCS Control (0291)
+            state->panel_release->behind.store(false);
+        }
         bool commit_capture = false;
         {
             std::scoped_lock lock(state->mutex);
@@ -11905,7 +11953,7 @@ using OwnedCompositionLayer = std::variant<
                 ? bridge.copy_pending_to(state.lazy.runtime_images[index].Get())
                 : bridge.copy_last_to(state.lazy.runtime_images[index].Get());
             if (copied == S_FALSE) {
-                mark_application_release(&session);
+                state.panel_release->value.store(mark_application_release(&session)); // 0291
             }
         }
         XrSwapchainImageReleaseInfo release_info{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
@@ -12215,6 +12263,9 @@ struct GeneratedFrameEndInfo {
     XrFrameEndInfo info{XR_TYPE_FRAME_END_INFO};
     std::vector<ProjectionLayerCopy> projections;
     std::vector<OwnedCompositionLayer> composition_layers;
+    // DCS Control (0291): one for each of composition_layers when the hold may
+    // re-present this frame with them (take_repeat_panels), otherwise empty.
+    std::vector<std::shared_ptr<const PanelRelease>> panels;
     std::vector<const XrCompositionLayerBaseHeader*> layer_pointers;
     // Synthesizers whose current copy is recorded but not yet submitted.
     // Only the synthetic half of a pair carries these: the copy must reach
@@ -13181,6 +13232,62 @@ make_presenter_owned_frame(GeneratedFrameEndInfo&& source) {
     return output;
 }
 
+// DCS Control (0291): the layer kinds a repeat may carry beside the
+// projections: one swapchain and one space each, whose destruction settles the
+// presenter and drops the frame first (PresenterResourceLifetimeGuard).
+// Passthrough names handles this layer does not see destroyed.
+[[nodiscard]] bool repeatable_panel(XrStructureType type) noexcept {
+    return type == XR_TYPE_COMPOSITION_LAYER_QUAD ||
+        type == XR_TYPE_COMPOSITION_LAYER_CYLINDER_KHR;
+}
+
+// DCS Control (0291): a real frame on its way to the presenter: its panels
+// noted if a later slot may re-present it with them. A repeat names the same
+// swapchains, so it shows a panel's newest released image, as a frame of the
+// queue shown after that release always did; it waits for that image's own
+// work (repeat_release_value). The application's thread.
+void take_repeat_panels(SessionState& session, GeneratedFrameEndInfo* frame) noexcept {
+    if (frame == nullptr || frame->synthetic || frame->composition_layers.empty() ||
+        !session.pipelined_presenter_mode || !session.hold_panels.load(std::memory_order_relaxed)) {
+        return;
+    }
+    try {
+        for (OwnedCompositionLayer& layer : frame->composition_layers) {
+            auto* const header =
+                const_cast<XrCompositionLayerBaseHeader*>(composition_layer_header(layer));
+            const auto swapchain = repeatable_panel(header->type)
+                ? find_swapchain(*layer_swapchain_field(header))
+                : nullptr;
+            if (!swapchain) {
+                frame->panels.clear();
+                return;
+            }
+            frame->panels.push_back(swapchain->panel_release);
+        }
+    } catch (...) {
+        frame->panels.clear();
+    }
+}
+
+// DCS Control (0291): no panel of a kept frame is on an image the bridge has
+// yet to copy into.
+[[nodiscard]] bool panels_current(const GeneratedFrameEndInfo& frame) noexcept {
+    return std::none_of(frame.panels.begin(), frame.panels.end(),
+        [](const auto& panel) { return panel->behind.load(); });
+}
+
+// DCS Control (0291): what the runtime's queue waits for before a repeat: the
+// frame's own releases, as when it was first shown, and the newest one of each
+// of its panels. That one may belong to a frame still being rendered; the slot
+// then shows what the runtime had, which is this frame.
+[[nodiscard]] std::uint64_t repeat_release_value(const GeneratedFrameEndInfo& frame) noexcept {
+    std::uint64_t value = frame.app_release_value;
+    for (const auto& panel : frame.panels) {
+        value = std::max(value, panel->value.load());
+    }
+    return value;
+}
+
 // The period the application is handed: the display's, times the frames the
 // layer submits for each of its own.
 [[nodiscard]] XrDuration virtual_display_period(
@@ -13480,10 +13587,13 @@ void report_triple_slot_missed(SessionState& state) noexcept {
 // kind whose handles the presenter does not own. The space it names is the
 // application's, as on every repeat; destroying one settles the presenter and
 // drops this frame first (PresenterResourceLifetimeGuard).
-[[nodiscard]] bool skip_repeat_safe(const GeneratedFrameEndInfo& frame) noexcept {
-    return !frame.synthetic && frame.composition_layers.empty() &&
+// DCS Control (0291): or with panels, all of them noted (take_repeat_panels).
+[[nodiscard]] bool skip_repeat_safe(
+    const SessionState& state, const GeneratedFrameEndInfo& frame) noexcept {
+    return !frame.synthetic && frame.composition_layers.size() == frame.panels.size() &&
+        (frame.panels.empty() || state.hold_panels.load(std::memory_order_relaxed)) &&
         !frame.projections.empty() &&
-        frame.info.layerCount == frame.projections.size();
+        frame.info.layerCount == frame.projections.size() + frame.panels.size();
 }
 
 // DCS VR Control (0006): this slot - the one after a real frame, in 3X off
@@ -13493,6 +13603,7 @@ void report_triple_slot_missed(SessionState& state) noexcept {
 // skip engaged keeps its slot. presenter_mutex held.
 [[nodiscard]] bool late_skip_slot_due_locked(const SessionState& state) noexcept {
     if (!state.presenter_previous_real || !state.presenter_skip_repeat ||
+        !panels_current(*state.presenter_skip_repeat) || // DCS Control (0291)
         state.frames_per_application_frame <= 2 ||
         state.dispatch->steamvr_runtime) {
         return false;
@@ -13543,9 +13654,10 @@ triple_depth_repeat_locked(const SessionState& state) noexcept {
     const SessionState& state) noexcept {
     xrfg::latency::RepeatCandidate candidate{};
     if (const auto& repeat = state.presenter_skip_repeat) {
-        candidate.present = true;
+        candidate.present = panels_current(*repeat); // DCS Control (0291)
         candidate.synthetic = repeat->synthetic;
         candidate.composition_layers = repeat->composition_layers.size();
+        candidate.panels = repeat->panels.size();
         candidate.projections = repeat->projections.size();
         candidate.layer_count = repeat->info.layerCount;
         candidate.capture_epoch = repeat->capture_epoch;
@@ -13661,7 +13773,8 @@ triple_depth_repeat_locked(const SessionState& state) noexcept {
     if (!state.triple_depth.pending || !state.deep_pipeline ||
         state.frames_per_application_frame <= 2 ||
         !state.presenter_previous_real ||
-        triple_depth_repeat_locked(state) == nullptr) {
+        triple_depth_repeat_locked(state) == nullptr ||
+        !panels_current(*triple_depth_repeat_locked(state))) { // DCS Control (0291)
         return false;
     }
     if (state.presenter_submissions.empty()) {
@@ -14192,6 +14305,14 @@ void reclaim_lazy_runtimes(
 [[nodiscard]] constexpr bool content_refused(XrResult result) noexcept {
     return result == XR_ERROR_LAYER_INVALID || result == XR_ERROR_LAYER_LIMIT_EXCEEDED ||
         result == XR_ERROR_SWAPCHAIN_RECT_INVALID || result == XR_ERROR_POSE_INVALID;
+}
+
+// DCS Control (0291): and the ones that are about the session or its frame
+// loop, whatever was submitted.
+[[nodiscard]] constexpr bool session_refused(XrResult result) noexcept {
+    return result == XR_ERROR_SESSION_LOST || result == XR_ERROR_INSTANCE_LOST ||
+        result == XR_ERROR_SESSION_NOT_RUNNING || result == XR_ERROR_SESSION_NOT_STOPPING ||
+        result == XR_ERROR_CALL_ORDER_INVALID;
 }
 
 // DCS Control (0262): the calling thread's priority as `[ofxr]
@@ -15898,7 +16019,7 @@ void continuous_presenter_main(
             join_runtime_queue_to_application(
                 state.get(),
                 request ? request->app_release_value
-                        : repeated_frame ? repeated_frame->app_release_value
+                        : repeated_frame ? repeat_release_value(*repeated_frame) // 0291
                                          : 0);
             if (state->graphics_binding == SessionGraphicsBinding::d3d12) {
                 signal_join_probe(
@@ -16682,9 +16803,19 @@ void continuous_presenter_main(
                 .count());
         const bool submitted_late = slot_timed &&
             xrfg::latency::submission_late(wait_to_submit);
+        // DCS Control (0291): a repeat with layers of the application's the
+        // runtime refuses, for whatever it finds in it: dropped, and none is
+        // kept for the hold again.
+        const bool panels_refused = !request && repeated_frame &&
+            !repeated_frame->composition_layers.empty() &&
+            XR_FAILED(end_result) && !session_refused(end_result);
+        if (panels_refused) {
+            state->hold_panels.store(false, std::memory_order_relaxed);
+        }
+        const bool refused_content = panels_refused || content_refused(end_result);
         // DCS Control (0263): a refused frame is not the end of the presenter.
         const bool goes_on = refused.goes_on(
-            XR_SUCCEEDED(end_result), content_refused(end_result), submitted_layer_count != 0U); // 0265
+            XR_SUCCEEDED(end_result), refused_content, submitted_layer_count != 0U); // 0265
         xrfg::latency::LateSkipStep skip_step{};
         const bool skip_controlled = state->late_frame_skip_enabled &&
             !state->dispatch->steamvr_runtime;
@@ -16722,13 +16853,14 @@ void continuous_presenter_main(
                 // re-present is always the last fresh submission, and only a
                 // real frame made of the layer's own projection layers - so
                 // it never shows anything older than what the runtime last
-                // had, nor any handle of the application's.
+                // had, nor any handle of the application's but its panels'
+                // (0291).
                 state->presenter_previous_real =
                     submission_kind == SubmissionKind::real &&
                     XR_SUCCEEDED(end_result);
                 state->presenter_skip_repeat =
                     state->presenter_previous_real && request->owned_frame &&
-                        skip_repeat_safe(*request->owned_frame)
+                        skip_repeat_safe(*state, *request->owned_frame)
                     ? request->owned_frame
                     : nullptr;
                 // DCS Control (0241): judged on each real frame. The run of
@@ -16799,7 +16931,7 @@ void continuous_presenter_main(
             }
             // DCS Control (0263): a refused repeat is not offered again; the
             // slots are filled by the next fresh frame.
-            if (!request && content_refused(end_result)) {
+            if (!request && refused_content) {
                 state->presenter_last_frame.reset();
                 state->presenter_skip_repeat.reset();
             }
@@ -21752,6 +21884,7 @@ void note_bridged_submissions(
         std::vector<XrSwapchain> named;
         const bool complete = collect_named_swapchains(end_info, &named);
         bool caught_up = false;
+        std::vector<std::shared_ptr<PanelRelease>> caught_up_panels; // DCS Control (0291)
         bool restart_continuity = false;
         for (const auto& swapchain_state : find_swapchains(state)) {
             std::shared_ptr<xrfg::D3D11BridgeSwapchain> bridge;
@@ -21791,6 +21924,7 @@ void note_bridged_submissions(
             }
             if (result == S_FALSE) {
                 caught_up = true;
+                caught_up_panels.push_back(swapchain_state->panel_release); // 0291
             } else if (FAILED(result)) {
                 xrfg::bridge_flight_logger().event(
                     xrfg::BridgeFlightOperation::d3d11_bridge,
@@ -21801,7 +21935,11 @@ void note_bridged_submissions(
             }
         }
         if (caught_up) {
-            mark_application_release(state.get());
+            const std::uint64_t marked = mark_application_release(state.get());
+            for (const auto& panel : caught_up_panels) { // DCS Control (0291)
+                panel->value.store(marked);
+                panel->behind.store(false);
+            }
         }
         if (restart_continuity) {
             clear_generation_continuity(state);
@@ -21915,6 +22053,7 @@ void catch_up_bridged_copies(
             }
         }
         bool copied = false;
+        std::vector<XrSwapchain> copied_handles; // DCS Control (0291)
         for (const auto& [handle, bridge, lazy_state] : walk.bridges()) {
             if (lazy_state) {
                 if (!lazy_known ||
@@ -21952,6 +22091,7 @@ void catch_up_bridged_copies(
             const HRESULT result = bridge->catch_up();
             if (result == S_FALSE) {
                 copied = true;
+                copied_handles.push_back(handle); // DCS Control (0291)
             } else if (FAILED(result)) {
                 xrfg::bridge_flight_logger().event(
                     xrfg::BridgeFlightOperation::d3d11_bridge,
@@ -21962,7 +22102,13 @@ void catch_up_bridged_copies(
             }
         }
         if (copied) {
-            mark_application_release(state.get());
+            const std::uint64_t marked = mark_application_release(state.get());
+            for (const XrSwapchain handle : copied_handles) { // DCS Control (0291)
+                if (const auto swapchain = find_swapchain(handle)) {
+                    swapchain->panel_release->value.store(marked);
+                    swapchain->panel_release->behind.store(false);
+                }
+            }
             std::scoped_lock join_lock(state->binding_join_mutex);
             state->app_end_frame_release_value = state->app_release_counter;
         }
@@ -24497,9 +24643,11 @@ XrResult layer_end_frame_impl(
         std::all_of(
             end_info->layers,
             end_info->layers + end_info->layerCount,
-            [](const XrCompositionLayerBaseHeader* layer) {
+            [panels = state->hold_panels.load(std::memory_order_relaxed)]( // 0291
+                const XrCompositionLayerBaseHeader* layer) {
                 return layer != nullptr &&
-                    layer->type == XR_TYPE_COMPOSITION_LAYER_PROJECTION;
+                    (layer->type == XR_TYPE_COMPOSITION_LAYER_PROJECTION ||
+                     (panels && repeatable_panel(layer->type)));
             });
     const float interpolation_fraction = synthetic_interpolation_fraction(
         state,
@@ -24815,6 +24963,8 @@ XrResult layer_end_frame_impl(
             presenter_extra_frame =
                 make_presenter_owned_frame(std::move(extra_generated));
         }
+        take_repeat_panels(*state, presenter_first_frame.get()); // DCS Control (0291)
+        take_repeat_panels(*state, presenter_current_frame.get());
         if (!presenter_first_frame ||
             (pair_ready && !presenter_current_frame) ||
             (extra_ready && !presenter_extra_frame)) {

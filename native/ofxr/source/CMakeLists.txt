@@ -1161,6 +1161,125 @@ if(WIN32 AND XRFG_BUILD_LAYER)
                 -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/layer_call_chain_depth.cmake")
         set_tests_properties(xrfg_layer_pipelined_deep_hold_live_flow PROPERTIES TIMEOUT 120
             ENVIRONMENT "XRFG_TEST_LIVE_FLOW=1;XRFG_TEST_OWN_BINDING_QUEUE=1")
+        # DCS Control (0291): the same scenario with a panel on a swapchain of
+        # its own beside every frame. The hold re-presents such a frame (quad,
+        # cylinder), its newest image only behind that image's own GPU work
+        # (gpu), and never one with another kind of layer (cube) or with
+        # `pipelined_deep_hold_panels=0` (off). A runtime that refuses the
+        # repeat: one record, no other try, the session goes on (refused);
+        # also when it is the presenter's first, of the frame it started with
+        # (refused_seed). quad is judged as the test without a panel is:
+        # adaptive control stays at 2X, no slot missed; the others at fixed 2X,
+        # which other work on the PC cannot end.
+        set(hold_panel_cases
+            "quad|quad|" "cylinder|cylinder|" "gpu|quad|XRFG_TEST_HOLD_PANEL_GPU=1\;XRFG_TEST_OWN_BINDING_QUEUE=1"
+            "cube|cube|" "off|quad|")
+        file(READ "${CMAKE_CURRENT_SOURCE_DIR}/tests/ofxr_bridge_pipelined_deep_hold.ini" hold_panel_ini)
+        string(REPLACE "adaptive_frame_gen=1" "adaptive_frame_gen=0" hold_panel_ini "${hold_panel_ini}")
+        file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/ofxr_bridge_hold_panel.ini" "${hold_panel_ini}")
+        string(REPLACE "[ofxr]" "[ofxr]\npipelined_deep_hold_panels=0" hold_panel_ini "${hold_panel_ini}")
+        file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/ofxr_bridge_hold_panel_off.ini" "${hold_panel_ini}")
+        foreach(hold_panel_case IN LISTS hold_panel_cases)
+            string(REPLACE "|" ";" hold_panel_fields "${hold_panel_case}")
+            list(GET hold_panel_fields 0 hold_panel_name)
+            list(GET hold_panel_fields 1 hold_panel_layer)
+            list(SUBLIST hold_panel_fields 2 -1 hold_panel_environment)
+            set(hold_panel_file "${CMAKE_CURRENT_BINARY_DIR}/ofxr_bridge_hold_panel.ini")
+            if(hold_panel_name STREQUAL "off")
+                set(hold_panel_file "${CMAKE_CURRENT_BINARY_DIR}/ofxr_bridge_hold_panel_off.ini")
+            endif()
+            # The scenario itself judges whether a frame with the panel was
+            # shown again: XRFG_TEST_HOLD_PANEL and the key say if it may be.
+            set(hold_panel_check "-DPIPELINE_INI=${hold_panel_file}"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/layer_call_chain_depth.cmake")
+            if(hold_panel_name STREQUAL "quad")
+                set(hold_panel_check
+                    "-DHOLD_INI=${CMAKE_CURRENT_SOURCE_DIR}/tests/ofxr_bridge_pipelined_deep_hold.ini" "-DEXPECT=1"
+                    -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/layer_pipelined_deep_hold.cmake")
+            endif()
+            add_test(
+                NAME xrfg_layer_pipelined_deep_hold_panel_${hold_panel_name}
+                COMMAND "${CMAKE_COMMAND}"
+                    "-DLAYER_DLL=$<TARGET_FILE:XR_APILAYER_XRFrameBridge_diagnostic>"
+                    "-DCALL_CHAIN=$<TARGET_FILE:xrfg_layer_call_chain>"
+                    "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/hold-panel-${hold_panel_name}"
+                    "-DMODE=dcs-deep-hold"
+                    ${hold_panel_check})
+            set_tests_properties(xrfg_layer_pipelined_deep_hold_panel_${hold_panel_name} PROPERTIES TIMEOUT 180
+                ENVIRONMENT "XRFG_TEST_HOLD_PANEL=${hold_panel_layer};${hold_panel_environment}")
+        endforeach()
+        foreach(hold_panel_refused IN ITEMS refused refused_seed)
+        string(REPLACE "refused" "panel" hold_panel_plan "${hold_panel_refused}")
+        add_test(
+            NAME xrfg_layer_pipelined_deep_hold_panel_${hold_panel_refused}
+            COMMAND "${CMAKE_COMMAND}"
+                "-DLAYER_DLL=$<TARGET_FILE:XR_APILAYER_XRFrameBridge_diagnostic>"
+                "-DCALL_CHAIN=$<TARGET_FILE:xrfg_layer_call_chain>"
+                "-DPIPELINE_INI=${CMAKE_CURRENT_BINARY_DIR}/ofxr_bridge_hold_panel.ini"
+                "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/hold-panel-${hold_panel_refused}"
+                "-DMODE=dcs-deep-hold"
+                "-DEXPECT_FLIGHT=op=presenter_transition result=962 .* a=1 b=0 c=12$"
+                "-DEXPECT_FLIGHT_COUNT=1"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/layer_call_chain_depth.cmake")
+        set_tests_properties(xrfg_layer_pipelined_deep_hold_panel_${hold_panel_refused} PROPERTIES TIMEOUT 180
+            ENVIRONMENT "XRFG_TEST_HOLD_PANEL=quad;XRFG_TEST_REFUSE_SUBMISSIONS=${hold_panel_plan}")
+        endforeach()
+        # DCS Control (0291): the same panel over the D3D11 bridge, as DCS has
+        # it (a D3D11 application, here on WARP), with lazy runtime swapchains
+        # and with eager ones, whose release copies are deferred while the panel
+        # is hidden (d3d11_bridge 7 c=1 of its swapchain, 782): what the runtime
+        # reads of the panel at a repeat, and as a repeat leaves xrEndFrame with
+        # a release beside it, is always what the application released, and the
+        # panel's end waits for the repeat that names it. Then 3X, whose held
+        # slots re-present such a frame too: the deeper pipeline's (403) and the
+        # late-frame skip's (submission_timing 3 a=1), refused by the runtime
+        # (one record, none held after it) and with the key at 0 (none).
+        set(hold_bridge_cases
+            "lazy|dcs-deep-hold|pipelined_deep_hold|lazy_runtime_swapchains=1||op=presenter_transition result=406 "
+            "eager|dcs-deep-hold|pipelined_deep_hold|lazy_runtime_swapchains=0||op=d3d11_bridge result=7 dur_us=0 a=782 b=0 c=1$"
+            "triple_slot|dcs-triple-deep|triple_deep|pipelined_deep_hold=1||op=presenter_transition result=403 "
+            "triple_slot_refused|dcs-triple-deep|triple_deep|pipelined_deep_hold=1|panel_slot|op=presenter_transition result=962 .* a=1 b=0 c=12$|1"
+            "triple_slot_off|dcs-triple-deep|triple_deep|pipelined_deep_hold=1,pipelined_deep_hold_panels=0||op=presenter_transition result=403 |0"
+            "triple_skip|dcs-late-skip|late_skip|pipelined_deep_hold=1||op=submission_timing result=3 dur_us=0 a=1 "
+            "triple_skip_refused|dcs-late-skip|late_skip|pipelined_deep_hold=1|panel_slot|op=presenter_transition result=962 .* a=1 b=0 c=12$|1"
+            "triple_skip_off|dcs-late-skip|late_skip|pipelined_deep_hold=1,pipelined_deep_hold_panels=0||op=submission_timing result=3 dur_us=0 a=1 ")
+        foreach(hold_bridge_case IN LISTS hold_bridge_cases)
+            string(REPLACE "|" ";" hold_bridge_fields "${hold_bridge_case}")
+            list(GET hold_bridge_fields 0 hold_bridge_name)
+            list(GET hold_bridge_fields 1 hold_bridge_mode)
+            list(GET hold_bridge_fields 2 hold_bridge_base)
+            list(GET hold_bridge_fields 3 hold_bridge_keys)
+            list(GET hold_bridge_fields 4 hold_bridge_refuse)
+            list(GET hold_bridge_fields 5 hold_bridge_flight)
+            list(LENGTH hold_bridge_fields hold_bridge_length)
+            set(hold_bridge_count "")
+            if(hold_bridge_length GREATER 6)
+                list(GET hold_bridge_fields 6 hold_bridge_count)
+                set(hold_bridge_count "-DEXPECT_FLIGHT_COUNT=${hold_bridge_count}")
+            endif()
+            file(READ "${CMAKE_CURRENT_SOURCE_DIR}/tests/ofxr_bridge_${hold_bridge_base}.ini" hold_bridge_ini)
+            string(REPLACE "," "\n" hold_bridge_keys "${hold_bridge_keys}")
+            string(REPLACE "adaptive_frame_gen=1" "adaptive_frame_gen=0" hold_bridge_ini "${hold_bridge_ini}")
+            string(REPLACE "[ofxr]" "[ofxr]\nd3d11_bridge=1\n${hold_bridge_keys}" hold_bridge_ini "${hold_bridge_ini}")
+            set(hold_bridge_file "${CMAKE_CURRENT_BINARY_DIR}/ofxr_bridge_hold_panel_${hold_bridge_name}.ini")
+            file(WRITE "${hold_bridge_file}" "${hold_bridge_ini}")
+            add_test(
+                NAME xrfg_layer_hold_panel_bridge_${hold_bridge_name}
+                COMMAND "${CMAKE_COMMAND}"
+                    "-DLAYER_DLL=$<TARGET_FILE:XR_APILAYER_XRFrameBridge_diagnostic>"
+                    "-DCALL_CHAIN=$<TARGET_FILE:xrfg_layer_call_chain>"
+                    "-DPIPELINE_INI=${hold_bridge_file}"
+                    "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/hold-panel-bridge-${hold_bridge_name}"
+                    "-DMODE=${hold_bridge_mode}"
+                    "-DEXPECT_FLIGHT=${hold_bridge_flight}" ${hold_bridge_count}
+                    -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/layer_call_chain_depth.cmake")
+            set(hold_bridge_environment "XRFG_TEST_HOLD_PANEL=quad;XRFG_TEST_HOLD_PANEL_BRIDGE=1")
+            if(hold_bridge_refuse)
+                list(APPEND hold_bridge_environment "XRFG_TEST_REFUSE_SUBMISSIONS=${hold_bridge_refuse}")
+            endif()
+            set_tests_properties(xrfg_layer_hold_panel_bridge_${hold_bridge_name} PROPERTIES TIMEOUT 180
+                ENVIRONMENT "${hold_bridge_environment}")
+        endforeach()
         # DCS Control (0262): [ofxr] presenter_priority=2: the presenter's
         # thread runs at the highest normal priority (961 a=2 b=2 c=0). The
         # scenario's own checks hold with it.
@@ -2176,13 +2295,20 @@ if(WIN32 AND XRFG_BUILD_LAYER)
             # re-present (no 406). From 1X through a load (11): the release
             # is moved a slot earlier instead (802) and 2 is kept; off, as
             # before 0241, 3 is stayed at. And limit's missed slots, which 3
-            # does not cure: 2 is gone back to (16).
+            # does not cure: 2 is gone back to (16). DCS Control (0291): since
+            # then the hold works beside a panel, so these four are with
+            # `pipelined_deep_hold_panels=0`; panel_hold is the first without
+            # it: 2 is kept by the hold, and no release is moved.
             "panel|dcs-cadence-panel|2|-DDEEP=1|-DREQUIRE=op=adaptive_switch result=11 @@op=presenter_transition result=802 |-DFORBID=op=presenter_transition result=406 "
             "panel_limit|dcs-cadence-panel-limit|2|-DDEEP=1|-DREQUIRE=op=adaptive_switch result=16 |-DFORBID=op=presenter_transition result=406 "
             "panel_limit_off|dcs-cadence-panel-limit|3|-DDEEP=1|-DKEYS=cadence_accountable=0|-DFORBID=${cadence_23_records}"
             "panel_off|dcs-cadence-panel|3|-DDEEP=1|-DKEYS=cadence_accountable=0|-DFORBID=${cadence_23_records}"
+            "panel_hold|dcs-cadence-panel|2|-DDEEP=1|-DREQUIRE=op=adaptive_switch result=11 @@op=presenter_transition result=406 |-DFORBID=${cadence_23_records}"
             # One frame in a hundred with the panel: the buffer as ever.
             "panel_single|dcs-cadence-panel-single|2|-DDEEP=1|-DREQUIRE=op=presenter_transition result=406 |-DFORBID=${cadence_23_records}")
+        file(READ "${CMAKE_CURRENT_SOURCE_DIR}/tests/ofxr_bridge_adaptive_cadence_deep_hold.ini" cadence_23_panel_ini)
+        string(REPLACE "[ofxr]" "[ofxr]\npipelined_deep_hold_panels=0" cadence_23_panel_ini "${cadence_23_panel_ini}")
+        file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/ofxr_bridge_adaptive_cadence_panel.ini" "${cadence_23_panel_ini}")
         foreach(cadence_23_case IN LISTS cadence_23_cases)
             string(REPLACE "|" ";" cadence_23_fields "${cadence_23_case}")
             list(GET cadence_23_fields 0 cadence_23_name)
@@ -2193,19 +2319,21 @@ if(WIN32 AND XRFG_BUILD_LAYER)
             if(NOT cadence_23_expect STREQUAL "")
                 list(APPEND cadence_23_checks "-DEXPECT=${cadence_23_expect}")
             endif()
-            if(cadence_23_name MATCHES "^panel")
-                set(cadence_23_ini "ofxr_bridge_adaptive_cadence_deep_hold.ini")
+            if(cadence_23_name MATCHES "^panel_(hold|single)$")
+                set(cadence_23_ini "${CMAKE_CURRENT_SOURCE_DIR}/tests/ofxr_bridge_adaptive_cadence_deep_hold.ini")
+            elseif(cadence_23_name MATCHES "^panel")
+                set(cadence_23_ini "${CMAKE_CURRENT_BINARY_DIR}/ofxr_bridge_adaptive_cadence_panel.ini")
             elseif(cadence_23_name MATCHES "_off$")
-                set(cadence_23_ini "ofxr_bridge_adaptive_cadence_shallow_off.ini")
+                set(cadence_23_ini "${CMAKE_CURRENT_SOURCE_DIR}/tests/ofxr_bridge_adaptive_cadence_shallow_off.ini")
             else()
-                set(cadence_23_ini "ofxr_bridge_adaptive_cadence_shallow.ini")
+                set(cadence_23_ini "${CMAKE_CURRENT_SOURCE_DIR}/tests/ofxr_bridge_adaptive_cadence_shallow.ini")
             endif()
             add_test(
                 NAME xrfg_layer_adaptive_cadence_${cadence_23_name}
                 COMMAND "${CMAKE_COMMAND}"
                     "-DLAYER_DLL=$<TARGET_FILE:XR_APILAYER_XRFrameBridge_diagnostic>"
                     "-DCALL_CHAIN=$<TARGET_FILE:xrfg_layer_call_chain>"
-                    "-DCADENCE_INI=${CMAKE_CURRENT_SOURCE_DIR}/tests/${cadence_23_ini}"
+                    "-DCADENCE_INI=${cadence_23_ini}"
                     "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/adaptive-cadence-${cadence_23_name}"
                     "-DMODE=${cadence_23_mode}"
                     ${cadence_23_checks}
@@ -2877,6 +3005,7 @@ endif()
 set(XRFG_DCS_PACING_TESTS
         xrfg_layer_pipelined_deep_hold
         xrfg_layer_pipelined_deep_hold_off
+        xrfg_layer_pipelined_deep_hold_panel_quad
         xrfg_layer_adaptive_cadence
         xrfg_layer_adaptive_cadence_exit
         xrfg_layer_adaptive_cadence_jitter

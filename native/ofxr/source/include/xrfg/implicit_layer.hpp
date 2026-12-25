@@ -484,6 +484,12 @@ inline constexpr std::array<FgQualityKey, 9> kFgQualityKeys{{
 // default and when the key is missing. Read once per session.
 [[nodiscard]] bool read_pipelined_deep_hold(
     const std::filesystem::path& module_directory) noexcept;
+// DCS Control (0291). `[ofxr] pipelined_deep_hold_panels`: with
+// `pipelined_deep_hold`, also a real frame with quad or cylinder layers (a
+// kneeboard, a performance panel). On unless the key is 0. Read once per
+// session.
+[[nodiscard]] bool read_pipelined_deep_hold_panels(
+    const std::filesystem::path& module_directory) noexcept;
 // DCS Control (0050). `[ofxr] async_arm`: frame generation for a swapchain a
 // projection layer names for the first time (a D3D12 session, the D3D11
 // bridge's included) is armed on a thread of its own; its frames pass

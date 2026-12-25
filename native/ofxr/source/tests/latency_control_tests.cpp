@@ -3531,6 +3531,20 @@ void deep_hold_repeat_tests() {
     require(deep_hold_repeat(false, quad, true, true, 2, true, 7, 2) ==
                 DeepHoldRepeat::none,
         "deep hold: a frame with a quad layer is never re-presented");
+    // DCS Control (0291): unless every one of them is a panel a repeat may
+    // carry.
+    quad.panels = 1;
+    require(deep_hold_repeat(false, quad, true, true, 2, true, 7, 2) ==
+                DeepHoldRepeat::skip_repeat,
+        "deep hold: a frame with a panel is re-presented");
+    require(deep_hold_repeat(false, quad, true, true, 2, true, 9, 2) ==
+                DeepHoldRepeat::none,
+        "deep hold: a panel changes nothing about the private slot");
+    RepeatCandidate mixed = quad;
+    mixed.composition_layers = 2;
+    mixed.layer_count = 3;
+    require(!repeatable_real(mixed), "deep hold: a panel beside another kind of layer");
+    quad.panels = 0;
     RepeatCandidate unowned = real;
     unowned.layer_count = 2;
     require(deep_hold_repeat(false, unowned, true, true, 2, true, 7, 2) ==
@@ -3560,9 +3574,9 @@ void deep_hold_repeat_tests() {
     require(deep_hold_repeat(false, real, true, true, 2, false, 7, 2) ==
                 DeepHoldRepeat::none,
         "deep hold: not pipelined");
-    require(projection_only_real(real) && !projection_only_real(synthetic) &&
-                !projection_only_real(quad) && !projection_only_real(RepeatCandidate{}),
-        "deep hold: projection_only_real");
+    require(repeatable_real(real) && !repeatable_real(synthetic) &&
+                !repeatable_real(quad) && !repeatable_real(RepeatCandidate{}),
+        "deep hold: repeatable_real");
     require(!capture_slot_reused(5, 6, 2) && capture_slot_reused(5, 7, 2) &&
                 capture_slot_reused(0, 0, 2),
         "deep hold: capture_slot_reused");
