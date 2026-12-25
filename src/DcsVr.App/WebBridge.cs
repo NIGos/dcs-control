@@ -1694,7 +1694,7 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
         // is not a mismatch (review 2026-12-13 of 4c7af9b9..7e02de74).
         // DCS running is the #72 case itself (started from its own shortcut after the update): not gated on it here.
         var olderInstall = service.UpdateNotInstalled(applied, CurrentInventory with { DcsRunning = false }) ? applied?.Journal.AppVersion : null;
-        return Diagnostics.ConfiguredVsRan(applied?.Profile, flight, engine, pupil, quad, launch, olderInstall);
+        return Diagnostics.ConfiguredVsRan(applied?.Profile, flight, engine, pupil, quad, launch, olderInstall, Diagnostics.PanelLayerListed(sources.DcsLog));
     }
     /// <summary>Frame generation in the last session for the Copy text and summary.txt: the applied profile's settings
     /// (with the smearing warning of Checks, GitHub #79) and its newest OFXR flight log read in full. Read-only.</summary>

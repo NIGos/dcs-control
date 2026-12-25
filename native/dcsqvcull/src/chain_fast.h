@@ -842,7 +842,8 @@ void STDMETHODCALLTYPE H_CSSetShader(ID3D11DeviceContext* c, ID3D11ComputeShader
       }
     }
   }
-  g_setOrig(c, s, ci, nci);
+  if (void* const to = g_setSlot ? d3ds::Onward(c, g_setSlot, reinterpret_cast<void* volatile*>(&g_setOrig)) : reinterpret_cast<void*>(g_setOrig))
+    reinterpret_cast<SetCsFn>(to)(c, s, ci, nci);
 }
 
 // R90 F4: one private device (default adapter) for every self test of this module and shader_fast.h, created
@@ -977,7 +978,7 @@ void RearmSet() {
     return;
   }
   g_setOrig = reinterpret_cast<SetCsFn>(cur);
-  g_setSeen = cur;  // #62: the last entry adopted (d3dstate.h)
+  g_setSeen = d3ds::SeenWhileIn(slot, cur);  // #62: the last entry adopted (d3dstate.h)
   d3ds::WriteTablePointer(slot, reinterpret_cast<void*>(&H_CSSetShader));
   g_setRearms.fetch_add(1, std::memory_order_relaxed);
 }
@@ -1020,7 +1021,7 @@ bool InstallSet() {
   }
   d3ds::WriteTablePointer(&vt[slot], reinterpret_cast<void*>(&H_CSSetShader));
   g_setOrig = reinterpret_cast<SetCsFn>(orig);
-  g_setSeen = orig;
+  g_setSeen = d3ds::SeenWhileIn(&vt[slot], orig);
   g_setSlot = &vt[slot];
   g_ctx = ctx;
   g_dcsDev = dev;
@@ -1205,7 +1206,8 @@ inline void IdProbeDispatch(ID3D11DeviceContext* c, UINT x, UINT y, UINT z) {
 }
 void STDMETHODCALLTYPE H_IdDispatch(ID3D11DeviceContext* c, UINT x, UINT y, UINT z) {
   IdProbeDispatch(c, x, y, z);
-  const DispFn next = reinterpret_cast<DispFn>(g_idOrig[0]);
+  const DispFn next = reinterpret_cast<DispFn>(d3ds::Onward(c, &g_idVt[g_idSlot[0]], &g_idOrig[0]));
+  if (!next) return;
   // ShaderFast's hook below this one (installed first) does its own work.
   const TryDispFn sf = g_onDispatch.load(std::memory_order_acquire);
   if (!sf || d3ds::InPayload(reinterpret_cast<void*>(next)) || !sf(c, x, y, z, next)) next(c, x, y, z);
@@ -1213,7 +1215,7 @@ void STDMETHODCALLTYPE H_IdDispatch(ID3D11DeviceContext* c, UINT x, UINT y, UINT
 }
 void STDMETHODCALLTYPE H_IdDispatchIndirect(ID3D11DeviceContext* c, ID3D11Buffer* b, UINT o) {
   if (c == g_ctx && g_identOn.load(std::memory_order_relaxed)) Probe(c, true);
-  reinterpret_cast<DispIndFn>(g_idOrig[1])(c, b, o);
+  if (void* const to = d3ds::Onward(c, &g_idVt[g_idSlot[1]], &g_idOrig[1])) reinterpret_cast<DispIndFn>(to)(c, b, o);
   RearmId(c);
 }
 void* const kIdHooks[2] = {reinterpret_cast<void*>(&H_IdDispatch), reinterpret_cast<void*>(&H_IdDispatchIndirect)};
@@ -1234,14 +1236,18 @@ void RearmId(ID3D11DeviceContext* c) {
       d3ds::g_foreignRearmRefused.fetch_add(1, std::memory_order_relaxed);
       continue;
     }
-    g_idOrig[i] = g_idSeen[i] = cur;  // #62: the last entry adopted (d3dstate.h)
+    g_idOrig[i] = cur;
+    g_idSeen[i] = d3ds::SeenWhileIn(&vt[g_idSlot[i]], cur);  // #62: the last entry adopted (d3dstate.h)
     d3ds::WriteTablePointer(&vt[g_idSlot[i]], kIdHooks[i]);
   }
 }
 void WithdrawId() {
   if (!g_identOn.exchange(false) || !g_idVt) return;
   for (int i = 0; i < 2; ++i)
-    if (g_idVt[g_idSlot[i]] == kIdHooks[i]) d3ds::WriteTablePointer(&g_idVt[g_idSlot[i]], g_idOrig[i]);
+    if (g_idVt[g_idSlot[i]] == kIdHooks[i]) {
+      d3ds::WriteTablePointer(&g_idVt[g_idSlot[i]], g_idOrig[i]);
+      g_idSeen[i] = g_idOrig[i];
+    }
 }
 void IdentOnSet(ID3D11DeviceContext* c) {
   if (g_identStop.load(std::memory_order_relaxed) || g_benchRunningFlag.load(std::memory_order_relaxed)) {
@@ -1255,10 +1261,19 @@ bool InstallId() {
   g_idSlot[1] = DcsQv_ContextSlot("DispatchIndirect");
   if (g_idSlot[0] < 0 || g_idSlot[1] < 0 || !g_ctx) return false;
   g_idVt = *reinterpret_cast<void***>(g_ctx);
-  for (int i = 0; i < 2; ++i) g_idSeen[i] = g_idOrig[i] = g_idVt[g_idSlot[i]];
+  // #62: a second window: a foreign hook that went in over ours in the first may hold it still: left on top (RearmId's rule).
+  bool in[2];
+  for (int i = 0; i < 2; ++i) {
+    void* const cur = g_idVt[g_idSlot[i]];
+    in[i] = !g_idSeen[i] || d3ds::InPayload(cur) || d3ds::AdoptableOrig(cur, g_idSeen[i]);
+    if (!in[i]) continue;
+    g_idOrig[i] = cur;
+    g_idSeen[i] = d3ds::SeenWhileIn(&g_idVt[g_idSlot[i]], cur);
+  }
   g_identStop = false;
   g_identOn = true;
-  for (int i = 0; i < 2; ++i) d3ds::WriteTablePointer(&g_idVt[g_idSlot[i]], kIdHooks[i]);
+  for (int i = 0; i < 2; ++i)
+    if (in[i]) d3ds::WriteTablePointer(&g_idVt[g_idSlot[i]], kIdHooks[i]);
   return true;
 }
 

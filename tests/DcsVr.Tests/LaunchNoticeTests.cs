@@ -57,6 +57,19 @@ static class LaunchNoticeTests
             Nothing(Case(profile: flying with { Desktop = true, FrameGen = FrameGeneration.Nvidia }), "monitor profile");
             Nothing(Case(log: "Created window"), "a session without OpenXR (on the monitor)"); Nothing(Case(options: "--force_disable_VR"), "DCS's own 2D switch");
         });
+        // GitHub #90: the panel is drawn by a layer only Launch DCS loads. With the panel alone in the profile nothing was said.
+        test("Launch notice: the headset panel needs Launch DCS too, alone or beside other parts, when its key or its start can show it", () =>
+        {
+            var panel = new VrProfile { Desktop = false, QuadViews = QuadProvider.None, NeuralRendering = false, FoveatedDlss = false, FrameGen = FrameGeneration.Off, PupilShift = false, DepthBoost = false, HeadsetPanel = true };
+            require(Case(profile: panel) is { Text: "DCS was started without Launch DCS. The headset panel from this profile is not active in this flight." } alone && alone.Keys.SequenceEqual(["panel"]), Case(profile: panel)?.ToString() ?? "nothing");
+            require(Case(profile: panel, running: false, closedMinutes: 10)?.Text == "DCS was started without Launch DCS. The headset panel from this profile was not active in the last flight.", "after the flight");
+            require(Case(profile: panel with { DiagnosticOverlayKey = "joy:044F:0402:5" }) is not null, "a joystick button");
+            require(Case(profile: panel with { DiagnosticOverlayKey = "Off", DiagnosticOverlayAtStart = true }) is not null, "shown at start, without a key");
+            require(LaunchNotice.For(flying with { HeadsetPanel = true, FrameGen = FrameGeneration.Nvidia }, true)?.Text.Contains(" Quad Views, DLSS 5, frame generation and the headset panel from this profile are not active ") == true, "with other parts");
+            Nothing(Case(profile: panel with { DiagnosticOverlayKey = "Off" }), "no key and not at start: Launch DCS would not load it either");
+            Nothing(Case(profile: panel with { Desktop = true }), "monitor profile");
+            Nothing(Case(profile: panel, log: "OpenXR: Available Layers: (1)\n2026-12-16 15:52:04.041 INFO    VISUALIZER (Main): OpenXR:   Name=XR_APILAYER_XRFrameBridge_diagnostic SpecVersion=1.0.0 LayerVersion=401"), "its layer is there: Launch DCS");
+        });
         test("Launch notice: gone with the next Launch DCS; a start within its window (Steam restarting DCS) or a late launch line gives nothing", () =>
         {
             Nothing(Case(launches: [-0.2]), "Launch DCS"); Nothing(Case(launches: [0.5]), "its line right after the start");
