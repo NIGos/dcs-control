@@ -60,9 +60,10 @@ instead leaves `external\` patched for the other line, and the next build starts
 - Nothing a test run or a tool writes belongs in the tree: rig output goes to `artifacts\rig`, runtime-probe output
   to `artifacts\runtime-probe`. `artifacts\` and `external\` are ignored by git.
 - The rig and its readers are worked on in `artifacts\` (the flight scripts, `readout_*.py`, the fg-diag runner), so
-  they have no history there. After a new reader or flight script, or an amendment written before a flight, run
-  `tools\live\sync-from-artifacts.ps1` and commit `tools\live` (it checks the copies for personal data): the commit
-  dates the rule. Closed work becomes an archive tag (`archive/<date>/<branch>`), not a parked branch;
+  they have no history there. After an amendment written before a flight, run `tools\live\sync-from-artifacts.ps1` and
+  commit `tools\live` (it checks the copies for personal data): the commit dates the rule. A new reader or flight script
+  comes in with `-Add <names>`; `-Check` only says what differs, and the preflight warns of it
+  ([README](../tools/live/README.md#refreshing-the-copy)). Closed work becomes an archive tag (`archive/<date>/<branch>`), not a parked branch;
   `scripts/prune-worktrees.ps1` removes what the integration branch holds. `artifacts\INDEX.md` (local) lists which
   artifact folders the docs cite as evidence; regenerate it when a cleanup touches them. `scripts/prune-artifacts.ps1`
   (run by hand; lists by default, `-Apply` acts) trims old releases, vendoring snapshots and interface renders under

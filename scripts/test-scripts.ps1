@@ -33,7 +33,7 @@ $excluded = [ordered]@{
     'tools/live/rig/flights/test-night-1221.ps1' = 'its queue needs the night-lib.ps1 the rig flies with; git''s is older: tools\live\sync-from-artifacts.ps1 brings it, then delete this line'
     'tools/live/rig/flights/archive/test_preflight_cum2.ps1' = 'archived with its flight'
 }
-foreach ($name in 'a2v2', 'gen_cheekyini', 'readout_block3', 'readout_block4', 'readout_block5', 'readout_factorial', 'readout_water', 'stacks_xb') { $excluded["tools/live/readers/test_$name.py"] = $moved }
+foreach ($name in 'readout_block3', 'readout_block4', 'readout_block5', 'readout_factorial', 'stacks_xb') { $excluded["tools/live/readers/test_$name.py"] = $moved }
 foreach ($name in 'test-d3d12core', 'flights/test-emptyitems', 'flights/test-emptyskip', 'flights/test-scope', 'flights/test-smoke', 'flights/test-watchdog-action') { $excluded["tools/live/rig/$name.ps1"] = $live }
 $arguments = @{
     'tools/live/rig/flights/test-clickfly-passthrough.ps1' = @('-GoFgdiag', (Join-Path $root 'tools/live/rig/go-fgdiag.ps1'))

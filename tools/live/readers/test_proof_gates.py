@@ -91,9 +91,10 @@ ARMS = {'readout_rcsmoke.py': 'rcsmoke_rcs', 'readout_soak.py': 'soak_soak', 're
         'readout_q41gain.py': 'q41gain_q41', 'readout_fastrej.py': 'fastrej_fr', 'readout_smallex.py': 'smallex_sx', 'readout_plean.py': 'plean_pl', 'readout_vbgate.py': 'vbgate_vg_cpu',
         'readout_fdmask.py': 'fdmask_fdm', 'readout_govfg.py': 'govfg_gov', 'readout_sfiltgpu.py': 'sfiltgpu_sgx', 'readout_w11notes.py': 'w11notes_w11v',
         'readout_srvtrim.py': 'srvtrim_st', 'readout_i34mon.py': 'i34mon_a', 'readout_reopen.py': 'reopen_a', 'readout_rtfi.py': 'rtfi_a',
-        'readout_gpumap.py': 'gpumap_a', 'readout_water_heavy.py': 'water_a', 'readout_a2engage.py': 'a2engage_a2e_b', 'readout_i34mod.py': 'i34mod_ni1',
+        'readout_gpumap.py': 'gpumap_a', 'readout_a2engage.py': 'a2engage_a2e_b', 'readout_i34mod.py': 'i34mod_ni1',
         'readout_ctxlock_round.py': 'ctxlock_a', 'readout_pboost.py': 'pboost_a', 'readout_keysmoke.py': 'keysmoke_ks'}
 for f, arm in ARMS.items():
+    check(os.path.isfile(os.path.join(HERE, f)), f'{f} is here')   # a reader that is gone gives no pass either
     for what, setup in (('empty round', None), ('arm folder without any log', arm)):
         run = tempfile.mkdtemp(prefix='gates-'); os.makedirs(os.path.join(run, 'rig'))
         if setup:
