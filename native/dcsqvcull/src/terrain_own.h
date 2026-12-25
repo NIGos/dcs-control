@@ -40,6 +40,8 @@
 // Included once from main.cpp (main/features.inc) after terrain_slots.h and terrain_items.h, inside its anonymous namespace.
 #pragma once
 
+#include "terrain_list.h"
+
 namespace town {
 
 using tahead::Rd;
@@ -889,7 +891,7 @@ int SeeView() {
   return g_map.Lookup(t);
 }
 
-// DCS's two lists of this call, as its own loop reads them (terrain_ahead.h): the instance-layer list, drawn without the loaded test,
+// DCS's two lists of this call, as its own loop reads them (terrain_list.h): the instance-layer list, drawn without the loaded test,
 // and the groups. `ctx` is the context its items get: the render call has another one. Of an item only its vtable, next to the material DCS reads for every listed item.
 constexpr uint32_t kMaxList = 1u << 16;
 constexpr DWORD kTooLong = 0xE0515601;  // ours: such a list counts as not read
@@ -1243,7 +1245,7 @@ std::string Install(double tscHz) {
   if (!pin.m[0] || !pin.m[1] || !pin.m[2]) return "a module is being unloaded";
   if (tscHz <= 0) return "no TSC rate";
   if (!dpass::g_rt.load()) return "no pass seen yet";
-  if (tslots::g_want.load()) return "[D3D] TerrainPrefetch or its timer is on";
+  if (tslots::g_want.load()) return "the terrain item loops' timer ([D3D] TerrainPrefetchSpanSec) is on";
   if (g_inHook.load()) return "a hook of the last run is still in";
   Slots s;
   Env env;

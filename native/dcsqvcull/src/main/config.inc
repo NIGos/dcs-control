@@ -72,8 +72,6 @@ struct Config {
   bool suiteShadowInstCompile = false;  // [Suite] ShadowInstCompile
   bool suiteGBufferInstCompile = false;  // [Suite] GBufferInstCompile (R13 stage 1: main-pass model_vs variants)
   bool suiteGBufferTexCount = false;     // [Suite] GBufferTexCount (R14 lead 3: unread G-buffer texture sets)
-  bool terrainPrefetch = false;          // [D3D] TerrainPrefetch (terrain_slots.h, live): the terrain item list read ahead with prefetch instructions, exact; no app key
-  int terrainPrefetchAhead = 16;         // [D3D] TerrainPrefetchAhead: items ahead (1..32)
   int terrainPrefetchSpanSec = 0;        // [D3D] TerrainPrefetchSpanSec (measure only, live): seconds per "terrain span:" line, 0 = no clock, no line
   bool suiteCbShareCount = false;        // [Suite] CbShareCount (cb_share_count.h, live, measure only): constant uploads repeated in a frame, ns per upload
   bool suiteFxApplyCount = false;        // [Suite] FxApplyCount (R14 lead 4: same-pass FX Apply counter)
@@ -111,7 +109,6 @@ struct Config {
   int cascadeCacheMaxAge = 4;            // [Shadows] CascadeCacheMaxAge: frames one capture may serve (1 = refresh every frame)
   int cascadeCacheMarginPct = 3;         // [Shadows] CascadeCacheMarginPct: window margin per side, percent of DCS's cascade extent
   int cascadeCacheVerify = 0;            // [Shadows] CascadeCacheVerify: compare every Nth reuse with a full redraw (test only; 0 = off)
-  bool cascadeCacheNear = false;         // [Shadows] CascadeCacheNear (live; acts only with CascadeCache=1): reuse while the sun moved less than 1/256 shadow texel since the capture. NOT exact: tree sway and turning / swinging scenery parts in far shadows can be up to MaxAge frames old
   bool suiteCascadeCacheTiming = false;  // [Suite] CascadeCacheTiming (cascade_cache.h: GPU timing OFF/ON/OFF/ON/OFF, 5 s each)
   uint32_t chainFast = 7;                // [D3D] ChainFast (chain_fast.h, R34: shorter culling chains; bit 0 calcoffsets, bit 1 calccounters, bit 2 airflow offsets; default 7; 0 = off, nothing installed)
   bool suiteChainFastTiming = false;     // [Suite] ChainFastTiming (chain_fast.h: GPU timing OFF/ON/OFF/ON/OFF, 5 s each)
@@ -293,7 +290,7 @@ struct Config {
   int emptyItemSkipAhead = 15;
   // EmptyItemSkipView (live, default 0): also the items that are empty only because all they could draw is out of the view (notes/empty-items-view.md).
   bool emptyItemSkipView = false;
-  bool emptyItemSkipVert = false, rtmEmptyItemSkipVertSplit = false, emptyItemSkipLean = false, rtmEmptyItemSkipLeanSplit = false;
+  bool emptyItemSkipVert = false, rtmEmptyItemSkipVertSplit = false;
   // EmptyItemSkipCascade (live, default 0): also the cascades' items whose objects all lie outside the cascade's own box (notes/empty-items-cascade.md).
   bool emptyItemSkipCascade = false, rtmEmptyItemSkipCascadeSplit = false;
   // [D3D] CubeOverlap (cube_overlap.h, live): the cockpit reflection cube's seven filter passes without the waits between
@@ -994,6 +991,7 @@ constexpr const char* kRetFbc = "R53 / R38 rank 2 focus broadcast, research_arch
 constexpr const char* kRetPif = "R38 rank 1 periph inst filter, research_archive\\R38_periph_inst_filter";
 constexpr const char* kRetOld = "closed shadow, thread, timer and D3D11 call experiments, tag archive/2026-12-25/before-cleanup";
 constexpr const char* kRetR40 = "R40 [Color] grading (superseded by R42 Mode), research_archive\\R40_color_grading";
+constexpr const char* kRetTil = "closed terrain list, cascade and glare experiments, tag archive/2026-12-25/before-cleanup";
 constexpr const char* kRetGpu = "R26-R29 closed GPU probes, research_archive\\R26_R29_closed_gpu_probes";
 constexpr const char* kRetFwd = "closed forward pass, FX Apply and counter experiments, tag archive/2026-12-25/before-cleanup";
 constexpr const char* kRetTrc = "terrain recorder and its binder census, tag archive/2026-12-25/before-cleanup";
@@ -1011,6 +1009,10 @@ const RetiredKey kRetiredKeys[] = {
     {L"D3D", L"FocusBroadcastRelearnFrames", kRetFbc, kTuning},
     {L"D3D", L"FocusBroadcastStartDelay", kRetFbc, kTuning},
     {L"D3D", L"FocusBroadcastTestsPerFrame", kRetFbc, kTuning},
+    {L"D3D", L"TerrainPrefetch", kRetTil, kSwitch},
+    {L"D3D", L"EmptyItemSkipLean", kRetTil, kSwitch},
+    {L"Shadows", L"CascadeCacheNear", kRetTil, kSwitch},
+    {L"Color", L"GlareHalfAlloc", kRetTil, kSwitch},
     {L"Suite", L"FocusGeomProbe", kRetFbc, kSwitch},
     {L"Suite", L"FocusBcastProbe", kRetFbc, kSwitch},
     {L"Suite", L"FocusBcastTiming", kRetFbc, kSwitch},

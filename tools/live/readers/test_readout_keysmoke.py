@@ -24,8 +24,8 @@ with open(os.path.join(HERE, 'test_readout_thold.py'), encoding='utf-8') as fh_:
 fails = 0
 W, D, F, N = ks.W, ks.D, ks.F, ks.N
 DAY = dt.datetime(2026, 12, 15, 14)
-ORDER = ['ccull', 'tprefetch', 'thold', 'plean', 'tcull', 'scope', 'tupd', 'own']
-ON = {'ccull': 35, 'tprefetch': 35, 'thold': 40, 'plean': 15, 'tcull': 35, 'scope': 45, 'tupd': 35, 'own': 200}
+ORDER = ['ccull', 'thold', 'plean', 'tcull', 'scope', 'tupd', 'own']
+ON = {'ccull': 35, 'thold': 40, 'plean': 15, 'tcull': 35, 'scope': 45, 'tupd': 35, 'own': 200}
 TU = ('terrain update vis: sec=10.1 frames=37 calls=1.00 objects=19527 samples=18.0 marked=8200 after=9100 ms=0.351 ours_warm_ms=0.060 same=37 differ=0 left=0',
       'terrain update ref: files=3.00 objects=3400 samples=15.0 pairs=51000 records=900 filters=12 own_test=0 cull=0.0 ms=0.640 walk_ms=0.040 same=111 differ=0 left=0',
       'terrain update veh: frames=37 calls=1200.0 repeats=700.0 repeat_pct=58.3 ms=0.290 repeat_ms=0.160 net_ms=0.139 differ=0 odd=0 full=0 other_threads=0.0',
@@ -52,10 +52,6 @@ TD = 'tree cull: depth state at a tree draw: depth 1 write 1 func 7, stencil 0 r
 PL = 'payload lean: PayloadLean=1 (hook counts per thread on, material check prefetch on, G-buffer observer early leave on, recorder event calls on)'
 
 
-def span(t, steps=1300.0, asked=1290.0, lost=0, obs='-', fault=0, on=1, items=1300.0):
-    return (t, f'terrain span: on={on} ahead=16 sec=5.0 frames=300 calls=8.00 items={items:.1f} span_ms=1.2000 steps={steps:.1f} asked={asked:.1f} lost={lost} hook_ns=2.50 observer={obs} fault={fault}')
-
-
 def lines_of(key, n):
     """[(seconds after the key is switched on, line)] of a healthy instrument."""
     if key == 'ccull':
@@ -63,8 +59,6 @@ def lines_of(key, n):
         for t in range(7, n, 6):
             ls += [(t, CC), (t, CV.format(0)), (t, CV.format(1)), (t, CP)]
         return ls + [(n + 1, 'compute cull: observer off')]
-    if key == 'tprefetch':
-        return [(1, 'terrain prefetch: on=1 ahead=16 timed=1 (hook 2.50 ns an item)')] + [span(t) for t in range(6, n, 5)] + [(n + 1, 'terrain prefetch: off')]
     if key == 'thold':
         return [(1, 'terrain hold: on, measure only, same frame, six slots (one frame in 64 captured whole, timer read 6.4 ns, a hook in a timed item 5.0 ns)')] + \
                [(t, l) for t in range(6, n, 5) for l in tth.window(1)] + [(n + 1, 'terrain hold: off')]
@@ -159,9 +153,9 @@ def patches(ls):
 
 def synthetic():
     r = ks.judge(start())
-    check(list(r['keys'].items()) == [(k, W) for k in ORDER], 'eight healthy instruments: all WORKS', json.dumps(r, indent=1, default=str))
+    check(list(r['keys'].items()) == [(k, W) for k in ORDER], 'seven healthy instruments: all WORKS', json.dumps(r, indent=1, default=str))
     # 1: the install
-    for k, rx in (('ccull', 'compute cull'), ('tprefetch', 'terrain'), ('thold', 'terrain hold'), ('plean', 'payload lean'), ('tcull', 'tree cull'), ('tupd', 'terrain update'), ('own', 'own census')):
+    for k, rx in (('ccull', 'compute cull'), ('thold', 'terrain hold'), ('plean', 'payload lean'), ('tcull', 'tree cull'), ('tupd', 'terrain update'), ('own', 'own census')):
         only(k, D, 'silent', without(rx), 'not installed')
     only('thold', D, 'refused', lambda ls: [(1, 'terrain hold: not installed: a vtable slot is hooked by another part (retried every 10 s)')], 'hooked by another part')
     # 2: what it reads
@@ -171,15 +165,6 @@ def synthetic():
     only('ccull', D, 'a buffer rewritten', sub((r'vb_changed=0', 'vb_changed=1')), 'vb_changed=1')
     only('ccull', D, 'no lines', without('total'), 'no total line')
     only('ccull', D, 'one view only', without('view=1'), 'view 1: no line')
-    only('tprefetch', D, 'items not followed', sub((r'steps=[\d.]+', 'steps=900.0')), 'it followed 69')
-    only('tprefetch', D, 'nothing asked for', sub((r'asked=[\d.]+', 'asked=0.0')), 'nothing asked')
-    r = ks.judge(start({'tprefetch': sub((r'lost=0', 'lost=24'), (r'steps=[\d.]+', 'steps=1291.0'))}), ORDER)
-    check(r['keys']['tprefetch'] == W and 'lost in 144 of 14400 calls (1.00 %), 0.69 % of the items not read ahead' in r['read']['tprefetch'], 'tprefetch: its place lost now and then: said, within the flight\'s limit', r['read'])
-    r = ks.judge(start({'tprefetch': sub((r'lost=0', 'lost=1200'), (r'steps=[\d.]+', 'steps=780.0'))}), ORDER)
-    check(r['keys']['tprefetch'] == D and '40.00 % of the items not read ahead' in r['read']['tprefetch'], 'tprefetch: lost after the first loop in half of the calls: mended first', r['read'])
-    only('tprefetch', D, 'an observer on its hook', sub((r'observer=-', 'observer=hold')), 'another observer')
-    only('tprefetch', D, 'no items', sub((r'items=[\d.]+', 'items=0.0'), (r'steps=[\d.]+', 'steps=0.0')), 'no items')
-    only('tprefetch', D, 'one line', lambda ls: ls[:1] + ls[3:4] + ls[-1:], '1 whole lines')
     only('thold', D, 'frames dropped', lambda ls: ls[:1] + [(t, l) for t in range(6, 40, 5) for l in tth.window(1, dropped=30)] + ls[-1:], 'recorded frames dropped')
     only('thold', D, 'a line missing', lambda ls: [x for i, x in enumerate(ls) if i != 90], 'lines missing')
     only('thold', D, 'no window', without('block='), '0 whole windows')
@@ -233,26 +218,25 @@ def synthetic():
     only('thold', F, 'a hook stays', lambda ls: ls[:-1] + [(41, 'terrain hold: waiting for a hook to leave')], 'waiting for a hook')
     only('own', D, 'its slot taken', lambda ls: ls[:-1] + [(199, 'own census: a slot was taken by another part: out'), ls[-1]], 'a slot was taken')
     only('own', F, 'a hook did not leave', lambda ls: ls + [(202, 'own census: a hook did not leave; its state is kept')], 'did not leave')
-    only('tprefetch', F, 'a read failed', lambda ls: ls + [(20, 'terrain prefetch: a read failed; off for this session')], 'a read failed')
     only('ccull', F, 'a fault', lambda ls: ls + [(20, 'compute cull: a fault in the observer: off for this session')], 'a fault')
     only('plean', F, 'a recorder latched off', lambda ls: ls + [(9, '  verify: differences found or a fault -> recorder NOT SAFE, latched off for this session')], 'NOT SAFE')
     # an off line of another key is not this one's
-    r = ks.judge(start({'thold': lambda ls: ls[:-1] + [(39, 'terrain prefetch: off')]}), ORDER)
+    r = ks.judge(start({'thold': lambda ls: ls[:-1] + [(39, 'tree cull: observer off')]}), ORDER)
     check(r['keys']['thold'] == F, 'another key\'s off line does not count', r)
-    t_thold = 60 + 35 + 6 + 35 + 6
+    t_thold = 60 + 35 + 6
     r = ks.judge(start(dcs=[(t_thold + 12, 'ERROR   EDCORE (Main): # C0000005 ACCESS VIOLATION at 00007FF8 00:00000000')]), ORDER)
-    check(r['keys']['thold'] == F and [v for k, v in r['keys'].items() if k != 'thold'] == [W] * 7, 'an access violation in dcs.log belongs to the key that was on', json.dumps(r, default=str))
+    check(r['keys']['thold'] == F and [v for k, v in r['keys'].items() if k != 'thold'] == [W] * 6, 'an access violation in dcs.log belongs to the key that was on', json.dumps(r, default=str))
     r = ks.judge(start(dark='own'), ORDER)
     check(r['keys']['own'] == F, 'no picture after the last key', json.dumps(r, default=str))
     # the flight as a whole
     r = ks.judge(start(stop=('thold', 20)), ORDER)
-    check([r['keys'][k] for k in ORDER] == [W, W, N, N, N, N, N, N], 'cut short without a crash: the rest NO DATA', json.dumps(r, default=str))
+    check([r['keys'][k] for k in ORDER] == [W, N, N, N, N, N, N], 'cut short without a crash: the rest NO DATA', json.dumps(r, default=str))
     r = ks.judge(start(stop=('thold', 20), rj={'exitKilled': True}), ORDER)
-    check([r['keys'][k] for k in ORDER] == [F, F, F, N, N, N, N, N], 'DCS killed: every key that had been on is a FAULT', json.dumps(r, default=str))
+    check([r['keys'][k] for k in ORDER] == [F, F, N, N, N, N, N], 'DCS killed: every key that had been on is a FAULT', json.dumps(r, default=str))
     r = ks.judge(start(exit_note=False), ORDER)
     check(set(r['keys'].values()) == {N}, 'an exit nobody saw: no WORKS', json.dumps(r, default=str))
-    r = ks.judge(start(keys=ORDER[:4]), ORDER)
-    check([r['keys'][k] for k in ORDER] == [W] * 4 + [N] * 4, 'a key that was asked for and not flown: NO DATA', json.dumps(r, default=str))
+    r = ks.judge(start(keys=ORDER[:3]), ORDER)
+    check([r['keys'][k] for k in ORDER] == [W] * 3 + [N] * 4, 'a key that was asked for and not flown: NO DATA', json.dumps(r, default=str))
     # the limits are those of the keys' own flights
     for spec, rules, pre in (('ccull_observer', ks.CCULL + ks.CCULL_POOL, ''), ('tcull_observer', ks.TCULL, 'f1_')):
         s = json.load(open(os.path.join(HERE, 'specs', spec + '.json'), encoding='utf-8'))

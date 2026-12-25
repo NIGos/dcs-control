@@ -66,7 +66,7 @@ const NotParts kNotParts[] = {
     {"tuning of a part: acts only while that part is on",
      "keepFraction safetyNdc nativeKeepFraction saccadeDeg saccadeHoldFrames focusRatio apexTolerance debugHole "
      "slabBytes "
-     "cascadeCacheMask cascadeCacheMaxAge cascadeCacheMarginPct cascadeCacheVerify cascadeCacheNear "
+     "cascadeCacheMask cascadeCacheMaxAge cascadeCacheMarginPct cascadeCacheVerify "
      "splitFilterOps shadowRecorderScope "
      "shadowRecorderWaitUs shadowRecorderPriority shadowRecorderSplit shadowRecorderHelpers shadowRecorderInstancing "
      "shadowRecorderNest smallGpuBundle recordersEmulatedLists "
@@ -82,9 +82,6 @@ const NotParts kNotParts[] = {
     {"R2 prefilter size cache and the 2026-12-14 O2 fast reject (vb_spread.h): the prefilter's own table and where its "
      "rejects go, exact (one-way); off by default",
      "billboardPrefilterCache billboardFastReject"},
-    {"terrain item list read ahead (terrain_slots.h): prefetch instructions in DCS's own item loop, exact; the worker passes 0 "
-     "under the kill switch; off by default",
-     "terrainPrefetch terrainPrefetchAhead"},
     {"small payload savings as one set (config.inc kPl*): how our own hooks count, check and signal, exact; off by default",
      "payloadLean"},
     {"the hooks' locks as one set (config.inc kHl*): how our own hooks count, exact; off by default",
@@ -102,7 +99,7 @@ const NotParts kNotParts[] = {
      "computeCull computeCullFloor computeCullFocus computeCullFocusFloor computeCullMB"},
     {"leaving out the terrain items a proof shows empty (empty_item_lever.h): exact, checked and read back; the worker passes it off "
      "under the kill switch, a benchmark and PerceptionOnly (worker.inc lk.on); off by default",
-     "emptyItemSkip emptyItemSkipFlight emptyItemSkipAhead emptyItemSkipView emptyItemSkipVert emptyItemSkipLean emptyItemSkipCascade emptyItemSkipMove emptyItemSkipLogSec"},
+     "emptyItemSkip emptyItemSkipFlight emptyItemSkipAhead emptyItemSkipView emptyItemSkipVert emptyItemSkipCascade emptyItemSkipMove emptyItemSkipLogSec"},
     {"cube overlap (cube_overlap.h): the same dispatches without waits nothing needs, or one dispatch checked bit for bit on this GPU, exact, off for the session when runs break or the check differs; the "
      "worker passes 0 under the kill switch, SetEngineOff clears it at once; off by default",
      "cubeOverlap"},
@@ -142,7 +139,7 @@ const NotParts kNotParts[] = {
      "suiteFrameStartGapSec suiteRunnableThreads suiteRunnableThreadsSec suiteRunnableThreadsEvery suiteBenchFrameHeap "
      "billboardVbSpreadTiming billboardVbSpreadTimePasses billboardVbSpreadLogSec billboardVbSpreadBlock asubGpuGridTiming asubGpuGridLogSec "
      "asubGpuGridBlock smallExactOff rtLeanOff smallRt2Timing smallExactLogSec smallExactBlock smallExact2Off suitePassInfoCacheVerify "
-     "suiteCheckBoundCacheVerify rtmLightDiag rtmEmptyIndirect rtmEmptyEvery rtmEmptyOracle rtmEmptyOracleEvery rtmEmptyOracleDump rtmEmptyItemsCount rtmEmptyItemsCountDir rtmEmptyItemsSkip rtmEmptyItemsSkipList rtmEmptyItemSkipSplit rtmEmptyItemSkipVertSplit rtmEmptyItemSkipLeanSplit rtmEmptyItemSkipCascadeSplit rtmTerrainRt "
+     "suiteCheckBoundCacheVerify rtmLightDiag rtmEmptyIndirect rtmEmptyEvery rtmEmptyOracle rtmEmptyOracleEvery rtmEmptyOracleDump rtmEmptyItemsCount rtmEmptyItemsCountDir rtmEmptyItemsSkip rtmEmptyItemsSkipList rtmEmptyItemSkipSplit rtmEmptyItemSkipVertSplit rtmEmptyItemSkipCascadeSplit rtmTerrainRt "
      "rtmLogSec rtmBlock ownCensusOn ownCensusLogSec ownCensusBlock "
       "tholdOn tholdWithSkip tholdSample tholdLogSec tholdBlock "
      "suiteBenchCull suiteBenchTimer d3dMeter recorderDetail logCensus costTiming maskReplayCensus perfIntervalSec "
@@ -707,11 +704,9 @@ const KeyRow kKeys[] = {
     {L"D3D", L"EmptyItemSkipFlight", kNum, L"0", IV(g_cfg.emptyItemSkipFlight)},  // the app writes 1 with Leave out empty terrain items
     {L"D3D", L"ComputeCull", kNum, L"0", IV(g_cfg.computeCull)},  // the app writes 2 with Leave out tiny terrain triangles
     {L"D3D", L"CubeOverlap", kNum, L"0", IV(g_cfg.cubeOverlap)},  // the app writes 1 with Faster terrain and shader paths
-    {L"D3D", L"TerrainPrefetch", kNum, L"0", IV(g_cfg.terrainPrefetch)},  // no app key (terrain item list read ahead)
     {L"D3D", L"PayloadLean", kNum, L"0", IV(g_cfg.payloadLean)},  // small payload savings, one set; the app writes 3 with Multi-threaded G-buffer
     {L"ChainFast", L"AsubGpuGrid", kNum, L"0", IV(g_cfg.asubGpuGrid)},  // the app writes 1 (on) or 0
     {L"Shadows", L"CascadeCache", kNum, L"0", IV(g_cfg.cascadeCache)},
-    {L"Shadows", L"CascadeCacheNear", kNum, L"0", IV(g_cfg.cascadeCacheNear)},  // no app key (not exact, for measuring)
     {L"Model", L"AllocSlabs", kNum, L"0", IV(g_cfg.allocSlabs)},
     {L"Model", L"PlainTriangleCounter", kNum, L"0", IV(g_cfg.triPlain)},
     {L"Model", L"FrameHeapSlabs", kNum, L"0", IV(g_cfg.frameHeapSlabs)},

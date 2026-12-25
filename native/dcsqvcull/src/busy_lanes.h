@@ -52,7 +52,7 @@ struct InFlight {
   Lane lane[kLanes];
   std::atomic<int> shared{0};
 
-  // Calls that came in on a lane, ever. No order with anything: for a count in a log.
+  // Calls that came in on a lane, ever. No order with anything: for the tests.
   uint64_t Entered() const {
     uint64_t n = 0;
     for (const Lane& l : lane) n += l.enter.load(std::memory_order_relaxed);
