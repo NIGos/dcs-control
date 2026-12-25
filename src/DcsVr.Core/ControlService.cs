@@ -727,7 +727,7 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
                 // A cockpit space listening test left on ([AudioTest] in DcsQvCull.ini) is not a profile setting: the
                 // re-apply ends it.
                 reason = ReadAudioTest() is not null ? "the listening test left on is ended"
-                    : LiveChangesInEffect(applied) ? "settings changed live are set back" : writers;
+                    : LiveRecords.ChangesInEffect(applied) ? "settings changed live are set back" : writers;
             // An OpenXR layer registered in Windows (Ultraleap hand tracking, the eye-tracker bridge) was turned on or off
             // since the last launch: the layers DCS loads, and their order, follow it only when the profile is applied
             // again (GitHub #35: turned on afterwards, Ultraleap loaded above Quad Views as in #20).
@@ -849,6 +849,9 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
         return written;
     }
 
+    /// <summary>What Live mode wrote since the launch (<see cref="LiveRecordStore"/>).</summary>
+    private LiveRecordStore LiveRecords => new(StateRoot);
+
     /// <summary>
     /// Live mode: writes now, also while DCS runs, the settings its components re-read in flight (<see cref="LiveSettings"/>).
     /// The draft is planned exactly as Launch DCS plans it; of the planned files only the live files are written
@@ -908,7 +911,7 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
         // What is in effect now (before this write): the applied profile with the settings written live since (R148: not
         // profile.json alone, which keeps the launched values, so a setting written live earlier is not "waiting" when
         // another change in its file waits, and one held back is "waiting" even when the draft is profile.json again).
-        var effective = InEffect(applied);
+        var effective = LiveRecords.InEffect(applied);
         var effectLaunch = JsonData.Deserialize<VrProfile>(effective.ToJsonString()).ForLaunch();
         var available = LiveSettings.AvailableFields(applied.Profile, journal, inventory.DcsSettings).ToHashSet(StringComparer.Ordinal);
         // The frame generation Fine-tune options run while the engine module does not run Canopy frame and aircraft trails
@@ -1033,7 +1036,7 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
         {
             var draftNode = JsonData.ProfileNode(draft);
             foreach (var name in fresh) effective[name] = draftNode[name]?.DeepClone();
-            SaveInEffect(applied.Profile, Originals.ReadCurrent() ?? journal, effective);
+            LiveRecords.Save(applied.Profile, Originals.ReadCurrent() ?? journal, effective);
         }
         var written = updates.Select(u => u.Path).ToArray();
         var message = (written.Length > 0 ? "Applied live: " + string.Join(" and ", written.Select(Path.GetFileName)) + " updated." : inEffect.Length > 0 ? "Already in effect." : "Nothing applied live.")
@@ -1074,63 +1077,6 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
         var entry = ReadAppliedProfile()?.Journal.Entries.FirstOrDefault(e => Path.GetFileName(e.Path).Equals(LiveSettings.EngineFile, StringComparison.OrdinalIgnoreCase) && !e.Deleted);
         try { return entry is null || !File.Exists(entry.Path) ? null : CockpitSpaceTest.Read(IniFile.Decode(File.ReadAllBytes(entry.Path))); }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return null; }
-    }
-
-    /// <summary>Live mode's record of what it wrote (live.json in the state folder): the live settings whose values in
-    /// effect differ from the applied profile.json, for that apply's journal, with each live file's record as it was then
-    /// (<see cref="LiveStamps"/>). Launch DCS (a new journal) or anything else that rewrites a live file makes its
-    /// values void for that file: then profile.json's values count, as before the record existed.</summary>
-    public sealed record LiveRecord(string JournalId, Dictionary<string, string> Values, Dictionary<string, string> Stamps);
-    private string LiveRecordPath => Path.Combine(StateRoot, "live.json");
-
-    /// <summary>A live file's record in the journal: its installed hash, or for a file its component also writes
-    /// (Cheeky), its owned values (Cheeky's own saves change the hash, not those).</summary>
-    private static Dictionary<string, string> LiveStamps(TransactionJournal journal)
-    {
-        var stamps = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var name in LiveSettings.Files)
-            if (journal.Entries.FirstOrDefault(e => Path.GetFileName(e.Path).Equals(name, StringComparison.OrdinalIgnoreCase)) is { } entry)
-                stamps[name] = LiveSettings.SelfWritten(name) && entry.IniValues is { } owned
-                    ? "ini:" + string.Join("\n", owned.Select(p => p.Key.ToLowerInvariant() + "=" + p.Value).Order(StringComparer.Ordinal)) : entry.InstalledSha256;
-        return stamps;
-    }
-
-    /// <summary>The settings in effect in the running DCS (as profile JSON): the applied profile.json with the live
-    /// settings written since (<see cref="LiveRecord"/>), each only while its files' records are still those it was
-    /// written with.</summary>
-    private System.Text.Json.Nodes.JsonObject InEffect(AppliedProfile applied)
-    {
-        var effective = JsonData.ProfileNode(applied.Profile);
-        LiveRecord? record;
-        try { record = File.Exists(LiveRecordPath) ? JsonData.Deserialize<LiveRecord>(File.ReadAllText(LiveRecordPath)) : null; }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Text.Json.JsonException or InvalidDataException or NotSupportedException) { record = null; }
-        if (record?.Values is null || record.Stamps is null || record.JournalId != applied.Journal.Id) return effective;
-        var stamps = LiveStamps(applied.Journal);
-        foreach (var (name, raw) in record.Values)
-        {
-            if (LiveSettings.Find(name) is not { } field || !effective.ContainsKey(name)) continue;
-            if (!field.In.All(f => record.Stamps.TryGetValue(f, out var then) && stamps.TryGetValue(f, out var now) && then == now)) continue;
-            try { effective[name] = System.Text.Json.Nodes.JsonNode.Parse(raw); }
-            catch (System.Text.Json.JsonException) { }
-        }
-        // A record that does not make a valid profile (a setting's type changed in an update) counts for nothing.
-        try { JsonData.Deserialize<VrProfile>(effective.ToJsonString()); }
-        catch (Exception e) when (e is System.Text.Json.JsonException or InvalidDataException or NotSupportedException) { return JsonData.ProfileNode(applied.Profile); }
-        return effective;
-    }
-
-    /// <summary>Settings written live since the launch are still in effect (<see cref="InEffect"/> differs from profile.json).</summary>
-    private bool LiveChangesInEffect(AppliedProfile applied) =>
-        !System.Text.Json.Nodes.JsonNode.DeepEquals(InEffect(applied), JsonData.ProfileNode(applied.Profile));
-
-    private void SaveInEffect(VrProfile applied, TransactionJournal journal, System.Text.Json.Nodes.JsonObject effective)
-    {
-        var profile = JsonData.ProfileNode(applied);
-        var values = LiveSettings.Fields.Select(f => f.Name).Where(n => effective.ContainsKey(n) && !System.Text.Json.Nodes.JsonNode.DeepEquals(effective[n], profile[n]))
-            .ToDictionary(n => n, n => effective[n]?.ToJsonString() ?? "null", StringComparer.Ordinal);
-        try { AtomicFile.WriteText(LiveRecordPath, JsonData.Serialize(new LiveRecord(journal.Id, values, LiveStamps(journal)))); }
-        // The record only sharpens what the result lists; without it they are counted against profile.json, as before.
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
     }
 
     /// <summary>
