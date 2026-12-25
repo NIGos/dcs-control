@@ -42,7 +42,7 @@ int main() {
     try {
         using namespace xrfg;
         using C = DiagnosticColor;
-        // ABI pinned identically by patches/cheeky/dcs_status_block.hpp.
+        // ABI pinned identically by native/cheeky/source/src/dcs_status_block.hpp.
         require(sizeof(DcsVrStatusV1) == 128 && offsetof(DcsVrStatusV1, reason) == 72 &&
             kDcsVrStatusMagic == 0x53525644U, "status ABI");
 

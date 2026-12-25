@@ -16,7 +16,7 @@
 
 namespace xrfg {
 
-// ABI shared with patches/cheeky/dcs_status_block.hpp (DcsVrStatusV1). The
+// ABI shared with native/cheeky/source/src/dcs_status_block.hpp (DcsVrStatusV1). The
 // static_asserts below pin the same layout on both sides.
 inline constexpr std::uint32_t kDcsVrStatusMagic = 0x53525644U; // "DVRS"
 inline constexpr std::uint32_t kDcsVrStatusVersion = 1U;

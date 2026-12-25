@@ -6,7 +6,7 @@
 // xrGetInstanceProcAddr answers XR_ERROR_FUNCTION_UNSUPPORTED before its dispatcher exists (patch 0038).
 //
 // This test builds that chain with the real layer DLLs: a stand-in for motion compensation (in this program), pupil
-// shift, the Quad Views built from patches/quadviews, and a fake runtime (in this program). Each scenario runs in a
+// shift, the Quad Views built from native/quadviews, and a fake runtime (in this program). Each scenario runs in a
 // child process (one copy of each DLL per process) with its own PupilShift.ini and LOCALAPPDATA (Quad Views' log):
 //   layer_chain_test <pupil shift dll> <quad views dll> <work dir>     every scenario, exit 0 when all pass
 // Without the Quad Views DLL (Quad Views not built in this checkout) it exits 2: ctest reports a skip.

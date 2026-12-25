@@ -16,7 +16,7 @@
 //                  encodeSrgb = 1 applies the transfer function here. With a UNORM application swapchain the source
 //                  already holds encoded values: encodeSrgb = 0.
 //
-// Focus alpha convention (dcsvr_two_layers_alpha, patches/quadviews/0023-two-layer-alpha.patch; dcsvrEdge.z):
+// Focus alpha convention (dcsvr_two_layers_alpha, Quad Views 0023; dcsvrEdge.z):
 //  0 the above: encoded colour not premultiplied, flags SOURCE_ALPHA | UNPREMULTIPLIED, UNORM target.
 //  1 premultiplied on the encoded values (bytes = encoded colour x alpha), flags SOURCE_ALPHA alone, UNORM target.
 //  2 the same bytes in an R8G8B8A8_UNORM_SRGB target: the pass returns the linear value whose sRGB encoding is the
@@ -24,8 +24,8 @@
 // The runtime probe (tools/runtime-probe) measured the Pimax compositor blending every variant on the stored (encoded)
 // values; 1 and 2 are the OpenXR default convention, which needs no UNPREMULTIPLIED handling in the compositor.
 //
-// Opaque focus (dcsvr_two_layers_alpha 3, patches/quadviews/0024-opaque-focus.patch, 0025-opaque-focus-rim.patch and
-// 0031-opaque-focus-wide-ramp.patch; dcsvrEdge.w = 1, z 0, focus pass only): the focus pass decides the fade, and every
+// Opaque focus (dcsvr_two_layers_alpha 3, Quad Views 0024, 0025 and 0031;
+// dcsvrEdge.w = 1, z 0, focus pass only): the focus pass decides the fade, and every
 // texel's colour is chosen for the alpha it stores. It computes the composed result over the whole focus rectangle
 // itself: the focus colour as in 0 (edge match tent, Far depth, fill) blended over the
 // periphery image (t3, the source the periphery layer shows) with the composition's fade, focus * a + periphery * (1 - a).
@@ -61,11 +61,11 @@
 //
 // Without Far depth every texel is a Load at the pixel (1:1, no filtering).
 //
-// Edge match (dcsvr_edge_match, patches/quadviews/0019-edge-match.patch; dcsvrEdge.x the share of the fade band, 0 off):
+// Edge match (dcsvr_edge_match, Quad Views 0019; dcsvrEdge.x the share of the fade band, 0 off):
 // the focus pass blurs the focus image in the band with the composition's tent. Its width needs only k, one periphery
 // texel in focus texels, which the composition takes from both views' derivatives; here the compositor enlarges the
 // periphery after this pass, so the CPU computes k from the two source sizes and fields of view (dcsvrEdge.y,
-// patches/quadviews/0021-two-layer-edge-match.patch). Off, the output is the pass as before (tests/quadviews-composition).
+// Quad Views 0021). Off, the output is the pass as before (tests/quadviews-composition).
 //
 // Far depth (dcsvrWarp.x = 1, the field at t2): the composition moves its two samples of an output pixel, the focus
 // image's and the periphery's, by one backward displacement b read from the field at the pixel's focus position

@@ -740,7 +740,7 @@ void ReplaceOnce(std::string& text, const std::string& from, const std::string& 
     text.replace(at, from.size(), to);
 }
 
-// The composition with Far depth, as patches/quadviews/0015-far-depth.patch has it (same anchors, exact-match once; the test
+// The composition with Far depth, as Quad Views 0015 made it (same anchors, exact-match once; the test
 // checks the built shader equals this).
 std::string InjectProjectionPS(std::string ps) {
     ReplaceOnce(ps, "    float focusViewShape;\n};",
@@ -993,7 +993,7 @@ struct Image {
 struct PsConstants {
     float smoothingArea;
     uint32_t ignoreAlpha, unpremultiplied, debugFocusView;
-    float edgeMatch;  // dcsvr_edge_match (patches/quadviews/0019-edge-match.patch; 0 here: off)
+    float edgeMatch;  // dcsvr_edge_match (Quad Views 0019; 0 here: off)
     float focusViewShape;
     float pad[2];
     float warp[4];

@@ -10,7 +10,7 @@
 // at 0 must equal it pixel for pixel, with a non-zero field bound at t2 that it must not read. Given the DLL's generated
 // shader header, the same holds for the DLL's own bytecode against the reference compiled as fxc compiles it.
 //
-// Given OFXR's foveated_compose.hlsl (patches/ofxr-djules75/0099, the foveated single layer), its composition of the
+// Given OFXR's foveated_compose.hlsl (OFXR 0099, the foveated single layer), its composition of the
 // opaque focus layer over the periphery against the composition as well (see "OFXR 0099" below).
 //
 //   qv_composition_test.exe <quad views openxr-api-layer dir> <FidelityFX-CAS ffx-cas dir> [<built ProjectionPS.h>
