@@ -1,5 +1,6 @@
 #include "gaze_foveation.hpp"
 #include "dcs_quad_focus_policy.hpp"
+#include "dcs_status_block.hpp"
 
 #include "cheeky_gaze_abi.h"
 #include "runtime.hpp"

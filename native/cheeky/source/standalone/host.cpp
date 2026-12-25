@@ -2,6 +2,7 @@
 #include "vulkan_overlay.hpp"
 #include "runtime_host_api.hpp"
 #include "overlay.hpp"
+#include "../src/dcs_log_roll.hpp"
 #include <d3d11.h>
 #include <d3d12.h>
 #include <dxgi1_6.h>

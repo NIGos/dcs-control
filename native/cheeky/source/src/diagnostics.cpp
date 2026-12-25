@@ -413,9 +413,24 @@ void diagnostic_note_frame_rate(
     frame_timing.sample_count = 0U;
 }
 
+namespace {
+std::atomic<std::int64_t> last_reader_ns{};
+constexpr std::int64_t reader_hold_ns = 3'000'000'000LL;
+}
+
+void diagnostic_note_reader() noexcept {
+    last_reader_ns.store(steady_now_ns(), std::memory_order_release);
+}
+
+bool diagnostic_reader_active() noexcept {
+    const auto last = last_reader_ns.load(std::memory_order_acquire);
+    return last != 0 && steady_now_ns() - last <= reader_hold_ns;
+}
+
 bool diagnostic_should_sample_gpu_time(
     const DiagnosticGpuTiming timing
 ) noexcept {
+    if (!diagnostic_reader_active()) return false; // DCS Control (audit 2026-12-08, item 6)
     const auto now = steady_now_ns();
     auto& last = timing_accumulators[timing_index(timing)].last_sample_ns;
     auto expected = last.load(std::memory_order_acquire);
@@ -450,7 +465,8 @@ void diagnostic_note_d3d11_transport_status(
     );
 }
 
-DiagnosticSnapshot diagnostic_snapshot(const DiagnosticApi api) noexcept {
+DiagnosticSnapshot diagnostic_snapshot(const DiagnosticApi api, const bool counts_as_reader) noexcept {
+    if (counts_as_reader) diagnostic_note_reader();
     const auto& data = for_api(api);
     const auto transport_gpu_ms = load_gpu_time(data.transport_gpu_ms_bits);
     const auto foveated_dlss_gpu_ms = load_gpu_time(

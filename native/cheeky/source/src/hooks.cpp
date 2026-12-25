@@ -1,4 +1,5 @@
 #include "vulkan_observer.hpp"
+#include "dcs_log_roll.hpp"
 #include "dcs_quad_focus_env.hpp"
 #include "ngx_frame_contract.hpp"
 #include "exposure_diagnostics.hpp"
@@ -500,6 +501,11 @@ void hook_debug_emergency_logf(const char* const format, ...) noexcept {
     buffer[length] = '\0';
     OutputDebugStringA(buffer);
     if (hook_debug_crash_log_path[0] == L'\0') return;
+    // DCS VR Control: the first write of this process rolls a full log to .prev.log and starts with a header line.
+    static std::atomic<bool> dcs_crash_log_started{};
+    const bool dcs_first_write = !dcs_crash_log_started.exchange(true, std::memory_order_relaxed);
+    if (dcs_first_write)
+        static_cast<void>(cheeky::dcsvr::dcs_roll_log_above(hook_debug_crash_log_path, cheeky::dcsvr::dcs_crash_log_roll_bytes));
     const auto file = CreateFileW(
         hook_debug_crash_log_path,
         FILE_APPEND_DATA,
@@ -513,6 +519,15 @@ void hook_debug_emergency_logf(const char* const format, ...) noexcept {
     LARGE_INTEGER existing{};
     if (GetFileSizeEx(file, &existing) && existing.QuadPart >= 8LL*1024*1024) { CloseHandle(file); return; }
     DWORD written{};
+    if (dcs_first_write) {
+        SYSTEMTIME now{};
+        GetLocalTime(&now);
+        wchar_t exe[MAX_PATH]{};
+        static_cast<void>(GetModuleFileNameW(nullptr, exe, MAX_PATH));
+        char header[256]{};
+        const auto header_length = cheeky::dcsvr::dcs_crash_log_header(header, sizeof(header), now, GetCurrentProcessId(), exe);
+        if (header_length) static_cast<void>(WriteFile(file, header, static_cast<DWORD>(header_length), &written, nullptr));
+    }
     static_cast<void>(WriteFile(
         file,
         buffer,
@@ -557,6 +572,7 @@ LONG CALLBACK hook_debug_exception_handler(
     if (reporting) return EXCEPTION_CONTINUE_SEARCH;
     reporting = true;
     struct ReportingReset { bool& flag; ~ReportingReset() { flag = false; } } reset{reporting};
+    if (const auto flush_trace = trace_crash_flush.load(std::memory_order_acquire)) flush_trace(); // DCS Control: the trace lines before the fault
 
     // First-chance exceptions may be handled by the application's SEH probes.
     // UEVR's guarded UObject candidate checks can generate these continuously.

@@ -20,6 +20,17 @@
 #include "../third_party/openxr/include/openxr/openxr_platform.h"
 #include "../third_party/openxr/include/openxr/openxr_loader_negotiation.h"
 #include "../openxr_layer/projection_selection.hpp"
+#include "../src/dcs_status_block.hpp"
+#include "../src/diagnostics.hpp"
+#include "../src/dcs_trace_ring.hpp"
+#include <atomic>
+#include <cstdio>
+#include <mutex>
+#include <sstream>
+#include <string>
+#include "../src/dcs_log_roll.hpp"
+#include <filesystem>
+#include <fstream>
 #include "cheeky_gaze_abi.h"
 #include "timing_list_alias.hpp"
 
@@ -2028,6 +2039,95 @@ int run_openxr_calibration_format_tests() {
     } catch (const std::exception& e) {
         std::cerr << "HDR calibration: " << e.what() << '\n' << eye_calibration_json() << '\n';
         cleanup();
+        return 1;
+    }
+}
+#include "dcs_status_tests.inc"
+int run_dcs_status_tests() {
+    try { dcs_status_block_test(); return 0; }
+    catch (const std::exception& e) { std::cerr << "DCS VR status block: " << e.what() << '\n'; return 1; }
+}
+int run_dcs_trace_ring_tests() {
+    using cheeky::dcsvr::DcsTraceRing;
+    using cheeky::dcsvr::dcs_trace_ring_try_flush;
+    try {
+        std::string out;
+        std::vector<std::size_t> writes;
+        const auto sink = [&](const char* data, std::size_t size) noexcept { out.append(data, size); writes.push_back(size); };
+        {
+            DcsTraceRing<16> ring;
+            ring.append("aaaa\n", 5, sink); ring.append("bbbb\n", 5, sink); ring.append("cccc\n", 5, sink);
+            require(out.empty() && ring.pending() == 15U, "lines wait in the ring");
+            ring.append("dddd\n", 5, sink);
+            require(out == "aaaa\nbbbb\ncccc\n" && writes.size() == 1U && ring.pending() == 5U,
+                "a line that does not fit writes the waiting ones first, in one write");
+            ring.append("0123456789abcdefXYZ\n", 20, sink);
+            require(out == "aaaa\nbbbb\ncccc\ndddd\n0123456789abcdefXYZ\n" && ring.pending() == 0U,
+                "a line longer than the ring follows the waiting ones");
+            const auto before = writes.size();
+            ring.flush(sink);
+            require(writes.size() == before, "an empty ring writes nothing");
+        }
+        {
+            std::mutex mutex;
+            DcsTraceRing<64> ring;
+            out.clear();
+            { std::lock_guard lock(mutex); ring.append("x\n", 2, sink); }
+            bool refused_once{}, refused_waiting{};
+            mutex.lock();
+            std::thread([&] {
+                refused_once = !dcs_trace_ring_try_flush(mutex, 0U, [&] { ring.flush(sink); });
+                refused_waiting = !dcs_trace_ring_try_flush(mutex, 20U, [&] { ring.flush(sink); });
+            }).join();
+            mutex.unlock();
+            require(refused_once && refused_waiting && out.empty() && ring.pending() == 2U,
+                "a no-wait flush is refused while another thread holds the lock, and keeps the line");
+            require(dcs_trace_ring_try_flush(mutex, 0U, [&] { ring.flush(sink); }) && out == "x\n",
+                "the next flush writes it");
+        }
+        {
+            // Four writers, a flusher and a no-wait flusher; the sequence number is taken under the lock, so the file must
+            // hold 0..N-1 in order, and each writer's lines in its own order.
+            constexpr unsigned writers = 4U, lines = 5000U;
+            std::mutex mutex;
+            DcsTraceRing<512> ring;
+            std::string file;
+            unsigned sequence{};
+            const auto file_sink = [&](const char* data, std::size_t size) noexcept { file.append(data, size); };
+            std::atomic<bool> stop{};
+            std::vector<std::thread> threads;
+            for (unsigned writer = 0; writer < writers; ++writer) threads.emplace_back([&, writer] {
+                for (unsigned i = 0; i < lines; ++i) {
+                    char line[64];
+                    std::lock_guard lock(mutex);
+                    const int n = std::snprintf(line, sizeof(line), "%u %u %u\r\n", sequence++, writer, i);
+                    ring.append(line, static_cast<std::size_t>(n), file_sink);
+                }
+            });
+            std::thread flusher([&] {
+                while (!stop.load()) {
+                    { std::lock_guard lock(mutex); ring.flush(file_sink); }
+                    static_cast<void>(dcs_trace_ring_try_flush(mutex, 0U, [&] { ring.flush(file_sink); }));
+                    std::this_thread::yield();
+                }
+            });
+            for (auto& thread : threads) thread.join();
+            stop.store(true);
+            flusher.join();
+            { std::lock_guard lock(mutex); ring.flush(file_sink); }
+            std::istringstream in(file);
+            unsigned expected{}, seq{}, writer{}, index{};
+            std::vector<unsigned> next(writers, 0U);
+            while (in >> seq >> writer >> index) {
+                require(seq == expected, "the lines keep the order they were appended in");
+                require(writer < writers && index == next[writer], "each writer's lines keep their order");
+                ++next[writer]; ++expected;
+            }
+            require(expected == writers * lines, "no line is lost");
+        }
+        return 0;
+    } catch (const std::exception& e) {
+        std::cerr << "DCS trace ring: " << e.what() << '\n';
         return 1;
     }
 }

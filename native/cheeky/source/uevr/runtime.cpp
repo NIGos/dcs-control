@@ -20,6 +20,8 @@
 #include "afw_compatibility.hpp"
 #include "version.h"
 #include "dcs_quad_focus_env.hpp"
+#include "dcs_trace_ring.hpp"
+#include "../src/dcs_log_roll.hpp"
 #include <atomic>
 #include <array>
 #include <cstdarg>
@@ -38,6 +40,8 @@ namespace {
 // unloadable host adapter, nor call into Lua or UEVR.
 struct State {
     std::mutex mutex, log_mutex;
+    // DCS Control (audit 2026-12-08, item 4): lines waiting for the persistence worker (under log_mutex).
+    cheeky::dcsvr::DcsTraceRing<128U * 1024U> log_ring;
     std::filesystem::path directory, config;
     HANDLE log{INVALID_HANDLE_VALUE}, save_event{}, owner{};
     bool started{}, graphics_ready{}, failed{};
@@ -57,6 +61,39 @@ struct State {
     std::string report_summary;
 };
 State& state() { static auto* instance = new State; return *instance; }
+// DCS Control (audit 2026-12-08, item 4): set once the log file is open, so the crash and process-exit flushes never
+// construct the state.
+std::atomic<bool> log_ring_live{};
+void write_log_file(State& s, const char* data, std::size_t size) noexcept {
+    if (s.log == INVALID_HANDLE_VALUE) return;
+    DWORD written{};
+    WriteFile(s.log, data, static_cast<DWORD>(size), &written, nullptr);
+}
+// The ring's lines to the log file, in order, in one write (under log_mutex).
+void flush_log_ring_locked(State& s) noexcept {
+    s.log_ring.flush([&](const char* data, std::size_t size) noexcept { write_log_file(s, data, size); });
+}
+void flush_log_ring() noexcept {
+    if (!log_ring_live.load(std::memory_order_acquire)) return;
+    try {
+        auto& s = state(); std::lock_guard lock(s.log_mutex);
+        flush_log_ring_locked(s);
+    } catch (...) {
+    }
+}
+// Waits at most wait_ms for the lock (0: one try); the lines stay in the ring when it is not taken.
+void flush_log_ring_no_wait(unsigned wait_ms) noexcept {
+    if (!log_ring_live.load(std::memory_order_acquire)) return;
+    auto& s = state();
+    static_cast<void>(cheeky::dcsvr::dcs_trace_ring_try_flush(s.log_mutex, wait_ms, [&] { flush_log_ring_locked(s); }));
+}
+// The crash handler's write (hooks.cpp, the vectored exception handler): the faulting thread may hold the lock.
+void flush_log_ring_for_crash() noexcept { flush_log_ring_no_wait(0U); }
+// Flushes the ring when the scope ends (every way out of a start).
+struct LogRingFlushAtExit { ~LogRingFlushAtExit() { flush_log_ring(); } };
+// The runtime DLL is pinned, so its static objects end only at process exit, after the persistence worker is gone: the
+// last second's lines are written then (one try: a thread that held the lock may have been ended mid-write).
+struct LogRingFlushAtProcessExit { ~LogRingFlushAtProcessExit() { flush_log_ring_no_wait(0U); } } log_ring_flush_at_process_exit;
 // DllMain detach uses only these atomics, never state() construction or a lock.
 std::atomic<bool> adapter_attached{};
 std::atomic<std::uint64_t> active_attachment{};
@@ -240,6 +277,7 @@ DWORD WINAPI persistence_worker(void*) {
     auto& s = state();
     for (;;) {
         WaitForSingleObject(s.save_event, INFINITE);
+        flush_log_ring(); // DCS Control (audit 2026-12-08, item 4): the trace lines of the last second
         try {
             if (s.save_requested.exchange(false)) {
                 Settings settings; std::uint64_t revision;
@@ -334,23 +372,29 @@ bool configure_graphics(State& s, std::uint32_t renderer, void* device, void* qu
 void set_addon_modules(HMODULE, HMODULE) noexcept {}
 void trace_event(const char* format, ...) noexcept {
     if (!format) return;
-    auto& s = state(); std::lock_guard lock(s.log_mutex);
-    if (s.log == INVALID_HANDLE_VALUE) return;
+    auto& s = state();
     char message[3072]{};
     va_list args; va_start(args, format); vsnprintf_s(message, sizeof(message), _TRUNCATE, format, args); va_end(args);
     SYSTEMTIME now; GetLocalTime(&now); char line[3328]{};
     const auto n = snprintf(line, sizeof(line), "%02u:%02u:%02u.%03u [T%lu] %s\r\n", now.wHour, now.wMinute, now.wSecond, now.wMilliseconds, GetCurrentThreadId(), message);
-    if (n > 0) { DWORD written; WriteFile(s.log, line, static_cast<DWORD>((std::min)(static_cast<std::size_t>(n), sizeof(line)-1)), &written, nullptr); }
+    if (n <= 0) return;
+    // DCS Control (audit 2026-12-08, item 4): into the ring, not the file; the persistence worker writes it.
+    const auto length = (std::min)(static_cast<std::size_t>(n), sizeof(line) - 1);
+    std::lock_guard lock(s.log_mutex);
+    if (s.log == INVALID_HANDLE_VALUE) return;
+    s.log_ring.append(line, length, [&](const char* data, std::size_t size) noexcept { write_log_file(s, data, size); });
 }
 void close_trace_log() noexcept {} // The runtime and log stay resident until process exit.
 void log_message(int level, const char* message) noexcept { trace_event("[%d] %s", level, message ? message : ""); }
 void log_info(const char* message) noexcept { log_message(3, message); }
 void log_warning(const char* message) noexcept { log_message(2, message); }
-void log_error(const char* message) noexcept { log_message(1, message); }
+void log_error(const char* message) noexcept { log_message(1, message); flush_log_ring(); } // DCS Control: an error line is written at once
 }
 
 using namespace cheeky::foveated_dlss;
 extern "C" __declspec(dllexport) bool CheekyRuntime_Start(const CheekyRuntimeStart* input) {
+    LogRingFlushAtExit flush_log_at_exit; // DCS Control (audit 2026-12-08, item 4)
+    trace_crash_flush.store(&flush_log_ring_for_crash, std::memory_order_release); // the crash handler writes the ring too
     try {
         if (!input || input->size != sizeof(*input) || input->abi != cheeky_runtime_abi ||
             !input->config_directory || !*input->config_directory || !input->attachment) return false;
@@ -369,8 +413,12 @@ extern "C" __declspec(dllexport) bool CheekyRuntime_Start(const CheekyRuntimeSta
             s.directory = input->config_directory;
             std::filesystem::create_directories(s.directory);
             s.config = s.directory / L"CheekyFoveatedDLSS.ini";
+            // DCS VR Control: a runtime log above 8 MiB is rolled to .prev.log first (dcs_log_roll.hpp).
+            static_cast<void>(cheeky::dcsvr::dcs_roll_log_above((s.directory / runtime_log_filename(s.host)).c_str(),
+                cheeky::dcsvr::dcs_runtime_log_roll_bytes));
             s.log = CreateFileW((s.directory / runtime_log_filename(s.host)).c_str(), FILE_APPEND_DATA,
                 FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+            log_ring_live.store(true, std::memory_order_release); // DCS Control (audit 2026-12-08, item 4)
             HMODULE resident{};
             if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
                 reinterpret_cast<LPCWSTR>(&CheekyRuntime_Start), &resident)) return false;
@@ -422,8 +470,14 @@ extern "C" __declspec(dllexport) bool CheekyUEVR_Start(const CheekyUEVRStart* in
     generic.host = CheekyRuntimeHost::uevr;
     return CheekyRuntime_Start(&generic);
 }
+// DCS Control (audit 2026-12-08, item 4): writes the trace lines waiting in the ring now, for an in-process reader of
+// the log file (the test host reads it after frames; the snapshot and command exports flush the same way).
+extern "C" __declspec(dllexport) void CheekyRuntime_FlushLog() { flush_log_ring(); }
 extern "C" __declspec(dllexport) void CheekyRuntime_Detach(std::uint64_t attachment) {
     if (!attachment || active_attachment.load(std::memory_order_acquire) != attachment) return;
+    // DCS Control (audit 2026-12-08, item 4): a host may detach from its DllMain at process exit (uevr/plugin.cpp),
+    // where a thread that held the log lock may be gone: wait for it 100 ms at most.
+    flush_log_ring_no_wait(100U);
     adapter_attached.store(false, std::memory_order_release);
     allow_afw_stereo_projection(false);
     eye_calibration_suspend();
@@ -456,6 +510,9 @@ extern "C" __declspec(dllexport) bool CheekyUEVR_PublishRenderingMode(std::uint6
         return true;
     } catch (...) { return false; }
 }
+#include "dcs_status_block.hpp"
+#include "../standalone/dcs_nr_hotkey.hpp"
+#include "dcs_status_runtime.inc"
 extern "C" __declspec(dllexport) void CheekyRuntime_Tick(std::uint64_t attachment, std::uint32_t renderer, void* device, void* queue) {
     try {
         if (!adapter_attached.load() || attachment != active_attachment.load()) return;
@@ -506,6 +563,7 @@ extern "C" __declspec(dllexport) void CheekyRuntime_Tick(std::uint64_t attachmen
                 settings.nr_enabled ? "yes" : "no");
         }
         nr_was_down = nr_down;
+        dcs_status_publish(s, renderer);
     } catch (...) { set_processing_allowed(false); }
 }
 extern "C" __declspec(dllexport) void CheekyUEVR_Tick(std::uint64_t attachment, std::uint32_t renderer, void* device, void* queue) {
@@ -514,6 +572,7 @@ extern "C" __declspec(dllexport) void CheekyUEVR_Tick(std::uint64_t attachment, 
 extern "C" __declspec(dllexport) bool CheekyRuntime_Command(std::uint64_t attachment, const char* command) {
     try {
         if (!command || strnlen_s(command, 8193) > 8192 || !adapter_attached.load() || attachment != active_attachment.load()) return false;
+        flush_log_ring(); // DCS Control (audit 2026-12-08, item 4): a command's reader finds the log current
         auto& s = state(); std::lock_guard lock(s.mutex);
         if (!attachment || !adapter_attached.load() || attachment != active_attachment.load()) return false;
         std::istringstream in(command); std::string protocol, request, action;
@@ -577,6 +636,7 @@ extern "C" __declspec(dllexport) bool CheekyUEVR_Command(std::uint64_t attachmen
 extern "C" __declspec(dllexport) bool CheekyRuntime_Snapshot(char* output, std::uint32_t capacity) {
     try {
         if (!output || !capacity) return false;
+        flush_log_ring(); // DCS Control (audit 2026-12-08, item 4): a snapshot's reader finds the log current
         output[0] = 0; auto& s = state(); std::lock_guard lock(s.mutex);
         const auto text = snapshot_locked(s);
         if (text.size() >= capacity) return false;

@@ -261,6 +261,9 @@ void verify_libovr(unsigned mode, HMODULE libovr, HMODULE pvr, CheekyRuntimeSnap
     proc<void(*)()>(libovr, "ovr_Shutdown")();
 }
 
+// DCS Control (audit 2026-12-08, item 4): the runtime's trace lines wait in a ring; a read of the log writes it first.
+void (*dcs_runtime_flush_log)() = nullptr;
+void dcs_flush_trace_log() { if (dcs_runtime_flush_log) dcs_runtime_flush_log(); }
 void verify_transport(CheekyRuntimeCommandFn command, CheekyRuntimeSnapshotFn get,
     std::uint64_t attachment, ID3D11Device* device, ID3D11DeviceContext* context, HMODULE ngx,
     const std::filesystem::path& log_path,bool depth24=false,bool backpressure=false,bool init_failure=false, const std::filesystem::path& game_feature_directory={}, bool release_drain=false) {
@@ -536,6 +539,7 @@ void verify_transport(CheekyRuntimeCommandFn command, CheekyRuntimeSnapshotFn ge
         if (expect_nr) require(contains(snapshot(get), "\"nr\":\"Active\""), "NR active after resize");
     };
     const auto allocations = [&] {
+        dcs_flush_trace_log();
         std::ifstream log(log_path);
         require(log.good(), "Read allocation diagnostics");
         std::array<unsigned, 3> counts{};
@@ -586,6 +590,7 @@ void verify_transport(CheekyRuntimeCommandFn command, CheekyRuntimeSnapshotFn ge
     puts("PASS: NR/SR resize preserves unrelated textures across all ring slots");
     require(command(attachment, "1\n22\nset\nEnabled=false\nNrEnabled=true"), "Enable independent NR-only transport");
     require(ngx_succeeded(evaluate(context, handle, &parameters, nullptr)), "NR-only transport evaluation");
+        dcs_flush_trace_log();
     context->Flush();
     require(contains(snapshot(get), "\"nr\":\"Active\""), "NR continues while foveated SR is disabled");
     require(command(attachment, "1\n23\nset\nEnabled=true\nNrEnabled=false\nWidth=0.63"), "Disable transport NR and restore shared fixture width");
@@ -708,6 +713,8 @@ int main(int argc, char** argv) {
         const auto detach = proc<CheekyRuntimeDetachFn>(runtime, "CheekyRuntime_Detach");
         const auto command = proc<CheekyRuntimeCommandFn>(runtime, "CheekyRuntime_Command");
         const auto get = proc<CheekyRuntimeSnapshotFn>(runtime, "CheekyRuntime_Snapshot");
+        if (!dcs_stereo_record || GetProcAddress(runtime, "CheekyRuntime_FlushLog"))
+            dcs_runtime_flush_log = proc<void (*)()>(runtime, "CheekyRuntime_FlushLog");
         const auto legacy_start = proc<CheekyUEVRStartFn>(runtime, "CheekyUEVR_Start");
         const auto publish_stereo = proc<CheekyUEVRPublishStereoFn>(runtime, "CheekyUEVR_PublishStereo");
         const auto publish_mode = proc<CheekyUEVRPublishRenderingModeFn>(runtime, "CheekyUEVR_PublishRenderingMode");
@@ -815,6 +822,7 @@ int main(int argc, char** argv) {
             fake_ngx = LoadLibraryW(ota_path.c_str()); require(fake_ngx != nullptr, "Load late transport OTA runtime");
             bool hooked{};
             for (unsigned i = 0; i < 400 && !hooked; ++i) {
+                dcs_flush_trace_log();
                 std::ifstream log(directory / "CheekyFoveatedDLSS-Standalone.log");
                 const std::string value((std::istreambuf_iterator<char>(log)), std::istreambuf_iterator<char>());
                 const auto found = value.find("DX11 OTA runtime discovered");

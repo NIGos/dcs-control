@@ -181,11 +181,17 @@ void diagnostic_note_frame_rate(
 [[nodiscard]] bool diagnostic_should_sample_gpu_time(
     DiagnosticGpuTiming timing
 ) noexcept;
+// DCS Control (audit 2026-12-08, item 6): the GPU timestamps are sampled only while a reader is attached. Called by
+// whoever reads the diagnostics (diagnostic_snapshot does, unless told it is not a reader) and by the status
+// publisher while the status block's mapping is held by a reader; sampling goes on for 3 s after the last call.
+void diagnostic_note_reader() noexcept;
+[[nodiscard]] bool diagnostic_reader_active() noexcept;
 void diagnostic_note_d3d11_execution_path(D3D11ExecutionPath path) noexcept;
 void diagnostic_note_d3d11_transport_status(D3D11TransportStatus status) noexcept;
 
 [[nodiscard]] DiagnosticSnapshot diagnostic_snapshot(
-    DiagnosticApi api
+    DiagnosticApi api,
+    bool counts_as_reader = true
 ) noexcept;
 [[nodiscard]] const char* motion_vector_space_name(
     MotionVectorSpace space

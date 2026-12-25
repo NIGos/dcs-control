@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Windows.h>
+#include <atomic>
 #include <cstdint>
 
 struct ID3D12CommandQueue;
@@ -15,6 +16,8 @@ void log_warning(const char* message) noexcept;
 void log_error(const char* message) noexcept;
 void trace_event(const char* format, ...) noexcept;
 void close_trace_log() noexcept;
+// DCS Control (audit 2026-12-08, item 4): set by the runtime, whose trace lines wait in a ring; the crash handler calls it.
+inline std::atomic<void (*)() noexcept> trace_crash_flush{nullptr};
 
 void note_d3d12_command_list_submission(
     ID3D12CommandQueue* queue,
