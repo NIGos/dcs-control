@@ -87,6 +87,44 @@ internal sealed partial class WebBridge
         }
         catch (Exception e) { return Task.FromResult(JsonData.Serialize(new { id, ok = false, error = e.Message })); }
     }
+    /// <summary>Read-only and cheap: polled by the page so Launch and Restore lock while DCS runs.</summary>
+    private async Task<string?> DcsStatusRequest(string json)
+    {
+        if (json.Length >= 512 || !json.Contains("\"dcsStatus\"", StringComparison.Ordinal)) return null;
+        string? id = null;
+        try
+        {
+            using var doc = JsonDocument.Parse(json);
+            if (doc.RootElement.GetProperty("action").GetString() != "dcsStatus") return null;
+            id = doc.RootElement.GetProperty("id").GetString();
+            // The offline verification host has no DCS: its smoke test says when one "runs" (Live mode's checks).
+            if (offline && doc.RootElement.TryGetProperty("data", out var simulate) && simulate.ValueKind == JsonValueKind.Object
+                && simulate.TryGetProperty("simulate", out var running) && running.ValueKind is JsonValueKind.True or JsonValueKind.False) _offlineDcs = running.GetBoolean();
+            if (offline && doc.RootElement.TryGetProperty("data", out var stuckData) && stuckData.ValueKind == JsonValueKind.Object
+                && stuckData.TryGetProperty("stuck", out var stuckNow)) _offlineStuck = stuckNow.ValueKind == JsonValueKind.String ? stuckNow.GetString() : null;
+            // Its census before a flight: "demo" (the audit's idle PC) or none; the next scan shows it.
+            if (offline && doc.RootElement.TryGetProperty("data", out var vramData) && vramData.ValueKind == JsonValueKind.Object
+                && vramData.TryGetProperty("vram", out var vramNow)) _offlineVram = vramNow.ValueKind == JsonValueKind.String && vramNow.GetString() == "demo" ? OfflineVramDemo() : null;
+            // Its DCS restarting between the offer and the confirm (review 07): the same process id, reused, started one
+            // tick later (the hardest case: only the exact start time tells them apart).
+            if (offline && doc.RootElement.TryGetProperty("data", out var restartData) && restartData.ValueKind == JsonValueKind.Object
+                && restartData.TryGetProperty("restart", out var restart) && restart.ValueKind == JsonValueKind.True) _offlineInstances = [new(4242, 639012345678901235)];
+            var runningNow = DcsRunning();
+            // Its DCS started without Launch DCS: the notice for the profile on screen (the decision itself has its own tests).
+            if (offline && doc.RootElement.TryGetProperty("data", out var startData) && startData.ValueKind == JsonValueKind.Object
+                && startData.TryGetProperty("otherStart", out var otherStart)) _launchNotice = otherStart.ValueKind == JsonValueKind.True ? LaunchNotice.For(_profile, runningNow) : null;
+            if (offline && _launchNotice is not null && doc.RootElement.TryGetProperty("data", out var quadData) && quadData.ValueKind == JsonValueKind.Object && quadData.TryGetProperty("otherQuad", out _)) _launchNotice = _launchNotice with { OtherQuadViews = true };
+            NoteDcsRunning(runningNow);
+            // While DCS runs, the watch's own 8 s reading (one at a time: asking a DCS that does not answer waits
+            // up to 5 seconds), not a second one beside it; gone, the count starts again at once.
+            var stuckFor = runningNow ? DcsStuckLast(true) : DcsStuck(false);
+            // DCS's own settings too: the pilot can change them while DCS runs (GitHub #87).
+            await RereadDcsSettings();
+            // The census's line too, which lands after the scan that started it.
+            return Reply(id, new { dcsRunning = runningNow, dcsStuck = stuckFor, dcsStuckIds = DcsStuckIds(stuckFor), vramLine = runningNow ? null : _vramLine, launchNotice = LaunchNoticeNow(runningNow), dcsSettings = capture is null ? _inventory.DcsSettings : null });
+        }
+        catch (Exception e) { return JsonData.Serialize(new { id, ok = false, error = e.Message }); }
+    }
     /// <summary>engineStatus and pupilStatus are read-only and polled every 5 s, so they are answered outside the command
     /// lock: a file dialog left open (Save, Import, a diagnostic package) would otherwise time them out.</summary>
     private Task<string>? StatusRequest(string json)
