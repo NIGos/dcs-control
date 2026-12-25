@@ -21,10 +21,11 @@ the depth target is multisampled, so the engine copies and pushes nothing (DcsQv
 MSAA n`, copies 0). Since GitHub #53 the engine pushes an MSAA notice instead (duty 5), the panel shows "Far depth:
 off with MSAA", the engine logs `far depth: off, DCS uses MSAA` once, and Checks warns (`dcs-msaa`).
 
-Eyes of different sizes are not supported either (GitHub #78: focus 1960x1888 left, 1824x1888 right): both eyes' fields
-are built and composed at one size, so `DepthImport::Check` refuses every frame (`Aspect` or `Viewport`) and the image
-stays as without Far depth. Quad Views logs `DCSVR Far depth: not applied, the headset's two eyes ...` once per session
-(patch 0044), and the diagnostic report's "Configured vs ran" table has a Far depth row for it.
+Eyes of different sizes are supported since patch 0052 (GitHub #78: 5704x5338 left, 5304x5338 right; refused before):
+each eye has its own field, of its own depth viewport's size, with its own frustum, jitter centre, gaze and direction to
+the other eye. `DepthImport::Check` compares each eye's viewport with its own focus image. One eye wider, taller, moved up,
+cropped or turned outward: both eyes' content moves by the same angle toward the other eye and stays level
+(`tests/depthwarp`, section `eyes`).
 
 ## 1. The curve
 
@@ -144,8 +145,8 @@ must match exactly once (the build stops otherwise):
 1. The thread submitting frames becomes the render thread: pushes from any other thread are refused (code 6).
 2. Each eye's orientation (the pose DCS submitted) and focus frustum (Quad Views' FOV for that display time, the DCS
    quirk's record, as the composition uses).
-3. `DepthImport::Validate` (focus aspect from the focus image, coverage required unless `allow_unmasked`) for an opaque
-   layer outside the focus debug view; with valid depth, each eye's `JitterCentreEstimator` takes gProj with Quad
+3. `DepthImport::Validate` (each eye's focus aspect from its focus image, coverage required unless
+   `allow_unmasked`) for an opaque layer outside the focus debug view; with valid depth, each eye's `JitterCentreEstimator` takes gProj with Quad
    Views' focus frustum as the reference.
 4. `ReuseHomography` for both eyes, from the held fields' orientation and frustum to this frame's.
 5. `DisparityController::BeginFrame`: the gaze record of the display time (valid, saccade), the tracker, the pupil shift
@@ -362,7 +363,7 @@ held fields) and counts the reason:
 - the same `generation`;
 - `VALID` and `REVERSE_Z` set;
 - a reverse-Z perspective gProj;
-- a viewport aspect within 1% of the focus image's, and the same viewport size for both eyes;
+- each eye's viewport aspect within 1% of its own focus image's (the two eyes may differ in size);
 - the engine's `displayTime`, if not 0, equal to the frame's;
 - the right camera to the right of the left camera;
 - overlay coverage on both views, unless `dcsvr_far_depth_allow_unmasked`.

@@ -31,12 +31,18 @@ enum class DepthReject : uint8_t {
     Generation,    // the two views of different generations (one from before a reload)
     Flags,         // not VALID, not REVERSE_Z
     Projection,    // gProj not a reverse-Z perspective
-    Aspect,        // the viewport's aspect is not the focus image's
+    Aspect,        // an eye's viewport has not the aspect of its focus image
     DisplayTime,   // the engine's display time is not this frame's
     Swap,          // left and right exchanged (camera positions against camera right)
-    Viewport,      // the two eyes' viewports of different sizes
     Coverage,      // no pre-overlay copy while Far depth requires it (the HUD would move)
     Count
+};
+
+// The two focus images' width / height, left and right.
+struct FocusAspect {
+    float eye[2]{};
+    FocusAspect(float both) : eye{both, both} {}
+    FocusAspect(float left, float right) : eye{left, right} {}
 };
 
 // No 16-bit depth: raw reverse-Z D16 with a 0.02 m near plane has a single step for all of 0.9-2.6 km and reads 0 (the
@@ -268,11 +274,11 @@ class DepthImport {
     }
 
     // Once per xrEndFrame, before any dispatch: both focus views fresh, of one engine frame and one generation,
-    // flagged valid reverse-Z, a reverse-Z perspective, viewports of one size and of the focus image's aspect
-    // (focusAspect = width / height), this display time when the engine knows it, left left of right, and both with
+    // flagged valid reverse-Z, a reverse-Z perspective, each viewport of its own focus image's aspect (the two eyes may
+    // differ in size: each has its own field), this display time when the engine knows it, left left of right, and both with
     // a pre-overlay copy when requireCoverage. Consumes the pushes: the next frame needs new ones. Another call for the
     // same (non-zero) display time, a second projection layer, returns the same frame and consumes nothing.
-    DepthFrame Validate(int64_t displayTime, float focusAspect, bool requireCoverage = false) {
+    DepthFrame Validate(int64_t displayTime, const FocusAspect& focusAspect, bool requireCoverage = false) {
         std::lock_guard lock(m_mutex);
         SettleLocked();
         if (displayTime != 0 && displayTime == m_lastTime) return m_last;
@@ -355,7 +361,7 @@ class DepthImport {
         m_deferred.store(false, std::memory_order_release);
     }
 
-    DepthReject Check(int64_t displayTime, float focusAspect, bool requireCoverage, DepthFrame& f) const {
+    DepthReject Check(int64_t displayTime, const FocusAspect& focusAspect, bool requireCoverage, DepthFrame& f) const {
         const DepthViewLatch& l = m_views[2];
         const DepthViewLatch& r = m_views[3];
         if (!l.fresh || !r.fresh || !l.texture || !r.texture) return DepthReject::Missing;
@@ -372,13 +378,11 @@ class DepthImport {
             f.proj[e] = ProjectionParams::Parse(v.desc.proj);
             if (!f.proj[e].ok || !f.proj[e].reverse) return DepthReject::Projection;
             const float w = v.desc.viewport[2], h = v.desc.viewport[3];
-            if (!(w >= 16.f && h >= 16.f) || !(focusAspect > 0.f) || std::fabs((w / h) / focusAspect - 1.f) > 0.01f)
+            const float aspect = focusAspect.eye[e];
+            if (!(w >= 16.f && h >= 16.f) || !(aspect > 0.f) || std::fabs((w / h) / aspect - 1.f) > 0.01f)
                 return DepthReject::Aspect;
             if (v.desc.displayTime != 0 && displayTime != 0 && v.desc.displayTime != displayTime) return DepthReject::DisplayTime;
         }
-        // The two eyes' fields are built and composed alike: one size.
-        if (std::lround(l.desc.viewport[2]) != std::lround(r.desc.viewport[2]) || std::lround(l.desc.viewport[3]) != std::lround(r.desc.viewport[3]))
-            return DepthReject::Viewport;
         if ((l.desc.flags & r.desc.flags & DCSVR_DEPTH_VIEWINV_VALID) != 0) {
             // Camera right (gViewInv row 0) of the left view; the right camera must be on its positive side.
             const float* a = l.desc.viewInv;

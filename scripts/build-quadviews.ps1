@@ -217,7 +217,7 @@ $programs = @(
     @{ Name = 'perception_test'; Source = 'tests/perception'; Options = @('/std:c++20', '/W4', $ownHeaders); Libraries = @('d3d11.lib', 'd3dcompiler.lib', 'dxgi.lib') }
     @{ Name = 'threeviews_test'; Source = 'tests/threeviews'; Options = @('/std:c++20', '/W4', $ownHeaders); Libraries = @('d3d11.lib') }
     @{ Name = 'qv_locate_test'; Source = 'tests/quadviews-locate'; Options = @('/std:c++20', '/W4', $ownHeaders, "/I$(Join-Path $quadRoot 'external/OpenXR-SDK/include')", "/I$(Join-Path $quadRoot 'external/OpenXR-SDK/src/common')"); Libraries = @('d3d11.lib') }
-    @{ Name = 'qv_frame_test'; Source = 'tests/quadviews-frame'; Options = @('/std:c++20', '/W4', "/I$(Join-Path $quadRoot 'external/OpenXR-SDK/include')", "/I$(Join-Path $quadRoot 'external/OpenXR-SDK/src/common')"); Libraries = @('d3d11.lib') })
+    @{ Name = 'qv_frame_test'; Source = 'tests/quadviews-frame'; Options = @('/std:c++20', '/W4', $ownHeaders, "/I$(Join-Path $quadRoot 'external/OpenXR-SDK/include')", "/I$(Join-Path $quadRoot 'external/OpenXR-SDK/src/common')"); Libraries = @('d3d11.lib') })
 $compiled = @($programs | ForEach-Object -ThrottleLimit ([Math]::Min(6, (Get-BuildJobs))) -Parallel {
     $p = $_; $out = $using:qvTest -replace '\\', '/'
     $text = & $using:msvc cl /nologo /EHsc /O2 @($p.Options) "/Fe:$out/$($p.Name).exe" "/Fo:$out/" (Join-Path $using:workspaceRoot "$($p.Source)/$($p.Name).cpp") @($p.Libraries) 2>&1 | Out-String
