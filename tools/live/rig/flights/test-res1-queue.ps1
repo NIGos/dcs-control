@@ -59,7 +59,7 @@ Write-Last (Join-Path $PSScriptRoot "$i\last-$i.json") $i 'r' 'REPORT' $Trial
   $owe = { param([int]$N) [ordered]@{ item = 'fgcpu'; args = @('-3', '-I', (Join-Path $live 'slow.py'), $rd, "$N"); verdictJson = 'v.json'; trial = $pkg; payload = '' } | ConvertTo-Json | Set-Content (Join-Path $rd 'read-later.json'); Remove-Item "$rd\v.json", "$rd\tick", "$rd\read-later.log" -ErrorAction SilentlyContinue }
   & $owe 60
   ($stub.Replace('@@', 'fgcpu') -replace "Write-Last .*", "if (`$ReadLater) { Write-Last (Join-Path `$PSScriptRoot 'fgcpu\last-fgcpu.json') 'fgcpu' '$rd' 'READ LATER' `$Trial }") | Set-Content (Join-Path $live 'fly-r12-fgcpu.ps1')
-  $sw = [Diagnostics.Stopwatch]::StartNew(); $r = Invoke-Queue @('-Only', 'fgcpu,thold', '-Acknowledge'); $tail = @(Get-Content (Get-ChildItem $live -Filter 'session-*-res1.log')[0].FullName | Select-Object -Last 3)
+  $sw = [Diagnostics.Stopwatch]::StartNew(); $r = Invoke-Queue @('-Only', 'fgcpu,thold', '-Acknowledge'); $tail = @(Get-Content (Get-ChildItem $live -Filter 'session-*-res1.log')[-1].FullName | Select-Object -Last 3)
   Check ($r -eq '0 fgcpu thold' -and -not (Test-Path "$rd\v.json") -and $tail[0] -match 'FLIGHTS OVER' -and $tail[1] -match 'runs behind the queue' -and $tail[2] -match 'QUEUE DONE') 'the queue flies on, says FLIGHTS OVER and ends before the read-out' "$r $tail"
   Check ((Get-Receipt $live 'fgcpu' ([datetime]'2026-01-01') $cand).verdict -eq 'READ LATER') 'until then the receipt says READ LATER'
   # the waits are upper bounds, wide enough for a PC busy with other work
