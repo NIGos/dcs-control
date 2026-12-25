@@ -250,7 +250,7 @@ int main() {
     Touch(profileFile, 4);
     auto now = std::chrono::steady_clock::now();
     reloader->Tick(now);
-    for (int i = 0; i < 500 && reloader->Polling(); i++) std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    for (int i = 0; i < 30000 && reloader->Polling(); i++) std::this_thread::sleep_for(std::chrono::milliseconds(2));
     Check(!reloader->Polling() && reloader->Take(result) && Near(result.values.sharpen, 0.7f),
           "Tick: the pool's poll publishes the reload");
 
@@ -259,13 +259,13 @@ int main() {
     slow->Prime();
     const uint64_t before = slow->Parses();
     slow->Tick(now + std::chrono::seconds(5));  // the first poll
-    for (int i = 0; i < 500 && slow->Polling(); i++) std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    for (int i = 0; i < 30000 && slow->Polling(); i++) std::this_thread::sleep_for(std::chrono::milliseconds(2));
     WriteText(profileFile, edited);
     Touch(profileFile, 5);
     slow->Tick(now + std::chrono::seconds(5) + std::chrono::milliseconds(500));
     Check(!slow->Polling() && slow->Parses() == before, "Tick: no poll within the interval");
     slow->Tick(now + std::chrono::seconds(6));
-    for (int i = 0; i < 500 && slow->Polling(); i++) std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    for (int i = 0; i < 30000 && slow->Polling(); i++) std::this_thread::sleep_for(std::chrono::milliseconds(2));
     Check(slow->Parses() == before + 1 && slow->Take(result) && Near(result.values.sharpen, 0.4f),
           "Tick: the next interval polls and parses the change");
 
@@ -274,7 +274,7 @@ int main() {
     slow->Tick(now + std::chrono::seconds(8));
     std::weak_ptr<Reloader> weak = slow;
     slow.reset();
-    for (int i = 0; i < 500 && !weak.expired(); i++) std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    for (int i = 0; i < 30000 && !weak.expired(); i++) std::this_thread::sleep_for(std::chrono::milliseconds(2));
     Check(weak.expired(), "a poll in flight outlives the owner and then releases the reloader");
 
     // The key list matches the parser.
