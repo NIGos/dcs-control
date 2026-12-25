@@ -203,7 +203,7 @@ if ($forBuild) {
             $drift = @(Get-LayerSourceDrift $layer)
             if ($drift.Count) { $stale++; FailRelease "the $($layer.Name) checkout is not the pinned commit plus our sources ($(($drift | Select-Object -First 4) -join '; ')$(if ($drift.Count -gt 4) { '; ...' })): run its build script" }
         }
-        if (-not $stale) { Pass 'Quad Views, OFXR and Cheeky were built from the sources and patches here; their stamps name the DLLs there now; OFXR pacing retries: none, or accepted above' }
+        if (-not $stale) { Pass 'Quad Views, OFXR and Cheeky were built from the sources here; their stamps name the DLLs there now; OFXR pacing retries: none, or accepted above' }
     }
     Check 'pins' {
         # The loader is no longer the archive's dxgi.dll but the one built here (GitHub #80), pinned by the Cheeky build

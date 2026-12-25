@@ -121,7 +121,7 @@ function Get-BuildStamp([string]$Name) {
 function Assert-BuildStampCurrent([string]$Name, [switch]$AllowLocalOnly, [switch]$RequireOutputHashes) {
     $recorded = Get-BuildStamp $Name
     if ($recorded.Fingerprint -ne (Get-BuildInputsFingerprint $Name)) {
-        throw "The prebuilt $Name component is older than its sources or patches (or was built before build stamps existed). Run $($BuildStampScripts[$Name]), then build the release again."
+        throw "The prebuilt $Name component is older than its sources (or was built before build stamps existed). Run $($BuildStampScripts[$Name]), then build the release again."
     }
     if ($recorded.LocalOnly) {
         if (-not $AllowLocalOnly) {
