@@ -263,6 +263,14 @@ struct Stats {
   std::atomic<uint64_t> maxViews{0};
 };
 Stats g_stats;
+struct ShadowStats {
+  std::atomic<uint64_t> frames{0};       // calls with cascades handled
+  std::atomic<uint64_t> planes{0};       // planes added, summed over cascades
+  std::atomic<uint64_t> skipNoLight{0};  // light direction not determined
+  std::atomic<uint64_t> skipReceiver{0}; // a receiver volume could not be read
+  std::atomic<uint64_t> shadowRend{0};   // cascade renderables, summed (quad frames)
+};
+ShadowStats g_shadowStats;
 std::atomic<int> g_dumpsLeft{0};
 double g_qpcToUs = 0;
 std::atomic<int64_t> g_firstQuadQpc{0};
