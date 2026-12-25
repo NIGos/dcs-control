@@ -1082,6 +1082,7 @@ struct RetiredKey {
 };
 constexpr const char* kRetFbc = "R53 / R38 rank 2 focus broadcast, research_archive\\R53_R38_focus_broadcast";
 constexpr const char* kRetPif = "R38 rank 1 periph inst filter, research_archive\\R38_periph_inst_filter";
+constexpr const char* kRetOld = "closed shadow, thread, timer and D3D11 call experiments, tag archive/2026-12-25/before-cleanup";
 constexpr const char* kRetR40 = "R40 [Color] grading (superseded by R42 Mode), research_archive\\R40_color_grading";
 constexpr const char* kRetGpu = "R26-R29 closed GPU probes, research_archive\\R26_R29_closed_gpu_probes";
 constexpr const char* kRetOvl = "R74b cockpit mask overlay (value 128, producer retired in R107; 128 stays reserved)";
@@ -1105,6 +1106,17 @@ const RetiredKey kRetiredKeys[] = {
     {L"D3D", L"PeriphInstCoreShape", kRetPif, kTuning},
     {L"Suite", L"PeriphInstTiming", kRetPif, kSwitch},
     {L"Suite", L"PeriphInstVerify", kRetPif, kSwitch},
+    {L"Shadow", L"TightCasters", kRetOld, kSwitch},
+    {L"Scene", L"CollectThreadsMax", kRetOld, kSwitch},
+    {L"Scene", L"FineTimerResolution", kRetOld, kSwitch},
+    {L"Effects", L"SkipSameConstantUpload", kRetOld, kSwitch},
+    {L"D3D", L"Filter", kRetOld, kSwitch},
+    {L"Suite", L"BenchShadow", kRetOld, kSwitch},
+    {L"Suite", L"BenchThreads", kRetOld, kSwitch},
+    {L"Suite", L"BenchIsolation", kRetOld, kSwitch},
+    {L"Suite", L"BenchTimerRes", kRetOld, kSwitch},
+    {L"Suite", L"BenchCbUpload", kRetOld, kSwitch},
+    {L"Suite", L"BenchFilter", kRetOld, kSwitch},
     {L"Color", L"SrgbMatch", kRetR40, kSwitch},
     {L"Color", L"BlackFloor", kRetR40, kSwitch},
     {L"Color", L"Contrast", kRetR40, kSwitch},
