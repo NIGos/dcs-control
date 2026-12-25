@@ -3081,7 +3081,8 @@ int main(int argc, char** argv) {
     spsttest::Run();        // [D3D] StereoTerrain: timing only
   }
   if (QvGroup("cbsharetest")) cbsharetest::Run();  // [Suite] CbShareCount: repeats in a frame, the upload timer, lines
-  if (QvGroup("tculltest")) tculltest::Run(), tculltest::RunLever();   // [D3D] TreeCull: the distant trees' compute cull, observer and lever
+  if (QvGroup("tculltest")) tculltest::Run();   // [D3D] TreeCull: the distant trees' compute cull, the observer
+  if (QvGroup("tculltest lever")) tculltest::RunLever();   // ... and the lever
   if (QvGroup("alltest")) {
     subvar::NoWrap noWrap;  // as cculltest
     alltest::Run();         // every lever of a new 0.8 user at once: random scenes, random events, against DCS's plain drawing

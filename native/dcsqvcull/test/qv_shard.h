@@ -28,36 +28,31 @@ struct Cost {
   const char* name;
   int ms;
 };
-// Wall time per group in ms (the long ones from a split run beside 7 other programs, the others from the whole suite in
-// one process, 2026-12-14). Only the balance reads it: a group missing here (a new one) is placed by its name's hash.
+// Wall time per group in ms, from two split runs of 2026-12-25 (the "(group ...)" lines in ctest's LastTest.log). Only the
+// balance reads it: a group missing here (a new one) is placed by its name's hash, so a long new group belongs here.
 // The timing and gpu groups are not here (each kind has its own process).
 const Cost kCosts[] = {
-    {"lptest", 611}, {"fnvtest", 0}, {"iktest", 288}, {"scdtest", 10}, {"r142test", 21}, {"frustum", 0},
-    {"frame heap", 52}, {"allocator slabs", 15}, {"shadow caster", 29}, {"saccade", 0}, {"scene dll", 0},
-    {"shadow tex pure", 7}, {"gbbtest build", 11}, {"shadow tex ngmodel", 0},
-    {"sitest 1", 44000}, {"sitest cache", 52000}, {"sitest prewarm", 31000}, {"sttest", 11000}, {"sbtest", 3}, {"putest", 33},
-    {"audiotest", 24000}, {"audiotest stress", 20000}, {"benchmark", 12000}, {"cktest", 8300}, {"cmtest", 10000},
-    {"r97test", 9500}, {"vbsptest", 100},
-    {"dutest", 85}, {"gbbtest", 10}, {"ctxguardtest", 485},
-    {"wmtest", 0},
-    {"d2933test", 41}, {"rstest", 1000}, {"rs1test", 357}, {"rs2test", 568}, {"s3test", 64}, {"rs45test", 130},
-    {"rw1btest", 134}, {"rw2test", 187}, {"rwmtest", 425}, {"rs6test", 578}, {"rs7test", 1225}, {"rreport", 34},
-    {"frctest", 0}, {"fstest", 0}, {"fxstest", 51}, {"swtest", 8},
-    {"plodtest", 3}, {"rbtest", 3360}, {"govtest", 549}, {"extest", 52}, {"writerstest", 12500}, {"fdtest", 650}, {"sctest", 96},
-    {"fartest", 614}, {"tvtest", 1279}, {"mask65test", 7000}, {"cktest::r128t", 1547},
-    {"potest", 99}, {"cctest", 26}, {"cdtest", 4}, {"asubtest", 2300},
-    {"nttest", 1}, {"cgtest", 0}, {"r122test", 60}, {"r130test", 3}, {"r132test", 13}, {"dlsspartstest", 0},
-    {"dlssbench", 6500}, {"drqtest", 3400}, {"dlsscosttest", 3500}, {"dlsslifetest", 4000}, {"dlssval", 2740},
-    {"rtlean", 348}, {"srt2test", 361}, {"pleantest", 1000}, {"treestest", 1}, {"ipdsparsetest", 0}, {"diagtest", 148}, {"cculltest", 900}, {"alltest", 75000}, {"spsttest", 60}, {"fbtest", 0},
-    {"contracttest", 1107}, {"dlssperf", 18000}, {"r133test", 28}, {"peptest", 86}, {"shelvedtest", 4},
-    {"vfxtest", 2002}, {"tptest", 480}, {"ftltest", 227}, {"r59stop", 0}, {"r59map", 129}, {"r59helmet", 0},
-    {"r59tls", 0}, {"r59xr", 217}, {"r59pflog", 2}, {"r62dev", 6}, {"r62log", 0}, {"r62gbl", 0}, {"r62fx", 20},
-    {"r62nt", 0}, {"r63scene", 0}, {"r63sr", 0}, {"r63tick", 0}, {"r63big", 4}, {"r63lua", 33}, {"r63env", 0},
-    {"r77", 8375}, {"r79", 0}, {"agltest", 0}, {"r83", 1979}, {"r10xr", 11}, {"regress07test", 4}, {"r94", 38},
-    {"r95test", 20000}, {"r101test", 7000}, {"r64test", 0}, {"r144test", 20}, {"mktest", 0}, {"bsgate", 0},
-    {"pctest", 111}, {"gatest", 0}, {"gaptest", 14}, {"estest", 302}, {"vfixtest", 300}, {"vbsptest", 80},
-    {"vbpintest", 6}, {"vbpinhw", 0}, {"eskiptest", 75}, {"eskiplivetest", 5}, {"sx2test", 697}, {"bbpktest", 444},
-    {"bbflattest", 238}, {"eotest", 8000}, {"shcattest", 5}, {"rtmtest", 9}, {"invtest", 429}, {"suite", 12700},
+    {"lptest", 1500}, {"fnvtest", 0}, {"iktest", 2300}, {"scdtest", 29}, {"r142test", 1500}, {"frustum", 0}, {"frame heap", 120},
+    {"allocator slabs", 39}, {"shadow caster", 51}, {"saccade", 0}, {"scene dll", 0}, {"shadow tex pure", 11}, {"gbbtest build", 15},
+    {"shadow tex ngmodel", 11}, {"sitest 1", 73000}, {"sitest cache", 212000}, {"sitest prewarm", 125000}, {"sttest", 16000}, {"sbtest", 15},
+    {"putest", 39}, {"audiotest", 26000}, {"audiotest stress", 11000}, {"benchmark", 13000}, {"cktest", 18000}, {"cmtest", 21000}, {"r97test", 12000},
+    {"vbsptest", 610}, {"dutest", 85}, {"gbbtest", 33}, {"ctxguardtest", 520}, {"wmtest", 1}, {"d2933test", 97}, {"rstest", 3100}, {"rs1test", 540},
+    {"rs2test", 920}, {"s3test", 100}, {"rs45test", 200}, {"rw1btest", 240}, {"rw2test", 260}, {"rwmtest", 590}, {"rs6test", 740}, {"rs7test", 1800},
+    {"rreport", 59}, {"frctest", 0}, {"fstest", 0}, {"fxstest", 120}, {"swtest", 240}, {"plodtest", 29}, {"rbtest", 3500}, {"govtest", 630},
+    {"extest", 50}, {"writerstest", 6300}, {"fdtest", 1100}, {"sctest", 98}, {"fartest", 1600}, {"tvtest", 2300}, {"mask65test", 12000},
+    {"cktest::r128t", 3900}, {"potest", 380}, {"cctest", 1000}, {"cdtest", 9}, {"asubtest", 2900}, {"nttest", 2}, {"cgtest", 0}, {"r122test", 45},
+    {"r130test", 9}, {"r132test", 29}, {"dlsspartstest", 0}, {"dlssbench", 10000}, {"drqtest", 5300}, {"dlsscosttest", 4400}, {"dlsslifetest", 9600},
+    {"dlssval", 39000}, {"rtlean", 6100}, {"srt2test", 1100}, {"pleantest", 6300}, {"treestest", 13}, {"ipdsparsetest", 0}, {"diagtest", 380},
+    {"cculltest", 210000}, {"alltest", 237000}, {"spsttest", 25000}, {"fbtest", 1}, {"contracttest", 1500}, {"dlssperf", 34000}, {"r133test", 63},
+    {"peptest", 410}, {"shelvedtest", 18}, {"vfxtest", 4000}, {"tptest", 920}, {"ftltest", 230}, {"r59stop", 1}, {"r59map", 290}, {"r59helmet", 1},
+    {"r59tls", 0}, {"r59xr", 480}, {"r59pflog", 7}, {"r62dev", 21}, {"r62log", 19}, {"r62gbl", 0}, {"r62fx", 31}, {"r62nt", 0}, {"r63scene", 4},
+    {"r63sr", 0}, {"r63tick", 0}, {"r63big", 18}, {"r63lua", 81}, {"r63env", 1}, {"r77", 4800}, {"r79", 1}, {"agltest", 0}, {"r83", 3600},
+    {"r10xr", 21}, {"regress07test", 6}, {"r94", 210}, {"r95test", 162000}, {"r101test", 7900}, {"r64test", 0}, {"r144test", 45}, {"mktest", 0},
+    {"bsgate", 0}, {"pctest", 330}, {"gatest", 0}, {"gaptest", 95}, {"estest", 2200}, {"vfixtest", 4500}, {"vbsptest", 610}, {"vbpintest", 4300},
+    {"vbpinhw", 0}, {"eskiptest", 150}, {"eskiplivetest", 8}, {"sx2test", 1700}, {"bbpktest", 10000}, {"bbflattest", 1600}, {"eotest", 32000},
+    {"shcattest", 9}, {"rtmtest", 92}, {"invtest", 880}, {"suite", 7900}, {"tculltest lever", 199000}, {"tculltest", 199000}, {"eiskiptest", 19000},
+    {"tholdtest", 12000}, {"towntest", 6300}, {"startest", 3600}, {"verttest", 3400}, {"scopetest", 2300}, {"trectest", 1600}, {"tslotstest", 1400},
+    {"zerotiles", 1400}, {"cliptiles", 520}, {"trecq23", 440}, {"clipwatch", 120}, {"grtex", 13}, {"cbsharetest", 2}, {"tcentest", 2},
 };
 // No device for the submission thread, and worth leaving out of the second run (about 50 ms or more); checked as above.
 // The NoWrap groups (their devices run direct in both variants) are here too.
