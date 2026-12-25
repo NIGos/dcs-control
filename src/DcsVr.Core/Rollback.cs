@@ -225,6 +225,8 @@ public sealed class Rollback
                             var destination = Path.Combine(_state, "presets", Path.GetFileName(file));
                             if (File.Exists(destination)) continue;
                             CopyDurably(file, destination);
+                            if (Path.Combine(presets, "opened", Path.GetFileName(file)) is var opened && File.Exists(opened))
+                                CopyDurably(opened, Path.Combine(_state, "presets", "opened", Path.GetFileName(file)));
                             returned.Add(Path.GetFileNameWithoutExtension(file));
                             done[Path.GetFileNameWithoutExtension(file)] = copyDone;
                         }
@@ -259,17 +261,18 @@ public sealed class Rollback
         AtomicFile.WriteText(Path.Combine(folder, "info.json"), JsonSerializer.Serialize(new StateCopy(to.ToString(), now, SetAside: true), Lenient));
     }
 
-    /// <summary>The profile state an earlier build must be able to read: the draft and the files in presets\, and the
+    /// <summary>The profile state an earlier build must be able to read: the draft, the files in presets\ and the presets'
+    /// copies as opened (presets\opened\: they hold the same settings, updated with the presets), and the
     /// record of the profile updates made to them (<see cref="ProfileMigrations"/>): it goes with the files it describes,
     /// so the earlier version's own files, put back by going back, are updated again when a later version returns.</summary>
     private static IEnumerable<string> ProfileFiles(string root)
     {
         if (File.Exists(Path.Combine(root, "draft.json"))) yield return "draft.json";
         if (File.Exists(Path.Combine(root, ProfileMigrations.FileName))) yield return ProfileMigrations.FileName;
-        var presets = Path.Combine(root, "presets");
-        if (!Directory.Exists(presets)) yield break;
-        foreach (var file in Directory.EnumerateFiles(presets))
-            if (Path.GetFileName(file) is { } name && !name.EndsWith(".tmp", StringComparison.OrdinalIgnoreCase)) yield return Path.Combine("presets", name);
+        foreach (var folder in new[] { "presets", Path.Combine("presets", "opened") })
+            if (Directory.Exists(Path.Combine(root, folder)))
+                foreach (var file in Directory.EnumerateFiles(Path.Combine(root, folder)))
+                    if (Path.GetFileName(file) is { } name && !name.EndsWith(".tmp", StringComparison.OrdinalIgnoreCase)) yield return Path.Combine(folder, name);
     }
     private static void CopyProfile(string from, string to)
     {

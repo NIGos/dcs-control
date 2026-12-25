@@ -625,6 +625,8 @@ public static partial class Diagnostics
                 .Select(spelling => (Spelling: spelling, Edge: EverydayAccountNames.Contains(n) ? @"\w" : @"\p{L}\p{M}")))
             .DistinctBy(n => n.Spelling, StringComparer.Ordinal).OrderByDescending(n => n.Spelling.Length).ToArray();
         var serials = knownSerials ?? new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        // Windows gives a PC's short (NetBIOS) name, cut to 15 characters; other programs log the whole one.
+        var pcName = @"(?<![\w-])" + Regex.Escape(machine) + (machine.Length == 15 ? @"[\w-]*" : @"(?![\w-])");
         var paths = profile.Length > 3 ?new[] { (profile, @"C:\Users\<user>"), (profile.Replace("\\", "\\\\"), @"C:\\Users\\<user>"), (profile.Replace('\\', '/'), "C:/Users/<user>") } : [];
         return text =>
         {
@@ -634,7 +636,7 @@ public static partial class Diagnostics
             text = SidRegex().Replace(text, "<sid>");
             foreach (var (from, to) in paths) text = text.Replace(from, to, StringComparison.OrdinalIgnoreCase);
             // The PC name goes before the user names: a PC named after its user ("JOHN-PC") would otherwise become "<user>-PC".
-            if (machine.Length >= 3) text = Regex.Replace(text, @"(?<![\w-])" + Regex.Escape(machine) + @"(?![\w-])", "<pc>", RegexOptions.IgnoreCase);
+            if (machine.Length >= 3) text = Regex.Replace(text, pcName, "<pc>", RegexOptions.IgnoreCase);
             // Short names are removed where they are a profile folder, anywhere else only from three letters up.
             if (folder.Length is > 0 and < 3) text = Regex.Replace(text, @"(?<=Users[\\/]{1,2})" + Regex.Escape(folder) + @"(?=[\\/""]|$)", "<user>", RegexOptions.IgnoreCase);
             foreach (var (name, edge) in names) text = Regex.Replace(text, "(?<![" + edge + "])" + Regex.Escape(name) + "(?![" + edge + "])", "<user>", RegexOptions.IgnoreCase);

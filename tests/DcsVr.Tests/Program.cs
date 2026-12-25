@@ -100,6 +100,8 @@ DcsVr.Tests.StateAuditTests.Register(Test, Require, root, workspace);
 DcsVr.Tests.Notes077Tests.Register(Test, TestAlone, Require, Skip, root, workspace);
 // Update to 0.8, going back and records of system changes (Update080Tests.cs).
 DcsVr.Tests.Update080Tests.Register(Test, Require, Skip, root, workspace);
+// The update after 0.8.1: presets as opened, the applied profile until it is applied again, a setup that was ended (NextUpdateTests.cs).
+DcsVr.Tests.NextUpdateTests.Register(Test, Require, ReleaseFixture, root, workspace);
 // A DCS started without Launch DCS is said in the app (GitHub #78, LaunchNoticeTests.cs).
 DcsVr.Tests.LaunchNoticeTests.Register(Test, Require, root);
 // The diagnostic summary's frame generation part, from the whole OFXR log of the last session (OfxrSessionTests.cs).
