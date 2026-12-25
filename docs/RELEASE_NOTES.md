@@ -10,6 +10,9 @@ City lights, stars and sun glare fixed with Quad Views, and cleaner frame genera
   DCS's files. Off by default, under Flight helpers.
 - **Move focus with head angle:** on a Meta Quest 3, the fixed focus area shifts as you turn or tilt your head. Off by
   default, under Advanced (GitHub #84).
+- **From Pimax Play:** the bundled Quad Views now also follows the focus position you set in Pimax Play: Vertical Offset, and
+  Fine (Detail) sliders that are not the same on both sides.
+- Checks tells you when Pimax's GPU upscaling runs on top of DLSS, and when Center Rendering runs on top of Quad Views in SteamVR.
 - Quad Views uses less video memory: about 39 MB with a focus area of 1952 × 1928 pixels.
 - The DLSS tab tells you when DLSS is off in DCS (GitHub #87).
 - The app tells you when the focus area is unusually large. **Keep this size** closes the note.
