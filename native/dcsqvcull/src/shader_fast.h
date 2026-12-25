@@ -1049,7 +1049,8 @@ bool TryDispatch(ID3D11DeviceContext* c, UINT x, UINT y, UINT z, DispFn next) {
 void STDMETHODCALLTYPE H_Dispatch(ID3D11DeviceContext* c, UINT x, UINT y, UINT z) {
   // chain_fast.h's identification probe does not go in over this hook: it is run from here.
   chainfast::IdProbeDispatch(c, x, y, z);
-  const DispFn next = reinterpret_cast<DispFn>(g_orig);
+  const DispFn next = reinterpret_cast<DispFn>(g_vt ? d3ds::Onward(c, &g_vt[g_slot], &g_orig) : g_orig);
+  if (!next) return;
   if (!TryDispatch(c, x, y, z, next)) next(c, x, y, z);
 }
 // Called from chain_fast.h's identification probe while that one holds the Dispatch entry.
@@ -1065,7 +1066,7 @@ void Rearm(ID3D11DeviceContext* c) {
   if (!g_vt || g_slot < 0 || *reinterpret_cast<void***>(c) != g_vt) return;
   void* cur = g_vt[g_slot];
   if (cur == reinterpret_cast<void*>(&H_Dispatch) || InThisModule(cur)) return;
-  if (!d3ds::AdoptOnArm(cur, g_seen)) return;  // F1: another program's hook after ours stays on top
+  if (!d3ds::AdoptOnArm(cur, g_seen, &g_vt[g_slot])) return;  // F1: another program's hook after ours stays on top
   g_orig = cur;
   d3ds::WriteTablePointer(&g_vt[g_slot], reinterpret_cast<void*>(&H_Dispatch));
   g_rearms.fetch_add(1, std::memory_order_relaxed);
@@ -1084,8 +1085,10 @@ void OnSet(ID3D11DeviceContext* c, ID3D11ComputeShader* s) {
 }
 
 void Withdraw() {
-  if (g_vt && g_slot >= 0 && g_vt[g_slot] == reinterpret_cast<void*>(&H_Dispatch))
+  if (g_vt && g_slot >= 0 && g_vt[g_slot] == reinterpret_cast<void*>(&H_Dispatch)) {
     d3ds::WriteTablePointer(&g_vt[g_slot], g_orig);
+    g_seen = g_orig;
+  }
 }
 
 uint32_t UsableMask() {

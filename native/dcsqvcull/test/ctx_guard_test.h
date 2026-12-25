@@ -549,9 +549,125 @@ void ForeignRearmTests() {
     chainfast::g_setSeen = saveSeen;
     chainfast::g_setOrig = saveOrig;
     void* seen = nullptr;
-    const bool arm = d3ds::AdoptOnArm(foreign, seen) && d3ds::AdoptOnArm(foreign, seen) &&
-                     d3ds::AdoptOnArm(d3dB, seen) && !d3ds::AdoptOnArm(foreign, seen);
+    bool arm = d3ds::AdoptOnArm(foreign, seen, table) && !d3ds::AdoptOnArm(foreign, seen, table);
+    seen = foreign;  // ours went out and put it back itself
+    arm = arm && d3ds::AdoptOnArm(foreign, seen, table) && d3ds::AdoptOnArm(d3dB, seen, table) &&
+          !d3ds::AdoptOnArm(foreign, seen, table);
+    // A device proxy's class vtable (d3d_proxy.h) and its functions lie in one module: its entry may be taken again and again.
+    static void* const ownTable[1] = {nullptr};
+    void* const own = reinterpret_cast<void*>(&ForeignRearmTests);
+    seen = nullptr;
+    arm = arm && d3ds::AdoptOnArm(own, seen, ownTable) && d3ds::AdoptOnArm(own, seen, ownTable) &&
+          !d3ds::OfTableModule(table, own) && !d3ds::OfTableModule(ownTable, foreign);
     Check(first && left && arm, "#62: a foreign hook seen at install is not adopted again after d3d11's own entry");
+  }
+  // #62: the same program finds its hook gone and puts it back at once, with no rewrite of d3d11's in between: the slot
+  // shows the very entry ours went over, but that one now holds ours. What ours gave back itself is taken again.
+  {
+    void* table[1] = {foreign};
+    void** const saveSlot = chainfast::g_setSlot;
+    void* const saveSeen = chainfast::g_setSeen;
+    const chainfast::SetCsFn saveOrig = chainfast::g_setOrig;
+    chainfast::g_setSlot = table;
+    chainfast::g_setSeen = foreign;
+    chainfast::RearmSet();
+    const bool over = table[0] == reinterpret_cast<void*>(&chainfast::H_CSSetShader);
+    table[0] = foreign;
+    chainfast::RearmSet();
+    Check(over && table[0] == foreign, "#62 ChainFast: a foreign hook back over ours at once is left on top");
+    chainfast::g_setSlot = saveSlot;
+    chainfast::g_setSeen = saveSeen;
+    chainfast::g_setOrig = saveOrig;
+  }
+  {
+    void* table[1] = {foreign};
+    void** const saveVt = sfast::g_vt;
+    const int saveSlot = sfast::g_slot;
+    void* const saveOrig = sfast::g_orig;
+    void* const saveSeen = sfast::g_seen;
+    void* const hook = reinterpret_cast<void*>(&sfast::H_Dispatch);
+    auto* ctx = reinterpret_cast<ID3D11DeviceContext*>(&sfast::g_vt);
+    sfast::g_vt = table;
+    sfast::g_slot = 0;
+    sfast::g_seen = nullptr;
+    sfast::Rearm(ctx);
+    bool ok = table[0] == hook;
+    sfast::Withdraw();
+    ok = ok && table[0] == foreign;
+    sfast::Rearm(ctx);
+    ok = ok && table[0] == hook && sfast::g_orig == foreign;
+    Check(ok, "#62 ShaderFast: out and in again over a foreign hook that was there first");
+    table[0] = foreign;
+    sfast::Rearm(ctx);
+    const bool left = table[0] == foreign;
+    sfast::Withdraw();
+    sfast::Rearm(ctx);
+    Check(left && table[0] == foreign, "#62 ShaderFast: a foreign hook back over ours at once is left on top");
+    sfast::g_vt = saveVt;
+    sfast::g_slot = saveSlot;
+    sfast::g_orig = saveOrig;
+    sfast::g_seen = saveSeen;
+  }
+  {
+    namespace ag = asubg;
+    void* table[ag::kTps] = {foreign, d3dA, d3dA, d3dA};
+    void** const saveVt = ag::g_tpVt;
+    const bool saveIn = ag::g_tpIn, saveUp = ag::g_upWanted;
+    int saveSlot[ag::kTps];
+    void *saveOrig[ag::kTps], *saveSeen[ag::kTps];
+    for (int i = 0; i < ag::kTps; ++i) {
+      saveSlot[i] = ag::g_tpSlot[i], saveOrig[i] = ag::g_tpOrig[i], saveSeen[i] = ag::g_tpSeen[i];
+      ag::g_tpSlot[i] = i, ag::g_tpSeen[i] = nullptr;
+    }
+    ag::g_tpVt = table;
+    ag::g_upWanted = false;
+    auto* ctx = reinterpret_cast<ag::Ctx*>(&ag::g_tpVt);
+    ag::ArmTp(ctx);
+    ag::WithdrawTp();
+    ag::ArmTp(ctx);
+    const bool again = table[0] == ag::kTpHooks[0] && ag::g_tpOrig[0] == foreign && table[1] == ag::kTpHooks[1];
+    table[0] = foreign;
+    ag::ArmTp(ctx);
+    const bool left = table[0] == foreign;
+    ag::WithdrawTp();
+    ag::ArmTp(ctx);
+    Check(again && left && table[0] == foreign && table[1] == ag::kTpHooks[1],
+          "#62 AsubGpuGrid: a foreign hook back over ours is left on top, in this arm and the next");
+    ag::WithdrawTp();
+    ag::g_tpVt = saveVt;
+    ag::g_tpIn = saveIn, ag::g_upWanted = saveUp;
+    for (int i = 0; i < ag::kTps; ++i) ag::g_tpSlot[i] = saveSlot[i], ag::g_tpOrig[i] = saveOrig[i], ag::g_tpSeen[i] = saveSeen[i];
+  }
+  {
+    namespace es = eshd;
+    struct { void** vt; void* table[1]; } fake = {fake.table, {foreign}};
+    auto* const saveCtx = es::g_ctx;
+    void** const saveVt = es::g_vt;
+    const int saveSlot = es::g_slot[0];
+    void* const saveOrig = es::g_orig[0];
+    const bool saveArmed = es::g_armed[0];
+    es::g_ctx = reinterpret_cast<decltype(es::g_ctx)>(&fake);
+    es::g_slot[0] = 0, es::g_armed[0] = false;
+    es::Arm(0, 1);
+    es::Disarm();
+    es::Arm(0, 1);
+    const bool again = fake.table[0] == es::kHooks[0] && es::g_orig[0] == foreign;
+    fake.table[0] = foreign;
+    es::Disarm();
+    es::Arm(0, 1);
+    const bool left = fake.table[0] == foreign;
+    es::Disarm();
+    fake.table[0] = d3dB;
+    es::Arm(0, 1);
+    es::Disarm();
+    fake.table[0] = foreign;  // gone and come again, over d3d11's entry this time
+    es::Arm(0, 1);
+    Check(again && left && fake.table[0] == es::kHooks[0],
+          "#62 early shaders: a foreign hook that went in over ours is not chained over until d3d11 rewrote the slot");
+    es::Disarm();
+    es::g_ctx = saveCtx;
+    es::g_vt = saveVt;
+    es::g_slot[0] = saveSlot, es::g_orig[0] = saveOrig, es::g_armed[0] = saveArmed;
   }
 }
 
@@ -644,6 +760,165 @@ void ForeignHookerTests() {
   Check(*slot == ours && works(), "#62: d3d11's next rewrite puts ours back in");
   sf::UnhookTable();
   Check(!AnyFilterHook(vt) && d3ds::AdoptableOrig(*slot, nullptr), "#62: d3d11's table after the filter is off");
+  foreignIn();
+  sf::HookTable();
+  const bool over = *slot == ours && works();
+  sf::UnhookTable();
+  sf::HookTable();
+  Check(over && *slot == ours && works(), "#62: the filter off and on again over a foreign hook that was there first");
+  // It finds its hook gone and puts it back at once, with no rewrite of d3d11's in between: it forwards to ours now, and ours
+  // still to it. The calls are made for real, on a thread with a small stack.
+  struct Call {
+    Ctx* c;
+    ID3D11RasterizerState* rs;
+    ID3D11Buffer* b;
+    bool mapped;
+  } call{c, rs, nullptr, false};
+  const uint64_t opened = d3ds::g_loopsOpened.load();
+  foreignIn();
+  bool runsOut = sftest::R48Cycles([](void* p) { auto* x = static_cast<Call*>(p); x->c->RSSetState(x->rs); }, &call);
+  ID3D11RasterizerState* set = nullptr;
+  c->RSGetState(&set);
+  if (set) set->Release();
+  Check(!runsOut && set == rs && d3ds::g_loopsOpened.load() == opened + 1,
+        "#62: the foreign hook goes back in over ours at once: the next call reaches d3d11");
+  if (runsOut) return;
+  Check(works(), "#62: ... and the slot's chain ends in d3d11 again");
+  foreignIn();
+  sf::Lost();
+  Check(works(), "#62: ... also when it goes in over ours once more");
+  sf::UnhookTable();
+  sf::HookTable();
+  Check(works(), "#62: ... and the filter off and on again after that: no cycle");
+  swapRound();
+  Check(*slot == ours && works(), "#62: ... until d3d11's next rewrite puts ours back in");
+  sf::UnhookTable();
+
+  // The same for the module's other hooks that go in over whatever holds the slot.
+  {
+    namespace ag = asubg;
+    namespace es = eshd;
+    D3D11_BUFFER_DESC bd{16, D3D11_USAGE_DYNAMIC, D3D11_BIND_CONSTANT_BUFFER, D3D11_CPU_ACCESS_WRITE, 0, 0};
+    dev->CreateBuffer(&bd, nullptr, &call.b);
+    const auto saveSet = chainfast::g_setOrig;
+    void** const saveSetSlot = chainfast::g_setSlot;
+    void *const saveDisp = sfast::g_orig, *const saveMap = ag::g_tpOrig[ag::kTpMap], *const saveCb = ag::g_setOrig[ag::kSetCb], *const saveDraw = es::g_orig[es::kDDraw];
+    void **const saveSfVt = sfast::g_vt, **const saveTpVt = ag::g_tpVt, **const saveAgVt = ag::g_setVt, **const saveEsVt = es::g_vt;
+    const int saveDispSlot = sfast::g_slot, saveMapSlot = ag::g_tpSlot[ag::kTpMap], saveCbSlot = ag::g_setSlot[ag::kSetCb], saveDrawSlot = es::g_slot[es::kDDraw];
+    sfast::g_vt = ag::g_tpVt = ag::g_setVt = es::g_vt = vt;
+    sfast::g_slot = DcsQv_ContextSlot("Dispatch");
+    ag::g_tpSlot[ag::kTpMap] = DcsQv_ContextSlot("Map");
+    ag::g_setSlot[ag::kSetCb] = DcsQv_ContextSlot("CSSetConstantBuffers");
+    es::g_slot[es::kDDraw] = DcsQv_ContextSlot("Draw");
+    chainfast::g_setSlot = &vt[DcsQv_ContextSlot("CSSetShader")];
+    const struct {
+      const char* name;
+      void** slot;
+      void* ours;
+      void* volatile* orig;
+      void (*fn)(void*);
+    } hooks[] = {
+        {"ChainFast", chainfast::g_setSlot, reinterpret_cast<void*>(&chainfast::H_CSSetShader), reinterpret_cast<void* volatile*>(&chainfast::g_setOrig),
+         [](void* p) { static_cast<Call*>(p)->c->CSSetShader(nullptr, nullptr, 0); }},
+        {"ShaderFast", &vt[sfast::g_slot], reinterpret_cast<void*>(&sfast::H_Dispatch), &sfast::g_orig,
+         [](void* p) { static_cast<Call*>(p)->c->Dispatch(0, 0, 0); }},
+        {"AsubGpuGrid's toggle points", &vt[ag::g_tpSlot[ag::kTpMap]], ag::kTpHooks[ag::kTpMap], &ag::g_tpOrig[ag::kTpMap],
+         [](void* p) {
+           auto* x = static_cast<Call*>(p);
+           D3D11_MAPPED_SUBRESOURCE m{};
+           x->mapped = SUCCEEDED(x->c->Map(x->b, 0, D3D11_MAP_WRITE_DISCARD, 0, &m)) && m.pData;
+           if (x->mapped) x->c->Unmap(x->b, 0);
+         }},
+        {"AsubGpuGrid's setters", &vt[ag::g_setSlot[ag::kSetCb]], ag::kSetHooks[ag::kSetCb], &ag::g_setOrig[ag::kSetCb],
+         [](void* p) { auto* x = static_cast<Call*>(p); x->c->CSSetConstantBuffers(0, 1, &x->b); }},
+        {"early shaders", &vt[es::g_slot[es::kDDraw]], es::kHooks[es::kDDraw], &es::g_orig[es::kDDraw],
+         [](void* p) { static_cast<Call*>(p)->c->Draw(0, 0); }},
+    };
+    int k = 0;
+    for (const auto& h : hooks) {
+      uint8_t* const stub = code + 64 * ++k;
+      memcpy(stub, jmp, sizeof(jmp));
+      void* const own = *h.slot;
+      memcpy(stub + 6, &own, 8);
+      *h.orig = stub;                        // it was there first, ours went over it
+      memcpy(stub + 6, &h.ours, 8);          // and it over ours
+      d3ds::WriteTablePointer(h.slot, stub);
+      const bool over = d3ds::AdoptableOrig(own, nullptr);
+      runsOut = sftest::R48Cycles(h.fn, &call);
+      Check(over && !runsOut && d3ds::AdoptableOrig(*h.slot, nullptr) && d3ds::AdoptableOrig(*h.orig, nullptr),
+            (std::string("#62 ") + h.name + ": a foreign hook back in over ours at once: the call goes on to d3d11").c_str());
+      if (runsOut) return;
+    }
+    ID3D11Buffer* bound = nullptr;
+    c->CSGetConstantBuffers(0, 1, &bound);
+    Check(call.mapped && bound == call.b && call.b, "#62: ... and d3d11 did what was asked");
+    if (bound) bound->Release();
+    ID3D11Buffer* none = nullptr;
+    c->CSSetConstantBuffers(0, 1, &none);
+    if (call.b) call.b->Release();
+    // Flush and the swap itself d3d11 never writes again: the loops are opened all the same, and with the swap in one the others' too.
+    {
+      void* const saveFlush = ag::g_tpOrig[ag::kTpFlush];
+      const int saveFlushSlot = ag::g_tpSlot[ag::kTpFlush];
+      void* const saveSwap = sf::g_orig[sf::kHSwap];
+      ag::g_tpSlot[ag::kTpFlush] = DcsQv_ContextSlot("Flush");
+      void** const flush = &vt[ag::g_tpSlot[ag::kTpFlush]];
+      void** const swap = &vt[DcsQv_ContextSlot("SwapDeviceContextState")];
+      void *const d3dFlush = *flush, *const d3dSwap = *swap;
+      const auto loop = [&](int at, void** in, void* hook, void* volatile* orig) {
+        uint8_t* const stub = code + 64 * at;
+        memcpy(stub, jmp, sizeof(jmp)), memcpy(stub + 6, &hook, 8);
+        *orig = stub;
+        d3ds::WriteTablePointer(in, stub);
+      };
+      const bool fixed = d3ds::FixedEntry(ag::g_tpSlot[ag::kTpFlush]) == d3dFlush && d3ds::FixedEntry(static_cast<int>(swap - vt)) == d3dSwap && !d3ds::FixedEntry(DcsQv_ContextSlot("Draw"));
+      Check(fixed, "#62: d3d11's own Flush and SwapDeviceContextState are had from a device of our own");
+      uint64_t n = d3ds::g_loopsOpened.load();
+      loop(1, flush, ag::kTpHooks[ag::kTpFlush], &ag::g_tpOrig[ag::kTpFlush]);
+      const auto flushes = [](void* p) { static_cast<Call*>(p)->c->Flush(), static_cast<Call*>(p)->c->Flush(); };
+      runsOut = sftest::R48Cycles(flushes, &call);
+      Check(!runsOut && ag::g_tpOrig[ag::kTpFlush] == d3dFlush && d3ds::g_loopsOpened.load() == n + 1, "#62: a loop on Flush is opened once, for good");
+      if (runsOut) return;
+      d3ds::WriteTablePointer(flush, d3dFlush);
+
+      n = d3ds::g_loopsOpened.load();
+      loop(2, swap, sf::kHooks[sf::kHSwap], &sf::g_orig[sf::kHSwap]);
+      loop(3, &vt[es::g_slot[es::kDDraw]], es::kHooks[es::kDDraw], &es::g_orig[es::kDDraw]);
+      runsOut = sftest::R48Cycles([](void* p) { static_cast<Call*>(p)->c->Draw(0, 0), static_cast<Call*>(p)->c->Draw(0, 0); }, &call);
+      Check(!runsOut && d3ds::AdoptableOrig(es::g_orig[es::kDDraw], nullptr) && sf::g_orig[sf::kHSwap] == d3dSwap && d3ds::g_loopsOpened.load() == n + 2,
+            "#62: a loop beside one on the swap: both opened, once");
+      if (runsOut) return;
+      loop(2, swap, sf::kHooks[sf::kHSwap], &sf::g_orig[sf::kHSwap]);
+      n = d3ds::g_loopsOpened.load();
+      runsOut = sftest::R48Cycles([](void* p) { static_cast<Call*>(p)->mapped = d3ds::HaveTableWritten(static_cast<Call*>(p)->c, false); }, &call);
+      Check(!runsOut && call.mapped && sf::g_orig[sf::kHSwap] == d3dSwap && d3ds::g_loopsOpened.load() == n + 1, "#62: a loop on the swap alone: another context state goes in and back");
+      if (runsOut) return;
+
+      // The other program puts its Draw hook back whenever the swap ran: call [next]; mov rax,[hook]; mov rcx,[slot]; mov [rcx],rax
+      static const uint8_t again[] = {0x48, 0x83, 0xEC, 0x28, 0xFF, 0x15, 0x1E, 0, 0, 0, 0x48, 0x8B, 0x05, 0x1F, 0, 0, 0, 0x48, 0x8B, 0x0D, 0x20, 0, 0, 0, 0x48, 0x89, 0x01, 0x48, 0x83, 0xC4, 0x28, 0xC3};
+      uint8_t* const stub = code + 64 * 2;
+      void* const theirs = code + 64 * 3;
+      void** const draw = &vt[es::g_slot[es::kDDraw]];
+      memset(stub, 0xCC, 64), memcpy(stub, again, sizeof(again));
+      memcpy(stub + 40, &d3dSwap, 8), memcpy(stub + 48, &theirs, 8), memcpy(stub + 56, &draw, 8);
+      d3ds::WriteTablePointer(swap, stub);
+      loop(3, draw, es::kHooks[es::kDDraw], &es::g_orig[es::kDDraw]);
+      n = d3ds::g_loopsOpened.load();
+      const int missed = d3ds::g_entryMissed.load();
+      runsOut = sftest::R48Cycles([](void* p) { static_cast<Call*>(p)->c->Draw(0, 0), static_cast<Call*>(p)->c->Draw(0, 0); }, &call);
+      Check(!runsOut && d3ds::AdoptableOrig(es::g_orig[es::kDDraw], nullptr) && d3ds::g_loopsOpened.load() == n + 1 && d3ds::g_entryMissed.load() == missed,
+            "#62: a program that puts its hooks back within the swap: opened once");
+      if (runsOut) return;
+      d3ds::WriteTablePointer(swap, d3dSwap), d3ds::HaveTableWritten(c, false);
+      sf::g_orig[sf::kHSwap] = saveSwap;
+      ag::g_tpOrig[ag::kTpFlush] = saveFlush, ag::g_tpSlot[ag::kTpFlush] = saveFlushSlot;
+    }
+    chainfast::g_setOrig = saveSet, chainfast::g_setSlot = saveSetSlot;
+    sfast::g_orig = saveDisp, sfast::g_vt = saveSfVt, sfast::g_slot = saveDispSlot;
+    ag::g_tpOrig[ag::kTpMap] = saveMap, ag::g_tpVt = saveTpVt, ag::g_tpSlot[ag::kTpMap] = saveMapSlot;
+    ag::g_setOrig[ag::kSetCb] = saveCb, ag::g_setVt = saveAgVt, ag::g_setSlot[ag::kSetCb] = saveCbSlot;
+    es::g_orig[es::kDDraw] = saveDraw, es::g_vt = saveEsVt, es::g_slot[es::kDDraw] = saveDrawSlot;
+  }
 
   ResetGuard();
   sf::g_ctx = saveCtx;
@@ -754,7 +1029,7 @@ void InPassArms(void* p) {
   ptiming::g_topTid = GetCurrentThreadId();
   void** const vt = r.Vt();
   r.ok = true;
-  void* const flush = vt[r.s[3].slot];  // the one of these entries that d3d11 does not write again (EntryFromD3d11)
+  void* const flush = vt[r.s[3].slot];  // the one of these entries that d3d11 does not write again (FixedEntry)
   const uint64_t breaks = fd::g_cycleBreaks.load();
   // The other program came after our first passes: d3d11's entries were seen. It hooks again in each pass, over ours and its own below: twice in the
   // chain then, and run twice.
@@ -774,8 +1049,10 @@ void InPassArms(void* p) {
   for (int k = 0; k < 6; ++k)
     if (!d3ds::AdoptableOrig(vt[r.s[k].slot], nullptr)) d3ds::EntryFromD3d11(r.c, r.s[k].slot);
   // It was there before our first pass, and it alone knew d3d11's entry until it took ours for it.
-  for (int k : {0, 1, 2, 4, 5, 3}) {
-    if (k == 3) r.goOn = fd::g_cycleBreaks.load() == breaks && !fd::g_cycleLatched.load() && !fd::g_fault.load();
+  for (int k : {0, 1, 2, 3, 4, 5, -1}) {
+    const bool none = k < 0;  // the last time nobody has d3d11's Flush
+    if (none) k = 3, r.goOn = fd::g_cycleBreaks.load() == breaks && !fd::g_cycleLatched.load() && !fd::g_fault.load();
+    if (none) d3ds::g_entryMissed = d3ds::kEntryTries;
     PassForget();
     r.s[k].In(vt);
     r.Is(PassArm(r), "not armed over a hook that was there first", k);
@@ -784,10 +1061,8 @@ void InPassArms(void* p) {
     PassCalls(r, "the first hook in once more, over ours", k, 0);
     fd::DisarmOm();
     PassCalls(r, "after that pass", k, 0);
-    if (k == 3) {  // nobody has d3d11's Flush any more: the calls of it end, and no pass is armed again
-      r.ends = fd::g_cycleLatched.load() && !fd::ArmOm() && fd::g_armTable == nullptr;
-      d3ds::WriteTablePointer(&vt[r.s[3].slot], flush);
-    }
+    if (none) r.ends = fd::g_cycleLatched.load() && !fd::ArmOm() && fd::g_armTable == nullptr, d3ds::g_entryMissed = 0;
+    if (k == 3) d3ds::WriteTablePointer(&vt[r.s[3].slot], flush);
     if (vt[r.s[k].slot] == r.s[k].At()) d3ds::EntryFromD3d11(r.c, r.s[k].slot);
     r.Is(d3ds::AdoptableOrig(vt[r.s[k].slot], nullptr), "the table is not d3d11's again", k);
   }
@@ -885,7 +1160,7 @@ void InPassForeignTests() {
   if (!r.bad.empty()) printf("     %s\n", r.bad.c_str());
   Check(!cyc && r.ok, "#62: another program's hook goes in over the in-pass arms' and stays: every call reaches d3d11 once, in and between the passes");
   Check(r.goOn, "#62: ... and the in-pass hooks go on");
-  Check(r.ends, "#62: ... but where d3d11's own entry is nowhere to be had (Flush): its calls end, the in-pass hooks stay out");
+  Check(r.ends, "#62: ... but where d3d11's own entry is nowhere to be had: the calls end, the in-pass hooks stay out");
   fd::g_s.dev = devWas, fd::g_s.ctx = ctxWas, fd::g_s.ctx1 = ctx1Was;
   fd::g_cycleLatched = false, fd::g_fault = faultWas;
   if (cyc) return;  // the thread and what it held are lost

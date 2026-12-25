@@ -837,6 +837,7 @@ int main(int argc, char** argv) {
     r146test::Run();
     ctxguardtest::Run();
     ctxguardtest::ForeignRearmTests();  // F1: no re-arm over another program's hook
+    ctxguardtest::ForeignHookerTests();  // #62
     cftest::Run();
     shfasttest::Run();
     PrintSummary();
