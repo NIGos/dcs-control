@@ -650,6 +650,66 @@ inline bool AdoptOnArm(void* cur, void*& seen) {
   g_foreignRearmRefused.fetch_add(1, std::memory_order_relaxed);
   return false;
 }
+// The entry d3d11 itself puts into a slot whose own entry nobody has any more: it writes its whole table again when another context state goes in
+// and back (what is bound stays), and the first call after that, a getter too, puts the final one in (split_filter.h). Null: not d3d11's table.
+inline void* EntryFromD3d11(ID3D11DeviceContext* c, int slot) {
+  ID3D11DeviceContext1* c1 = nullptr;
+  ID3D11Device* dev = nullptr;
+  ID3D11Device1* d1 = nullptr;
+  c->GetDevice(&dev);
+  if (c->GetType() == D3D11_DEVICE_CONTEXT_IMMEDIATE && SUCCEEDED(c->QueryInterface(__uuidof(ID3D11DeviceContext1), reinterpret_cast<void**>(&c1))) &&
+      SUCCEEDED(dev->QueryInterface(__uuidof(ID3D11Device1), reinterpret_cast<void**>(&d1)))) {
+    const D3D_FEATURE_LEVEL fl = dev->GetFeatureLevel();
+    const UINT single = dev->GetCreationFlags() & D3D11_CREATE_DEVICE_SINGLETHREADED ? D3D11_1_CREATE_DEVICE_CONTEXT_STATE_SINGLETHREADED : 0;
+    ID3DDeviceContextState *other = nullptr, *was = nullptr;
+    if (SUCCEEDED(d1->CreateDeviceContextState(single, &fl, 1, D3D11_SDK_VERSION, __uuidof(ID3D11Device1), nullptr, &other)) && other) {
+      c1->SwapDeviceContextState(other, &was);
+      c1->SwapDeviceContextState(was, nullptr);
+      D3D11_PRIMITIVE_TOPOLOGY t;
+      c->IAGetPrimitiveTopology(&t);
+    }
+    if (was) was->Release();
+    if (other) other->Release();
+  }
+  if (d1) d1->Release();
+  if (c1) c1->Release();
+  if (dev) dev->Release();
+  void* const e = (*reinterpret_cast<void***>(c))[slot];
+  return AdoptableOrig(e, nullptr) ? e : nullptr;
+}
+// #62, for the hooks that go in for a part of the frame over whatever is in the slot, and out again. Another program's hook is chained over, so that
+// both work. But when that program hooks once more while ours is in, it takes ours as its original, and stays in the table when ours goes out; the next
+// time ours goes over it, and each call goes from one to the other until the stack runs out. Its entry alone does not tell which of the two it is, and
+// refusing it would switch a lever off beside a harmless program. So a call that comes back into our hook out of the very entry it was forwarded to
+// goes to d3d11's: the other program had its turn.
+inline uintptr_t g_ownPage = 0;  // the 4 KB of our entries that are outside this image (empty_skip_watch.h MakeThunks)
+struct Under {
+  static constexpr int kDeep = 16;  // as often as this in a row it is no call of the other program's own
+  void* own = nullptr;              // d3d11's entry seen last in the slot
+  bool foreign = false;             // what ours forwards to is another program's
+  void Take(void* cur) {            // cur becomes the original
+    foreign = false;
+    if (AdoptableOrig(cur, nullptr)) own = cur;
+    else foreign = !InPayload(cur) && !(g_ownPage && reinterpret_cast<uintptr_t>(cur) - g_ownPage < 4096);
+  }
+  // inside: how many calls of this hook wait on this thread for the entry they were forwarded to. Null: on as usual.
+  void* CameBack(ID3D11DeviceContext* c, int slot, int inside) {
+    if (!foreign || !inside) return nullptr;
+    if (!own && inside >= kDeep) own = EntryFromD3d11(c, slot);
+    return own;
+  }
+  // Ours goes out: who still comes to it does so through the other program's hook, which had its turn.
+  void* Rest(void* orig) const { return foreign && own ? own : orig; }
+};
+struct Below {  // around the forward
+  uint8_t* n = nullptr;
+  Below(const Under& u, uint8_t& count) {
+    if (u.foreign && count < 255) n = &count, ++count;
+  }
+  ~Below() { if (n) --*n; }
+  Below(const Below&) = delete;
+  Below& operator=(const Below&) = delete;
+};
 
 // One pointer write; false when the page refused it (made read-only again by another writer meanwhile).
 bool WritePointerSeh(void** slot, void* value) {

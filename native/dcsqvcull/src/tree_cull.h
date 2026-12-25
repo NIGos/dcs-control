@@ -245,7 +245,7 @@ void Latch(const char* why) {
 // The targets through d3d11's own entry: fixation_depth.h notes DCS's binds in its hook, and ours are none.
 void SetTargets(Ctx* c, UINT n, ID3D11RenderTargetView* const* r, ID3D11DepthStencilView* d) {
   if (fixdepth::g_omSlot >= 0 && fixdepth::g_omOrig && (*reinterpret_cast<void***>(c))[fixdepth::g_omSlot] == reinterpret_cast<void*>(&fixdepth::OmHook))
-    fixdepth::g_omOrig(c, n, r, d);
+    fixdepth::OmPast(c, n, r, d);
   else
     c->OMSetRenderTargets(n, r, d);
 }
