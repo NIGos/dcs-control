@@ -441,7 +441,7 @@ the list goes, never the lever) and after the guard's end, once the scene has ru
 **Ended for the session** (`KILLED`): a count other than 0 or another bucket read back (by the buckets of the list the copy was made with),
 a read-back lost or not made, any check difference, other slots at a call's end or a moved late item (the measurement only counts both; 0
 in every check flown), cut > 0, a read fault, a texture request failure, StreamDedupe off, a vtable slot taken. **Not started**: a measurement
-key of the empty items, StreamDedupe off, ShaderFast or ChainFast off, `[Model] PeripheralLodScale` on, TerrainHold, another observer of the
+key of the empty items, StreamDedupe off, ShaderFast or ChainFast off, TerrainHold, another observer of the
 item slots (the terrain census, the own terrain renderer).
 
 **Codex review (2026-12-21, read-only) and what was done.** Items kept the chain's permission after a chain started inside the call: the call

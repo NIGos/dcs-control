@@ -7,11 +7,9 @@
 
 Why a table of its own (not tools/hooks_manifest.json / src/hook_sigs.h): ed_sound is hooked only by the audio
 module, its locations are call sites and functions found by pattern, and the shared manifest pipeline cannot be
-regenerated from this tree today (extract_manifest.py stops at "binding pacer.h:pacer::kSiteRva: not found by the
-source scan"). The format and the rules are the same as hook_sigs.h's kCode entries: a unique wildcard pattern
-(location = match + patOffset), then a masked FNV-1a 64 of the location's whole function (its .pdata range, chained
-entries merged) with
-every byte that changes when only addresses move zeroed (rel32 branch and call targets, RIP-relative displacements,
+regenerated from this tree today (extract_manifest.py stops at constants the sources no longer hold). The format and
+the rules are the same as hook_sigs.h's kCode entries: a unique wildcard pattern (location = match + patOffset), then a
+masked FNV-1a 64 of the location's whole function (its .pdata range, chained entries merged) with every byte that changes when only addresses move zeroed (rel32 branch and call targets, RIP-relative displacements,
 base-relocated bytes). The masks are stored so the runtime needs no disassembler (src/audio_hooks.h).
 
 The DLL is only read. Output is deterministic.

@@ -173,13 +173,6 @@ for cls, sym, s4 in (("DX11TextureFromFileInternalImpl", "kInnerFile", "331f0"),
     slot(f"DX.{cls}.slot4", v, 4, [f"shadow_tex.h:literal:0x{s4}"], used_by="shadowtex (compared)")
 fn("DX.ret0_stub", DX, ["shadow_tex.h:literal:0x5010"], checks=[B("C2 00 00", note="ret 0")],
    used_by="shadowtex", note="a 3-byte `ret 0`: no unique pattern possible; located through the inner texture vtables")
-vt("DX.DX11StructuredBuffer.vtbl", DX, ".?AVDX11StructuredBuffer@RenderAPI@@", ["par_upload.h:parupload::kVtableRva"],
-   used_by="parupload")
-slot("DX.DX11StructuredBuffer.update", "DX.DX11StructuredBuffer.vtbl", 2, ["par_upload.h:literal:0x32290"],
-     used_by="parupload (hook)")
-E(id="DX.DX11StructuredBuffer.update.dynamicCheck", module=DX, kind="instruction",
-  src=["par_upload.h:literal:0x322a8"], checks=[B("83 79 44 03", note="cmp dword [rcx+0x44], 3 (kShape)")],
-  anchor_hint="DX.DX11StructuredBuffer.update", used_by="parupload (verify)")
 vt("DX.SConstantBuffer.vtbl", DX, ".?AUSConstantBuffer@D3DX11Effects@@", ["tex_bind.h:cbskip::kVtableRva"],
    used_by="cbskip")
 slot("DX.SConstantBuffer.SetConstantBuffer", "DX.SConstantBuffer.vtbl", 31, ["tex_bind.h:literal:0x67970"],
@@ -284,11 +277,6 @@ E(id="GC.export.BaseRenderingPass_execute", module=GC, kind="export",
 # Visualizer.dll
 # ===========================================================================
 VIS = "Visualizer.dll"
-E(id="VIS.framePacer.pauses", module=VIS, kind="instruction", src=["pacer.h:pacer::kSiteRva"],
-  checks=[B("F3 90 F3 90 F3 90 F3 90", alt=["FF 15"], note="kPauses; FF 15 = our own earlier patch"),
-          B("0F B6 46 0C 90 84 C0 75", at=-9, note="kBefore"),
-          B("48 8D 4C 24 70", at=8, note="kAfter")],
-  used_by="pacer (8-byte call patch)")
 vt("VIS.GraphSceneObject.vtbl", VIS, ".?AVGraphSceneObject@Graphics@@",
    ["part_weights.h:partw::kVtableRva", "part_weights.h:partw::g_targets[0].0"], col_offset=0x48,
    used_by="partw", note="secondary vtable (COL offset 0x48): the primary GraphSceneObject vtable is a different one")
