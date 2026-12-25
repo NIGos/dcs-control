@@ -304,7 +304,7 @@ foreach($case in $cases){
             $changed=$original.Clone(); $changed[0]=$changed[0] -bxor 1
             [IO.File]::WriteAllBytes($focusDll,$changed)
             $rejected=& $installedCli preview @cliOptions 2>&1
-            if($LASTEXITCODE -eq 0 -or ($rejected -join "`n") -notmatch 'focus adapter is modified'){
+            if($LASTEXITCODE -eq 0 -or ($rejected -join "`n") -notmatch 'DLSS 5 components are modified'){
                 throw 'Tampered packaged focus adapter was not rejected.'
             }
         } finally {[IO.File]::WriteAllBytes($focusDll,$original)}

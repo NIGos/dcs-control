@@ -9459,7 +9459,7 @@ Test("The tests' DLSS 5 runtime: the demo folder's file counts only when NVIDIA 
 {
     var prefix = "saved-runtime/" + name;
     var distribution = Path.Combine(root, prefix, "dist");
-    foreach (var file in new[] { "components/cheeky/dxgi.dll", "components/cheeky/CheekyFoveatedDLSS/CheekyFoveatedDLSSHost.dll", "components/cheeky/CheekyFoveatedDLSS/CheekyFoveatedDLSSRuntime.dll", "components/CheekyOpenXRLayer.dll" })
+    foreach (var file in new[] { "components/cheeky-focus/dxgi.dll", "components/cheeky-focus/CheekyFoveatedDLSS/CheekyFoveatedDLSSHost.dll", "components/cheeky-focus/CheekyFoveatedDLSS/CheekyFoveatedDLSSRuntime.dll", "components/CheekyOpenXRLayer.dll" })
     {
         var path = Make(prefix + "/dist/" + file, "Never load this fixture: " + file);
         AtomicFile.WriteText(path + ".sha256", Hashing.FileSha256(path));
@@ -10330,7 +10330,7 @@ Test("GO levers shipped: Prefilter size cache with Faster distant trees, Cheeky 
 {
     // [D3D] BillboardPrefilterCache (run 20261209-1644 PASS, run 20261210-1328 cum_ramp GO) rides on Faster distant trees:
     // it acts only inside the spread's draw hook. Cheeky DcsTransportWorker (run 20261209-1528 a1live GO, cum_ramp GO) is
-    // written 1 only with DLSS 5, the route that uses Cheeky's transport. The DLL defaults stay 0.
+    // written 1 only with DLSS 5 in Quad Views, the route it was measured on. The DLL defaults stay 0.
     static string Key(string ini, string section, string key)
     {
         var current = "";
@@ -10349,15 +10349,18 @@ Test("GO levers shipped: Prefilter size cache with Faster distant trees, Cheeky 
     Require(Prefilter(fresh with { EngineOptimizations = true }) == "1", "new profile with Engine Optimizations: BillboardPrefilterCache=1");
     Require(Prefilter(fresh with { EngineOptimizations = true, EngineBillboardSpread = false }) == "0", "Faster distant trees off: 0");
     Require(Prefilter(fresh) == "0" && Prefilter(fresh with { DepthBoost = true }) == "0", "Engine Optimizations off (Perception only or nothing): 0");
-    Require(Worker(fresh with { NeuralRendering = true }) == "1", "new profile with DLSS 5: DcsTransportWorker=1");
-    Require(Worker(fresh with { NeuralRendering = true, NeuralTransportWorker = false }) == "0", "worker off: 0");
+    var quad = ProfileValidation.ResolveFeatures(fresh with { NeuralRendering = true, QuadViews = QuadProvider.QuadViewsFoveated });
+    Require(Worker(quad) == "1", "new profile with DLSS 5 and Quad Views: DcsTransportWorker=1");
+    Require(Worker(quad with { NeuralTransportWorker = false }) == "0", "worker off: 0");
     Require(Worker(fresh with { QuadViews = QuadProvider.None, FoveatedDlss = true }) == "0", "Foveated Super Resolution without DLSS 5: 0");
+    Require(Worker(fresh with { QuadViews = QuadProvider.None, NeuralRendering = true }) == "0", "DLSS 5 without Quad Views: 0");
     foreach (var preset in ProfilePresets.All)
     {
         Require(Prefilter(preset with { EngineOptimizations = true }) == "1", preset.Id + ": BillboardPrefilterCache=1 with Engine Optimizations");
-        if (preset.UsesCheeky) Require(Worker(preset) == (preset.NeuralRendering ? "1" : "0"), preset.Id + ": DcsTransportWorker follows DLSS 5");
+        if (preset.UsesCheeky) Require(Worker(preset) == (preset.NeuralRendering && preset.UsesQuadFocus ? "1" : "0"), preset.Id + ": DcsTransportWorker follows DLSS 5 in Quad Views");
     }
-    Require(ProfilePresets.All.Count(p => p.UsesCheeky && Worker(p) == "1") >= 4, "the DLSS 5 presets write the worker on");
+    // The presets without Quad Views never had it: their Cheeky was the release's, which has no worker.
+    Require(ProfilePresets.All.Any(p => p.UsesQuadFocus && Worker(p) == "1") && ProfilePresets.All.Any(p => p.NeuralRendering && !p.UsesQuadFocus && Worker(p) == "0"), "both kinds of DLSS 5 presets are covered");
     // The profile keeps the switch only when it is off (0.7.4 rejects unknown keys), and reads it back.
     var saved = JsonData.Serialize(fresh); var workerOff = fresh with { NeuralTransportWorker = false };
     Require(!saved.Contains("neuralTransportWorker", StringComparison.Ordinal) && JsonData.Serialize(workerOff).Contains("\"neuralTransportWorker\": false", StringComparison.Ordinal)
@@ -14315,12 +14318,59 @@ Test("DLSS 5 model: Faster leaves Cheeky's file as it was, Original adds NrPrese
     Require(ControlService.ChangedSettings(fresh, chosen).SequenceEqual(["neuralModel"]) && ControlService.ChangedSettings(chosen, fresh).SequenceEqual(["neuralModel"]), "a change each way");
     Require(ProfileValidation.Validate(fresh with { NeuralModel = (NeuralModel)9 }).Any(i => i.Code == "neural-model") && !ProfileValidation.Validate(chosen).Any(i => i.Code == "neural-model"), "validation");
 });
-Test("DLSS 5 key: only with Quad Views, whose Cheeky build has it; without them it is off for Cheeky and free for others", () =>
+Test("DLSS 5 key: with Quad Views and without, only with DLSS 5; without it the key is free for others", () =>
 {
     var quad = ProfileValidation.ResolveFeatures(new VrProfile { NeuralRendering = true, QuadViews = QuadProvider.QuadViewsFoveated, PupilShift = true, PupilShiftToggleKey = NeuralHotkeys.Default });
     var stereo = ProfileValidation.ResolveFeatures(quad with { QuadViews = QuadProvider.None });
-    Require(quad.UsesNeuralToggleKey && !stereo.UsesNeuralToggleKey && !(quad with { NeuralRendering = false }).UsesNeuralToggleKey, "who has the key");
-    Require(ProfileValidation.Validate(quad).Any(i => i.Code == "hotkey-conflict") && !ProfileValidation.Validate(stereo).Any(i => i.Code == "hotkey-conflict"), "a conflict only where both are used");
+    var off = quad with { NeuralRendering = false };
+    Require(quad.UsesNeuralToggleKey && stereo.UsesNeuralToggleKey && !off.UsesNeuralToggleKey, "who has the key");
+    Require(ProfileValidation.Validate(quad).Any(i => i.Code == "hotkey-conflict") && !ProfileValidation.Validate(off).Any(i => i.Code == "hotkey-conflict"), "a conflict only where both are used");
+});
+Test("DLSS 5 without Quad Views runs DCS Control's build of Cheeky; Foveated Super Resolution alone keeps the release's", () =>
+{
+    var f = E2e("stereo-cheeky"); var bin = Path.GetDirectoryName(f.Exe)!;
+    ApplyPlan Plan(VrProfile p) => new DeploymentPlanner(new(null, Path.Combine(f.Base, "dist/components/cheeky"), Path.Combine(f.Base, "dist/components/CheekyOpenXRLayer.dll"),
+        QuadFocusDirectory: Path.Combine(f.Base, "dist/components/cheeky-focus"))).Build(p, E2eInventory(f), Path.Combine(f.Base, "managed"));
+    string Text(ApplyPlan plan, string file) => Encoding.UTF8.GetString(plan.Files.Single(x => Path.GetFullPath(x.Path) == Path.GetFullPath(Path.Combine(bin, file))).Content);
+    string[] files = ["dxgi.dll", "CheekyFoveatedDLSS/CheekyFoveatedDLSSHost.dll", "CheekyFoveatedDLSS/CheekyFoveatedDLSSRuntime.dll"];
+    if (RealNeuralRuntime() is not { } runtime) { Skip("no nvngx_dlssnr.dll on this PC"); return; }
+    var neural = new VrProfile { QuadViews = QuadProvider.None, NeuralRendering = true, NeuralRuntimePath = runtime, FrameGen = FrameGeneration.Off };
+    foreach (var (name, profile) in new[] { ("DLSS 5", neural), ("DLSS 5 and Foveated Super Resolution", neural with { FoveatedDlss = true }) })
+    {
+        var plan = Plan(profile); var ini = IniFile.Parse(Text(plan, "CheekyFoveatedDLSS/CheekyFoveatedDLSS.ini"));
+        Require(profile.UsesOwnCheeky && !profile.UsesQuadFocus && files.All(x => Text(plan, x).Contains("focus", StringComparison.Ordinal)), name + ": DCS Control's build, all three files");
+        // The Quad Views part of that build stays off, and the frame stays on DCS's render thread as before.
+        Require(plan.LaunchEnvironment["DCSVR_QUAD_FOCUS"] == "0" && plan.LaunchEnvironment["DCSVR_NR_HOTKEY"] == NeuralHotkeys.Environment(profile.NeuralToggleKey), name + ": environment");
+        Require(ini["CheekyFoveatedDLSS.DcsTransportWorker"] == "0" && ini["CheekyFoveatedDLSS.NrUseSrFoveation"] == "1" && ini["CheekyFoveatedDLSS.NrBrightnessMatch"] == "0", name + ": settings");
+    }
+    // Foveated Super Resolution alone: the release's host and runtime, no DLSS 5 key, the same settings file as ever.
+    var foveated = new VrProfile { QuadViews = QuadProvider.None, FoveatedDlss = true, FrameGen = FrameGeneration.Off }; var alone = Plan(foveated);
+    Require(!foveated.UsesOwnCheeky && files.All(x => Text(alone, x).Contains("upstream", StringComparison.Ordinal)), "Foveated Super Resolution alone: the release's files");
+    Require(alone.LaunchEnvironment["DCSVR_QUAD_FOCUS"] == "0" && alone.LaunchEnvironment["DCSVR_NR_HOTKEY"] == "0:0" && Text(alone, "CheekyFoveatedDLSS/CheekyFoveatedDLSS.ini") == ConfigurationWriters.Cheeky(foveated), "and its settings");
+});
+Test("An 0.8.1 install of DLSS 5 without Quad Views: the next launch replaces Cheeky's files, and Back to stock DCS brings the pilot's back", () =>
+{
+    if (RealNeuralRuntime() is not { } neural) { Skip("no nvngx_dlssnr.dll on this PC"); return; }
+    var f = E2e("stereo-upgrade"); var bin = Path.GetDirectoryName(f.Exe)!; var own = Path.Combine(bin, "dxgi.dll"); File.WriteAllText(own, "MZ the pilot's own dxgi");
+    var baseTree = E2eTree(f, "game", "sg"); var inventory = E2eInventory(f);
+    string At(string file) => Path.Combine(bin, "CheekyFoveatedDLSS", file); string Component(string folder, string file) => Path.Combine(f.Base, "dist/components", folder, file);
+    string[] files = ["CheekyFoveatedDLSS/CheekyFoveatedDLSSHost.dll", "CheekyFoveatedDLSS/CheekyFoveatedDLSSRuntime.dll", "dxgi.dll"];
+    void Ship(string folder, Func<string, string> content) { foreach (var file in files) { var path = Component(folder, file); File.WriteAllText(path, content(file)); AtomicFile.WriteText(path + ".sha256", Hashing.FileSha256(path)); } }
+    var profile = ProfileValidation.ResolveFeatures(new VrProfile { Id = "stereo-upgrade", QuadViews = QuadProvider.None, NeuralRendering = true, NeuralRuntimePath = neural, FoveaSource = FoveaSource.Profile, RefreshFromHeadset = false });
+    // 0.8.1 put the release's files there for this profile: the same installed files and record as with them in this folder.
+    Ship("cheeky-focus", file => "MZ release 0.8.1 " + file);
+    Require(f.Service.SyncApplied(profile, inventory).Kind == LaunchSyncKind.Applied && File.ReadAllText(At("CheekyFoveatedDLSSRuntime.dll")).Contains("release 0.8.1"), "installed as 0.8.1 did");
+    Ship("cheeky-focus", file => "MZ this version, own build " + file); Ship("cheeky", file => "MZ this version, release " + file);
+    var updated = f.Service.SyncApplied(null, inventory);
+    Require(updated.Kind == LaunchSyncKind.Applied, "the next launch writes them: " + updated.Kind + " " + updated.Message);
+    foreach (var file in files) Require(File.ReadAllText(Path.Combine(bin, file)).Contains("own build"), file + " is this version's own build");
+    Require(f.Service.SyncApplied(null, inventory).Kind == LaunchSyncKind.Unchanged, "once");
+    // To Foveated Super Resolution alone and back: each its own files.
+    var foveated = ProfileValidation.ResolveFeatures(profile with { NeuralRendering = false, NeuralRuntimePath = null, FoveatedDlss = true });
+    Require(f.Service.SyncApplied(foveated, inventory).Kind == LaunchSyncKind.Applied && files.All(x => File.ReadAllText(Path.Combine(bin, x)).Contains("this version, release")) && !File.Exists(At("nvngx_dlssnr.dll")), "the release's files without DLSS 5");
+    Require(f.Service.SyncApplied(profile, inventory).Kind == LaunchSyncKind.Applied && files.All(x => File.ReadAllText(Path.Combine(bin, x)).Contains("own build")), "and back");
+    Require(f.Service.RestoreOriginals().Complete, "Back to stock DCS");
+    var after = E2eTree(f, "game", "sg"); Require(after.SequenceEqual(baseTree) && File.ReadAllText(own) == "MZ the pilot's own dxgi", "DCS's folders differ: " + E2eDiff(baseTree, after));
 });
 Test("DLSS 5 model live: Original and back with a Cheeky that takes it, at the next launch with an earlier one", () =>
 {
@@ -14357,7 +14407,7 @@ Test("Live phase 2: Cheeky's DLSS 5 tuning is written live into its own INI, its
     var f = E2e("live-cheeky"); var draft = LiveCheekyDraft(); var inventory = E2eInventory(f);
     f.Service.SyncApplied(draft, inventory);
     var ini = LiveEntry(f, LiveSettings.NeuralFile).Path;
-    // The release's runtime (profiles without Quad Views) reads its INI at start only: nothing is written or called live.
+    // The release's runtime (Foveated Super Resolution alone) reads its INI at start only: nothing is written or called live.
     var released = File.ReadAllBytes(ini); var stereo = WhileDcsRuns(f, () => f.Service.ApplyLive(draft with { NeuralIntensity = 0.42, NeuralBrightnessMatch = true }, inventory));
     Require(stereo.Written.Count == 0 && stereo.Applied.Count == 0 && stereo.Waiting.Order().SequenceEqual(["neuralBrightnessMatch", "neuralIntensity"]) && File.ReadAllBytes(ini).SequenceEqual(released), "the release's runtime: " + stereo.Message);
     Require(!LiveSettings.AvailableFields(draft, f.Service.ReadAppliedProfile()!.Journal).Any(n => n.StartsWith("neural", StringComparison.Ordinal)), "no DLSS 5 setting is tagged Live");

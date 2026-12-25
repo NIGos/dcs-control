@@ -483,13 +483,14 @@ public sealed record VrProfile
     /// same image. Live GO 2026-12-09 (2.9.32, run 20261209-1528 a1live, heavy Germany F-4E, FG off: frame -0.352 ms
     /// [-0.485, -0.218], render thread -0.67 ms, 9 pairs) and in the GO set of 2026-12-10 (2.9.33, run 20261210-1328
     /// cum_ramp, pilot FG regime: render thread -0.43 ms, DCS GPU busy -0.51 ms per frame, 12/12 pairs). Written only with
-    /// DLSS 5 (<see cref="UsesTransportWorker"/>), the only route that uses Cheeky's transport. Since 2026-12-11 the worker takes
+    /// DLSS 5 in Quad Views (<see cref="UsesTransportWorker"/>), where it was measured; without them the frame stays on
+    /// DCS's render thread, as it always did there. Since 2026-12-11 the worker takes
     /// a view's frames only once the view is warm (120 inline frames over at least 5 s, DLSS 5 features created): from the
     /// first frame it stalled DCS's start in 4 of 13 r12 starts. On by default; profile file
     /// only (no control); off writes 0 (the module default). Written to the profile only when changed (0.7.4 rejects
     /// unknown keys).</summary>
     [WrittenWhenChanged] public bool NeuralTransportWorker { get; init; } = true;
-    [JsonIgnore] public bool UsesTransportWorker => NeuralTransportWorker && NeuralRendering;
+    [JsonIgnore] public bool UsesTransportWorker => NeuralTransportWorker && NeuralRendering && UsesQuadFocus;
     public NeuralDepthMode NeuralDepth { get; init; }
     public NeuralStyle NeuralStyle { get; init; }
     /// <summary>Cheeky NrPreset (NVIDIA's DLSSNR.Hint.Render.Preset): Original writes 1, Faster writes no key, so the file
@@ -597,9 +598,9 @@ public sealed record VrProfile
     /// <summary>In-flight DLSS 5 toggle: "Off", "virtual-key:modifiers" (recorded by the key capture field) or a label of
     /// earlier versions (<see cref="NeuralHotkeys.All"/>).</summary>
     public string NeuralToggleKey { get; init; } = NeuralHotkeys.Default;
-    /// <summary>The DLSS 5 key switches DLSS 5 in flight: it is DCS Control's addition to Cheeky, in the build of the
-    /// profiles with Quad Views. The release's runtime, which the others run, has no such key.</summary>
-    [JsonIgnore] public bool UsesNeuralToggleKey => NeuralRendering && QuadViews == QuadProvider.QuadViewsFoveated;
+    /// <summary>The DLSS 5 key switches DLSS 5 in flight: it is DCS Control's addition to Cheeky, in the build every
+    /// profile with DLSS 5 runs (<see cref="UsesOwnCheeky"/>).</summary>
+    [JsonIgnore] public bool UsesNeuralToggleKey => NeuralRendering;
     /// <summary>Shows or hides the in-headset diagnostic panel (FPS, DLSS 5, framegen); drawn by OFXR, so framegen profiles only.</summary>
     public string DiagnosticOverlayKey { get; init; } = NeuralHotkeys.DiagnosticDefault;
     public bool DiagnosticOverlayAtStart { get; init; }
@@ -1208,6 +1209,9 @@ public sealed record VrProfile
     public bool UsesFoveatedDlss => FoveatedDlss && QuadViews == QuadProvider.None;
     public bool UsesCheeky => UsesFoveatedDlss || NeuralRendering;
     public bool UsesQuadFocus => UsesCheeky && QuadViews == QuadProvider.QuadViewsFoveated && QuadFocusAdapter;
+    /// <summary>The profile runs DCS Control's build of Cheeky (components/cheeky-focus): DLSS 5, with Quad Views or without.
+    /// Foveated Super Resolution alone keeps the release's host and runtime (components/cheeky).</summary>
+    [JsonIgnore] public bool UsesOwnCheeky => UsesQuadFocus || NeuralRendering;
     /// <summary>Central DLSS 5 area actually written to Cheeky: only with the focus adapter and DLSS 5 on.</summary>
     public bool UsesCentralNeuralArea => UsesQuadFocus && NeuralRendering && NeuralFocusArea < 100;
     public bool UsesNeuralEdgeFade => UsesQuadFocus && NeuralRendering && NeuralFocusArea >= 100 && QuadNeuralEdgeFade && QuadEdgeBlend > 0;
