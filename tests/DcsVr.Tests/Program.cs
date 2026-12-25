@@ -4969,7 +4969,7 @@ Test("DcsQvCull.ini trim: the module reads the same values as from the old full 
     // a missing key (ConfigurationWriters.DcsQvCullConstantTable; each checked against its read). Retired keys are not
     // read at all; a missing one is the same as the old constant 0. Developer mode writes them all again.
     var dropped = ConfigurationWriters.DcsQvCullConstants.ToDictionary(c => (c.Section, c.Key), c => c.Value);
-    Require(dropped.Count == 196, "195 constant keys (SrvTailTrim is written since W-18) and SwapProbe: " + dropped.Count);
+    Require(dropped.Count == 184, "183 constant keys (SrvTailTrim is written since W-18) and SwapProbe: " + dropped.Count);
     // GetPrivateProfile* reads the first key of a name in the first section of a name; a repeat would be a bug in either.
     Dictionary<(string, string), string> Parse(string ini)
     {
@@ -5007,7 +5007,11 @@ Test("DcsQvCull.ini trim: the module reads the same values as from the old full 
     // Overhead audit 2026-12-08: [Log] StatsIntervalSec 2 -> 10 and DumpViews 1 -> 0 (the stats line every 10 s; no view dump formatted on the render thread).
     // Keys of the old template the module no longer reads, so neither file writes them: [General] SigScan (S6: the
     // hook_sigs.h signature scan it switched is gone; DCS code is always found by content, the key is retired).
-    var goneSinceTrim = new HashSet<(string, string)> { ("General", "SigScan") };
+    // 2026-12-25: the engine's closed levers of our own (pass flush, direct and parallel upload, the module's own pacer).
+    var goneSinceTrim = new HashSet<(string, string)> { ("General", "SigScan"),
+        ("General", "LowPowerPacer"), ("General", "LowPowerPacerTimeoutUs"), ("Model", "ParallelUpload"), ("Model", "DirectUpload"), ("Model", "PassFlush"),
+        ("Suite", "BenchPacer"), ("Suite", "BenchParallelUpload"), ("Suite", "DirectUploadCount"), ("Suite", "DirectUploadVerify"), ("Suite", "BenchDirectUpload"),
+        ("Suite", "BenchPassFlush"), ("Suite", "BenchPassFlushMask") };
     var changedDefaults = new Dictionary<(string, string), (string Old, string Now)> { [("Model", "GBufferRecorderCockpit")] = ("0", "1"), [("Log", "StatsIntervalSec")] = ("2", "10"), [("Log", "DumpViews")] = ("1", "0") };
     var qv = new VrProfile { QuadViews = QuadProvider.PimaxNative, Gaze = GazeMode.EyeTracked, EngineOptimizations = true };
     var profiles = new (string Name, VrProfile Profile)[]
@@ -5910,7 +5914,7 @@ Test("DCS engine optimizations install in Saved Games Scripts with the profile's
     var devPayload = Make("engine/dev/build/DcsQvCullPayload.dll", "dev"); var devIni = Make("engine/dev/DcsQvCull.dev.ini", "[Timing]");
     var dev = on with { EngineDevMode = true, EngineDevPayloadPath = devPayload, EngineDevIniPath = devIni };
     var devText = ConfigurationWriters.DcsQvCull(dev);
-    Require(devText.ReplaceLineEndings("\n").Contains("\n[Governor]\nEnabled=1\n") && devText.Contains("LowPowerPacerTimeoutUs=10") && !ini.Contains("LowPowerPacerTimeoutUs") && !devText.Contains("SigScan") && !ini.Contains("[Governor]"), "developer mode writes the constants explicitly, the normal ini does not");
+    Require(devText.ReplaceLineEndings("\n").Contains("\n[Governor]\nEnabled=1\n") && devText.Contains("SaccadeHoldFrames=6") && !ini.Contains("SaccadeHoldFrames") && !devText.Contains("SigScan") && !ini.Contains("[Governor]"), "developer mode writes the constants explicitly, the normal ini does not");
     Require(devText.Contains("PayloadPath=" + devPayload) && devText.Contains("IniPath=" + devIni) && !ConfigurationWriters.DcsQvCull(dev with { EngineDevMode = false }).Contains(devPayload));
     Require(!ProfileValidation.Validate(dev).Any(i => i.Code.StartsWith("engine-dev")));
     Require(ProfileValidation.Validate(dev with { EngineDevIniPath = null }).Any(i => i.Code == "engine-dev" && i.Severity == IssueSeverity.Error));

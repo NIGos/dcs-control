@@ -111,7 +111,6 @@ Log	Async	lossless infrastructure (R90 async log), default 1 ships; 0 only for a
 Log	CostTiming	measure only (the render thread's cost timers and counters, overhead audit 2026-12-08); default 0 ships, Diagnostics=1 turns it on
 Log	FrameBudget	measure only (audit 2026-12-14 T2 + T3: the "frame budget:" line after each perf line, diag_kit.h fbud); default kFrameBudgetDefault (0 until its self cost is measured in flight at <= 20 us/frame)
 Log	FrameBudgetMaxUs	tuning of FrameBudget (its self-cost guard, us per frame; 0 = no guard); default 20 ships
-Log	LogicWait	measure only (F9: DCS's render-waits-for-logic timer, a line after each perf line, dev ini), default 0 ships
 Log	MaskReplayCensus	measure only (audit 2026-12-14 O1: DLSS mask replay state census, dev ini)
 Model	FocusTwin	opt-in research part (R123, shelved R151), default 0 = nothing installed; no app option
 Model	FocusTwinInstancer	tuning of FocusTwin
@@ -224,7 +223,4 @@ Views	ThreeViews	ThreeViews research part (0.7 three_views.h), developer ini, de
 Views	ThreeViewsIsolate	ThreeViews research part (0.7 three_views.h), developer ini, default 0 = nothing installed; no app option
 Views	ThreeViewsKey	ThreeViews research part (0.7 three_views.h), developer ini, default 0 = nothing installed; no app option
 Views	ThreeViewsStripNdc	ThreeViews research part (0.7 three_views.h), developer ini, default 0 = nothing installed; no app option
-Water	FrustumLogEvery	measure only (F9 water vs main frustum lines, dev ini), default 0 ships
-Water	MergeLogSec	tuning of MergeWaterSample (window line period; default 10)
-Water	MergeWaterSample	F9 research part (water_merge.h, live key for an ABBA in one start), default 0 = nothing installed; no app option
 Water	NoSubmitProbe	tuning of SkipHiddenWater, default 4 ships
