@@ -63,7 +63,8 @@ $csc = Join-Path $env:windir 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 & $csc /nologo /target:winexe "/out:$(Join-Path $tmp "$dn.exe")" (Join-Path $tmp 'w.cs') | Out-Null
 $shell = Join-Path $shellDir 'ShellExperienceHost.exe'; $fake = Join-Path $else 'ShellExperienceHost.exe'; $app = Join-Path $tmp 'FrontTestApp.exe'
 foreach ($x in $shell, $fake, $app) { Copy-Item (Join-Path $tmp "$dn.exe") $x }
-$windows = @(Get-Process ShellExperienceHost -ErrorAction SilentlyContinue | ForEach-Object Id)   # the real one, if it runs
+$planted = [IO.Path]::GetTempPath() + '*'
+$windows = @(Get-Process ShellExperienceHost -ErrorAction SilentlyContinue | Where-Object { $_.Path -notlike $planted } | ForEach-Object Id)   # the real one, if it runs; not one planted by another run of this test
 $mine = [Collections.Generic.List[object]]::new()
 $how = $(if ($Desktop) { 'grab' } else { 'none' })
 function Open-Grab([string]$Exe, [string]$Title) { if (-not $Desktop) { [Sim.W]::GrabExe = $Exe; [Sim.W]::Title = $Title }; $p = Start-Process $Exe -ArgumentList "`"$Title`"", $how -PassThru; $mine.Add($p); Start-Sleep -Milliseconds 1500; $p }
