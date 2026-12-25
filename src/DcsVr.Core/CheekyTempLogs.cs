@@ -2,8 +2,8 @@ namespace DcsVr.Core;
 
 /// <summary>Cheeky's OpenXR layer writes one startup log per process in %TEMP% (CheekyOpenXR-&lt;pid&gt;-&lt;creation
 /// stamp&gt;.log) and never removes them: they piled up by the hundred (blind-spot audit C7). Pruned at each DCS start
-/// like the OFXR flight logs. Its crash log (CheekyFoveatedDLSS_crash.log) needs nothing here: patches/cheeky
-/// dcs_log_roll.hpp rolls it to .prev.log above 1 MiB.</summary>
+/// like the OFXR flight logs. Its crash log (CheekyFoveatedDLSS_crash.log) needs nothing here: Cheeky's
+/// dcs_log_roll.hpp (native/cheeky/source/src) rolls it to .prev.log above 1 MiB.</summary>
 public static class CheekyTempLogs
 {
     /// <summary>Deletes all but the newest <paramref name="keep"/> CheekyOpenXR-&lt;pid&gt;-&lt;stamp&gt;.log files in

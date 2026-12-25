@@ -492,7 +492,7 @@ public sealed record VrProfile
     /// <summary>Cheeky NrBrightnessMatch=1: the DLSS 5 area keeps the brightness of the game's own image under it, so
     /// the focus does not show as a slightly darker disc. Off by default.</summary>
     public bool NeuralBrightnessMatch { get; init; }
-    /// <summary>Cheeky DcsTransportWorker=1 (A1, patches/cheeky/dcs_transport_worker.inc): the private D3D12 part of a DLSS 5
+    /// <summary>Cheeky DcsTransportWorker=1 (A1, native/cheeky/source/src/dcs_transport_worker.inc): the private D3D12 part of a DLSS 5
     /// focus-view frame (the DLSS 5 / DLSS SR evaluation and its submit) runs on a Cheeky worker thread instead of DCS's
     /// render thread; the same calls with the same values in the same order, ordered on the GPU by the same fences, so the
     /// same image. Live GO 2026-12-09 (2.9.32, run 20261209-1528 a1live, heavy Germany F-4E, FG off: frame -0.352 ms

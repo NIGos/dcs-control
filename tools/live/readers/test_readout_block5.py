@@ -151,7 +151,7 @@ def ck_eval(n, frames):
             f'textures inline 0, render thread waited for the worker 0 times, 0 us in all, longest 0 us; since start: failures 0, frames {frames})')
 
 
-# rev12 (review 11): the worker's failure lines in Cheeky's own formats (patches/cheeky/dcs_transport_worker.inc dcs_worker_latch /
+# rev12 (review 11): the worker's failure lines in Cheeky's own formats (native/cheeky/source/src/dcs_transport_worker.inc dcs_worker_latch /
 # dcs_worker_log_deferred_done, dcs_transport_worker.hpp dcs_worker_route_name latched_off) and Cheeky's DLSS 5 latch
 # (external/cheeky/src/dlss_nr.cpp): NOT the worker
 CK_STOP_L = 'DCS transport worker stopped for this session: private D3D12 device removed (0x887A0005); DLSS evaluation is back on the render thread'

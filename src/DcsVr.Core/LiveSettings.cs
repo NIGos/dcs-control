@@ -612,7 +612,7 @@ public static class LiveSettings
     /// starts. While a fixed 2X or 3X is chosen live they mean nothing to OFXR (adaptive cadence runs only with adaptive
     /// control), so a live write keeps their installed values (ControlService.ApplyLive).</summary>
     public static IReadOnlyList<string> CadenceStartKeys { get; } = ["ofxr.adaptive_cadence", "ofxr.cadence_preference"];
-    // CheekyFoveatedDLSS.ini keys Cheeky applies while it runs (patches/cheeky/dcs_live_reload.hpp, dcs_live_keys). The first
+    // CheekyFoveatedDLSS.ini keys Cheeky applies while it runs (native/cheeky/source/uevr/dcs_live_reload.hpp, dcs_live_keys). The first
     // nine without a hitch; the rest recreate the DLSS-NR feature (a short hitch).
     private static readonly HashSet<string> NeuralKeys = new(StringComparer.OrdinalIgnoreCase)
     {
