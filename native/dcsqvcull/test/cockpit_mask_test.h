@@ -3349,6 +3349,7 @@ void TestPipeline() {
         const Rec a = rec();
         const uint64_t w0 = cmask::g_buildWaits.load(), n0 = cmask::g_buildN.load();
         cmask::g_buildWaitMs = 0;
+        const int budget = cmask::g_handleBudgetUs.exchange(60000000);  // a set's handles in one commit, however busy the PC
         BuilderHold builder(g_s.dev);
         builder.Hold();
         cmask::g_buildTid = 0;
@@ -3398,7 +3399,7 @@ void TestPipeline() {
           const Rec n = rec();
           bool all = n.gen[0] != a1.gen[0];
           for (int k = 0; k < 3; ++k) all = all && act(n, k) && n.gen[k] == n.gen[0] && n.h[k][0] && n.h[k][1] && n.h[k][2];
-          cmask::g_handleBudgetUs = 100;
+          cmask::g_handleBudgetUs = 60000000;
           const uint64_t off1 = cmask::g_dxgiOffThread.load();
           printf("  NT handles: off thread %llu, waits %d, discarded %d, spread over %llu commits, complete %d\n",
                  static_cast<unsigned long long>(off1), waits, gone, static_cast<unsigned long long>(spread), all);
@@ -3458,7 +3459,9 @@ void TestPipeline() {
                 "than from the same sets without any made)");
           Check(made && seen == 6, "cockpit mask handles: planted: handles made on another thread are counted (6 of 6)");
           vpCut = 4;
-          run(4);
+          run(1);
+          builder.Finish();
+          run(3);
           settle();
         }
         const Rec d2 = rec();
@@ -3476,6 +3479,7 @@ void TestPipeline() {
         Check(inSet && cmask::g_buildsDiscarded.load() == dsc0 + 1 && !cmask::g_bPending && sameSet(d2, e, 0) && act(e, 0),
               "R91: a set requested and not wanted any more (the layout back to the set's own before it was made) is "
               "discarded; the set in use stays (the same generation and handles)");
+        cmask::g_handleBudgetUs = budget;
         // A handle that cannot be made: a failed set, its other handles closed.
         {
           DWORD hs0 = 0, hs1 = 0;
