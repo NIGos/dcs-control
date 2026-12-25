@@ -380,6 +380,7 @@ Ofxr	ofxr	cadence_preference
 Ofxr	ofxr	cockpit_depth
 Ofxr	ofxr	cockpit_mask
 Ofxr	ofxr	cold_busy_wait_us
+Ofxr	ofxr	composed_ring_textures
 Ofxr	ofxr	cursor_follow_mouse
 Ofxr	ofxr	cursor_templates
 Ofxr	ofxr	d3d11_bridge

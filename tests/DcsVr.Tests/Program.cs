@@ -51,6 +51,9 @@ NvidiaSettings.MfaaForDcs = () => new(false, false);
 NvidiaSettings.DlssPresetForDcs = () => null; // no forced DLSS preset, whatever the build machine's NVIDIA App sets
 LaunchSafety.CurrentJob = () => default; // never the job object the test runner itself may run in
 DcsProcess.Provider = () => []; // never a DCS running on the build machine; the refusal tests set a fake one
+// Nor an OFXR session on this PC (its own tests run beside these): the layer's event is asked for under this run's name.
+var layerHeldEvent = LiveSettings.FgMultiplierHeldEvent;
+LiveSettings.FgMultiplierHeldEvent = @"Local\DcsControlTest-FixedFrameMultiplier-" + Guid.NewGuid().ToString("N");
 DcsProcess.InstancesProvider = () => []; // nor the stuck watch's list of judged DCS processes (review 07 tests set the real reader over a fake list)
 DcsProcess.HelperProvider = () => []; // nor its DCS_updater or DCS_server (HardwareTests set fake ones)
 OwnQuadTurbo.UserSettingsProvider = () => Path.Combine(root, "no-quad-views/settings.cfg"); // nor its Quad Views settings
@@ -13946,12 +13949,9 @@ Test("Live: Generated frames switch between Auto, 2X and 3X with an OFXR that ta
     Require(started["ofxr.adaptive_cadence"] == "1" && started["ofxr.cadence_preference"] == "1", "Auto with Only when needed, Balanced");
     // Audit 2026-12-12: a session that lost its two-slot ring while running (the runtime refused the buffer's or 3X's
     // images) holds its multiplier and says so with a named event. While it is held the mode is not live: nothing is
-    // written, the change waits for the next launch, and the page's Live tag goes. An event of the test's own name
-    // stands for OFXR's, so a session running on this PC does not decide the test.
-    var layerEvent = LiveSettings.FgMultiplierHeldEvent;
-    Require(layerEvent == @"Local\OFXRBridgeFixedFrameMultiplier", "the layer's event name (implicit_layer.cpp kFixedFrameMultiplierEvent)");
-    LiveSettings.FgMultiplierHeldEvent = @"Local\DcsControlTest-FixedFrameMultiplier-" + Guid.NewGuid().ToString("N");
-    try
+    // written, the change waits for the next launch, and the page's Live tag goes. An event of this run's own name
+    // (set at the top) stands for OFXR's, so a session running on this PC does not decide the test.
+    Require(layerHeldEvent == @"Local\OFXRBridgeFixedFrameMultiplier", "the layer's event name (implicit_layer.cpp kFixedFrameMultiplierEvent)");
     {
         Require(!LiveSettings.FgMultiplierHeld(), "no session holds its multiplier");
         var modeBefore = File.ReadAllBytes(ofxr);
@@ -13964,12 +13964,11 @@ Test("Live: Generated frames switch between Auto, 2X and 3X with an OFXR that ta
         }
         Require(!LiveSettings.FgMultiplierHeld() && LiveSettings.AvailableFields(applied.Profile, applied.Journal).Contains("frameGenFactor"), "released (the session ended): live again");
     }
-    finally { LiveSettings.FgMultiplierHeldEvent = layerEvent; }
     // Auto -> 2X: the two mode keys change; Only when needed and Stop generating keep the values OFXR started with
     // (adaptive cadence stops with adaptive control and starts again with Auto).
     var two = WhileDcsRuns(f, () => f.Service.ApplyLive(draft with { FrameGenFactor = 2 }, inventory));
     var at2 = Ini();
-    Require(two.Written.SequenceEqual([ofxr]) && two.Applied.SequenceEqual(["frameGenFactor"]) && two.Waiting.Count == 0, two.Message);
+    Require(two.Written.SequenceEqual([ofxr]) && two.Applied.SequenceEqual(["frameGenFactor"]) && two.Waiting.Count == 0, two.Message + " " + string.Join(", ", two.Waiting));
     Require(at2["ofxr.triple_frame_gen"] == "0" && at2["ofxr.adaptive_frame_gen"] == "0" && at2["ofxr.adaptive_cadence"] == "1" && at2["ofxr.cadence_preference"] == "1"
         && at2.Where(p => p.Key is not ("ofxr.triple_frame_gen" or "ofxr.adaptive_frame_gen")).All(p => started[p.Key] == p.Value), "only the mode keys changed");
     // 2X -> 3X, then a flow change while at 3X (the held keys do not hold the file back), then back to Auto.
@@ -14004,7 +14003,7 @@ Test("Live: a generated-frame mode goes live only while DCS's frame limit at sta
     var a = Start("live-fg-cap-auto", match);
     Require(FramePacing.RequestedCap(match) == 90 && FramePacing.RequestedCap(match with { FrameGenFactor = 2 }) == 45, "the limits");
     var two = WhileDcsRuns(a.F, () => a.F.Service.ApplyLive(match with { FrameGenFactor = 2 }, a.Inventory));
-    Require(two.Written.SequenceEqual([a.Ofxr]) && two.Applied.SequenceEqual(["frameGenFactor"]) && two.Waiting.Count == 0, two.Message);
+    Require(two.Written.SequenceEqual([a.Ofxr]) && two.Applied.SequenceEqual(["frameGenFactor"]) && two.Waiting.Count == 0, two.Message + " " + string.Join(", ", two.Waiting));
     Require(new LuaOptions(File.ReadAllText(a.F.Options)).Get(["graphics", "maxFPS"]) == "90", "options.lua is not written live");
     // Started at a fixed 3X: DCS's limit is 30. 2X asks 45: the mode waits, and OFXR's file is not touched.
     var b = Start("live-fg-cap-3x", match with { FrameGenFactor = 3 });
