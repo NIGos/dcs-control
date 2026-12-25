@@ -60,6 +60,11 @@ City lights, stars and sun glare fixed with Quad Views, and cleaner frame genera
 - Turbo mode could freeze DCS for a second or hang it.
 - Cull hidden distant trees kept turning itself on and off on slower graphics cards.
 
+**App:**
+
+- **Go back** also works after a setup that was interrupted at the very end and run again.
+- Diagnostic packages leave out long PC names too.
+
 # 0.8.1 preview
 
 A small holiday update. Flying is the same as in 0.8.0.
