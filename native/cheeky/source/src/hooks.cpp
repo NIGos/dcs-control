@@ -179,7 +179,9 @@ std::atomic<InitD3D11Fn> real_core_init_d3d11{};
 std::atomic<NgxD3D12InitFn> real_init_d3d12{};
 std::atomic<NgxD3D12InitFn> real_core_init_d3d12{};
 std::atomic<NgxD3D12Shutdown1Fn> real_shutdown_d3d12_1{};
-std::atomic<NgxD3D12Shutdown1Fn> real_core_shutdown_d3d12_1{};
+// DCS Control: the core's, with the status pointer second and the other two register arguments passed through.
+using NgxCoreD3D12Shutdown1Fn = NgxResult (*)(ID3D12Device*, std::uint32_t*, void*, void*);
+std::atomic<NgxCoreD3D12Shutdown1Fn> real_core_shutdown_d3d12_1{};
 auto& real_create_d3d11 = d3d11_runtimes[0].create;
 std::atomic<CreateD3D11Fn> real_core_create_d3d11{};
 auto& real_evaluate_d3d11 = d3d11_runtimes[0].evaluate;
@@ -3801,14 +3803,17 @@ NgxResult hook_core_init_d3d12(
     );
 }
 
-NgxResult hook_shutdown_d3d12_1(ID3D12Device* const device) {
+NgxResult hook_shutdown_d3d12_1(ID3D12Device* const device, std::uint32_t* const status, void* const a3,
+    void* const a4) {
+    // DCS Control (audit 2026-12-08): every register argument passed through, as hook_core_shutdown_d3d12_1.
     const auto original = real_shutdown_d3d12_1.load(std::memory_order_acquire);
-    return original == nullptr ? 0xBAD00007U : original(device);
+    return original == nullptr ? 0xBAD00007U : original(device, status, a3, a4);
 }
 
-NgxResult hook_core_shutdown_d3d12_1(ID3D12Device* const device) {
+NgxResult hook_core_shutdown_d3d12_1(ID3D12Device* const device, std::uint32_t* const status, void* const a3,
+    void* const a4) {
     const auto original = real_core_shutdown_d3d12_1.load(std::memory_order_acquire);
-    return original == nullptr ? 0xBAD00007U : original(device);
+    return original == nullptr ? 0xBAD00007U : original(device, status, a3, a4);
 }
 
 [[nodiscard]] HMODULE find_core_runtime() noexcept {
@@ -4629,7 +4634,7 @@ NgxResult hook_release_d3d11(NgxHandle* handle) {
     return D3D11RuntimeHooks<0>::release(handle);
 }
 
-NgxResult hook_core_release_d3d11(NgxHandle* const handle) {
+NgxResult hook_core_release_d3d11(NgxHandle* const handle, void* const a2, void* const a3, void* const a4) {
     dcs_transport_worker_drain(); // DCS Control (A1)
     if (NgxResult deferred{}; dcs_release_deferred_d3d11(handle, deferred)) return deferred;
     const auto original = real_core_release_d3d11.load(std::memory_order_acquire);
@@ -4642,7 +4647,7 @@ NgxResult hook_core_release_d3d11(NgxHandle* const handle) {
     unregister_stereo_view(view_id);
     forget_gaze_view(view_id);
     return dcs_traced_feature_release(1U, handle, [&]() -> NgxResult {
-        return original == nullptr ? 0xBAD00007U : original(handle);
+        return original == nullptr ? 0xBAD00007U : reinterpret_cast<NgxCoreReleaseD3D11Fn>(original)(handle, a2, a3, a4);
     });
 }
 
@@ -5458,11 +5463,15 @@ NgxResult runtime_release_d3d12(NgxHandle* const handle) {
     return original(handle);
 }
 
-NgxResult hook_core_release_d3d12(NgxHandle* const handle) {
-    const auto original = real_core_release_d3d12.load(
+NgxResult hook_core_release_d3d12(NgxHandle* const handle, void* const a2, void* const a3, void* const a4) {
+    const auto loaded = real_core_release_d3d12.load(
         std::memory_order_acquire
     );
-    if (original == nullptr) return 0xBAD00007U;
+    if (loaded == nullptr) return 0xBAD00007U;
+    // DCS Control: every register argument passed through (see hook_core_shutdown_d3d12_1).
+    const auto original = [&](NgxHandle* const h) {
+        return reinterpret_cast<NgxResult (*)(NgxHandle*, void*, void*, void*)>(loaded)(h, a2, a3, a4);
+    };
     detect_afw_runtime();
     if (protected_ngx_core_enabled()) {
         if (afw_reject_core_reentry()) return 0xBAD00007U;

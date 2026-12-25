@@ -19,7 +19,8 @@ using NgxD3D12InitExtFn = NgxResult (*)(
     const void*
 );
 using NgxD3D12AllocateParametersFn = NgxResult (*)(NgxParameters**);
-using NgxD3D12Shutdown1Fn = NgxResult (*)(ID3D12Device*);
+// DCS Control (audit 2026-12-08): four register arguments, the status pointer second (see hooks.cpp).
+using NgxD3D12Shutdown1Fn = NgxResult (*)(ID3D12Device*, std::uint32_t*, void*, void*);
 using NgxGetApplicationIdFn = unsigned long long (*)();
 using NgxGetApiVersionFn = std::uint32_t (*)();
 

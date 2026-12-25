@@ -412,7 +412,10 @@ void release_device(TransportDevice& device) noexcept {
     device.views.clear();
     if (device.ngx_initialized && device.shutdown != nullptr &&
         device.device12 != nullptr) {
-        static_cast<void>(device.shutdown(device.device12));
+        // DCS Control (audit 2026-12-08): a status of its own second, null r8 and r9 (NgxD3D12Shutdown1Fn). Round 7
+        // review (M4): the low 32 bits of a 16-byte aligned, zeroed buffer, so a wider write cannot clobber the stack.
+        alignas(16) std::uint64_t status[2]{0xFFFFFFFFU, 0U};
+        static_cast<void>(device.shutdown(device.device12, reinterpret_cast<std::uint32_t*>(status), nullptr, nullptr));
     }
     for (auto& cached : device.depth_source_views) { release(cached.srv); cached = {}; }
     release(device.depth_constants);

@@ -2,6 +2,7 @@
 #include "mock_ngx_parameters.hpp"
 #include "../shared/cheeky_gaze_abi.h"
 #include <atomic>
+#include <cstdio>
 #include <algorithm>
 #include <d3d12.h>
 #include <wrl/client.h>
@@ -38,7 +39,7 @@ bool copy_sr_color{}, remove_device_next{}; // DCS Control (A1)
 std::atomic<bool> in_d3d12_evaluation{}; std::atomic<unsigned> slow_evaluation_ms{}, shutdowns{}; // DCS Control (A1)
 void (*observe_shutdown)(){};
 bool require_feature_path{};
-bool fail_initialization{};
+bool fail_initialization{}, fail_allocation{};
 std::atomic<unsigned> initializations{};
 unsigned fail_next{};
 NgxResult evaluate(const NgxHandle* handle, const NgxParameters* params) {
@@ -92,6 +93,7 @@ EXPORT NgxResult NVSDK_NGX_D3D11_Shutdown1(ID3D11Device*, std::uint32_t* status,
 EXPORT void CheekyFakeRemoveDeviceOnNextEvaluation(bool enabled) { remove_device_next = enabled; }
 EXPORT void CheekyFakeRequireFeaturePath(bool enabled) { require_feature_path = enabled; }
 EXPORT void CheekyFakeFailInitialization(bool fail) { fail_initialization = fail; }
+EXPORT void CheekyFakeFailAllocation(bool fail) { fail_allocation = fail; }
 EXPORT unsigned CheekyFakeInitializations() { return initializations.load(); }
 EXPORT void CheekyFakeFailNextEvaluations(unsigned count) { fail_next = count; }
 // A separately loaded copy acts as the core runtime and deliberately wraps the
@@ -132,9 +134,42 @@ EXPORT NgxResult NVSDK_NGX_D3D12_Init_Ext(unsigned long long, const wchar_t*, ID
     wchar_t path[MAX_PATH]{};
     return GetModuleFileNameW(nullptr, path, MAX_PATH) ? 1U : 0xBAD00007U;
 }
-EXPORT NgxResult NVSDK_NGX_D3D12_AllocateParameters(NgxParameters** out) { *out = new MockNgxParameters; return 1U; }
+EXPORT NgxResult NVSDK_NGX_D3D12_AllocateParameters(NgxParameters** out) {
+    if (fail_allocation) { *out = nullptr; return 0xBAD00003U; }
+    *out = new MockNgxParameters; return 1U;
+}
 EXPORT NgxResult NVSDK_NGX_D3D12_DestroyParameters(NgxParameters* params) { delete static_cast<MockNgxParameters*>(params); return 1U; }
-EXPORT NgxResult NVSDK_NGX_D3D12_Shutdown1(ID3D12Device*) { return 1U; }
+// Audit 2026-12-08 (M10): 0 D3D12 Shutdown1, 1 D3D11 ReleaseFeature, 2 D3D12 ReleaseFeature; arguments 2-4.
+std::atomic<void*> core_arguments[3][3]{};
+std::atomic<unsigned> status_calls{}, bad_status_calls{};
+std::atomic<bool> strict_status{true};
+EXPORT void CheekyFakeStrictStatus(bool on) { strict_status = on; }
+bool status_call(void* a2, void* a3, void* a4) {
+    ULONG_PTR low{}, high{};
+    GetCurrentThreadStackLimits(&low, &high);
+    const auto at = reinterpret_cast<ULONG_PTR>(a2);
+    const bool good = a3 == nullptr && a4 == nullptr && at >= low && at + 16U <= high && (at & 15U) == 0U &&
+        static_cast<std::uint64_t*>(a2)[0] == 0xFFFFFFFFULL && static_cast<std::uint64_t*>(a2)[1] == 0U;
+    if (good) { *static_cast<std::uint64_t*>(a2) = 0U; ++status_calls; } else ++bad_status_calls;
+    return good;
+}
+EXPORT unsigned CheekyFakeStatusCalls() { return status_calls.load(); }
+EXPORT unsigned CheekyFakeBadStatusCalls() { return bad_status_calls.load(); }
+void record_core_arguments(unsigned which, void* a2, void* a3, void* a4) {
+    core_arguments[which][0] = a2; core_arguments[which][1] = a3; core_arguments[which][2] = a4;
+}
+EXPORT void* CheekyFakeCoreArgument(unsigned which, unsigned index) {
+    return which < 3U && index >= 2U && index <= 4U ? core_arguments[which][index - 2U].load() : nullptr;
+}
+EXPORT NgxResult NVSDK_NGX_D3D12_Shutdown1(ID3D12Device*, void* a2, void* a3, void* a4) {
+    record_core_arguments(0U, a2, a3, a4);
+    if (!status_call(a2, a3, a4) && strict_status.load()) {
+        std::fputs("FAIL: the transport's NGX D3D12 Shutdown1 got no status pointer of its own\n", stderr);
+        std::fflush(stderr);
+        TerminateProcess(GetCurrentProcess(), 0xBAD5U);
+    }
+    return 1U;
+}
 EXPORT NgxResult NVSDK_NGX_D3D11_Init(unsigned long long, const wchar_t*, ID3D11Device*, const void*, unsigned) { return 1U; }
 EXPORT NgxResult NVSDK_NGX_D3D12_Init(unsigned long long, const wchar_t*, ID3D12Device*, const void*, unsigned) { return 1U; }
 EXPORT NgxResult NVSDK_NGX_D3D11_CreateFeature(ID3D11DeviceContext* context, unsigned feature, NgxParameters* params, NgxHandle** out) {
@@ -221,12 +256,16 @@ EXPORT NgxResult NVSDK_NGX_D3D12_EvaluateFeature_C(ID3D12GraphicsCommandList* li
         return forward_evaluate_c(list, reinterpret_cast<const Feature*>(handle)->lower, params, callback);
     return result;
 }
-EXPORT NgxResult NVSDK_NGX_D3D11_ReleaseFeature(NgxHandle* handle) {
+EXPORT NgxHandle* CheekyFakeNewFeature() { return reinterpret_cast<NgxHandle*>(new Feature{}); }
+EXPORT NgxResult NVSDK_NGX_D3D11_ReleaseFeature(NgxHandle* handle, void* a2, void* a3, void* a4) {
+    record_core_arguments(1U, a2, a3, a4);
+    static_cast<void>(status_call(a2, a3, a4));
     auto* feature = reinterpret_cast<Feature*>(handle);
     if (forward_release11 && feature->lower) forward_release11(feature->lower);
     ++releases; delete feature; return 1U;
 }
-EXPORT NgxResult NVSDK_NGX_D3D12_ReleaseFeature(NgxHandle* handle) {
+EXPORT NgxResult NVSDK_NGX_D3D12_ReleaseFeature(NgxHandle* handle, void* a2, void* a3, void* a4) {
+    record_core_arguments(2U, a2, a3, a4);
     auto* feature = reinterpret_cast<Feature*>(handle);
     if (forward_release && feature->lower) forward_release(feature->lower);
     ++releases; delete feature; return 1U;

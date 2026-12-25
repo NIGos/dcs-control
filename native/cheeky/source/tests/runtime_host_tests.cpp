@@ -7,6 +7,7 @@
 #include <d3d12.h>
 #include <dxgi1_4.h>
 #include <wrl/client.h>
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cmath>
@@ -33,6 +34,7 @@ std::string snapshot(CheekyRuntimeSnapshotFn get) {
     return bytes.data();
 }
 bool contains(const std::string& text, const char* part) { return text.find(part) != std::string::npos; }
+bool transport_allocate_failure{}; // DCS Control: --transport-allocate-failure
 double field(const std::string& text, const char* name) {
     const auto token = std::string("\"") + name + "\":";
     const auto pos = text.find(token);
@@ -291,7 +293,8 @@ void verify_transport(CheekyRuntimeCommandFn command, CheekyRuntimeSnapshotFn ge
     // Real SR rejects direct Init_Ext callers outside core NGX. The synthetic
     // core does not forward Init, so this rejects the incorrect direct route.
     proc<void(*)(bool)>(ngx, "CheekyFakeFailInitialization")(true);
-    if (init_failure) proc<void(*)(bool)>(core_runtime, "CheekyFakeFailInitialization")(true);
+    if (init_failure) proc<void(*)(bool)>(core_runtime,
+        transport_allocate_failure ? "CheekyFakeFailAllocation" : "CheekyFakeFailInitialization")(true);
     // A game/VR core hook may reject private-device evaluations. Transport
     // must use the snippet lifecycle even when all core callbacks exist.
     proc<void(*)(bool)>(core_runtime, "CheekyFakeFailEvaluations")(true);
@@ -349,6 +352,7 @@ void verify_transport(CheekyRuntimeCommandFn command, CheekyRuntimeSnapshotFn ge
         require(GetTickCount64() - began < 5000 && attempts() == 1,
             "Failed initialization is not repeated on each frame");
         proc<void(*)(bool)>(core_runtime, "CheekyFakeFailInitialization")(false);
+        proc<void(*)(bool)>(core_runtime, "CheekyFakeFailAllocation")(false);
         Sleep(5100);
     }
     bool active{};
@@ -362,6 +366,10 @@ void verify_transport(CheekyRuntimeCommandFn command, CheekyRuntimeSnapshotFn ge
     }
     if (!active) puts(snapshot(get).c_str());
     require(active, "Actual private DX12 transport executes from generic DX11 host");
+    if (transport_allocate_failure)
+        require(proc<unsigned(*)()>(ngx, "CheekyFakeStatusCalls")() == 1U &&
+            proc<unsigned(*)()>(ngx, "CheekyFakeBadStatusCalls")() == 0U,
+            "The transport's NGX D3D12 Shutdown1 got its own status pointer and null r8 and r9");
     const auto verify_extent = [&] {
         ComPtr<ID3D11UnorderedAccessView> view;
         require(SUCCEEDED(device->CreateUnorderedAccessView(textures[3].Get(), nullptr, &view)), "Extent sentinel view");
@@ -654,6 +662,7 @@ int dcs_deferred_scenario{};
 #include "dcs_deferred_tests.inc"
 #include "dcs_live_reload_host_tests.inc"
 #include "dcs_transport_exposure_tests.inc"
+#include "dcs_transport_worker_tests.inc"
 
 int main(int argc, char** argv) {
     // The scenarios change DCSVR_QUAD_FOCUS inside this process: read it on every call (dcs_quad_focus_env.hpp).
@@ -677,6 +686,7 @@ int main(int argc, char** argv) {
             else if (arg == "--transport-ota") { ota_transport = transport = dx11 = true; }
             else if (arg == "--transport") { transport = true; dx11 = true; }
             else if (arg == "--transport-init-failure") { transport = dx11 = init_failure = true; }
+            else if (arg == "--transport-allocate-failure") { transport = dx11 = init_failure = transport_allocate_failure = true; }
             else if (arg == "--transport-depth24") { transport = dx11 = depth24 = true; }
             else if (arg == "--transport-release-drain") { transport = dx11 = release_drain = true; }
             else if (arg == "--transport-backpressure") { transport = dx11 = backpressure = true; }
@@ -689,6 +699,26 @@ int main(int argc, char** argv) {
             else if (arg == "--transport-dcs-deferred-prewarm") { transport = dx11 = dcs_deferred_mode = true; dcs_deferred_scenario = 5; }
             else if (arg == "--transport-dcs-deferred-uneven") { transport = dx11 = dcs_deferred_mode = true; dcs_deferred_scenario = 8; }
             else if (arg == "--transport-dcs-exposure-focus") transport = dx11 = dcs_exposure_mode = dcs_exposure_focus = true;
+            else if (arg.starts_with("--transport-dcs-worker")) { // DCS Control (A1): dcs_transport_worker_tests.inc
+                transport = dx11 = dcs_deferred_mode = true; dcs_deferred_scenario = 6;
+                const auto mode = arg.substr(22);
+                dcs_worker_scenario = mode.empty() ? 0 : mode == "-sr-fail" ? 1 : mode == "-nr-fail" ? 2 : mode == "-timing" ? 3
+                    : mode == "-device-removed" ? 4 : mode == "-device-removed-key-off" ? 5 : mode == "-inline" ? 6 : mode == "-device-removed-nr" ? 7
+                    : mode == "-no-flush" ? 8 : mode == "-inline-no-flush" ? 9 : mode == "-sr-fail-new" ? 10 : mode == "-shutdown" ? 11
+                    : mode == "-shutdown1" ? 12 : mode == "-nr-fail-subrect" ? 13
+                    : mode == "-inline-late-ready" ? 14 : mode == "-warm-gate" ? 15 : -1;
+                // Start-up stall: the warm-start gate (dcs_transport_worker.hpp). Every fixture but its own runs the
+                // first-frame rule (0 frames, 0 ms); the gate's fixture runs 12 frames and no time bound, no gap.
+                SetEnvironmentVariableW(L"DCSVR_TRANSPORT_WORKER_WARM_FRAMES", dcs_worker_scenario == 15 ? L"12" : L"0");
+                SetEnvironmentVariableW(L"DCSVR_TRANSPORT_WORKER_WARM_MS", L"0");
+                SetEnvironmentVariableW(L"DCSVR_TRANSPORT_WORKER_WARM_GAP_MS", L"600000");
+                if (dcs_worker_scenario == 6 || dcs_worker_scenario == 9 || dcs_worker_scenario == 14) SetEnvironmentVariableW(L"DCSVR_TRANSPORT_WORKER_INLINE", L"1");
+                // Review H1: the ninth job (after eight checked frames) finds its private queue unusable.
+                if (dcs_worker_scenario == 8 || dcs_worker_scenario == 9 || dcs_worker_scenario == 14) SetEnvironmentVariableW(L"DCSVR_TRANSPORT_WORKER_TEST_QUEUE_FAIL_AT", L"8");
+                // Review 3: the deferred done is held 300 ms after DCS's late ready (DCS's queue must wait for it).
+                if (dcs_worker_scenario == 14) SetEnvironmentVariableW(L"DCSVR_TRANSPORT_WORKER_TEST_DEFERRED_DELAY_MS", L"300");
+                require(dcs_worker_scenario >= 0, "Known transport worker fixture");
+            }
             else if (arg == "--transport-dcs-exposure") {
                 transport = dx11 = dcs_exposure_mode = true;
                 // The transport worker takes over at once (its warm-start gate has its own fixture).
@@ -917,6 +947,27 @@ int main(int argc, char** argv) {
             }
             require(hooked, "OTA hooks ready before transport evaluation");
             require(contains(snapshot(get), "Cached runtime loaded; use not observed"), "Loading alone does not claim override active");
+        }
+        if (dcs_worker_scenario >= 0) { // DCS Control (A1): dcs_transport_worker_tests.inc
+            verify_dcs_transport_worker(command, get, attachment, device11.Get(), context11.Get(), fake_ngx,
+                directory / "CheekyFoveatedDLSS-Standalone.log", bin, dcs_worker_scenario);
+            detach(attachment);
+            puts(dcs_worker_scenario == 0 ? "PASS: DCS transport worker: byte-identical output with DLSS 5 and the key toggled live, feature recreated, 600-frame stress"
+                : dcs_worker_scenario == 1 ? "PASS: DCS transport worker: a failing SR evaluation completes the frame, stops the worker, render thread identical again"
+                : dcs_worker_scenario == 2 ? "PASS: DCS transport worker: a failing DLSS 5 evaluation gives the key-off image, the worker and DLSS 5 go on"
+                : dcs_worker_scenario == 8 ? "PASS: DCS transport worker: queue unusable, no Flush between evaluates: no stall, done after ready, frames complete"
+                : dcs_worker_scenario == 9 ? "PASS: DCS transport worker inline: queue unusable, no Flush between evaluates: no stall, done after ready"
+                : dcs_worker_scenario == 10 ? "PASS: DCS transport worker: SR failing on the first frame of a new feature gives the key-off image"
+                : dcs_worker_scenario == 11 || dcs_worker_scenario == 12 ? "PASS: DCS transport worker: NGX D3D11 shutdown waits for the worker's evaluation"
+                : dcs_worker_scenario == 13 ? "PASS: DCS transport worker: DLSS 5 failing with a colour subrect offset gives the key-off image"
+                : dcs_worker_scenario == 14 ? "PASS: DCS transport worker inline: queue unusable, ready 2.5 s late, no Flush: DCS waits for the deferred done, fence never moves back"
+                : dcs_worker_scenario == 15 ? "PASS: DCS transport worker warm-start gate: twelve inline frames before the worker, again after DLSS 5 or the view changes, byte-identical"
+                : dcs_worker_scenario == 4 ? "PASS: DCS transport worker: private device removed on the worker, DCS's frames never wait forever"
+                : dcs_worker_scenario == 7 ? "PASS: DCS transport worker: private device removed inside DLSS 5 on the worker, DCS's frames never wait forever"
+                : dcs_worker_scenario == 5 ? "PASS: DCS transport, key off: private device removed, DCS's frames never wait forever (baseline)"
+                : dcs_worker_scenario == 6 ? "PASS: DCS transport worker without its thread: the same work inline, byte-identical output"
+                : "PASS: DCS transport worker timing");
+            return 0;
         }
         if (dcs_exposure_mode) { // DCS Control: the game's exposure on the transport (dcs_transport_exposure.inc)
             verify_dcs_transport_exposure(command, attachment, get, device11.Get(), context11.Get(), fake_ngx,
