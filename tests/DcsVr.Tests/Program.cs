@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.IO.Compression;
+using System.Reflection;
 using System.Text;
 using DcsVr.Core;
 
@@ -106,6 +107,11 @@ DcsVr.Tests.AudioLibraryTests.Register();
 DcsVr.Tests.E2eTests.Register();
 DcsVr.Tests.LiveTests.Register();
 DcsVr.Tests.LiveComponentTests.Register();
+// A file of tests that no line above registers compiles and never runs: every class with a Register() has a test here.
+static Type FileClass(Type type) => type.DeclaringType is { } outer ? FileClass(outer) : type;
+var registered = tests.Select(t => FileClass(t.Test.Method.DeclaringType!)).ToHashSet();
+foreach (var type in typeof(DcsVr.Tests.Suite).Assembly.GetTypes().Where(t => t.GetMethods(BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic).Any(m => m.Name == "Register") && !registered.Contains(t)))
+    failed.Add($"no test of {type.Name}: its Register() is not called in Program.cs");
 if (only is not null) { tests.RemoveAll(t => !t.Name.Contains(only, StringComparison.OrdinalIgnoreCase)); Console.WriteLine($"--only \"{only}\": {tests.Count} test(s)"); }
 // --rerun-failed: only the tests the last run in this workspace failed (artifacts/tests/last-failed.txt, one name a line),
 // so a run stopped by something outside the code (DCS Control open, a busy GPU) is finished without the whole suite again.
