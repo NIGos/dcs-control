@@ -1246,17 +1246,17 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
         foreach (var (path, lua, ini, sha) in files)
         {
             if (skip.Contains(Path.GetFileName(path))) continue;
-            result[Path.GetFullPath(path)] = lua is not null ? string.Join("\n", lua.Where(c => !ignoreCap || c.Path != FrameCapPath).Select(c => c.Path + "=" + Literal(c.InstalledRaw)).Order(StringComparer.Ordinal))
+            result[Path.GetFullPath(path)] = lua is not null ? string.Join("\n", lua.Where(c => !ignoreCap || c.Path != FrameCapPath).Select(c => c.Path + "=" + LuaLiteral(c.InstalledRaw)).Order(StringComparer.Ordinal))
                 : ini is not null ? string.Join("\n", ini.Select(p => p.Key.ToLowerInvariant() + "=" + p.Value).Order(StringComparer.Ordinal)) : sha;
         }
         return result;
-        static string? Literal(string raw) { try { return LuaOptions.NormalizeLiteral(raw); } catch (InvalidDataException) { return raw; } }
     }
     private const string PupilIpdKey = "PupilShift.Ipd";
     /// <summary>The owned options.lua values of DCS's custom IPD (VR.custom_IPD_enable, VR.custom_IPD), planned or installed.</summary>
     private static string CustomIpdChanges(IEnumerable<IReadOnlyList<LuaValueChange>?> changes) => string.Join("\n", changes.SelectMany(c => c ?? [])
-        .Where(c => c.Path.StartsWith("VR.custom_IPD", StringComparison.Ordinal)).Select(c => c.Path + "=" + IpdLiteral(c.InstalledRaw)).Distinct().Order(StringComparer.Ordinal));
-    private static string? IpdLiteral(string raw) { try { return LuaOptions.NormalizeLiteral(raw); } catch (InvalidDataException) { return raw; } }
+        .Where(c => c.Path.StartsWith("VR.custom_IPD", StringComparison.Ordinal)).Select(c => c.Path + "=" + LuaLiteral(c.InstalledRaw)).Distinct().Order(StringComparer.Ordinal));
+    /// <summary>An options.lua value as it is compared (<see cref="LuaOptions.NormalizeLiteral"/>); unchanged when it does not read.</summary>
+    private static string? LuaLiteral(string raw) { try { return LuaOptions.NormalizeLiteral(raw); } catch (InvalidDataException) { return raw; } }
     private static bool SameSignature(Dictionary<string, string> a, Dictionary<string, string> b) => a.Count == b.Count && a.All(p => b.TryGetValue(p.Key, out var v) && v == p.Value);
     /// <summary>Tests: Live mode plans as Launch does (every file read and verified), to compare its outcome with the
     /// light plans.</summary>
