@@ -14,11 +14,16 @@
 //    the decode and in the brightness match; the decode before this (by luminance) fails the same checks. Unclipped
 //    pixels at working scale 1 keep their values; below scale 1 the result is never negative and is nearer to the
 //    full-size result than the old decode at the edges of bright areas.
+// 6. The game's exposure (NrGameExposure, dcs_nr_exposure.hpp): off, or without a value, every pass writes the bits it
+//    wrote before; on, the model gets the same picture by day, at dusk and at night, the decode gives the scene back in
+//    its own units with the value the encode used, and the brightness match works at every exposure; the value glides,
+//    snaps on a cut, keeps the last one over a missing or unusable texture, and is the same for every view of a frame.
 // --match runs only 4, --colour only 5 (after the bytecode check). --sampled also measures the rejected alternative: the decode's proxy/neural reads as one filtered fetch each
 // (SampleLevel through a linear clamp sampler). It prints its error against the loads and the decode's GPU time,
 // and asserts nothing.
 #include "nr_codec_shader.hpp"
 #include "d3d_shaders.hpp"
+#include "dcs_nr_exposure.hpp"
 
 #include <d3d12.h>
 #include <d3dcompiler.h>
@@ -31,6 +36,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <limits>
 #include <memory>
 #include <random>
 #include <stdexcept>
@@ -85,7 +91,8 @@ double half_ulp(double value) {
 // the match off is proven to write the same bits as before.
 // luminance: the HDR colour as it was: the model's colour scaled to the scene's luminance.
 // additive: upstream's f94ec4d9, the model's change added at every working scale (compared, not shipped).
-enum class Variant { shipped, upstream, sampled, before_match, luminance, additive };
+// fixed_white: paper white as it was before the game's exposure: the constant, nothing read.
+enum class Variant { shipped, upstream, sampled, before_match, luminance, additive, fixed_white };
 std::string variant_source(Variant variant) {
     std::string text = cheeky::foveated_dlss::nr_codec_shader;
     const auto replace_all = [&](const std::string& from, const std::string& to, int expected) {
@@ -135,6 +142,10 @@ std::string variant_source(Variant variant) {
             "        ratio = neural_y > 0.0 ? new_y / neural_y : 0.0;\n"
             "    }\n"
             "    return lerp(original, max(neural * ratio, 0.0), TransferStrength);\n", 1);
+    } else if (variant == Variant::fixed_white) {
+        replace_all("    if ((ExposureFlags & 1U) == 0U) return white;\n"
+            "    const uint2 state = ExposureState.Load2(0);\n"
+            "    return state.y == 1U ? white * asfloat(state.x) : white;\n", "    return white;\n", 1);
     } else if (variant == Variant::sampled) {
         text = "SamplerState DcsLinearClamp : register(s0);\n" + text;
         for (const char* source : {"Source1", "Source2"}) {
@@ -169,6 +180,7 @@ struct Gpu {
     ComPtr<ID3D12PipelineState> pipelines[3][2];
     ComPtr<ID3D12PipelineState> match, decode_before_match;  // brightness match
     ComPtr<ID3D12PipelineState> decode_luminance, match_luminance, decode_additive;  // HDR colour, the other forms
+    ComPtr<ID3D12PipelineState> exposure, encode_fixed, decode_fixed, match_fixed;  // the game's exposure
     std::string name;
     bool hardware{};
 
@@ -185,23 +197,25 @@ struct Gpu {
     }
 };
 
-// dlss_nr.cpp's root signature (SRV t0-t2, UAV u0-u2, 40 constants) plus s0 for the --sampled probe.
+// dlss_nr.cpp's root signature (SRV t0-t2, UAV u0-u2, 44 constants, root UAV u3) plus s0 for the --sampled probe.
 void create_pipelines(Gpu& gpu, bool sampled) {
     D3D12_DESCRIPTOR_RANGE ranges[2]{};
     ranges[0] = {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 3U, 0U, 0U, 0U};
     ranges[1] = {D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 3U, 0U, 0U, 0U};
-    D3D12_ROOT_PARAMETER parameters[3]{};
+    D3D12_ROOT_PARAMETER parameters[4]{};
     parameters[0].ParameterType = parameters[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
     parameters[0].DescriptorTable = {1U, &ranges[0]};
     parameters[1].DescriptorTable = {1U, &ranges[1]};
     parameters[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
-    parameters[2].Constants.Num32BitValues = 40U;
+    parameters[2].Constants.Num32BitValues = 44U;
+    parameters[3].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV;
+    parameters[3].Descriptor.ShaderRegister = 3U;
     D3D12_STATIC_SAMPLER_DESC sampler{};
     sampler.Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
     sampler.AddressU = sampler.AddressV = sampler.AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
     sampler.MaxLOD = D3D12_FLOAT32_MAX;
     sampler.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
-    D3D12_ROOT_SIGNATURE_DESC desc{3U, parameters, 1U, &sampler, D3D12_ROOT_SIGNATURE_FLAG_NONE};
+    D3D12_ROOT_SIGNATURE_DESC desc{4U, parameters, 1U, &sampler, D3D12_ROOT_SIGNATURE_FLAG_NONE};
     ComPtr<ID3DBlob> serialized, errors;
     check(D3D12SerializeRootSignature(&desc, D3D_ROOT_SIGNATURE_VERSION_1, &serialized, &errors), "Serialize root");
     check(gpu.device->CreateRootSignature(0U, serialized->GetBufferPointer(), serialized->GetBufferSize(),
@@ -221,7 +235,11 @@ void create_pipelines(Gpu& gpu, bool sampled) {
             std::tuple{std::addressof(gpu.decode_before_match), Variant::before_match, "DecodeMain"},
             std::tuple{std::addressof(gpu.decode_luminance), Variant::luminance, "DecodeMain"},
             std::tuple{std::addressof(gpu.match_luminance), Variant::luminance, "MatchMain"},
-            std::tuple{std::addressof(gpu.decode_additive), Variant::additive, "DecodeMain"}}) {
+            std::tuple{std::addressof(gpu.decode_additive), Variant::additive, "DecodeMain"},
+            std::tuple{std::addressof(gpu.exposure), Variant::shipped, "ExposureMain"},
+            std::tuple{std::addressof(gpu.encode_fixed), Variant::fixed_white, "EncodeMain"},
+            std::tuple{std::addressof(gpu.decode_fixed), Variant::fixed_white, "DecodeMain"},
+            std::tuple{std::addressof(gpu.match_fixed), Variant::fixed_white, "MatchMain"}}) {
         const auto code = compile(variant, entry);
         D3D12_COMPUTE_PIPELINE_STATE_DESC pipeline{};
         pipeline.pRootSignature = gpu.root.Get();
@@ -355,6 +373,7 @@ struct Binding {
     ComPtr<ID3D12DescriptorHeap> heap, cpu_heap;
     std::vector<ID3D12Resource*> uavs;
     ComPtr<ID3D12Resource> state;
+    std::shared_ptr<cheeky::dcsvr::DcsNrExposure> exposure;  // u3, the game's exposure (NrGameExposure)
 };
 Binding bind(Gpu& gpu, std::initializer_list<ID3D12Resource*> srvs, std::initializer_list<ID3D12Resource*> uavs,
     ComPtr<ID3D12Resource> state = nullptr) {
@@ -401,7 +420,9 @@ void record(Gpu& gpu, Binding& b, ID3D12PipelineState* pipeline, const CodecCons
     gpu.list->SetComputeRootDescriptorTable(0U, handle);
     handle.ptr += 3U * step;
     gpu.list->SetComputeRootDescriptorTable(1U, handle);
-    gpu.list->SetComputeRoot32BitConstants(2U, 40U, &constants, 0U);
+    gpu.list->SetComputeRoot32BitConstants(2U, 44U, &constants, 0U);
+    gpu.list->SetComputeRootUnorderedAccessView(3U,
+        (b.exposure ? b.exposure->state.Get() : b.state.Get())->GetGPUVirtualAddress());
     gpu.list->Dispatch((dispatch_width + 15U) / 16U, (dispatch_height + 15U) / 16U, 1U);
 }
 std::vector<std::vector<float>> run(Gpu& gpu, Binding& b, ID3D12PipelineState* pipeline, const CodecConstants& constants,
@@ -1124,6 +1145,297 @@ int run_colour_tests(Gpu& gpu) {
     return failures;
 }
 
+// ---- The game's exposure (NrGameExposure): the buffer and its barriers as dlss_nr.cpp records them.
+struct ExposureRig {
+    Gpu* gpu{};
+    std::shared_ptr<cheeky::dcsvr::DcsNrExposure> exposure;
+    ComPtr<ID3D12Resource> texture32, texture16;
+    Binding binding;  // ExposureMain declares the codec's tables and reads none of them
+};
+ExposureRig exposure_rig(Gpu& gpu, MatchFrame& f) {
+    ExposureRig rig;
+    rig.gpu = &gpu;
+    rig.exposure = cheeky::dcsvr::DcsNrExposure::create(gpu.device.Get());
+    require(rig.exposure != nullptr && rig.exposure->mapped != nullptr, "Exposure buffer");
+    rig.texture32 = texture(gpu, 1U, 1U, DXGI_FORMAT_R32_FLOAT, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST);
+    rig.texture16 = texture(gpu, 1U, 1U, DXGI_FORMAT_R16_FLOAT, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST);
+    f.binding.exposure = rig.exposure;
+    rig.binding = f.binding;
+    return rig;
+}
+struct ExposureValue { float value{}; std::uint32_t valid{}; };
+ExposureValue read_exposure(ExposureRig& rig) {
+    rig.exposure->copy_value = true;
+    rig.exposure->begin(rig.gpu->list.Get(), nullptr);
+    rig.exposure->finish(rig.gpu->list.Get());
+    rig.gpu->submit_and_wait();
+    ExposureValue result;
+    std::memcpy(&result, rig.exposure->mapped, sizeof(result));
+    return result;
+}
+// One update with the texture holding `bits` (as float32 or float16), or without a texture.
+ExposureValue update_exposure(ExposureRig& rig, const void* bits, std::uint32_t size, bool snap, float multiplier = 1.0F) {
+    using namespace cheeky::dcsvr;
+    auto& gpu = *rig.gpu;
+    auto* const source = size == 4U ? rig.texture32.Get() : size == 2U ? rig.texture16.Get() : nullptr;
+    ComPtr<ID3D12Resource> staging;
+    if (source != nullptr) {
+        staging = buffer(gpu, 256U, D3D12_HEAP_TYPE_UPLOAD);
+        void* mapped{};
+        check(staging->Map(0U, nullptr, &mapped), "Map exposure upload");
+        std::memcpy(mapped, bits, size);
+        staging->Unmap(0U, nullptr);
+        D3D12_TEXTURE_COPY_LOCATION to{source, D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX};
+        D3D12_TEXTURE_COPY_LOCATION from{staging.Get(), D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT};
+        from.PlacedFootprint = {0U, {source->GetDesc().Format, 1U, 1U, 1U, 256U}};
+        gpu.list->CopyTextureRegion(&to, 0U, 0U, 0U, &from, nullptr);
+        barrier(gpu.list.Get(), source, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    }
+    CodecConstants c{};
+    c.exposure_multiplier = multiplier;
+    c.exposure_flags = dcs_exposure_use | (source ? dcs_exposure_texel : 0U) | (size == 2U ? dcs_exposure_half : 0U) |
+        (snap ? dcs_exposure_snap : 0U);
+    rig.exposure->begin(gpu.list.Get(), source);
+    record(gpu, rig.binding, gpu.exposure.Get(), c, 1U, 1U);
+    rig.exposure->finish(gpu.list.Get());
+    if (source) barrier(gpu.list.Get(), source, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
+    gpu.submit_and_wait();
+    return read_exposure(rig);
+}
+ExposureValue update_exposure(ExposureRig& rig, float exposure, bool snap, float multiplier = 1.0F) {
+    return update_exposure(rig, &exposure, 4U, snap, multiplier);
+}
+// A codec pass that may read the value, between the buffer's barriers.
+std::vector<std::vector<float>> run_exposed(ExposureRig& rig, Binding& b, ID3D12PipelineState* pipeline,
+    const CodecConstants& constants, std::uint32_t size) {
+    rig.exposure->begin(rig.gpu->list.Get(), nullptr);
+    record(*rig.gpu, b, pipeline, constants, size, size);
+    rig.exposure->finish(rig.gpu->list.Get());
+    rig.gpu->submit_and_wait();
+    std::vector<std::vector<float>> outputs;
+    for (auto* resource : b.uavs) outputs.push_back(readback(*rig.gpu, resource));
+    return outputs;
+}
+
+int run_exposure_tests(Gpu& gpu) {
+    using namespace cheeky::dcsvr;
+    std::printf("The game's exposure on %s%s\n", gpu.name.c_str(), gpu.hardware ? "" : " (WARP)");
+    int failures{};
+    const auto expect = [&](bool ok, const std::string& what) {
+        std::printf("  %s %s\n", ok ? "pass" : "FAIL", what.c_str());
+        if (!ok) ++failures;
+    };
+    char text[384]{};
+    const auto uav = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+    const auto writable = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+    // 1. What the game's display shows (1 = white), in DCS's units at each exposure: the encode, a model, the decode.
+    constexpr float exposures[]{0.8F, 5.85F, 18.5F, 28.8F};  // day, dusk (two flights), night over Kola
+    for (const std::uint32_t proxy_size : {256U, 192U}) {
+        const auto picture = bright_scene(256U, 61U);
+        auto f = match_frame(gpu, 256U, proxy_size);
+        auto rig = exposure_rig(gpu, f);
+        auto encode_original = texture(gpu, 256U, 256U, DXGI_FORMAT_R32G32B32A32_FLOAT, writable, uav);
+        auto encode_proxy_texture = texture(gpu, proxy_size, proxy_size, DXGI_FORMAT_R32G32B32A32_FLOAT, writable, uav);
+        auto encode = bind(gpu, {f.original.Get(), f.original.Get(), f.original.Get()},
+            {encode_original.Get(), encode_proxy_texture.Get()});
+        encode.exposure = rig.exposure;
+        auto constants = match_constants(f, true, 0U, 0U);
+        constants.paper_white_scale = 1.0F;
+        constants.foveation_feather = 0.0F; constants.foveation_roundness = 0.0F;
+        std::vector<float> day_proxy, day_changed;
+        for (const float e : exposures) {
+            upload(gpu, f.original.Get(), to_texels(picture, 1.0F / e));
+            const auto set = update_exposure(rig, e, true);
+            // Off: the bits of the shader without the exposure, with a valid value left in the buffer.
+            auto off = constants, on = constants;
+            on.exposure_flags = dcs_exposure_use;
+            const auto unexposed = run_exposed(rig, encode, gpu.pipelines[0][0].Get(), off, 256U);
+            const auto fixed = run_exposed(rig, encode, gpu.encode_fixed.Get(), off, 256U);
+            const auto exposed = run_exposed(rig, encode, gpu.pipelines[0][0].Get(), on, 256U);
+            const auto same = [](const std::vector<float>& a, const std::vector<float>& b) {
+                return a.size() == b.size() && std::memcmp(a.data(), b.data(), a.size() * sizeof(float)) == 0; };
+            const bool encode_off = same(unexposed[1], fixed[1]);
+            const auto to_half_all = [](const std::vector<float>& values) {
+                std::vector<std::uint16_t> texels(values.size());
+                for (std::size_t i = 0; i < values.size(); ++i) texels[i] = to_half(values[i]);
+                return texels; };
+            const auto mean = [](const std::vector<float>& values) {
+                double sum{}; for (std::size_t i = 0; i < values.size(); ++i) if (i % 4U != 3U) sum += values[i];
+                return sum / (static_cast<double>(values.size()) * 0.75); };
+            // An unchanged model: the scene back.
+            upload(gpu, f.proxy_texture.Get(), to_half_all(exposed[1]));
+            upload(gpu, f.neural.Get(), to_half_all(exposed[1]));
+            const auto back = run_exposed(rig, f.binding, gpu.pipelines[0][1].Get(), on, 256U)[0];
+            double worst{};
+            for (std::size_t i = 0; i < picture.texels.size() / 3U; ++i)
+                for (std::size_t c = 0; c < 3U; ++c) {
+                    const double value = picture.texels[i * 3U + c] / e;
+                    worst = std::max(worst, std::fabs(back[i * 4U + c] - value) / std::max(value, 0.004 / e));
+                }
+            const bool decode_off = same(run_exposed(rig, f.binding, gpu.pipelines[0][1].Get(), off, 256U)[0],
+                run_exposed(rig, f.binding, gpu.decode_fixed.Get(), off, 256U)[0]);
+            // A model with a colour cast: its picture and the change on the display are the day's.
+            Image proxy_image{proxy_size, std::vector<float>(static_cast<std::size_t>(proxy_size) * proxy_size * 3U)};
+            for (std::size_t i = 0; i < proxy_image.texels.size() / 3U; ++i)
+                for (std::size_t c = 0; c < 3U; ++c) proxy_image.texels[i * 3U + c] = exposed[1][i * 4U + c];
+            upload(gpu, f.neural.Get(), to_texels(cast_model(proxy_image), 1.0F));
+            auto changed = run_exposed(rig, f.binding, gpu.pipelines[0][1].Get(), on, 256U)[0];
+            for (std::size_t i = 0; i < changed.size(); ++i) if (i % 4U != 3U) changed[i] *= e;
+            if (day_proxy.empty()) { day_proxy = exposed[1]; day_changed = changed; }
+            double proxy_off{}, change_off{};
+            for (std::size_t i = 0; i < day_proxy.size(); ++i)
+                proxy_off = std::max(proxy_off, std::fabs(static_cast<double>(day_proxy[i]) - exposed[1][i]));
+            for (std::size_t i = 0; i < day_changed.size(); ++i)
+                change_off = std::max(change_off, std::fabs(static_cast<double>(day_changed[i]) - changed[i]) /
+                    std::max(static_cast<double>(day_changed[i]), 0.01));
+            std::snprintf(text, sizeof(text), "exposure %.2f, working %u of 256: white x%.5f, unchanged model off by %.5f; the "
+                "model's picture %.4f/255 from the day's (mean %.3f, unexposed %.3f), its change %.5f", e, proxy_size, set.value,
+                worst, proxy_off * 255.0, mean(exposed[1]), mean(unexposed[1]), change_off);
+            expect(set.valid == 1U && std::fabs(set.value * e - 1.0F) <= 1.0e-5F && worst <= 1.0 / 900.0 &&
+                proxy_off <= 0.5 / 255.0 && change_off <= 0.006, text);
+            expect(encode_off && decode_off, "exposure off: encode and decode write the bits they wrote without it");
+        }
+    }
+    // 2. The brightness match at night: the same gain as by day. Without the exposure its measure is lost in its epsilon.
+    {
+        auto f = match_frame(gpu, 256U, 256U);
+        auto rig = exposure_rig(gpu, f);
+        std::array<float, 2> gains{};
+        for (const std::size_t night : {0U, 1U}) {
+            const float e = night ? 28.8F : 0.8F;
+            Image picture{256U, std::vector<float>(256U * 256U * 3U)};
+            std::mt19937 random(67U);
+            for (std::uint32_t y = 0; y < 256U; ++y)
+                for (std::uint32_t x = 0; x < 256U; ++x)
+                    for (std::uint32_t c = 0; c < 3U; ++c) picture.at(x, y)[c] = 0.3F * scene(x, y, c, 256U, random);
+            auto proxy = encode_proxy(picture, 256U), neural = proxy;
+            for (auto& value : neural.texels) value = srgb_encode(srgb_decode(value) * 0.95F);
+            upload(gpu, f.original.Get(), to_texels(picture, 1.0F / e));
+            upload(gpu, f.proxy_texture.Get(), to_texels(proxy, 1.0F));
+            upload(gpu, f.neural.Get(), to_texels(neural, 1.0F));
+            static_cast<void>(update_exposure(rig, e, true));
+            auto c = match_constants(f, true, 1U, 1U);
+            c.paper_white_scale = 1.0F;
+            const auto off = [&](ID3D12PipelineState* pipeline) {
+                static_cast<void>(run_exposed(rig, f.binding, pipeline, c, 1U));
+                return read_state(gpu, f.binding.state.Get()); };
+            const auto shipped = off(gpu.match.Get()), fixed = off(gpu.match_fixed.Get());
+            expect(std::memcmp(shipped.data(), fixed.data(), sizeof(shipped)) == 0,
+                "exposure off: the brightness match measures the bits it measured without it");
+            c.exposure_flags = dcs_exposure_use;
+            static_cast<void>(run_exposed(rig, f.binding, gpu.match.Get(), c, 1U));
+            gains[night] = read_state(gpu, f.binding.state.Get())[0];
+        }
+        std::snprintf(text, sizeof(text), "output x0.95: match gain %.4f by day, %.4f at night (1/0.95 = %.4f)", gains[0],
+            gains[1], 1.0 / 0.95);
+        expect(std::fabs(gains[0] * 0.95F - 1.0F) <= 0.01F && std::fabs(gains[1] - gains[0]) <= 0.001F, text);
+    }
+    // 3. The value over time and with textures nobody should trust.
+    {
+        auto f = match_frame(gpu, 256U, 256U);
+        auto rig = exposure_rig(gpu, f);
+        const auto fresh = read_exposure(rig);
+        expect(fresh.valid == 0U, "a new buffer holds no exposure");
+        const auto first = update_exposure(rig, 0.8F, false);
+        expect(first.valid == 1U && std::fabs(first.value - 1.25F) <= 1.0e-6F, "the first exposure is taken at once");
+        // Night falls in one frame: 2 % a frame, never past it, then steady to the bit.
+        ExposureValue value = first;
+        float largest = 1.0F; int frames{}; bool monotonic = true;
+        const float target = 1.0F / 28.8F;
+        while (value.value > target * 1.0001F && frames < 400) {
+            const auto next = update_exposure(rig, 28.8F, false);
+            monotonic = monotonic && next.value <= value.value && next.value >= target * 0.99999F;
+            largest = std::max(largest, value.value / next.value);
+            value = next; ++frames;
+        }
+        const auto steady = update_exposure(rig, 28.8F, false), steady_again = update_exposure(rig, 28.8F, false);
+        std::snprintf(text, sizeof(text), "exposure 0.8 -> 28.8 without a cut: %d frames, at most x%.4f a frame, monotonic %s, "
+            "then steady %s", frames, largest, monotonic ? "yes" : "no", steady.value == steady_again.value ? "yes" : "no");
+        expect(monotonic && largest <= 1.0201F && frames >= 175 && frames <= 190 && steady.value == steady_again.value &&
+            std::fabs(steady.value / target - 1.0F) <= 1.0e-5F, text);
+        const auto cut = update_exposure(rig, 0.8F, true);
+        expect(std::fabs(cut.value - 1.25F) <= 1.0e-6F, "a cut: the new scene's exposure in one frame");
+        // Unusable textures keep the value; with a cut there is none, and the next good one is taken at once.
+        const float inf = std::numeric_limits<float>::infinity(), nan = std::numeric_limits<float>::quiet_NaN();
+        bool kept = true, dropped = true;
+        for (const float bad : {0.0F, -0.0F, -3.0F, inf, -inf, nan}) {
+            const auto after = update_exposure(rig, bad, false);
+            kept = kept && after.valid == 1U && after.value == cut.value;
+        }
+        const auto missing = update_exposure(rig, nullptr, 0U, false);
+        kept = kept && missing.valid == 1U && missing.value == cut.value;
+        expect(kept, "zero, negative, infinite, NaN or no texture: the last value stays");
+        for (const float bad : {0.0F, nan}) {
+            static_cast<void>(update_exposure(rig, 0.8F, true));
+            dropped = dropped && update_exposure(rig, bad, true).valid == 0U;
+        }
+        static_cast<void>(update_exposure(rig, 0.8F, true));
+        dropped = dropped && update_exposure(rig, nullptr, 0U, true).valid == 0U;
+        expect(dropped, "a cut without a usable exposure: no value");
+        {   // No value: the codec's bits are those without the feature.
+            upload(gpu, f.original.Get(), to_texels(bright_scene(256U, 71U), 0.05F));
+            const auto proxy = to_texels(encode_proxy(bright_scene(256U, 71U), 256U), 1.0F);
+            upload(gpu, f.proxy_texture.Get(), proxy);
+            upload(gpu, f.neural.Get(), proxy);
+            auto c = match_constants(f, true, 0U, 0U);
+            const auto without = run_exposed(rig, f.binding, gpu.decode_fixed.Get(), c, 256U)[0];
+            c.exposure_flags = dcs_exposure_use;
+            const auto with = run_exposed(rig, f.binding, gpu.pipelines[0][1].Get(), c, 256U)[0];
+            expect(std::memcmp(without.data(), with.data(), with.size() * sizeof(float)) == 0,
+                "on without a value: the decode writes the bits it wrote without the feature");
+        }
+        const auto next = update_exposure(rig, 18.5F, false);
+        expect(next.valid == 1U && std::fabs(next.value * 18.5F - 1.0F) <= 1.0e-5F, "the next usable exposure is taken at once");
+        const std::uint16_t half = to_half(18.5F);
+        const auto sixteen = update_exposure(rig, &half, 2U, true);
+        const auto scaled = update_exposure(rig, 18.5F, true, 0.5F);
+        const auto low = update_exposure(rig, 1.0e-9F, true), high = update_exposure(rig, 1.0e9F, true);
+        expect(std::fabs(sixteen.value * 18.5F - 1.0F) <= 1.0e-5F && std::fabs(scaled.value * 37.0F - 1.0F) <= 1.0e-5F &&
+            low.value == 1024.0F && high.value == 1.0F / 1024.0F,
+            "a 16-bit texture, the pre-exposure and scale, and the bounds 1/1024..1024");
+    }
+    // 4. One frame, one value: only the first view of a frame moves it.
+    {
+        DcsExposureFrames frames;
+        const auto run = [&](std::initializer_list<std::uint64_t> views) {
+            std::string result;
+            for (const auto view : views) result += frames.begins(view) ? '1' : '0';
+            return result; };
+        expect(run({1, 2, 1, 2, 1, 2}) == "101010", "two views: the first of each frame moves the exposure");
+        expect(run({1, 2, 1, 1, 2, 1, 2}) == "1011010", "a view that misses a frame: at most one move per frame");
+        DcsExposureFrames one;
+        expect(one.begins(7) && one.begins(7) && one.begins(7), "one view: every frame");
+        DcsExposureFrames four;
+        std::string pattern;
+        for (int frame = 0; frame < 3; ++frame) for (std::uint64_t view = 1; view <= 4; ++view) pattern += four.begins(view) ? '1' : '0';
+        expect(pattern == "100010001000", "four views: the first of each frame");
+    }
+    // 5. GPU time at the focus size: the pass, and the encode and decode with the exposure against without.
+    if (gpu.hardware) {
+        auto f = match_frame(gpu, 1764U, 1323U);
+        upload_scene(gpu, f, true, {0.95F, 0.95F, 0.95F}, 31U);
+        auto rig = exposure_rig(gpu, f);
+        static_cast<void>(update_exposure(rig, 28.8F, true));
+        auto off = match_constants(f, true, 0U, 0U), on = off;
+        on.exposure_flags = dcs_exposure_use;
+        auto encode_original = texture(gpu, 1764U, 1764U, DXGI_FORMAT_R32G32B32A32_FLOAT, writable, uav);
+        auto encode_output = texture(gpu, 1323U, 1323U, DXGI_FORMAT_R32G32B32A32_FLOAT, writable, uav);
+        auto encode = bind(gpu, {f.original.Get(), f.original.Get(), f.original.Get()}, {encode_original.Get(), encode_output.Get()});
+        encode.exposure = rig.exposure;
+        static_cast<void>(time_ms(gpu, f.binding, gpu.pipelines[0][1].Get(), on, f.region, f.region));
+        for (int round = 0; round < 3; ++round) {
+            const double pass = time_ms(gpu, rig.binding, gpu.exposure.Get(), on, 1U, 1U);
+            const double encode_off = time_ms(gpu, encode, gpu.pipelines[0][0].Get(), off, f.region, f.region);
+            const double encode_on = time_ms(gpu, encode, gpu.pipelines[0][0].Get(), on, f.region, f.region);
+            const double decode_off = time_ms(gpu, f.binding, gpu.pipelines[0][1].Get(), off, f.region, f.region);
+            const double decode_on = time_ms(gpu, f.binding, gpu.pipelines[0][1].Get(), on, f.region, f.region);
+            std::printf("  GPU time 1764x1764, working 1323x1323, round %d (median of 60): exposure pass %.4f ms, encode %.4f ms "
+                "off, %.4f ms on, decode %.4f ms off, %.4f ms on (per view)\n", round, pass, encode_off, encode_on, decode_off, decode_on);
+        }
+    }
+    return failures;
+}
+
 // The build embeds d3d_shaders.hpp; it must be the current codec source compiled (patch-cheeky.py regenerates it).
 void check_embedded_bytecode() {
     using namespace cheeky::foveated_dlss;
@@ -1139,6 +1451,10 @@ void check_embedded_bytecode() {
     require(match->GetBufferSize() == d3d_shaders::nr_match.size &&
         std::memcmp(match->GetBufferPointer(), d3d_shaders::nr_match.data, d3d_shaders::nr_match.size) == 0,
         "d3d_shaders.hpp nr_match is not compiled from the current nr_codec_shader.hpp");
+    const auto exposure = compile(Variant::shipped, "ExposureMain");
+    require(exposure->GetBufferSize() == d3d_shaders::nr_exposure.size &&
+        std::memcmp(exposure->GetBufferPointer(), d3d_shaders::nr_exposure.data, d3d_shaders::nr_exposure.size) == 0,
+        "d3d_shaders.hpp nr_exposure is not compiled from the current nr_codec_shader.hpp");
 }
 }  // namespace
 
@@ -1148,6 +1464,15 @@ int main(int argc, char** argv) {
         // --match: only the brightness match tests (and the bytecode check).
         const bool match_only = argc > 1 && std::strcmp(argv[1], "--match") == 0;
         const bool colour_only = argc > 1 && std::strcmp(argv[1], "--colour") == 0;  // only the HDR colour tests
+        const bool exposure_only = argc > 1 && std::strcmp(argv[1], "--exposure") == 0;  // only the game's exposure
+        const auto run_all = [&](Gpu& gpu) {
+            int count{};
+            if (!match_only && !colour_only && !exposure_only) count += run_adapter(gpu, sampled);
+            if (!colour_only && !exposure_only) count += run_match_tests(gpu);
+            if (!match_only && !exposure_only) count += run_colour_tests(gpu);
+            if (!match_only && !colour_only) count += run_exposure_tests(gpu);
+            return count;
+        };
         check_embedded_bytecode();
         ComPtr<IDXGIFactory4> factory;
         check(CreateDXGIFactory2(0U, IID_PPV_ARGS(&factory)), "DXGI factory");
@@ -1156,9 +1481,7 @@ int main(int argc, char** argv) {
         check(factory->EnumWarpAdapter(IID_PPV_ARGS(&warp)), "WARP adapter");
         {
             auto gpu = make_gpu(warp.Get(), false, sampled);
-            if (!match_only && !colour_only) failures += run_adapter(gpu, sampled);
-            if (!colour_only) failures += run_match_tests(gpu);
-            if (!match_only) failures += run_colour_tests(gpu);
+            failures += run_all(gpu);
         }
         ComPtr<IDXGIAdapter1> adapter;
         for (UINT index = 0; factory->EnumAdapters1(index, &adapter) != DXGI_ERROR_NOT_FOUND; ++index, adapter.Reset()) {
@@ -1167,18 +1490,16 @@ int main(int argc, char** argv) {
             if ((desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) ||
                 FAILED(D3D12CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_11_0, __uuidof(ID3D12Device), nullptr))) continue;
             auto gpu = make_gpu(adapter.Get(), true, sampled);
-            if (!match_only && !colour_only) failures += run_adapter(gpu, sampled);
-            if (!colour_only) failures += run_match_tests(gpu);
-            if (!match_only) failures += run_colour_tests(gpu);
+            failures += run_all(gpu);
             break;
         }
         if (failures) {
-            std::fprintf(stderr, "FAIL: %d codec cases (four-load lerp, decode before the match, brightness match, HDR colour)\n", failures);
+            std::fprintf(stderr, "FAIL: %d codec cases (four-load lerp, decode before the match, brightness match, HDR colour, the game's exposure)\n", failures);
             return 1;
         }
         std::puts("PASS: NR codec bytecode current, encode and decode bit-identical to upstream's four-load lerp and, with "
             "the brightness match off, to the decode before it; brightness match within 0.5 %, bounded, stable; colours above "
-            "paper white kept");
+            "paper white kept; the game's exposure normalised and undone exactly");
         return 0;
     } catch (const std::exception& error) {
         std::fprintf(stderr, "DCS NR codec test: %s\n", error.what());

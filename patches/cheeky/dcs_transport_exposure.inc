@@ -12,6 +12,8 @@
 // Auto exposure on: nothing changes against upstream. No texture is copied or passed (DLSS computes its own exposure),
 //   and the DLSS.* exposure names are never written; after an auto-exposure-off feature on the same device (a
 //   mission loaded with the option the other way) they are put back to NGX's defaults, 1.
+// DLSS 5 (NrGameExposure, dcs_nr_exposure.hpp) needs the game's exposure whatever DLSS's auto exposure does: the texture
+//   is then copied with auto exposure on too, and only the DLSS 5 evaluation gets it (dcs_sr_exposure).
 constexpr std::uint32_t dcs_dlss_feature_flag_auto_exposure = 1U << 6U;
 
 [[nodiscard]] constexpr bool dcs_transport_auto_exposure(const std::uint32_t create_flags) noexcept {
@@ -26,14 +28,26 @@ constexpr std::uint32_t dcs_dlss_feature_flag_auto_exposure = 1U << 6U;
     return get_float(parameters, legacy_name, 1.0F);
 }
 
+// The copied exposure as the private DLSS may see it: not with auto exposure on.
+[[nodiscard]] ID3D12Resource* dcs_sr_exposure(const DlssFrameContract& contract, ID3D12Resource* const exposure) noexcept {
+    return dcs_transport_auto_exposure(contract.create_flags) ? nullptr : exposure;
+}
+
+// What NGX divides an exposed colour by besides the texture: colour x texture x scale / pre-exposure is on display.
+[[nodiscard]] float dcs_nr_exposure_multiplier(const DlssFrameContract& contract) noexcept {
+    return contract.pre_exposure / contract.exposure_scale;
+}
+
 // Copies the game's exposure texture into the view's shared texture on the D3D11 context (before the fence signal
-// that the private D3D12 queue waits on, like the other inputs). Returns the D3D12 side, or null: auto exposure on,
-// no or an unusable game texture, or a shared texture that could not be made (the frame then runs as upstream did).
+// that the private D3D12 queue waits on, like the other inputs). Returns the D3D12 side, or null: nobody takes it (auto
+// exposure on and not `for_nr`), no or an unusable game texture, or a shared texture that could not be made (the frame
+// then runs as upstream did). `private_sr`: the transport evaluates DLSS itself, so the log line says what it gets.
 [[nodiscard]] ID3D12Resource* dcs_copy_transport_exposure(TransportDevice& device, TransportView& view,
-    ID3D11DeviceContext* const context, const NgxParameters* const parameters, const DlssFrameContract& contract) noexcept {
+    ID3D11DeviceContext* const context, const NgxParameters* const parameters, const DlssFrameContract& contract,
+    const bool private_sr, const bool for_nr) noexcept {
     auto& texture = view.textures.dcs_exposure;
     const bool auto_exposure = dcs_transport_auto_exposure(contract.create_flags);
-    auto* const source = auto_exposure ? nullptr : get_resource(parameters, "ExposureTexture");
+    auto* const source = auto_exposure && !for_nr ? nullptr : get_resource(parameters, "ExposureTexture");
     D3D11_TEXTURE2D_DESC desc{};
     if (source != nullptr) {
         ID3D11Texture2D* source_texture{};
@@ -48,8 +62,8 @@ constexpr std::uint32_t dcs_dlss_feature_flag_auto_exposure = 1U << 6U;
     const std::uint64_t state = (auto_exposure ? 1ULL : 0ULL) | (source != nullptr ? 2ULL : 0ULL) |
         (usable ? 4ULL : 0ULL) | (static_cast<std::uint64_t>(desc.Format) << 3U) |
         (static_cast<std::uint64_t>(desc.Width) << 16U) | (static_cast<std::uint64_t>(desc.Height) << 40U);
-    if (state != view.dcs_exposure_logged || contract.pre_exposure != view.dcs_exposure_logged_pre ||
-        contract.exposure_scale != view.dcs_exposure_logged_scale) {
+    if (private_sr && (state != view.dcs_exposure_logged || contract.pre_exposure != view.dcs_exposure_logged_pre ||
+        contract.exposure_scale != view.dcs_exposure_logged_scale)) {
         view.dcs_exposure_logged = state;
         view.dcs_exposure_logged_pre = contract.pre_exposure;
         view.dcs_exposure_logged_scale = contract.exposure_scale;

@@ -420,6 +420,8 @@ void dcs_run_transport_job(DcsTransportJob& job, const bool take_lock) noexcept 
             settings.nr_processing_order, true, render_width, render_height);
         nr_frame.processing_width = render_width;
         nr_frame.processing_height = render_height;
+        nr_frame.dcs_exposure = dcs_exposure12;
+        nr_frame.dcs_exposure_multiplier = dcs_nr_exposure_multiplier(contract);
         nr_frame.center = job.nr_center;
         nr_frame.has_center = job.has_nr_center;
         nr_frame.reset = nr_frame.reset || job.nr_gaze_reset;
@@ -443,7 +445,7 @@ void dcs_run_transport_job(DcsTransportJob& job, const bool take_lock) noexcept 
     inputs.depth = textures.depth.resource12;
     inputs.motion_vectors = textures.motion_vectors.resource12;
     inputs.output = textures.output.resource12;
-    inputs.exposure = dcs_exposure12;
+    inputs.exposure = dcs_sr_exposure(contract, dcs_exposure12);
     // mirror_transport_parameters / dcs_mirror_transport_exposure ran on the render thread (DCS's block).
     if (measure_dlss) {
         device->command_list12->EndQuery(slot.dlss_timing_heap, D3D12_QUERY_TYPE_TIMESTAMP, 0U);

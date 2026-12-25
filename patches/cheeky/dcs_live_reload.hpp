@@ -22,7 +22,7 @@ namespace cheeky::dcsvr {
 // - Read per evaluation, no allocation: NrPaperWhiteScale, NrHdrTransferStrength, NrColorStrength (codec constants),
 //   NrRoundness, NrTransitionWidth (NR region shape constants; the region size comes from NrWidth/NrHeight only),
 //   NrMotionScaleX/YMultiplier and NrDepthConvention (evaluation parameters), NrBrightnessMatch (codec constant; the
-//   match state buffer exists in every codec).
+//   match state buffer exists in every codec), NrGameExposure (codec constant; its buffer exists on the DX11 transport).
 // - Part of the NR FeatureKey at the same working size: NrIntensity, NrLocalToneStrength, NrLocalStructureStrength,
 //   NrSkinStructureStrength, NrStyle, NrAutomaticMask, NrUiCorrection. A change creates one new NGX DLSS-NR feature
 //   of the same size; the replaced one stays as the single cached alternate (retired_feature_capacity) and is released
@@ -32,7 +32,7 @@ inline constexpr std::string_view dcs_live_keys[]{
     "NrIntensity", "NrLocalToneStrength", "NrLocalStructureStrength", "NrSkinStructureStrength", "NrStyle",
     "NrAutomaticMask", "NrUiCorrection", "NrColorStrength", "NrHdrTransferStrength", "NrPaperWhiteScale",
     "NrDepthConvention", "NrMotionScaleXMultiplier", "NrMotionScaleYMultiplier", "NrTransitionWidth", "NrRoundness",
-    "NrBrightnessMatch", "DcsTransportWorker",
+    "NrBrightnessMatch", "NrGameExposure", "DcsTransportWorker",
 };
 
 inline bool dcs_live_key(std::string_view key) noexcept {
