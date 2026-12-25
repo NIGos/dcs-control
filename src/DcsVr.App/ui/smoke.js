@@ -1131,6 +1131,7 @@ window.runWebSmoke = async function(userGuide) {
         check('Live: an edit made while the app is busy is applied once it is free',held && applied && ui.profile.quadSharpening === .3); }
       edit('quadTurbo',!turbo); await ui.applyLive();
       check('Live: a setting read at launch waits for the next launch (the sharpening applied before is not listed again)',ui.liveStatus === 'Waits for the next launch: '+title('quadTurbo')+'.' && $('status').textContent === ui.liveStatus);
+      check('Live: what waits stays listed for the next launch, beside the count of what is live',$('trayText').textContent === '2 live in DCS. 1 change for the next launch: '+title('quadTurbo'));
       const r = await ui.request('liveApply',ui.draft());
       check('Live: the backend lists what is applied live and what waits, and keeps the applied profile for Launch DCS',r.applied.includes('engineBeeps') && r.waiting.includes('quadTurbo') && !r.waiting.includes('engineBeeps') && r.written.length === 0 && !ui.matchesApplied());
       $('liveToggle').click(); edit('engineBeeps',beeps);
