@@ -26,7 +26,7 @@ $head = @'
 $scratch = Split-Path -Parent (Split-Path -Parent $PSScriptRoot); $name = Split-Path -Leaf $PSCommandPath
 $root = Split-Path -Parent $PSScriptRoot; $release = Join-Path $root 'artifacts/release'; $package = "DcsControl-1.2.3-preview"
 Add-Content -LiteralPath "$scratch/calls.txt" -Value "$name $args".Trim()
-if (Test-Path -LiteralPath "$scratch/fail-$name") { Write-Host 'some output'; Write-Host "FAIL  the stand-in $name says no"; exit 1 }
+if (Test-Path -LiteralPath "$scratch/fail-$name") { Write-Host "FAIL  the stand-in $name says no"; 1..5 | ForEach-Object { Write-Host "more $_" }; throw 'its last words' }
 
 '@
 $stand = @{
@@ -99,7 +99,7 @@ for side in ('', '.sha256'): (root / f'artifacts/release/DcsControl-1.2.3-previe
     $run = Run -Sign
     Check 'a failed step ends the run' ($run.Exit -eq 1 -and $run.Calls.Count -eq 1 -and $run.Text.Contains('RELEASE: FAIL (Preflight)')) $run.Text
     $status = Run -Status
-    Check 'status says what failed, in the script''s words, and where to read on' ($status.Text -match 'failed\s+Preflight' -and $status.Text.Contains('the stand-in release-preflight.ps1 says no') -and $status.Text.Contains('artifacts/release/release-preflight.log')) $status.Text
+    Check 'status says what failed, in the script''s words, and where to read on' ($status.Text -match 'failed\s+Preflight' -and $status.Text.Contains('the stand-in release-preflight.ps1 says no') -and $status.Text.Contains('its last words') -and -not $status.Text.Contains([char]27) -and $status.Text.Contains('artifacts/release/release-preflight.log')) $status.Text
     Set-Failing 'known-components.ps1'
     $run = Run
     Check 'it goes on with the preflight, then the list fails' ($run.Exit -eq 1 -and (Same $run.Calls 'release-preflight.ps1 -NoScriptTests', 'known-components.ps1')) "$($run.Calls)"

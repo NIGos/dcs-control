@@ -38,22 +38,25 @@ $script:log = $null
 # ---- The scripts it runs ------------------------------------------------------------------------------------------------
 # -Name value for each switch that was given, as arguments of a script.
 function Get-Given([string[]]$Names) { foreach ($name in $Names) { $value = Get-Variable $name -ValueOnly; if ($value) { "-$name"; $value } } }
+function Format-Command([string[]]$Words) { ($Words | ForEach-Object { if ($_ -match '\s') { "`"$_`"" } else { $_ } }) -join ' ' }
 # One program in a process of its own, its output shown and kept in the step's log; a failure stops the step.
-function Invoke-Program([string]$Program, [string[]]$Arguments, [string]$Shown) {
+function Invoke-Program([string]$Program, [string[]]$Arguments, [string]$Shown = (Format-Command (@($Program) + $Arguments))) {
     if ($WhatIf) { Write-Host "  would run: $Shown"; return }
     Write-Host "> $Shown"
     $lines = [Collections.Generic.List[string]]::new()
     $writer = [IO.StreamWriter]::new((Join-Path $root $script:log), $true); $writer.AutoFlush = $true; $writer.WriteLine("> $Shown")
-    try { & $Program @Arguments 2>&1 | ForEach-Object { $lines.Add("$_"); Write-Host "$_"; $writer.WriteLine("$_") } } finally { $writer.Dispose() }
+    try { & $Program @Arguments 2>&1 | ForEach-Object { $line = "$_" -replace "`e\[[\d;]*m", ''; $lines.Add($line); Write-Host $line; $writer.WriteLine($line) } } finally { $writer.Dispose() }
     if ($LASTEXITCODE -eq 0) { return }
-    $said = @($lines | Where-Object { $_ -cmatch '\bFAIL(ED)?\b' }); if (-not $said.Count) { $said = @($lines | Where-Object { $_.Trim() } | Select-Object -Last 4) }
-    throw "$Shown ended with exit code $LASTEXITCODE.`n  $((@($said | Select-Object -Last 6) | ForEach-Object { $_.Trim() }) -join "`n  ")"
+    # Its last words, and the lines that say FAIL before them.
+    $spoken = @($lines | Where-Object { $_.Trim() }); $end = @($spoken | Select-Object -Last 4)
+    $said = @($spoken | Select-Object -SkipLast 4 | Where-Object { $_ -cmatch '\bFAIL(ED)?\b' } | Select-Object -Last 12) + $end
+    throw "$Shown ended with exit code $LASTEXITCODE.`n  $(($said | ForEach-Object { $_.Trim() }) -join "`n  ")"
 }
 function Write-Line([string]$Line) { Write-Host $Line; Add-Content -LiteralPath (Join-Path $root $script:log) -Value $Line -Encoding utf8 }
 function Invoke-Script([string]$Name, [string[]]$Arguments) {
     $path = Join-Path $PSScriptRoot $Name
     $Arguments = @($Arguments | Where-Object { $_ })
-    $shown = (@("scripts\$Name") + @($Arguments | ForEach-Object { if ($_ -match '\s') { "`"$_`"" } else { $_ } })) -join ' '
+    $shown = Format-Command (@("scripts\$Name") + $Arguments)
     if ($Name -like '*.py') { $python = @(Get-PythonCommand); Invoke-Program $python[0] (@($python | Select-Object -Skip 1) + @('-u', $path) + $Arguments) "py -3 $shown" }
     else { Invoke-Program 'pwsh' (@('-NoProfile', '-File', $path) + $Arguments) "pwsh -NoProfile -File $shown" }
 }
@@ -86,11 +89,10 @@ $steps = [ordered]@{
             # Every check of the upload that needs no tag, before the tag leaves this PC.
             Invoke-Script 'release-preflight.ps1' (@('-Stage', 'Upload') + @(Get-Given 'AcceptOpenBlockers'))
             Invoke-Script 'upload-release.ps1' (@('-CheckOnly') + $waivers)
-            if ($WhatIf -or -not "$(& git -C $root rev-parse --verify --quiet "refs/tags/$tag" 2>$null)") { Invoke-Program 'git' @('-C', $root, 'tag', $tag, $commit) "git tag $tag $($commit.Substring(0, 8))" }
-            Invoke-Program 'git' @('-C', $root, 'push', 'origin', "refs/tags/$tag") "git push origin refs/tags/$tag"
+            if ($WhatIf -or -not "$(& git -C $root rev-parse --verify --quiet "refs/tags/$tag" 2>$null)") { Invoke-Program 'git' @('tag', $tag, $commit) }
+            Invoke-Program 'git' @('push', 'origin', "refs/tags/$tag")
             if (-not $WhatIf -and (Get-GitHubRelease)) { Write-Host "The release $tag is on GitHub already."; return }
-            $create = @('release', 'create', $tag, '--draft', '--verify-tag', '--title', "DCS Control $($version -replace '-', ' ')", '--notes-file', $text) + @(if ($version -ne $number) { '--prerelease' })
-            Invoke-Program 'gh' $create "gh release create $tag --draft --notes-file `"$text`""
+            Invoke-Program 'gh' (@('release', 'create', $tag, '--draft', '--verify-tag', '--title', "DCS Control $($version -replace '-', ' ')", '--notes-file', $text) + @(if ($version -ne $number) { '--prerelease' }))
         } }
     upload = @{ Title = 'Files on the draft'; Word = 'Draft'; Why = "The next step uploads the files into the draft $tag on GitHub. Nothing is published."
         Files = { @((Get-Content -LiteralPath (Join-Path $folder "DcsControl-$version-release-test.json") -Raw | ConvertFrom-Json -AsHashtable).files.Keys) + @(if ($manual) { $manual }) }
@@ -101,7 +103,7 @@ $steps = [ordered]@{
             if (-not $manual) { Write-Host "  No manual goes with it: the one in the app is of $manualVersion."; return }
             $copy = Join-Path $folder $manual
             if (-not $WhatIf) { Copy-Item -LiteralPath (Join-Path $root 'src/DcsVr.App/ui/manual/User-Manual.pdf') -Destination $copy -Force }
-            Invoke-Program 'gh' @('release', 'upload', $tag, $copy, '--clobber') "gh release upload $tag $manual"
+            Invoke-Program 'gh' @('release', 'upload', $tag, $copy, '--clobber')
         } }
     # Looked at in every run: what it reads is not on this PC.
     compare = @{ Title = 'Files on GitHub against the ones here'; Run = {
@@ -226,7 +228,7 @@ if ($Status) {
 
 # ---- The run ------------------------------------------------------------------------------------------------------------
 $id = $null; $lock = $null
-Push-Location -LiteralPath $root  # gh reads the repository from the folder it is started in
+Push-Location -LiteralPath $root  # git and gh take the repository from the folder they are started in
 try {
     if (-not $WhatIf) {
         New-Item -ItemType Directory -Path $folder -Force | Out-Null
