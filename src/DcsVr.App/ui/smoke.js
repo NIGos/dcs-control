@@ -130,11 +130,19 @@ window.runWebSmoke = async function(userGuide) {
     // so this version's notes open once at start; GitHub's fixture list offers the next patch version.
     { const until = async test => { for (let i = 0; i < 150 && !test(); i++) await sleep(20); return test(); };
       const notes = $('whatsNewNotes'), next = window.offlineFixture.updateVersion, short = next.split('-')[0];
+      // The version's new feature comes first, once: its pictures, and the settings and the notes a click away.
+      { const dialog = $('compareDialog'), {group, pictures} = UI.introduction, shown = await until(() => dialog.open), loaded = async () => { const both = [$('compare-off'),$('compare-on')]; await Promise.all(both.map(i => i.decode())); return both.map(i => i.getAttribute('src').split('/').pop()).join(); };
+        const picture = path => ['off','on'].map(side => `${UI.settings[path].compare.pictures}-${side}.webp`).join(), buttons = [...$('introPictures').children], first = await loaded(); buttons[1].click(); const second = await loaded();
+        check('The first start of a new version presents its new feature, with a picture of each part, before the notes',shown && dialog.classList.contains('introduction') && $('compareTitle').textContent === UI.groups[group].name && $('introLead').textContent && $('introBug').textContent === UI.introduction.bug && !$('whatsNewDialog').open
+          && buttons.map(b => b.textContent).join() === pictures.map(p => p[0]).join() && first === picture(pictures[0][1]) && second === picture(pictures[1][1]) && buttons.map(b => b.getAttribute('aria-pressed')).join() === 'false,true',[shown,first,second].join(' | '));
+        const start = page; $('introSettings').click(); const there = !dialog.open && !$('group-'+group).closest('[hidden]'), released = await until(() => !$('compare-off').getAttribute('src')); ui.navigate(start);
+        check('Open settings goes to the new feature\'s settings, and its pictures are let go',there && released,[there,released].join());
+        $('introNotes').click(); }
       check("What's new opens at the first start of a new version with only this version's notes, as text",await until(() => $('whatsNewDialog').open)
         && [...notes.querySelectorAll('h3.note-section')].map(h => h.textContent).join(', ') === 'Added, Fixed'
         && notes.querySelectorAll(':scope > ul').length === 2 && notes.querySelector('li b')?.textContent === 'Fixture notes' && notes.textContent.includes('<b>not markup</b>') && !notes.querySelector('b b, script, img') && notes.querySelectorAll('li').length === 2 && !notes.textContent.includes('Older notes'));
       $('whatsNewClose').click();
-      check("What's new shows once per version",!$('whatsNewDialog').open && !(await ui.request('whatsNew',{startup:true})).show);
+      check("What's new shows once per version, and so does the new feature",await (async () => { const r = await ui.request('whatsNew',{startup:true, feature:UI.introduction.id}); return !$('whatsNewDialog').open && !$('compareDialog').open && !r.show && !r.introduce; })());
       { const box = document.createElement('div'); box.append(ui.notesFragment('**Presets.** A new **Presets** page, kept in `presets`.\n\n**Loose bold** stays in its sentence.\n\n**Fixes:**\n- One <b>fix</b>\n- Two'));
         const item = box.querySelector('.note-item');
         check("What's new lays the notes out: an entry with its title, a Fixes section, code as code, nothing as markup",box.querySelectorAll('.note-item').length === 1 && item.querySelector('.note-title').textContent === 'Presets'

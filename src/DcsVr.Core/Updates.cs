@@ -569,8 +569,9 @@ public sealed partial class Updates
 /// <param name="Notices">Show notices from the DCS Control project on Home (<see cref="DcsVr.Core.Notices"/>); on by default. Off,
 /// the feed is never asked for.</param>
 /// <param name="DismissedNotices">The ids of the notices the pilot closed: they do not show again.</param>
+/// <param name="IntroducedFeature">The new feature last presented at the first start after an update (catalog.js, introduction).</param>
 public sealed record AppSettings(bool CheckForUpdates = true, string? LastSeenVersion = null, DateTimeOffset? SupportDue = null, bool SupportOff = false, string? SkippedVersion = null,
-    bool Notices = true, IReadOnlyList<string>? DismissedNotices = null);
+    bool Notices = true, IReadOnlyList<string>? DismissedNotices = null, string? IntroducedFeature = null);
 
 /// <summary>The app's own settings (state root\settings.json), apart from profiles. Read leniently: a missing or unreadable
 /// file, or keys a later version added, give the defaults for what is missing. Every change goes through
@@ -609,7 +610,8 @@ public sealed class AppSettingsStore(string stateRoot, Action<string>? log = nul
                 root.TryGetProperty("skippedVersion", out var skipped) && skipped.ValueKind == JsonValueKind.String ? skipped.GetString() : null,
                 !root.TryGetProperty("notices", out var notices) || notices.ValueKind != JsonValueKind.False,
                 root.TryGetProperty("dismissedNotices", out var dismissed) && dismissed.ValueKind == JsonValueKind.Array
-                    ? [.. dismissed.EnumerateArray().Where(d => d.ValueKind == JsonValueKind.String).Select(d => d.GetString()!)] : null);
+                    ? [.. dismissed.EnumerateArray().Where(d => d.ValueKind == JsonValueKind.String).Select(d => d.GetString()!)] : null,
+                root.TryGetProperty("introducedFeature", out var introduced) && introduced.ValueKind == JsonValueKind.String ? introduced.GetString() : null);
         }
         catch (JsonException e) { return KeepDamaged(e); }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return null; }
@@ -661,15 +663,21 @@ public sealed class AppSettingsStore(string stateRoot, Action<string>? log = nul
     /// <summary>Whether this start should show <paramref name="version"/>'s release notes, and records it as seen so they
     /// show once. A first start without a version on record shows them only when the app was used before
     /// (<paramref name="usedBefore"/>: an update from a version that did not record it), not on a new installation.</summary>
-    public bool TakeWhatsNew(string version, bool usedBefore)
+    public bool TakeWhatsNew(string version, bool usedBefore) => TakeWhatsNew(version, usedBefore, null, out _);
+    /// <param name="feature">The new feature this version presents, or null.</param>
+    /// <param name="introduce">It was not presented on this PC yet: once with the first start that shows the notes, whichever
+    /// version that is. A new installation counts it as seen.</param>
+    public bool TakeWhatsNew(string version, bool usedBefore, string? feature, out bool introduce)
     {
-        var show = false;
+        bool show = false, isNew = false;
         TryUpdate(settings =>
         {
             if (settings.LastSeenVersion == version) return null;
             show = settings.LastSeenVersion is not null || usedBefore;
-            return settings with { LastSeenVersion = version };
+            isNew = show && feature is not null && settings.IntroducedFeature != feature;
+            return settings with { LastSeenVersion = version, IntroducedFeature = feature ?? settings.IntroducedFeature };
         });
+        introduce = isNew;
         return show;
     }
 

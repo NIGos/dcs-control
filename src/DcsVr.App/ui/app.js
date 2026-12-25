@@ -531,9 +531,20 @@ const moreButton = id => `<button type="button" class="more-toggle" aria-expande
 /** Compare: a setting's pictures with it off and on (catalog `compare`), loaded when the dialog opens. */
 const compareButton = (path, title) => `<button type="button" class="compare-open" data-compare="${path}" aria-label="Compare: ${title}">Compare</button>`;
 function openCompare(path) {
-  const {name, compare} = UI.settings[path]; $('compareTitle').textContent = name; $('compareNote').textContent = `${compare.note} Both pictures are brightened alike.`;
+  $('compareDialog').classList.remove('introduction'); $('compareTitle').textContent = UI.settings[path].name; comparePictures(path);
+  $('compareDialog').showModal(); $('compareRange').focus();
+}
+function comparePictures(path) {
+  const {name, compare} = UI.settings[path]; $('compareNote').textContent = `${compare.note} Both pictures are brightened alike.`;
   for (const side of ['off','on']) { const img = $('compare-'+side); img.src = `compare/${compare.pictures}-${side}.webp`; img.alt = `${name} ${side}`; }
-  slideCompare(50); $('compareDialog').showModal(); $('compareRange').focus();
+  slideCompare(50);
+}
+/** The new feature of this version (catalog `introduction`), in the Compare dialog: what it does, its pictures, its settings and the rest of the notes. */
+function openIntroduction() {
+  const {group, lead, bug, pictures, where} = UI.introduction, dialog = $('compareDialog'); dialog.classList.add('introduction');
+  $('compareTitle').textContent = UI.groups[group].name; $('introLead').textContent = lead; $('introBug').textContent = bug ?? ''; $('introWhere').textContent = where;
+  $('introPictures').innerHTML = pictures.map(([label, path], i) => `<button type="button" data-intro="${path}" aria-pressed="${i === 0}">${label}</button>`).join('');
+  comparePictures(pictures[0][1]); dialog.showModal(); $('introDone').focus();
 }
 function slideCompare(at) { const r = $('compareRange'); r.value = at; r.setAttribute('aria-valuetext',`${100-at}% on`); $('compareStage').style.setProperty('--at',at+'%'); }
 /** Every More button is named with its own text plus the title it belongs to, so a screen reader says "More Smoothness
@@ -2734,8 +2745,9 @@ document.addEventListener('click', e => {
 /** This version's section of the release notes: once at the first start after an update, and from the rail's version. */
 async function showWhatsNew(startup) {
   try {
-    const r = await request('whatsNew',{startup});
+    const r = await request('whatsNew',{startup, feature:UI.introduction?.id});
     if (!r.show) return false;
+    if (r.introduce && !(profile?.desktop && UI.groups[UI.introduction.group].vr)) { openIntroduction(); return true; }
     $('whatsNewTitle').textContent = `What's new in DCS Control ${r.short}`;
     $('whatsNewNotes').replaceChildren(notesFragment(r.notes || 'This copy has no release notes. They are on the Releases page on GitHub.'));
     if (!$('whatsNewDialog').open) $('whatsNewDialog').showModal();
@@ -2940,7 +2952,11 @@ document.addEventListener('click', e => {
   const open = b.getAttribute('aria-expanded') !== 'true'; b.setAttribute('aria-expanded',String(open)); detail.hidden = !open; b.textContent = open ? 'Less' : 'More';
 });
 document.addEventListener('click', e => { const b = e.target.closest('.compare-open'); if (b) openCompare(b.dataset.compare); });
-$('compareRange').addEventListener('input', e => slideCompare(Number(e.target.value))); $('compareClose').addEventListener('click', () => $('compareDialog').close());
+$('compareRange').addEventListener('input', e => slideCompare(Number(e.target.value))); for (const id of ['compareClose','introDone']) $(id).addEventListener('click', () => $('compareDialog').close());
+$('compareDialog').addEventListener('close', () => { if (!$('compareDialog').open) for (const side of ['off','on']) $('compare-'+side).removeAttribute('src'); });
+$('introPictures').addEventListener('click', e => { const b = e.target.closest('[data-intro]'); if (!b) return; $('introPictures').querySelectorAll('button').forEach(x => x.setAttribute('aria-pressed',String(x === b))); comparePictures(b.dataset.intro); });
+$('introSettings').addEventListener('click', () => { $('compareDialog').close(); navigate(UI.introduction.group); });
+$('introNotes').addEventListener('click', () => { $('compareDialog').close(); showWhatsNew(false); });
 // Keep this size: on the Coverage preview's warning and on Home's line.
 document.addEventListener('click', e => { if (e.target.closest('[data-keep-focus]')) keepLargeFocus(); });
 document.addEventListener('click', e => { const stage = e.target.closest('[data-open-page]'); if (stage && !busy) navigate(stage.dataset.openPage); });

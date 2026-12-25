@@ -4,8 +4,9 @@ City lights, stars and sun glare fixed with Quad Views, and cleaner frame genera
 
 ## New
 
-- **Light fixes:** city lights, stars and sun glare look the same inside and outside the Quad Views focus area. On by default,
-  under Color and vision, also with Pimax's own Quad Views.
+- **Light fixes:** city lights, stars and sun glare look the same inside and outside the Quad Views focus area. This fixes a
+  DCS bug: outside the focus area, city lights were too bright and stars too large, and sun glare was cut off at its edge. On
+  by default, under Color and vision, also with Pimax's own Quad Views.
 - **Unload the menu hangar:** removes DCS's VR menu hangar while you fly and brings it back after the mission, without changing
   DCS's files. Off by default, under Flight helpers.
 - **Low-memory frame generation:** up to 2 GB less video memory for a little more GPU time, with the same picture. For cards
