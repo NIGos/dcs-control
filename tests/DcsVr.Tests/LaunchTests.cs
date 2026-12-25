@@ -371,7 +371,7 @@ static class LaunchTests
         Test("Quad Views off: the page's summary says what the planner does (normal stereo, the pilot's own, Pimax's own) (Node)", () =>
         {
             // app.js's rule (quadOffSummary, in a <uses-rules> region, used by featureSummary's Quad Views off case), run with the backend's ownQuadViews facts.
-            var app = File.ReadAllText(Path.Combine(workspace, "src/DcsVr.App/ui/app.js"));
+            var app = PageScript();
             var regions = UsesRulesRegions(app);
             Require(regions.Contains("function quadOffSummary(p)", StringComparison.Ordinal) && app.Contains("if (p.quadViews === 'None') return quadOffSummary(p);", StringComparison.Ordinal), "featureSummary's Quad Views off rule");
             var script = "let state, profile; const summary = quadOffSummary;\n" + regions + "\nconst out = [];"

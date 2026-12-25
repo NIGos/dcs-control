@@ -11,7 +11,7 @@ static class LiveTests
         Test("Live: the live table names real profile settings, each a field of the interface", () =>
         {
             var json = JsonData.ProfileNode(new VrProfile());
-            var app = File.ReadAllText(Path.Combine(workspace, "src/DcsVr.App/ui/app.js")); var catalog = File.ReadAllText(Path.Combine(workspace, "src/DcsVr.App/ui/catalog.js"));
+            var app = PageScript(); var catalog = File.ReadAllText(Path.Combine(workspace, "src/DcsVr.App/ui/catalog.js"));
             foreach (var field in LiveSettings.Fields)
             {
                 Require(json.ContainsKey(field.Name), "not a profile setting: " + field.Name);

@@ -31,7 +31,7 @@ static class EngineModuleTests
         Test("Low-power frame pacing greyed out on another CPU can still be switched off while it is on (Node)", () =>
         {
             // app.js's rule (the Engine page's field condition, in a <uses-rules> region), run with the page's inputs: AMD CPU or not, on or off.
-            var app = File.ReadAllText(Path.Combine(workspace, "src/DcsVr.App/ui/app.js"));
+            var app = PageScript();
             var regions = UsesRulesRegions(app);
             Require(regions.Contains("const amdCpu = ", StringComparison.Ordinal) && regions.Contains("const lowPowerPacerEditable = ", StringComparison.Ordinal) && app.Contains("field('engineCpuOptLowPowerPacer', 'toggle', null, lowPowerPacerEditable,", StringComparison.Ordinal), "the field uses the rule");
             var script = "const engine = p => p.engineOptimizations; let state, profile;\n" + regions + "\n"
@@ -207,7 +207,7 @@ static class EngineModuleTests
             foreach (var mode in new[] { PrefetchFix.Observe, PrefetchFix.Skip })
                 Require(Ini(none with { BoostPrefetch = mode }) is { } prefetch && prefetch.Contains("\nPerceptionOnly=0\n") && prefetch.Contains("\nMode=" + mode.ToString().ToLowerInvariant() + "\n"), "the prefetch fix " + mode);
             // The page's lists (app.js ENGINE_PARTS and GPU_SAVINGS) are the same parts, so its "nothing to run" agrees with the launch.
-            var app = File.ReadAllText(Path.Combine(workspace, "src/DcsVr.App/ui/app.js"));
+            var app = PageScript();
             var regions = UsesRulesRegions(app);
             var listed = new[] { "ENGINE_PARTS", "GPU_SAVINGS" }.SelectMany(name => System.Text.RegularExpressions.Regex.Matches(
                 System.Text.RegularExpressions.Regex.Match(regions, "const " + name + @" = \[([^\]]*)\]").Groups[1].Value, "'([^']+)'").Select(m => m.Groups[1].Value)).ToHashSet();

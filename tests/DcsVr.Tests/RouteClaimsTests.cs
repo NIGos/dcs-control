@@ -66,7 +66,7 @@ static partial class SettingsMatrixTests
           setTimeout:() => 0, clearTimeout() {}, setInterval:() => 0, matchMedia:() => node(), Event:class {}, addEventListener() {}, requestAnimationFrame() {}, console});
         vm.runInContext(fs.readFileSync(partsPath, 'utf8'), page); vm.runInContext(fs.readFileSync(uiPath + '/catalog.js', 'utf8'), page);
         page.cases = JSON.parse(fs.readFileSync(casesPath, 'utf8'));
-        vm.runInContext(['layout.js','app.js'].map(f => fs.readFileSync(uiPath + '/' + f, 'utf8')).join('\n;') + `
+        vm.runInContext([...fs.readFileSync(uiPath + '/index.html', 'utf8').matchAll(/<script src="([^"]+)" defer>/g)].map(m => m[1]).filter(f => !['catalog.js','setup.js','snow.js'].includes(f)).map(f => fs.readFileSync(uiPath + '/' + f, 'utf8')).join('\n;') + `
         ;globalThis.result = (async () => { ${fs.readFileSync(questionPath, 'utf8')} })();`, page);
         page.result.then(answer => fs.writeFileSync(casesPath + '.out', JSON.stringify(answer)), error => { console.error(error); process.exitCode = 1; });
         """;

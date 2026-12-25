@@ -16,7 +16,7 @@ static class Notes077Tests
     public static void Register(Action<string, Action> test, Action<string, Action> testAlone, Action<bool, string> require, Action<string> skip, string root, string workspace)
     {
         void Require(bool value, string message) => require(value, message);
-        string App() => File.ReadAllText(Path.Combine(workspace, "src/DcsVr.App/ui/app.js")).Replace("\r\n", "\n");
+        string App() => PageScript().Replace("\r\n", "\n");
         string Make(string relative, string text) { var path = PathPolicy.UnderRoot(root, relative); AtomicFile.WriteText(path, text); return path; }
 
         test("Engine page (#76): each CPU optimization the running DCS has on but that is off here says so, under the name the log reader gives it (Node)", () =>
@@ -55,7 +55,7 @@ static class Notes077Tests
             Require(At(1)[0] == "ready", "this version's files installed: " + string.Join(" / ", At(1)));
             Require(At(2)[0] == "changes" && At(2)[1] == "Launch DCS applies your changes.", "changed settings keep their own line: " + string.Join(" / ", At(2)));
             Require(At(3)[0] == "running", "while DCS runs: " + string.Join(" / ", At(3)));
-            Require(File.ReadAllText(Path.Combine(workspace, "src/DcsVr.App/WebBridge.cs")).Contains("updateNotInstalled = service.UpdateNotInstalled(applied,", StringComparison.Ordinal), "the page gets ControlService.UpdateNotInstalled (tested on its own)");
+            Require(SourceOf("DcsVr.App", "WebBridge").Contains("updateNotInstalled = service.UpdateNotInstalled(applied,", StringComparison.Ordinal), "the page gets ControlService.UpdateNotInstalled (tested on its own)");
         });
 
         test("A launch, apply or Back to stock that fails after writing files: the page asks for the state again and keeps the error on screen (Node)", () =>
@@ -107,8 +107,8 @@ static class Notes077Tests
             var log = Path.Combine(state, "app.log");
             Require(File.Exists(log) && File.ReadAllText(log).Contains("CPU Boost helper not started: the administrator (UAC) prompt was declined.", StringComparison.Ordinal), "app.log names it");
             // The way from there to the status line: LaunchSync's notes, also when nothing had to be written.
-            Require(File.ReadAllText(Path.Combine(workspace, "src/DcsVr.Core/ControlService.cs")).Contains("if (boostNote is not null) sync = sync with { Message = sync.Message + \" \" + boostNote, Notes = [.. sync.Notes ?? [], boostNote] };", StringComparison.Ordinal)
-                && File.ReadAllText(Path.Combine(workspace, "src/DcsVr.App/WebBridge.cs")).Contains("sync.Notes is { Count: > 0 } notes ? \" \" + string.Join(\" \", notes)", StringComparison.Ordinal), "the launch status carries the note");
+            Require(SourceOf("DcsVr.Core", "ControlService").Contains("if (boostNote is not null) sync = sync with { Message = sync.Message + \" \" + boostNote, Notes = [.. sync.Notes ?? [], boostNote] };", StringComparison.Ordinal)
+                && SourceOf("DcsVr.App", "WebBridge").Contains("sync.Notes is { Count: > 0 } notes ? \" \" + string.Join(\" \", notes)", StringComparison.Ordinal), "the launch status carries the note");
             Require(service.RestoreOriginals().Complete, "restored");
         });
 
