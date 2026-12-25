@@ -27,6 +27,9 @@ import re
 import statistics as st
 import sys
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import bgrule  # noqa: E402,F401  (no verdict on a background flight)
+
 R = re.compile(rb'ms=([\d.]+) tid=\d+ phase=(\w) op=(\w+) result=(-?\d+) dur_us=\d+ a=(\d+) b=(\d+) c=(\d+)')
 KEEP = {b'app_end_frame', b'submission_timing', b'presenter_submission', b'presenter_vsync_lock', b'nvidia_gpu_stages', b'live_settings', b'latency_status', b'synthesis_busy'}
 MODES = {'auto': (2, 40), '2x': (0, 75), '3x': (1, 40)}

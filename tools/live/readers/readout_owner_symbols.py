@@ -23,6 +23,9 @@ import os
 import re
 import sys
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import bgrule  # noqa: E402,F401  (no verdict on a background flight)
+
 TS = re.compile(r'^(\d\d):(\d\d):(\d\d\.\d+) ')
 AC = re.compile(r'cockpit space: .*aircraft ([^)]+)\)|ownship stage 2: locked (\S+?)\.edm')
 SY = re.compile(r'symbology: (\d+) commits, views present (\d+) \(window (\d+), .*?type runs (\d+), .*?/ helmet (\d+)')

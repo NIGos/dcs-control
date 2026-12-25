@@ -25,6 +25,9 @@ import re
 import subprocess
 import sys
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import bgrule  # noqa: E402,F401  (no verdict on a background flight)
+
 CAPS = ('auto1', 'nat1', 'nat2', 'auto2')
 STALL_US = 5000
 LAYER = re.compile(r'xrframebridge|ofxr|openxr_loader', re.I)

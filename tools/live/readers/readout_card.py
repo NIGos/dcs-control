@@ -13,6 +13,9 @@ import os
 import statistics as st
 import sys
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import bgrule  # noqa: E402,F401  (no verdict on a background flight)
+
 
 def rows(path):
     with open(path, encoding='utf-8-sig', errors='replace') as fh:

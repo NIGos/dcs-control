@@ -10,6 +10,9 @@ import re
 import statistics as st
 import sys
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import bgrule  # noqa: E402,F401  (no verdict on a background flight)
+
 
 def read(p):
     R, items, cols = [], 0, {}

@@ -8,7 +8,7 @@ import os
 import sys
 
 ALLOWED = {'readout_rcsmoke', 'readout_soak', 'readout_bgtrial', 'readout_logcheck', 'readout_emptyskip_flight', 'check_pinsafe',
-           'readout_viewfix'}    # 2026-12-24: pictures of one start against each other; without GPU maps it gives no cost
+           'readout_viewfix', 'readout_beta3'}    # 2026-12-24, -25: pictures of one start against each other; without GPU maps they give no cost
 EARLY = {'readout_close080'}  # 2026-12-24: only as the watchdog of fly-r12-monocle.ps1 (our module loaded, DCS alive), never its verdict
 NOTE = 'BACKGROUND flight: the pilot worked at the PC. Frame rates, waits and GPU times below say nothing.'
 

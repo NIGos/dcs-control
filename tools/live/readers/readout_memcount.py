@@ -24,6 +24,9 @@ K2  each window 1,000 pictures or more compared: 0 differ in both: RULE HOLDS (F
 """
 import argparse, csv, glob, json, os, re, sys
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import bgrule  # noqa: E402,F401  (no verdict on a background flight)
+
 ITEM = 'memcount'
 WINDOWS = ('mem-zero-f1', 'mem-zero-f2')
 HDR = re.compile(r'hdr: (\d+) pictures compared with Far depth\'s second copy after xrEndFrame, (\d+) differ \((\d+) texels\), not compared (\d+)')

@@ -9,6 +9,9 @@ import os
 import re
 import sys
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import bgrule  # noqa: E402,F401  (no verdict on a background flight)
+
 run = sys.argv[sys.argv.index('--run') + 1]
 walk = ''
 for p in sorted(glob.glob(os.path.join(glob.escape(run), 'rig', '*', 'DcsQvCull.log'))):

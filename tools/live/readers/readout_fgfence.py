@@ -22,6 +22,9 @@ import re
 import statistics as st
 import sys
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import bgrule  # noqa: E402,F401  (no verdict on a background flight)
+
 R = re.compile(rb'ms=([\d.]+) tid=\d+ phase=(\w) op=(\w+) result=(-?\d+) dur_us=\d+ a=(\d+) b=(\d+) c=(\d+)')
 T95 = {1: 6.314, 2: 2.920, 3: 2.353, 4: 2.132}
 
