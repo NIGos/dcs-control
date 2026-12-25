@@ -100,6 +100,7 @@ void ChainTests() {
   fd::g_s.ctx = c.Get(), chainfast::g_ctx = c.Get();
   fd::g_fault.SetStop(false);
   asubg::g_tpVt = nullptr, asubg::g_tpSeen[asubg::kTpUpdate] = nullptr, fd::g_usNormal = fd::g_us1Normal = nullptr;
+  const bool own = d3dsub::Installed() && *reinterpret_cast<void***>(c.Get()) == d3dsub::g_own;  // the submit variant: d3d11 never swaps the private table's entries
   const Out a = Chain(d.Get(), c.Get(), 0), b = Chain(d.Get(), c.Get(), 1), m = Chain(d.Get(), c.Get(), 2);
   int by[3] = {};
   for (int x : a.table) ++by[x];
@@ -107,7 +108,8 @@ void ChainTests() {
          (unsigned long long)a.arms, (unsigned long long)a.refused, (unsigned long long)b.refused, (unsigned long long)m.refused);
   for (const Out* o : {&b, &m})
     if (!(a == *o)) printf("  differs: bytes %d told %d table %d arms %d\n", a.bytes != o->bytes, a.told != o->told, a.table != o->table, a.arms != o->arms);
-  Check(!a.bytes.empty() && a.told.size() > 500 && by[1] > 100 && by[2] > 100 && a.arms > 1, "hook lean: the scene has both hooks in the entry and d3d11's swaps");
+  Check(!a.bytes.empty() && a.told.size() > 500 && by[1] > 100 && by[2] > 100 && (own ? !by[0] && a.arms == 1 : by[0] > 100 && a.arms > 1),
+        own ? "hook lean: the scene has both hooks in the entry; the submission thread's table is never swapped" : "hook lean: the scene has both hooks in the entry and d3d11's swaps");
   Check(a == b, "hook lean: the set on: the same bytes in every buffer, the same uploads told, the same table after every step, the same arms");
   Check(a == m, "hook lean: ... and with the key changing at every call");
   Check(a.refused > 200 && b.refused * 10 < a.refused && m.refused < a.refused, "hook lean: the entry another hook of ours holds is not asked for again");
