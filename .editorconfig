@@ -16,7 +16,7 @@ indent_size = 2
 trim_trailing_whitespace = false
 
 # Upstream code and test inputs stay byte for byte as they are.
-[{patches/**,**/third_party/**,**/fixtures/**}]
+[{patches/**,native/ofxr/source/**,native/quadviews/source/**,native/cheeky/source/**,**/third_party/**,**/fixtures/**}]
 charset = unset
 indent_style = unset
 indent_size = unset
@@ -24,7 +24,7 @@ insert_final_newline = unset
 trim_trailing_whitespace = unset
 
 # Only rules the code meets today, and that find a defect or dead code; none about taste. The IDE rules cost four times
-# the compile time, so they run with -p:EnforceCodeStyleInBuild=true (GitHub, before a merge), not in every build.
+# the compile time, so scripts/check.ps1 -Build has them (before a merge, and GitHub), not every build.
 [*.cs]
 # unused private members, a value nobody reads, a field that could be readonly, code never reached
 dotnet_diagnostic.IDE0051.severity = warning

@@ -12,8 +12,9 @@ open an [issue](https://github.com/NIGos/dcs-control/issues/new/choose). Your co
 | `src/DcsVr.App` (`ui/` = the pages), `src/DcsVr.Cli` | the window and the command line, both thin over Core |
 | `tests/DcsVr.Tests` | the C# tests, a plain program: `DcsVr.Tests.exe <root> [--only "<text>"]` |
 | `native/dcsqvcull` | the engine module inside DCS: `src/loader.cpp` (stable) loads the payload, `src/main.cpp`; tests in `test/` |
-| `native/pupil_shift`, `native/binaural`, `native/dcs-cpu-opt`, `native/quadviews` | OpenXR layer; 3D audio; CPU fixes (Rust); our headers inside Quad Views |
-| `patches/` | our changes to the upstream Quad Views, OFXR Bridge and Cheeky, applied to pinned versions in `external/` |
+| `native/pupil_shift`, `native/binaural`, `native/dcs-cpu-opt` | OpenXR layer; 3D audio; CPU fixes (Rust) |
+| `native/ofxr`, `native/quadviews`, `native/cheeky` | three upstream projects with our changes: the files we change or add, whole, in `source/` |
+| `external/` | upstream checkouts the build makes from those. A product: an edit there is lost |
 | `scripts/`, `tools/` | build, test and release; measuring, flight rig (`tools/live`, `tools/rig`), DCS symbol work |
 | `docs/` | [index](docs/README.md): `LEVERS.md` = every ini key, `MEASUREMENTS.md` = every verdict |
 
@@ -25,31 +26,34 @@ The components talk to each other in DCS through shared memory; those headers ar
 1. `git config core.hooksPath .githooks` once per clone. The hook needs PowerShell 7, Python 3 and a file with your own
    personal patterns, empty if you have none: `%USERPROFILE%\.dcs-control\personal-data.txt`.
 2. Make one change a branch. A move and an edit are two commits: a move is only believed when nothing else changed.
-3. Write the test that fails without the change. Run what the change can break:
+3. Write the test that fails without the change, then run what the change can break:
 
    | Changed | Run |
    |---|---|
-   | anything | `pwsh scripts/check.ps1` (10 s; the commit hook runs the part your files need) |
-   | `src/`, `tests/` | `scripts/bootstrap-sdk.ps1` once, then `.tools/dotnet/dotnet.exe run --project tests/DcsVr.Tests -c Release` |
-   | `native/dcsqvcull` | `scripts/build-dcsqvcull.ps1` |
-   | `patches/<component>` | its build script ([BUILDING](docs/BUILDING.md#build-and-test)) |
-   | `scripts/`, `tools/` | `pwsh scripts/check.ps1 -Tests` |
+   | anything | `pwsh scripts/check.ps1` (6 s; the commit hook runs the part your files need) |
+   | `src/`, `tests/` | `scripts/bootstrap-sdk.ps1` once, then `.tools/dotnet/dotnet.exe run --project tests/DcsVr.Tests -c Release`; before a merge `pwsh scripts/check.ps1 -Build` |
+   | `native/<component>` | its build script, which also tests it ([BUILDING](docs/BUILDING.md#build-and-test)) |
+   | `scripts/`, `tools/` | the test beside it, `pwsh scripts/test-scripts.ps1 -Only <path>`; all of them: 6 minutes |
 
-4. Open the pull request against `main`. GitHub runs the checks that need no DCS, graphics card or NVIDIA file; the
-   rest is run here before the merge.
+4. Open the pull request against `main`. What needs DCS, a graphics card or an NVIDIA file is run here before the merge.
+   A branch is merged, not squashed or rebased: other branches stand on its commits.
 
 ## What keeps the code healthy
 
 - **A user never loses anything**: old profiles and ini files still load, Back to stock DCS still undoes everything.
+- **A fix brings the test that would have caught it.** Test what the code does. A check that reads source text breaks at
+  every rewrite of a line: only where nothing can be run. A test waits for a state, never for a fixed time.
+- **A rejected experiment leaves the code in the same round.** An `archive/` tag keeps the code, `docs/MEASUREMENTS.md` the
+  verdict. One that stays says why in its LEVERS row (`kept: ...`).
+- **Upstream files are changed in `native/<component>/source`**, never in `external/`, and never as a patch or a text
+  replacement. A new one is committed as upstream has it, then changed ([how](docs/DEVELOPING.md)).
+- **A file over 1500 lines is split along a seam**: a part with a name of its own, not the second half. What is too big
+  today may shrink, not grow; `tools/ratchet.py` says what, and takes a good reason.
 - **A new ini key** has a row in `docs/LEVERS.md` in the same commit.
-- **A rejected experiment leaves the code in the same round.** Its code stays in an `archive/` tag, its verdict in
-  `docs/MEASUREMENTS.md`. Keeping it takes a reason in its LEVERS row (`kept: ...`).
-- **Nothing gets worse**: what is too big today may shrink, not grow (`tools/ratchet.py` says what and how to go on when
-  there is a good reason).
 - **No warnings.** Fix it; silence one only with the reason beside it.
 - **A comment says why**, in one or two sentences. History belongs in git, numbers in MEASUREMENTS.
-- **A fix to one of our own patches** goes into that patch while it is unpublished; afterwards into a new, small one.
 - **DCS's files are read only**, and what `tools/symbols/protected.json` lists is never disassembled, hooked or patched.
-- **No personal data, no NVIDIA or DCS file** in the repository.
+- **No personal data, no NVIDIA or DCS file** in the repository, in a message or in a branch name.
 
-A rule that makes no sense for your case: say so in the pull request and do the sensible thing.
+The rules serve the pilots, not the other way round. One that makes no sense for your case: say so in the pull request and
+do the sensible thing. A check that only gets in the way is a defect: mend the check.
