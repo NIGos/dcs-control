@@ -97,7 +97,6 @@ Log	Async	lossless infrastructure (R90 async log), default 1 ships; 0 only for a
 Log	CostTiming	measure only (the render thread's cost timers and counters, overhead audit 2026-12-08); default 0 ships, Diagnostics=1 turns it on
 Log	FrameBudget	measure only (audit 2026-12-14 T2 + T3: the "frame budget:" line after each perf line, diag_kit.h fbud); default kFrameBudgetDefault (0 until its self cost is measured in flight at <= 20 us/frame)
 Log	FrameBudgetMaxUs	tuning of FrameBudget (its self-cost guard, us per frame; 0 = no guard); default 20 ships
-Log	LogicWait	measure only (F9: DCS's render-waits-for-logic timer, a line after each perf line, dev ini), default 0 ships
 Log	MaskReplayCensus	measure only (audit 2026-12-14 O1: DLSS mask replay state census, dev ini)
 Model	ShadowPlanWaitUs	tuning of ShadowPlanAsync (R90 H1), default ships
 Model	ShadowRecorderNest	opt-in measurement variant of the shadow recorder (perf audit A6 b), default 0
@@ -163,7 +162,4 @@ TerrainHold	*	measure only: what share of the later views' terrain commands repe
 Threads	CensusSec	measure only (thread census period)
 Threads	PlaceRecheckMode	lossless infrastructure (R90), default 1 ships; 0 only for an A/B in a dev ini
 Views	FarGroundShade	clear far ground in the periphery (view_fix.h), under what an eye sees there; developer ini, default 0
-Water	FrustumLogEvery	measure only (F9 water vs main frustum lines, dev ini), default 0 ships
-Water	MergeLogSec	tuning of MergeWaterSample (window line period; default 10)
-Water	MergeWaterSample	F9 research part (water_merge.h, live key for an ABBA in one start), default 0 = nothing installed; no app option
 Water	NoSubmitProbe	tuning of SkipHiddenWater, default 4 ships

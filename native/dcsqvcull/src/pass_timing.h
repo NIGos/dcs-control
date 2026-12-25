@@ -62,15 +62,11 @@ std::atomic<EachFn> g_eachPass{nullptr};
 // sees both calls or neither.
 using BoundaryFn = void (*)(void* pass, bool begin, int depth);
 std::atomic<BoundaryFn> g_boundary{nullptr};
-// Optional second boundary callback (pass_flush.h: Flush at chosen pass
-// boundaries), called before g_boundary at a start and after it at an end;
-// nullptr when unused.
-std::atomic<BoundaryFn> g_flushBoundary{nullptr};
-// Optional third boundary callback (pass_kind.h: the chain census's probe),
+// Optional second boundary callback (pass_kind.h: the chain census's probe),
 // called after g_boundary at a start and before it at an end; nullptr unless
 // a suite phase set it.
 std::atomic<BoundaryFn> g_viewBoundary{nullptr};
-// Optional fourth boundary callback (fixation_depth.h: the depth window after
+// Optional third boundary callback (fixation_depth.h: the depth window after
 // a view's G-buffer passes), called after every other one at a start and
 // after every other one at an end; nullptr unless [Perception] FixationDepth.
 std::atomic<BoundaryFn> g_depthBoundary{nullptr};
@@ -222,7 +218,6 @@ __forceinline void HookBody(void* pass, uint64_t frame) {
   }
   EachFn each = g_eachPass.load(std::memory_order_relaxed);
   BoundaryFn bnd = g_boundary.load(std::memory_order_relaxed);
-  BoundaryFn fl = g_flushBoundary.load(std::memory_order_relaxed);
   BoundaryFn vb = g_viewBoundary.load(std::memory_order_relaxed);
   BoundaryFn db = g_depthBoundary.load(std::memory_order_relaxed);
   BoundaryFn cs = g_censusBoundary.load(std::memory_order_relaxed);  // chain_derive.h
@@ -231,7 +226,7 @@ __forceinline void HookBody(void* pass, uint64_t frame) {
   BoundaryFn dg = g_diagBoundary.load(std::memory_order_relaxed);    // diag_kit.h
   if (!g_recording.load(std::memory_order_relaxed)) {
     AfterTopFn after = g_afterTop.load(std::memory_order_relaxed);
-    if (!after && !each && !bnd && !fl && !vb && !db && !cs && !eb && !ab && !dg) {
+    if (!after && !each && !bnd && !vb && !db && !cs && !eb && !ab && !dg) {
       if (run_ == g_orig) return g_orig(pass, frame);
       ++t_depth;  // W1's replacement runs DCS executes itself: their nested passes stay nested
       run_(pass, frame);
@@ -242,7 +237,6 @@ __forceinline void HookBody(void* pass, uint64_t frame) {
     if (ab) ab(pass, true, t_depth);
     if (eb) eb(pass, true, t_depth);
     if (each) each();
-    if (fl) fl(pass, true, t_depth);
     if (bnd) bnd(pass, true, t_depth);
     if (vb) vb(pass, true, t_depth);
     if (db) db(pass, true, t_depth);
@@ -253,7 +247,6 @@ __forceinline void HookBody(void* pass, uint64_t frame) {
     if (cs) cs(pass, false, t_depth);
     if (vb) vb(pass, false, t_depth);
     if (bnd) bnd(pass, false, t_depth);
-    if (fl) fl(pass, false, t_depth);
     if (db) db(pass, false, t_depth);
     if (eb) eb(pass, false, t_depth);
     if (ab) ab(pass, false, t_depth);
@@ -268,7 +261,6 @@ __forceinline void HookBody(void* pass, uint64_t frame) {
   if (ab) ab(pass, true, t_depth);
   if (eb) eb(pass, true, t_depth);
   if (each) each();
-  if (fl) fl(pass, true, t_depth);
   if (bnd) bnd(pass, true, t_depth);
   if (vb) vb(pass, true, t_depth);
   if (db) db(pass, true, t_depth);
@@ -297,7 +289,6 @@ __forceinline void HookBody(void* pass, uint64_t frame) {
   if (cs) cs(pass, false, d);
   if (vb) vb(pass, false, d);
   if (bnd) bnd(pass, false, d);
-  if (fl) fl(pass, false, d);
   if (db) db(pass, false, d);
   if (eb) eb(pass, false, d);
   if (ab) ab(pass, false, d);

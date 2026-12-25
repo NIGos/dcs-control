@@ -228,42 +228,6 @@ void SeenSetReuse() {
         "keys unchanged");
 }
 
-// par_upload.h: (1) a size whose third is a multiple of 64 plus 1-2 bytes
-// copies its last bytes; (2) with no helper running (stopped by a payload
-// stop between the wake and the wait) the update completes instead of
-// spinning forever.
-void ParUploadBounds() {
-  void* vt[8] = {};
-  vt[3] = reinterpret_cast<void*>(&putest::FakeMap);
-  vt[4] = reinterpret_cast<void*>(&putest::FakeUnmap);
-  struct Obj {
-    void** vtbl;
-    uint8_t pad[0x3c];
-    int32_t mode;
-  } obj{vt, {}, 3};
-  parupload::g_orig = &putest::FakeOrig;
-  const size_t sz = 3u * 64u * 3000u + 2u;  // floor(sz / 3) = 64 * 3000: 3 chunks are 2 bytes short
-  std::vector<uint8_t> src(sz);
-  for (size_t i = 0; i < sz; ++i) src[i] = static_cast<uint8_t>(i * 13 + 5);
-  bool tail = parupload::StartHelpers();
-  parupload::g_on = true;
-  putest::g_mapped.assign(sz + 64, 0xEE);
-  parupload::Hook(&obj, 0, src.data(), static_cast<int32_t>(sz));
-  tail = tail && memcmp(putest::g_mapped.data(), src.data(), sz) == 0 && putest::g_mapped[sz] == 0xEE;
-  parupload::StopHelpers();
-  Check(tail, "parallel upload: the last 1-2 bytes of a size just above 3 x 64k are copied");
-  // No helpers (stopped): the queued chunks are taken back after the bound.
-  parupload::g_stop = false;
-  putest::g_mapped.assign(sz + 64, 0xEE);
-  putest::g_unmaps = 0;
-  parupload::Hook(&obj, 0, src.data(), static_cast<int32_t>(sz));  // returning at all is the check
-  const bool done = memcmp(putest::g_mapped.data(), src.data(), sz) == 0 && putest::g_unmaps == 1;
-  for (auto& j : parupload::g_jobs) j.done.store(1);
-  parupload::g_on = false;
-  parupload::g_orig = nullptr;
-  Check(done, "parallel upload: without running helpers the update completes (no unbounded render-thread spin)");
-}
-
 // shadow_rec.h TexBuildRaw: a fault while copying a mip set's thresholds
 // (after its view vector) must leave no unreferenced view in the entry; the
 // entry's release used to drop DCS's own references.
@@ -311,7 +275,6 @@ void GbFilterCpp() {
 void Run() {
   ImageDir();
   SeenSetReuse();
-  ParUploadBounds();
   TexBuildFault();
   GbFilterCpp();
   LogUtf8();

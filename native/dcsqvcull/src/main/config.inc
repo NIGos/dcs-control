@@ -58,9 +58,6 @@ struct Config {
   bool costWeights = false;       // [Scene] CostWeights
   bool suiteBenchCostWeights = false;
   bool suiteTerrain = false;
-  bool pacerLowPower = false;     // [General] LowPowerPacer
-  int pacerTimeoutUs = 10;
-  bool suiteBenchPacer = false;
   bool motionSweep = false;       // [Suite] MotionSweep: synthetic head yaw during run_motion.flag
   bool motionProfile = false;
   bool motionTaxi = false;        // [Suite] MotionTaxi
@@ -70,11 +67,6 @@ struct Config {
   bool suiteBenchShadowTex = false;  // [Suite] BenchShadowTex
   bool suiteBenchBigPages = false;   // [Suite] BenchBigPages
   bool bigPages = true;              // [Model] BigModelPages (big_pages.h)
-  bool parUpload = false;            // [Model] ParallelUpload (par_upload.h)
-  bool suiteBenchParUpload = false;  // [Suite] BenchParallelUpload
-  bool directUpload = false;            // [Model] DirectUpload (direct_upload.h, R16)
-  bool suiteDirectUploadVerify = false;  // [Suite] DirectUploadVerify
-  bool suiteBenchDirectUpload = false;   // [Suite] BenchDirectUpload
   bool motionCounters = true;        // [Suite] MotionCounters
   bool shadowInst = true;            // [Model] ShadowInstancing (shadow_inst.h: compiles the instanced shadow VS variants)
   bool suiteShadowInstCompile = false;  // [Suite] ShadowInstCompile
@@ -85,7 +77,6 @@ struct Config {
   int terrainPrefetchSpanSec = 0;        // [D3D] TerrainPrefetchSpanSec (measure only, live): seconds per "terrain span:" line, 0 = no clock, no line
   bool suiteCbShareCount = false;        // [Suite] CbShareCount (cb_share_count.h, live, measure only): constant uploads repeated in a frame, ns per upload
   bool suiteFxApplyCount = false;        // [Suite] FxApplyCount (R14 lead 4: same-pass FX Apply counter)
-  bool suiteDirectUploadCount = false;   // [Suite] DirectUploadCount (R16 gates G1-G3 for direct page upload)
   bool suiteSrvSpanCount = false;        // [Suite] SrvSpanCount (R15 F2: setShaderResources identical-tail counter)
   bool suiteShadowRecCount = false;      // [Suite] ShadowRecCount (R17 S0: shadow recorder counters)
   bool suiteGBufferRecCount = false;     // [Suite] GBufferRecCount (R18 S0: G-buffer recorder counters and gates)
@@ -243,9 +234,6 @@ struct Config {
   bool suiteGBufferRecVerifyDumpAll = false;  // [Suite] GBufferRecVerifyDumpAll: test only, dump any difference
   int suiteGBufferRecVerifyStride = 0;     // [Suite] GBufferRecVerifyStride: every N-th draw residual (R18 T10)
   bool suiteBenchGBufferRecorder = false;  // [Suite] BenchGBufferRecorder (bench mode 29)
-  uint32_t passFlush = 0;                  // [Model] PassFlush: pass_flush.h mask (0 = off)
-  bool suiteBenchPassFlush = false;        // [Suite] BenchPassFlush (bench mode 30)
-  uint32_t suiteBenchPassFlushMask = 0;    // [Suite] BenchPassFlushMask: the ON mask (0 = [Model] PassFlush)
   bool srvTailTrim = false;                // [Model] SrvTailTrim (srv_tail_trim.h, R15 F2)
   bool suiteSrvTailTrimVerify = false;     // [Suite] SrvTailTrimVerify
   int suiteSrvTailTrimVerifySec = 10;      // [Suite] SrvTailTrimVerifySec
@@ -254,10 +242,6 @@ struct Config {
   int waterProbe = 4;                      // [Water] NoSubmitProbe (modes 3 / 4): a dry view is probed one frame in N (1-16)
   int suiteWaterSkipTiming = 0;            // [Suite] WaterSkipTiming: OFF/ON pairs (1-60, 0 = off) of GPU frame period and render-thread time, ON = SkipHiddenWater (1 when 0)
   int suiteWaterSkipTimingFrames = 90;     // [Suite] WaterSkipTimingFrames: frames per block (20-1000)
-  int waterMerge = 0;                      // [Water] MergeWaterSample (water_merge.h, F9; live): 0 off, 1 a view's water sample merged into its main sample when the water frustum is inside the main one, 2 merged only while W1 mode 3 leaves the view out, 3 observe (decisions counted, DCS untouched); other values off
-  int waterMergeLogSec = 10;               // [Water] MergeLogSec: the "water merge:" window line every N s (1-600)
-  int waterFrustumLog = 0;                 // [Water] FrustumLogEvery (measure only): every N frames the water vs main frustum lines per HMD view (0 off)
-  bool logicWait = false;                  // [Log] LogicWait (measure only): DCS's render-waits-for-logic timer, a "logic wait:" line after every perf line
   int prefetchMode = 0;                    // [Prefetch] Mode: off (0) | observe (1) | skip (2), prefetch_fix.h
   uint32_t prefetchWindowMs = 5000;        // [Prefetch] WindowMs: repeat window (1-60000; R107: default as shipped)
   bool suiteBenchPrefetch = false;         // [Suite] BenchPrefetch (bench mode 33: observe vs skip)
@@ -669,8 +653,6 @@ void Chime(DWORD freq, DWORD ms) {
 double g_tscHz = 0;
 void ApplyTimerConfig(bool startup = false);
 void ApplyBigPages(bool on);
-void ApplyParUpload(bool on);
-void ApplyDirectUpload(bool on);
 void ApplySplitFilter(bool on);
 void ApplyTextureHook();
 void ApplyCostWeights();  // R142: a live enable of [Scene] CostWeights installs its hooks (wiring.inc)
@@ -694,7 +676,6 @@ inline int DiagnosticsLiveAction(bool want, bool prevWant, bool installed, bool 
 void ApplyTriCounter();
 void ApplyCbSkip();
 void ApplyCbUpload();
-void ApplyPacer();
 void ApplyTaskClock();
 void ApplyFrameHeap();
 void ApplyShadowTexSkip();
@@ -703,10 +684,8 @@ void ApplyShadowBatch();
 void ApplyGBufferBatch();
 void ApplyShadowRecorder();
 void ApplyGBufferRecorder();
-void ApplyPassFlush();
 void ApplySrvTailTrim(bool on);
 void ApplyWaterSkip(bool engineOff);  // W1 (wiring.inc)
-void ApplyWaterMerge(bool engineOff);  // F9 (wiring.inc)
 void ApplyPrefetch();
 void ApplyHoldYaw(int deg);
 void ApplyPoseTest(double pitchDeg, double rateDps, bool holdPose, bool wallClock);
@@ -813,7 +792,6 @@ std::atomic<bool> g_triPlainOn{false};         // tricount (alloc_slab.h)
 std::atomic<bool> g_cbSkipOn{false};           // cbskip (tex_bind.h)
 std::atomic<bool> g_costWeightsOn{false};      // part_weights.h
 std::atomic<bool> g_costWeightsSanity{false};
-std::atomic<bool> g_pacerLowPowerOn{false};    // pacer.h
 std::atomic<bool> g_taskClockOn{false};        // edtime.h
 std::atomic<bool> g_frameHeapOn{false};        // frame_heap.h
 // Frame-heap generation: +1 at every TFrameMemoryHeap<1>::reset_memory (frame_heap.h's
@@ -878,7 +856,6 @@ Config PerceptionOnlyConfig(const Config& c) {
   // (tplace::Tick, not guarded) only by the render thread staying unknown without the engine recorders.
   p.chainFast = p.shaderFast = 0;
   p.waterSkip = 0;  // W1
-  p.waterMerge = 0;  // F9 (an engine part)
   p.workerPlacement = 0;
   p.splitFilter = false;  // R49: its Config default is now on (the shipped setting)
   p.suiteBenchEngine = p.suiteQuick = false;  // R107: their Config defaults are now on (shipped); no suite here
@@ -992,7 +969,6 @@ void PerceptionOnlyFlags() {
   g_triPlainOn = false;
   g_cbSkipOn = false;
   g_costWeightsOn = false;
-  g_pacerLowPowerOn = false;
   g_taskClockOn = false;
   g_frameHeapOn = false;
   g_shadowTexSkipOn = false;
@@ -1027,6 +1003,7 @@ constexpr const char* kRetRes = "focus twin, per-eye pass, VRS probe, old textur
 constexpr const char* kRetStereo = "stereo terrain (timing only), tag archive/2026-12-25/before-cleanup";
 constexpr const char* kRetSub = "f7 D3D11 submission thread (slower), tag archive/2026-12-25/before-cleanup";
 constexpr const char* kRetSig = "S6 hook_sigs.h signature scan (DCS code is always found by content: src/resolve)";
+constexpr const char* kRetR4 = "closed upload, flush, pacer and water merge experiments, tag archive/2026-12-25/before-cleanup";
 const RetiredKey kRetiredKeys[] = {
     {L"D3D", L"FocusBroadcast", kRetFbc, kSwitch},
     {L"D3D", L"FocusBroadcastArchive", kRetFbc, kTuning},
@@ -1099,6 +1076,19 @@ const RetiredKey kRetiredKeys[] = {
     {L"Suite", L"BenchTexTable", kRetRes, kSwitch},
     {L"D3D", L"StereoTerrain", kRetStereo, kSwitch},
     {L"General", L"SigScan", kRetSig, kTuning},  // the dev ini wrote 1 (the old default): never logged
+    {L"General", L"LowPowerPacer", kRetR4, kSwitch},
+    {L"Model", L"ParallelUpload", kRetR4, kSwitch},
+    {L"Model", L"DirectUpload", kRetR4, kSwitch},
+    {L"Model", L"PassFlush", kRetR4, kSwitch},
+    {L"Water", L"MergeWaterSample", kRetR4, kSwitch},
+    {L"Water", L"FrustumLogEvery", kRetR4, kSwitch},
+    {L"Log", L"LogicWait", kRetR4, kSwitch},
+    {L"Suite", L"BenchPacer", kRetR4, kSwitch},
+    {L"Suite", L"BenchParallelUpload", kRetR4, kSwitch},
+    {L"Suite", L"DirectUploadVerify", kRetR4, kSwitch},
+    {L"Suite", L"BenchDirectUpload", kRetR4, kSwitch},
+    {L"Suite", L"DirectUploadCount", kRetR4, kSwitch},
+    {L"Suite", L"BenchPassFlush", kRetR4, kSwitch},
 };
 // The retired switch keys of `ini` with a non-zero value not logged before (same key and value) in this session:
 // logged now. Returns how many.

@@ -72,9 +72,8 @@ void TickViewFixes() {
 // The worker's once-a-second engine applies (kill switch, retries until DCS's modules are there; not in PerceptionOnly).
 // A function of its own so the offline invariant tests (test/invariants_test.h) can run it with the kill switch on.
 void TickEngineParts() {
-  // Frame heap and pacer: an install that found a module not loaded yet left the state at 0 ("not yet"): retried.
+  // Frame heap: an install that found a module not loaded yet left the state at 0 ("not yet"): retried.
   if (g_frameHeapOn.load() && frameheap::g_state.load() == 0 && !g_benchRunningFlag.load()) ApplyFrameHeap();
-  if (g_pacerLowPowerOn.load() && pacer::g_state.load() == 0 && !g_benchRunningFlag.load()) ApplyPacer();
   if (g_shadowTexSkipOn.load() && (shadowtex::g_state.load() == 0 || shadowinst::g_state.load() == 0) &&
       !g_benchRunningFlag.load())
     ApplyShadowTexSkip();
@@ -95,7 +94,6 @@ void TickEngineParts() {
     ApplyShadowRecorder();
   if (g_cfg.gbufferRecorder && !g_engineOff.load() && gbrec::g_state.load() == 0 && !g_benchRunningFlag.load())
     ApplyGBufferRecorder();
-  if (g_cfg.passFlush && !g_engineOff.load() && !pflush::Ready() && !g_benchRunningFlag.load()) ApplyPassFlush();
   if (!g_benchRunningFlag.load() && (g_cfg.cascadeCache || cascache::g_on.load())) ApplyCascadeCache();
   if (!g_benchRunningFlag.load() && (g_cfg.chainFast || chainfast::g_mask.load()))
     chainfast::Apply(g_engineOff.load() ? 0 : g_cfg.chainFast);  // R34 (default 7; off at 0)
@@ -116,11 +114,6 @@ void TickEngineParts() {
       (g_cfg.shaderFast || sfast::g_mask.load() || sfast::g_extLive.load() || sfast::g_cubeLive.load() || sfast::g_live.load()))
     sfast::Apply(g_engineOff.load() ? 0 : g_cfg.shaderFast);  // R36 (default 3; off at 0)
   if (!g_benchRunningFlag.load()) ApplyWaterSkip(g_engineOff.load());  // W1 (default 0: nothing installed)
-  // F9 water merge / frustum instrument / logic wait (default 0: nothing installed): installs once Visualizer.dll is in,
-  // the "water merge:" window line every [Water] MergeLogSec.
-  if (!g_benchRunningFlag.load() && (g_cfg.waterMerge || g_cfg.waterFrustumLog || g_cfg.logicWait || wmerge::g_mode.load()))
-    ApplyWaterMerge(g_engineOff.load());
-  wmerge::WorkerTick();
   {  // W1: the "water skip:" line every 10 s while its intercept is in (only when counters moved)
     static ULONGLONG lastW1 = 0;
     if (ptiming::g_intercept.load() && GetTickCount64() - lastW1 >= 10000) {
@@ -318,7 +311,6 @@ void OnPayloadThreadFault(const void* body) {
   // that sets g_on again (suite.inc) still passes through.
   shadowbatch::g_disabled = true;
   gbbatch::g_disabled = true;
-  directupload::g_disabled = true;
   shadowinst::g_on = false;
   eshd::g_mask = 0;  // 0.7 early shaders
   vfix::g_keys = 0;  // view fixes
@@ -331,30 +323,24 @@ void OnPayloadThreadFault(const void* body) {
   tslots::g_want = 0;                      // terrain prefetch
   eilever::WorkerDied();  // empty terrain items: every item is DCS's from the next call on
   asubg::g_disabled = true;  // addsubobjects grid (Faster object culling): DCS's own grid from the next dispatch on
-  // F5: the levers the worker's tick turns off with a flag store (all off by default): W1 water skip, water merge,
-  // VB pin.
+  // F5: the levers the worker's tick turns off with a flag store (all off by default): W1 water skip, VB pin.
   w1::g_mode = 0;
   w1::g_benchMode = -1;
-  wmerge::SetMode(0);
   vbpin::g_want = false, vbpin::g_mode = 0;  // as SetEngineOff: the CreateBuffer hook forwards
-  g_pacerLowPowerOn = false;
-  pacer::SetLowPower(false);  // the slot back to the PAUSE stub (one interlocked pointer store)
   // Split filter, srv tail trim: latched as after a verify mismatch (their hooks forward from now on;
   // the call sites stay patched until DcsQvPayload_Stop, which no longer needs the worker).
   if (!sfilt::g_disabled.exchange(true)) sfilt::g_live = nullptr;
   srvtrim::g_disabled = true;
-  // Chain fast, shader fast, uploads and the cascade cache: the worker's tick (chainfast/sfast Apply(0)) and
+  // Chain fast, shader fast and the cascade cache: the worker's tick (chainfast/sfast Apply(0)) and
   // SetEngineOff turn them off with these stores; nothing runs that tick any more.
   chainfast::g_mask = 0;
   sfast::g_mask = 0;
   sfast::g_live = false;
-  parupload::g_on = false;
-  directupload::g_on = false;
   cascache::g_on = false;
   // A suite or A/B on its own thread would put the engine back on at its end (SetEngineOff(false)): stop it.
   g_benchAbort = true;
   Log("payload: the worker thread died; status words detached, engine optimizations latched OFF for this session "
-      "(recorders, batching, split filter, srv trim, pacer, timer cache and task clock pass through)");
+      "(recorders, batching, split filter, srv trim, timer cache and task clock pass through)");
 }
 
 DWORD WINAPI WorkerThread(void*) {
@@ -389,8 +375,8 @@ DWORD WINAPI WorkerThread(void*) {
           ps.files, ps.dirs, ps.bytes / 1048576.0, static_cast<unsigned long long>(GetTickCount64() - t0),
           prune::kKeepFiles, static_cast<unsigned>(prune::kQvcCapBytes >> 20), prune::kQvcCapFiles);
   }
-  // The TSC calibration before the first config apply: LoadConfig(true) runs the Apply chain (the pacer installs
-  // with g_tscHz), so a 0 there latched a too-early install.
+  // The TSC calibration before the first config apply: LoadConfig(true) runs the Apply chain (what installs there
+  // reads g_tscHz), so a 0 there latched a too-early install.
   {
     LARGE_INTEGER a, b;
     QueryPerformanceCounter(&a);

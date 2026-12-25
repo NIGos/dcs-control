@@ -14,7 +14,7 @@ static const bool g_resolveWired = (resolve::ledger::g_hookSlot = &HookSlot, res
 #include "shadow_batch.h"
 #include "gb_batch.h"
 #include "fx_apply_count.h"
-#include "pacer.h"
+#include "near_alloc.h"
 #include "pose_sweep.h"
 #include "edtime.h"
 #include "srv_span_count.h"
@@ -22,7 +22,6 @@ static const bool g_resolveWired = (resolve::ledger::g_hookSlot = &HookSlot, res
 #include "split_filter.h"
 #include "srv_tail_trim.h"
 #include "terrain_plan.h"  // what a terrain shader's binders read from an item: the walk, the plan, DCS's classes checked (empty_item_skip.h)
-#include "pass_flush.h"
 #include "clip_watch.h"  // E1: DCS's ground texture arrays and their writes since creation ([D3D] TerrainTilesWatch, counts only, default 0)
 #include "zero_tiles.h"  // GPU map: what large resources really hold (gap_plan.txt lines "zero" and "hdr", [GapDev] Enable only)
 #include "gap_ablate.h"  // GPU map ([GapDev] Enable, development only, default 0): pass-level draw classes and their ablation
@@ -45,9 +44,7 @@ static const bool g_resolveWired = (resolve::ledger::g_hookSlot = &HookSlot, res
 #include "frame_start.h"
 #include "frame_heap.h"
 #include "big_pages.h"
-#include "par_upload.h"
-#include "du_count.h"
-#include "direct_upload.h"
+#include "upload_resolve.h"
 #include "motion_probes.h"
 #include "motion.h"
 #include "view_profile.h"
@@ -57,7 +54,6 @@ static const bool g_resolveWired = (resolve::ledger::g_hookSlot = &HookSlot, res
 #include "fixation_depth.h"  // Depth boost: fixation depth publisher ([Perception] FixationDepth)
 #include "cube_overlap.h"  // [D3D] CubeOverlap (default 0, live): the cockpit cube filter's passes without the waits between them
 #include "altitude_export.h"  // Depth boost's low-altitude gate: the Lua hook's height above the ground ([Perception] AltitudeExport)
-#include "water_merge.h"  // F9 ([Water] MergeWaterSample / FrustumLogEvery, [Log] LogicWait; default 0): water sample merge, its instrument, DCS's logic wait
 #include "perf_mon.h"  // R30: env/perf/features/warmup/toggle/vram lines and the governor's driver
 #include "thread_place.h"  // R39: [Threads] Census (default off) / WorkerPlacement (R44: default 2, selective)
 #include "frame_timeline.h"  // R52: [Perf] FrameTimeline / PoseProbe / EventLog (measure only, default 0)

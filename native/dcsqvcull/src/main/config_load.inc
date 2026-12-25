@@ -174,9 +174,6 @@ void LoadConfig(bool initial) {
   g_costWeightsSanity = GetPrivateProfileIntW(L"Scene", L"CostWeightsSanity", 0, ini.c_str()) != 0;
   c.suiteBenchCostWeights = GetPrivateProfileIntW(L"Suite", L"BenchCostWeights", 0, ini.c_str()) != 0;
   c.suiteTerrain = GetPrivateProfileIntW(L"Suite", L"Terrain", 0, ini.c_str()) != 0;
-  c.pacerLowPower = GetPrivateProfileIntW(L"General", L"LowPowerPacer", 0, ini.c_str()) != 0;
-  c.pacerTimeoutUs = GetPrivateProfileIntW(L"General", L"LowPowerPacerTimeoutUs", 10, ini.c_str());
-  c.suiteBenchPacer = GetPrivateProfileIntW(L"Suite", L"BenchPacer", 0, ini.c_str()) != 0;
   c.motionSweep = GetPrivateProfileIntW(L"Suite", L"MotionSweep", 0, ini.c_str()) != 0;
   c.motionProfile = GetPrivateProfileIntW(L"Suite", L"MotionProfile", 0, ini.c_str()) != 0;
   c.motionTaxi = GetPrivateProfileIntW(L"Suite", L"MotionTaxi", 0, ini.c_str()) != 0;
@@ -187,11 +184,6 @@ void LoadConfig(bool initial) {
   c.suiteBenchShadowTex = GetPrivateProfileIntW(L"Suite", L"BenchShadowTex", 0, ini.c_str()) != 0;
   c.suiteBenchBigPages = GetPrivateProfileIntW(L"Suite", L"BenchBigPages", 0, ini.c_str()) != 0;
   c.bigPages = GetPrivateProfileIntW(L"Model", L"BigModelPages", 1, ini.c_str()) != 0;
-  c.parUpload = GetPrivateProfileIntW(L"Model", L"ParallelUpload", 0, ini.c_str()) != 0;
-  c.suiteBenchParUpload = GetPrivateProfileIntW(L"Suite", L"BenchParallelUpload", 0, ini.c_str()) != 0;
-  c.directUpload = GetPrivateProfileIntW(L"Model", L"DirectUpload", 0, ini.c_str()) != 0;
-  c.suiteDirectUploadVerify = GetPrivateProfileIntW(L"Suite", L"DirectUploadVerify", 0, ini.c_str()) != 0;
-  c.suiteBenchDirectUpload = GetPrivateProfileIntW(L"Suite", L"BenchDirectUpload", 0, ini.c_str()) != 0;
   c.motionCounters = GetPrivateProfileIntW(L"Suite", L"MotionCounters", 1, ini.c_str()) != 0;
   c.shadowInst = GetPrivateProfileIntW(L"Model", L"ShadowInstancing", 1, ini.c_str()) != 0;
   c.suiteShadowInstCompile = GetPrivateProfileIntW(L"Suite", L"ShadowInstCompile", 0, ini.c_str()) != 0;
@@ -202,7 +194,6 @@ void LoadConfig(bool initial) {
   c.terrainPrefetchSpanSec = (std::max)(0, (std::min)(3600, static_cast<int>(GetPrivateProfileIntW(L"D3D", L"TerrainPrefetchSpanSec", 0, ini.c_str()))));
   c.suiteCbShareCount = GetPrivateProfileIntW(L"Suite", L"CbShareCount", 0, ini.c_str()) != 0;
   c.suiteFxApplyCount = GetPrivateProfileIntW(L"Suite", L"FxApplyCount", 0, ini.c_str()) != 0;
-  c.suiteDirectUploadCount = GetPrivateProfileIntW(L"Suite", L"DirectUploadCount", 0, ini.c_str()) != 0;
   c.suiteSrvSpanCount = GetPrivateProfileIntW(L"Suite", L"SrvSpanCount", 0, ini.c_str()) != 0;
   c.suiteShadowRecCount = GetPrivateProfileIntW(L"Suite", L"ShadowRecCount", 0, ini.c_str()) != 0;
   c.suiteGBufferRecCount = GetPrivateProfileIntW(L"Suite", L"GBufferRecCount", 0, ini.c_str()) != 0;
@@ -427,9 +418,6 @@ void LoadConfig(bool initial) {
   c.suiteGBufferRecVerifyStride = GetPrivateProfileIntW(L"Suite", L"GBufferRecVerifyStride", 0, ini.c_str());
   if (c.suiteGBufferRecVerifyStride < 0 || c.suiteGBufferRecVerifyStride == 1) c.suiteGBufferRecVerifyStride = 0;
   c.suiteBenchGBufferRecorder = GetPrivateProfileIntW(L"Suite", L"BenchGBufferRecorder", 0, ini.c_str()) != 0;
-  c.passFlush = qvini::Mask(L"Model", L"PassFlush", 0, 0xff, ini.c_str());  // decimal or 0x hex
-  c.suiteBenchPassFlushMask = qvini::Mask(L"Suite", L"BenchPassFlushMask", 0, 0xff, ini.c_str());
-  c.suiteBenchPassFlush = GetPrivateProfileIntW(L"Suite", L"BenchPassFlush", 0, ini.c_str()) != 0;
   c.srvTailTrim = GetPrivateProfileIntW(L"Model", L"SrvTailTrim", 0, ini.c_str()) != 0;
   c.suiteSrvTailTrimVerify = GetPrivateProfileIntW(L"Suite", L"SrvTailTrimVerify", 0, ini.c_str()) != 0;
   c.suiteSrvTailTrimVerifySec = GetPrivateProfileIntW(L"Suite", L"SrvTailTrimVerifySec", 10, ini.c_str());
@@ -442,12 +430,6 @@ void LoadConfig(bool initial) {
   c.waterProbe = (std::max)(1, (std::min)(16, static_cast<int>(GetPrivateProfileIntW(L"Water", L"NoSubmitProbe", 4, ini.c_str()))));
   c.suiteWaterSkipTiming = (std::max)(0, (std::min)(60, static_cast<int>(GetPrivateProfileIntW(L"Suite", L"WaterSkipTiming", 0, ini.c_str()))));
   c.suiteWaterSkipTimingFrames = (std::max)(20, (std::min)(1000, static_cast<int>(GetPrivateProfileIntW(L"Suite", L"WaterSkipTimingFrames", 90, ini.c_str()))));
-  // F9 (water_merge.h): [Water] MergeWaterSample 0 off, 1 merge if contained, 2 dry views (W1 mode 3), 3 observe.
-  c.waterMerge = static_cast<int>(GetPrivateProfileIntW(L"Water", L"MergeWaterSample", 0, ini.c_str()));
-  if (c.waterMerge < 1 || c.waterMerge > 3) c.waterMerge = 0;
-  c.waterMergeLogSec = (std::max)(1, (std::min)(600, static_cast<int>(GetPrivateProfileIntW(L"Water", L"MergeLogSec", 10, ini.c_str()))));
-  c.waterFrustumLog = (std::max)(0, (std::min)(100000, static_cast<int>(GetPrivateProfileIntW(L"Water", L"FrustumLogEvery", 0, ini.c_str()))));
-  c.logicWait = GetPrivateProfileIntW(L"Log", L"LogicWait", 0, ini.c_str()) != 0;
   {
     wchar_t mode[32] = {};
     GetPrivateProfileStringW(L"Prefetch", L"Mode", L"off", mode, 32, ini.c_str());
@@ -926,8 +908,6 @@ void ApplyLoadedConfig(const Config& c) {
   g_costWeightsOn = c.costWeights && !g_engineOff.load();
   ApplyCostWeights();  // R142: install on a live enable
   ApplyCbUpload();
-  g_pacerLowPowerOn = c.pacerLowPower && !g_engineOff.load();
-  ApplyPacer();
   g_taskClockOn = c.taskClock && !g_engineOff.load();
   ApplyTimerConfig();
   ApplyTaskClock();
@@ -936,18 +916,14 @@ void ApplyLoadedConfig(const Config& c) {
   g_shadowTexSkipOn = c.shadowTexSkip && !g_engineOff.load();
   ApplyShadowTexSkip();
   ApplyBigPages(c.bigPages && !g_engineOff.load());
-  ApplyParUpload(c.parUpload && !g_engineOff.load());
-  ApplyDirectUpload(c.directUpload && !g_engineOff.load());
   ApplySplitFilter(c.splitFilter && !g_engineOff.load());
   ApplyShadowInst();
   ApplyShadowBatch();
   ApplyGBufferBatch();
   ApplyShadowRecorder();
   ApplyGBufferRecorder();
-  ApplyPassFlush();
   ApplySrvTailTrim(c.srvTailTrim && !g_engineOff.load());
   ApplyWaterSkip(g_engineOff.load());  // W1 (hot reload; nothing installed while the key stays 0)
-  ApplyWaterMerge(g_engineOff.load());  // F9 (live; nothing installed while the keys stay 0)
   ApplyPrefetch();
   ApplyHoldYaw(c.holdYawDeg);
   ApplyPoseTest(c.holdPitchDeg, c.poseRotateDps, c.holdPose, c.poseWallClock);

@@ -344,8 +344,6 @@ struct NgBuildPin {
 #include "gb_inst_test.h"
 #include "shadow_batch_test.h"
 #include "shadow_plan_test.h"
-#include "par_upload_test.h"
-#include "direct_upload_test.h"
 #include "gb_batch_test.h"
 #include "split_filter_test.h"
 #include "deferred_rec_test.h"
@@ -353,24 +351,21 @@ struct NgBuildPin {
 #include "gpu_pass_timing_test.h"
 #include "upload_capture.h"
 #include "w1_water_test.h"  // W1: [Water] SkipHiddenWater (decision logic, recorded-frame replay, the device path)
-#include "water_merge_test.h"  // F9: [Water] MergeWaterSample / FrustumLogEvery, [Log] LogicWait (containment, decisions, guard, lines)
 #include "gb_rec_count_test.h"
 #include "gb_rec_test.h"
 #include "gb_rec_cockpit_test.h"
 #include "view_profile_test.h"
 #include "frame_start_test.h"
 #include "vram_count_test.h"
-#include "pass_flush_test.h"
 #include "resolve_test.h"  // update-robust wave 0: the resolver's mutation suite, F2 / F3 / F5
 #include "resolve_report.h"  // the offline resolve report (QV_RESOLVE_REPORT); the refusal line names every dependency
 #include "robust_s1_test.h"  // update-robust S1: NGModel by content
-#include "robust_s2_test.h"  // update-robust S2: GPU pass timing, pass flush, view profile pacer, low-power pacer
+#include "robust_s2_test.h"  // update-robust S2: GPU pass timing, view profile pacer
 #include "robust_s45_test.h"  // update-robust wave 1 S4/S5: Scene sort sites, split filter, srv calls by content
 #include "dcs2933_test.h"  // DCS 2.9.33.31054: a stamp alone gives nothing; the installed modules resolve by content
 #include "robust_s3_test.h"  // update-robust S3: GraphicsCore by content (cascade cache, g-buffer pass, collections)
 #include "robust_w1b_test.h"  // update-robust wave 1 remainder: allocator, big pages, task-queue clock, dx levers
 #include "robust_w2_test.h"  // update-robust wave 2: cascade pass, triangle counter, partition weights, dx levers
-#include "robust_wm_test.h"  // robust/water-merge: F9 water merge + logic wait found by content (Visualizer)
 #include "robust_s6_test.h"  // update-robust S6: Scene structure layout, the cockpit overlay camera sites by content
 #include "robust_s7_test.h"  // update-robust S7: the last fixed-address developer levers and counters by content
 #include "srv_tail_trim_test.h"
@@ -627,7 +622,6 @@ int main(int argc, char** argv) {
     rs45test::Run();
     rw1btest::Run();
     rw2test::Run();
-    rwmtest::Run();
     rs6test::Run();
     rs7test::Run();
     rreport::Run();
@@ -1038,12 +1032,6 @@ int main(int argc, char** argv) {
     PrintSummary();
     return g_fail ? 1 : 0;
   }
-  // QV_PFLUSH_ONLY=1: only the pass flush tests.
-  if (getenv("QV_PFLUSH_ONLY")) {
-    pftest::Run();
-    PrintSummary();
-    return g_fail ? 1 : 0;
-  }
   // QV_CUBE_ONLY=1: only the cube overlap tests ([D3D] CubeOverlap; QV_CUBE_HW=1: with NvAPI on the PC's GPU).
   if (getenv("QV_CUBE_ONLY")) {
     cubetest::Run();
@@ -1128,13 +1116,6 @@ int main(int argc, char** argv) {
   // QV_INVARIANTS_ONLY=1: only the engine-part invariants (invariants_test.h).
   if (getenv("QV_INVARIANTS_ONLY")) {
     invtest::Run();
-    PrintSummary();
-    return g_fail ? 1 : 0;
-  }
-  // QV_WMERGE_ONLY=1: only the F9 water merge tests (water_merge.h).
-  if (getenv("QV_WMERGE_ONLY")) {
-    wmtest::Run();
-    rwmtest::Run();
     PrintSummary();
     return g_fail ? 1 : 0;
   }
@@ -1471,75 +1452,6 @@ int main(int argc, char** argv) {
     Check(std::fabs(q0[1] - expectY) < 1e-5 && std::fabs(q0[3] - expectW) < 1e-5, "pose sweep orientation = yaw about Y");
     Check(std::fabs(q0[4] - px) < 1e-5 && std::fabs(q0[6] - pz) < 1e-5 && q0[5] == 1.2f, "pose sweep rotates positions about Y");
     posesweep::g_tramp = nullptr;
-  }
-
-  // Pacer MWAITX stub: called with rsi = flags, the way the patched loop does.
-  if (QvTimingGroup("pacer mwaitx")) {
-  if (pacer::HasMonitorx()) {
-    auto* mem = static_cast<uint8_t*>(VirtualAlloc(nullptr, 4096, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
-    // caller: push rsi; mov rsi, rcx; call stub (rel32); pop rsi; ret
-    uint8_t* stub = mem + 64;
-    uint8_t* c = mem;
-    pacer::Emit(c, {0x56, 0x48, 0x89, 0xCE, 0xE8});
-    int32_t rel = static_cast<int32_t>(stub - (c + 4));
-    memcpy(c, &rel, 4);
-    c += 4;
-    pacer::Emit(c, {0x5E, 0xC3});
-    const double tsc = 4.7e9;
-    pacer::EmitMwaitStub(stub, static_cast<uint32_t>(tsc * 0.005));  // 5 ms: long enough to observe
-    DWORD old;
-    VirtualProtect(mem, 4096, PAGE_EXECUTE_READ, &old);
-    auto call = reinterpret_cast<void (*)(volatile uint8_t*)>(mem);
-    alignas(64) static volatile uint8_t flags[64];
-    auto ms = [](LARGE_INTEGER a, LARGE_INTEGER b) {
-      LARGE_INTEGER f;
-      QueryPerformanceFrequency(&f);
-      return (b.QuadPart - a.QuadPart) * 1000.0 / f.QuadPart;
-    };
-    // Wall-clock bounds: a preempted test thread (CPU load) only makes an
-    // attempt longer, so each bound must hold in the best of 20 attempts
-    // (the first attempt passes on an idle machine).
-    LARGE_INTEGER t0, t1;
-    double exitNow = 1e9, slept = 0, woke = 1e9;
-    bool sleptOk = false;
-    for (int attempt = 0; attempt < 20 && exitNow >= 0.5; ++attempt) {
-      flags[0] = 0;
-      QueryPerformanceCounter(&t0);
-      call(flags);
-      QueryPerformanceCounter(&t1);
-      exitNow = std::min(exitNow, ms(t0, t1));
-    }
-    for (int attempt = 0; attempt < 20 && !sleptOk; ++attempt) {
-      flags[0] = 1;
-      flags[12] = 0;
-      QueryPerformanceCounter(&t0);
-      call(flags);
-      QueryPerformanceCounter(&t1);
-      slept = ms(t0, t1);
-      sleptOk = slept > 0.01 && slept < 50.0;
-    }
-    for (int attempt = 0; attempt < 20 && woke >= 50.0; ++attempt) {
-      flags[0] = 1;
-      std::thread waker([] {
-        Sleep(1);
-        flags[0] = 0;
-      });
-      QueryPerformanceCounter(&t0);
-      call(flags);
-      QueryPerformanceCounter(&t1);
-      waker.join();
-      woke = std::min(woke, ms(t0, t1));
-    }
-    printf("     pacer stub: exit flag %.3f ms, timeout %.3f ms, woken by write %.3f ms\n", exitNow, slept, woke);
-    Check(exitNow < 0.5, "pacer stub returns at once when the exit flag is already set");
-    // MWAITX may wake early (interrupts); it must sleep a little and never
-    // longer than the timeout.
-    Check(sleptOk, "pacer stub sleeps, bounded by the timeout");
-    Check(woke < 50.0, "pacer stub returns after a write to the flags");
-    Check(flags[12] == 0, "pacer stub leaves the flags untouched");
-  } else {
-    QvSkip("pacer stub: CPU has no MONITORX\n");
-  }
   }
 
   // Allocator slabs: a fake StructBufferManager with the original semantics
@@ -2521,8 +2433,6 @@ int main(int argc, char** argv) {
   if (QvGpuGroup("gbtest")) gbtest::Run(1);
   if (QvGroup("sbtest")) sbtest::Run();
   if (QvTimingGroup("sptest")) sptest::Run();
-  if (QvGroup("putest")) putest::Run();
-  if (QvGroup("dutest")) dutest::Run();
   if (QvGroup("gbbtest")) gbbtest::Run();
   // Split-path redundant-state filter (R15 F5) on a real device through fake dx11backend sites.
   if (QvGpuGroup("sftest")) sftest::Run();
@@ -2548,8 +2458,6 @@ int main(int argc, char** argv) {
   if (QvTimingGroup("gpttest")) gpttest::Run();
   // W1 water skip: the gate, recorded live frames through it, the predicated block on a device with fake passes.
   if (QvGpuGroup("w1test")) w1test::Run();
-  // F9 water sample merge: containment geometry, merge decisions, version guard, logic wait, log lines.
-  if (QvGroup("wmtest")) wmtest::Run();
   // G-buffer recorder S0 counters (R18): segments, gates, item walk, guard masks, setup probe and Execute(TRUE).
   if (QvGpuGroup("grctest")) grctest::Run();
   // G-buffer recorder (R18 S1-S3): texture table, keys, jobs, restores, device segments vs stock.
@@ -2571,14 +2479,11 @@ int main(int argc, char** argv) {
   if (QvGroup("rs45test")) rs45test::Run();  // update-robust wave 1 S4/S5 (Scene + dx11backend levers by content)
   if (QvGroup("rw1btest")) rw1btest::Run();  // update-robust wave 1 remainder (integration round)
   if (QvGroup("rw2test")) rw2test::Run();  // update-robust wave 2 (the levers left on reloc.h)
-  if (QvGroup("rwmtest")) rwmtest::Run();  // robust/water-merge (F9 water merge, logic wait)
   if (QvGroup("rs6test")) rs6test::Run();  // update-robust S6 (scene layout, overlay camera sites)
   if (QvGroup("rs7test")) rs7test::Run();  // update-robust S7 (task timing, direct upload, FX Apply, forward renderer, terrain, motion)
   if (QvGroup("rreport")) rreport::Run();  // the refusal line names every refusing dependency; the offline resolve report
   // VRAM census: format sizes, pinned-view rules, summary, device create hooks and refcounts.
   if (QvGpuGroup("vctest")) vctest::Run();
-  // Pass flush: Flush decisions per mask bit, paired A/B statistics, Flush through the execute hook on a device.
-  if (QvGpuGroup("pftest")) pftest::Run();
   // setShaderResources identical-tail trim (R15 F2): fake caches vs the 0x1ac20 transcription, real device via fake sites.
   if (QvGpuGroup("strtest")) strtest::Run();
   if (QvGpuGroup("cubetest")) cubetest::Run();

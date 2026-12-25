@@ -16,14 +16,6 @@ void SetBenchVariant(bool on) {
     g_partitionBoost = on;
     return;
   }
-  if (g_benchActiveMode.load() == 24) {
-    ApplyParUpload(on);
-    return;
-  }
-  if (g_benchActiveMode.load() == 26) {
-    directupload::g_on = on;
-    return;
-  }
   if (g_benchActiveMode.load() == 27) {
     if (on)
       sfilt::Attach();
@@ -41,10 +33,6 @@ void SetBenchVariant(bool on) {
   }
   if (g_benchActiveMode.load() == 29) {
     gbrec::g_on = on;
-    return;
-  }
-  if (g_benchActiveMode.load() == 30) {
-    pflush::SetMask(on ? g_passFlushBenchMask.load() : 0);
     return;
   }
   if (g_benchActiveMode.load() == 34) {  // measurement kit: the repeat table size alone (Mode as configured)
@@ -85,11 +73,6 @@ void SetBenchVariant(bool on) {
   }
   if (g_benchActiveMode.load() == 18) {
     g_frameHeapOn = on;
-    return;
-  }
-  if (g_benchActiveMode.load() == 17) {
-    g_pacerLowPowerOn = on;
-    ApplyPacer();
     return;
   }
   if (g_benchActiveMode.load() == 15) {

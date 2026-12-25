@@ -65,7 +65,7 @@ struct NotParts {
 const NotParts kNotParts[] = {
     {"tuning of a part: acts only while that part is on",
      "keepFraction safetyNdc nativeKeepFraction saccadeDeg saccadeHoldFrames focusRatio apexTolerance debugHole "
-     "slabBytes pacerTimeoutUs "
+     "slabBytes "
      "cascadeCacheMask cascadeCacheMaxAge cascadeCacheMarginPct cascadeCacheVerify cascadeCacheNear "
      "splitFilterOps shadowRecorderScope "
      "shadowRecorderWaitUs shadowRecorderPriority shadowRecorderSplit shadowRecorderHelpers shadowRecorderInstancing "
@@ -74,7 +74,7 @@ const NotParts kNotParts[] = {
      "gbufferRecorderWaitUs gbufferRecorderIsland gbufferRecorderMaxSegments gbufferRecorderHelpers "
      "gbufferRecorderCockpit gbufferRecorderByOrdinal "
      "waterProbe prefetchWindowMs prefetchTableBits prefetchSpinCap placeRecheckSec placeRecheckMode shadowPlanWaitUs "
-     "bigPageBytes billboardVbSpreadPasses billboardPackShippedOnly billboardSmallMeshes asubGpuGridVerifySec passInfoCache waterMergeLogSec"},
+     "bigPageBytes billboardVbSpreadPasses billboardPackShippedOnly billboardSmallMeshes asubGpuGridVerifySec passInfoCache"},
     {"N4 trees by limit (trees_by_limit.h): steps the distant-tree spread's key only, nothing of its own; off by default",
      "treesByLimit treesByLimitGpuMs treesByLimitRtMs treesByLimitMarginMs treesByLimitSec treesByLimitDwellSec "
      "treesByLimitRenderPct treesByLimitPinnedGpuMs treesByLimitPinnedRtMs "
@@ -115,10 +115,10 @@ const NotParts kNotParts[] = {
      "profileSeconds profileThreads profilePeriodMs profilePayload suiteProfile suiteSelfTest suiteBenchPartition "
      "diagnostics suiteBenchAllocSlabs suiteBenchTexDedupe suiteBenchEngine "
      "motionSeconds suiteQuick suiteBenchTriPlain suiteBenchCbSkip suiteBenchMicro suiteBenchCostWeights suiteTerrain "
-     "suiteBenchPacer motionSweep motionProfile motionTaxi suiteBenchShadowTex "
-     "suiteBenchBigPages suiteBenchParUpload suiteDirectUploadVerify suiteBenchDirectUpload motionCounters "
+     "motionSweep motionProfile motionTaxi suiteBenchShadowTex "
+     "suiteBenchBigPages motionCounters "
      "suiteShadowInstCompile suiteGBufferInstCompile suiteGBufferTexCount suiteFxApplyCount suiteCbShareCount terrainPrefetchSpanSec "
-     "suiteDirectUploadCount suiteSrvSpanCount suiteShadowRecCount suiteGBufferRecCount "
+     "suiteSrvSpanCount suiteShadowRecCount suiteGBufferRecCount "
      "suiteGpuPassTiming suiteGpuPassStats suiteGpuPassTimingMode suiteGapAttrib suiteGapAttribCalEvery "
      "suiteGapAttribDump gapDev "
      "dlssInstrument dlssReplayLegacy dlssReplayVerify dlssReplayLean suiteCascadeCacheTiming suiteChainFastTiming "
@@ -128,7 +128,7 @@ const NotParts kNotParts[] = {
      "suiteBenchShadowPlanAsync suiteShadowRecVerify suiteShadowRecVerifySec suiteBenchShadowRecorder "
      "suiteGBufferInstVerify suiteBenchGBufferInst suiteGBufferRecVerify suiteGBufferRecVerifySec "
      "suiteGBufferRecVerifyLive suiteGBufferRecVerifyNoLatch suiteGBufferRecVerifyDump suiteGBufferRecVerifyDumpAll "
-     "suiteGBufferRecVerifyStride suiteBenchGBufferRecorder suiteBenchPassFlush suiteBenchPassFlushMask "
+     "suiteGBufferRecVerifyStride suiteBenchGBufferRecorder "
      "suiteSrvTailTrimVerify suiteSrvTailTrimVerifySec suiteBenchSrvTailTrim "
      "suiteWaterSkipTiming suiteWaterSkipTimingFrames suiteBenchPrefetch benchPassMs frameAb frameAbLever frameAbMask "
      "frameAbFrames frameAbGuard frameAbPassMs frameAbLogSec diagBlackBox diagBlackBoxSec diagBlackBoxGpuEvery "
@@ -146,7 +146,7 @@ const NotParts kNotParts[] = {
      "rtmLogSec rtmBlock ownCensusOn ownCensusLogSec ownCensusBlock "
       "tholdOn tholdWithSkip tholdSample tholdLogSec tholdBlock "
      "suiteBenchCull suiteBenchTimer d3dMeter recorderDetail logCensus costTiming maskReplayCensus perfIntervalSec "
-     "reloadFrameTimes vramIntervalSec devOffPartsTest waterFrustumLog logicWait "
+     "reloadFrameTimes vramIntervalSec devOffPartsTest "
      "frameBudget frameBudgetMaxUs treeCullLogSec treeCullCheck computeCullLogSec computeCullCheck"},
     {"perception / visual feature (Depth boost, far depth, Framegen exports, night tone): not an engine "
      "optimization, outside the kill switch by design",
@@ -521,19 +521,18 @@ struct KeyVal {
   const wchar_t *sec, *key, *val;
 };
 const KeyVal kModuleOnlyOn[] = {
-    {L"Model", L"ParallelUpload", L"1"},  {L"Model", L"DirectUpload", L"1"},     {L"Model", L"SrvTailTrim", L"1"},
-    {L"Model", L"PassFlush", L"0xff"},    {L"General", L"LowPowerPacer", L"1"},
+    {L"Model", L"SrvTailTrim", L"1"},
     {L"Views", L"LampLight", L"1"}, {L"Views", L"FarGroundShade", L"1"}, {L"Views", L"SunGlare", L"1"},  // view_fix.h (default 0)
     {L"Cull", L"Enabled", L"1"},          {L"General", L"Diagnostics", L"0"},
-    {L"D3D", L"BillboardPinAtCreation", L"1"}, {L"Water", L"MergeWaterSample", L"1"},  // F9 (module only, default 0)
+    {L"D3D", L"BillboardPinAtCreation", L"1"},
     {L"RtMeasure", L"EmptySkip", L"1"}, {L"Dev", L"EmptySkipResearch", L"1"}, {L"RtMeasure", L"EmptySkip2", L"1"},  // audit I3
 };
 // "On" by hand where the off path is a plain assignment, so the kill switch must clear it (offline nothing installs).
 void PresetRequested() {
   g_allocSlabsOn = g_frameHeapOn = g_triPlainOn = g_taskClockOn = g_texDedupeOn = g_cbSkipOn = true;
-  g_costWeightsOn = g_partitionBoost = g_pacerLowPowerOn = g_shadowTexSkipOn = true;
+  g_costWeightsOn = g_partitionBoost = g_shadowTexSkipOn = true;
   timercache::g_on = true;
-  shadowbatch::g_on = gbbatch::g_on = shrec::g_on = gbrec::g_on = parupload::g_on = directupload::g_on = true;
+  shadowbatch::g_on = gbbatch::g_on = shrec::g_on = gbrec::g_on = true;
   chainfast::g_mask = 7;
   sfast::g_mask = 3;
   eshd::g_mask = 3;
@@ -543,7 +542,6 @@ void PresetRequested() {
   vbpin::g_want = true;
   asubg::g_on = true;
   w1::g_mode = 3;
-  wmerge::g_mode = 1;  // F9 (offline the hook never installs: the kill switch's Apply must still clear the mode)
   eskiplive::g_on = eskiplive::g_hookLive = eskiplive::g_v2 = true;  // audit I3 (SetEngineOff leaves g_v2UninstallReq set: cleared after)
 }
 
@@ -732,11 +730,8 @@ const KeyRow kKeys[] = {
     {L"Texture", L"StreamDedupe", kNum, L"0", IV(g_cfg.texDedupe)},
     {L"Effects", L"SkipSameConstantBuffer", kNum, L"0", IV(g_cfg.cbSkip)},
     {L"Water", L"SkipHiddenWater", kNum, L"0", IV(g_cfg.waterSkip)},
-    {L"Water", L"MergeWaterSample", kNum, L"0", IV(g_cfg.waterMerge)},  // F9 (module only)
-    {L"Water", L"FrustumLogEvery", kNum, L"0", IV(g_cfg.waterFrustumLog)},  // F9 instrument (measure only)
     {L"Log", L"FrameBudget", kNum, L"0", IV(g_cfg.frameBudget)},  // audit 2026-12-14 T2 + T3: kFrameBudgetDefault until its cost is measured
     {L"Log", L"FrameBudgetMaxUs", kNum, L"20", IV(g_cfg.frameBudgetMaxUs)},  // its self-cost guard (the ship-on limit)
-    {L"Log", L"LogicWait", kNum, L"0", IV(g_cfg.logicWait ? 1 : 0)},  // F9 logic wait read (measure only)
     {L"Prefetch", L"Mode", kPrefetch, L"off", IV(g_cfg.prefetchMode)},
     {L"Threads", L"WorkerPlacement", kNum, L"2", IV(g_cfg.workerPlacement)},
     {L"Governor", L"Enabled", kNum, L"1", IV(g_cfg.govEnabled)},

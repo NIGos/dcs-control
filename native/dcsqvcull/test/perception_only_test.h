@@ -15,7 +15,7 @@ namespace potest {
 // Every engine module's install / attach state.
 struct Snap {
   int allocslab, bigpages, frameheap, edtime, shadowinst, shadowbatch, gbbatch, shadowtex, shrec, gbrec, sfilt,
-      srvtrim, pffix, directupload, parupload, pacer;
+      srvtrim, pffix;
   bool shadowinstGb, timerOn, texAttached, cbSkipAttached, cbUploadAttached, shadowtexAttached;
   const void *timerOrig, *partwOrig, *drawSlot;
   int govStage;
@@ -37,9 +37,6 @@ Snap Take() {
   s.sfilt = sfilt::g_state.load();
   s.srvtrim = srvtrim::g_state.load();
   s.pffix = pffix::g_state.load();
-  s.directupload = directupload::g_state.load();
-  s.parupload = parupload::g_state.load();
-  s.pacer = pacer::g_state.load();
   s.shadowinstGb = shadowinst::g_gbInstalled.load();
   s.timerOn = timercache::g_on.load();
   s.texAttached = texbind::g_attached.load();
@@ -66,7 +63,7 @@ const char kEngineAndPerception[] =
     "[Scene]\nPartitionBoost=1\nCostWeights=1\n"
     "[Model]\nAllocSlabs=1\nBigModelPages=1\nFrameHeapSlabs=1\nShadowInstancing=1\nShadowBatching=1\n"
     "ShadowPlanAsync=1\nShadowRecorder=1\nGBufferRecorder=1\nGBufferBatching=1\nShadowTextureSkip=1\n"
-    "ParallelUpload=1\nDirectUpload=1\nPlainTriangleCounter=1\nSrvTailTrim=1\nPassFlush=0xff\n"
+    "PlainTriangleCounter=1\nSrvTailTrim=1\n"
     "[Texture]\nStreamDedupe=1\n[Effects]\nSkipSameConstantBuffer=1\n"
     "[Timing]\nShaderTimeCache=1\nTaskQueueClock=1\n[D3D]\nSplitFilter=1\nMeter=1\n"
     "[Prefetch]\nMode=skip\n[Governor]\nEnabled=1\n"
@@ -107,16 +104,16 @@ void __fastcall FakeDraw(void*, int a, void*, int, int, int, int, const char*) {
 
 void Config_() {
   const Snap before = Take();
-  WriteIni((std::string("[General]\nPerceptionOnly=1\nDiagnostics=1\nLowPowerPacer=1\n") + kEngineAndPerception).c_str());
+  WriteIni((std::string("[General]\nPerceptionOnly=1\nDiagnostics=1\n") + kEngineAndPerception).c_str());
   LoadConfig(true);
   const Config& c = g_cfg;
   Check(g_perceptionOnly.load() && c.perceptionOnly, "perception only: [General] PerceptionOnly=1 latched by the initial read");
   Check(!c.enabled && !c.debugHole && !c.partitionBoost && !c.costWeights &&
             !c.allocSlabs && !c.bigPages && !c.frameHeapSlabs && !c.shadowInst && !c.shadowBatch && !c.shadowPlanAsync &&
-            !c.shadowRecorder && !c.gbufferRecorder && !c.gbufferBatch && !c.shadowTexSkip && !c.parUpload &&
-            !c.directUpload && !c.triPlain && !c.srvTailTrim && c.passFlush == 0 &&
+            !c.shadowRecorder && !c.gbufferRecorder && !c.gbufferBatch && !c.shadowTexSkip &&
+            !c.triPlain && !c.srvTailTrim &&
             !c.texDedupe && !c.cbSkip && !c.shaderTimeCache && !c.taskClock && !c.splitFilter &&
-            !c.d3dMeter && c.prefetchMode == 0 && !c.pacerLowPower && !c.diagnostics,
+            !c.d3dMeter && c.prefetchMode == 0 && !c.diagnostics,
         "perception only: every engine optimization and diagnostics hook of the ini is off in the applied config");
   Check(!c.govEnabled && c.toggleVk == 0 && !c.developerKeys && c.benchAutoStartSec == 0 && !c.suiteBenchEngine &&
             !c.suiteGBufferRecVerifyLive && c.holdYawDeg == -1 && !c.suiteGpuPassTiming &&
@@ -128,7 +125,7 @@ void Config_() {
         "perception only: the [Perception] keys (fixation depth, DepthGrid, far depth, option 3, ownship) are kept");
   Check(!g_enabled.load() && !g_debugHole.load() && !g_partitionBoost.load() && !g_allocSlabsOn.load() &&
             !g_texDedupeOn.load() && !g_triPlainOn.load() && !g_cbSkipOn.load() && !g_costWeightsOn.load() &&
-            !g_pacerLowPowerOn.load() && !g_taskClockOn.load() && !g_frameHeapOn.load() &&
+            !g_taskClockOn.load() && !g_frameHeapOn.load() &&
             !g_shadowTexSkipOn.load() && g_d3dMode.load() == 0 && !g_engineOff.load(),
         "perception only: every engine runtime flag off");
   Check(Take() == before, "perception only: the config read installs or attaches no engine module");
@@ -268,11 +265,10 @@ void Collect() {
         "perception only: the collect hook still measures the eye separation (option 3's measured-separation pick)");
   // PerceptionOnly=0 (same call): the stray flags act as before (volumes swapped, boost raises the limit).
   // The engine modules the hook would drive are held off for this call (fake scene object).
-  const int as0 = allocslab::g_state.load(), du0 = directupload::g_state.load();
+  const int as0 = allocslab::g_state.load();
   auto* const pw0 = partw::g_orig;
   const bool fl0 = g_faulted.load();
   allocslab::g_state = 0;
-  directupload::g_state = 0;
   partw::g_orig = nullptr;
   g_faulted = false;
   g_perceptionOnly = false;
@@ -296,7 +292,6 @@ void Collect() {
   g_sceneLayout = sl0;
   layout::g_verified = lv0;
   allocslab::g_state = as0;
-  directupload::g_state = du0;
   partw::g_orig = pw0;
   g_faulted = fl0;
   g_perceptionOnly = true;

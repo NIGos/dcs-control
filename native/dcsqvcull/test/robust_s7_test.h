@@ -1,7 +1,7 @@
 // Offline tests for update-robust S7: the last developer levers and counters that found DCS by a fixed address, a
 // code hash at a recorded RVA or a PE stamp, now resolved by content (resolve/manifest_gen.h, build_s7a/b/c in
 // tools/gen_resolve_manifest.py). Four parts, one namespace each, run together by rs7test::Run():
-//   S7a  rs7atest  task timing, direct upload (Scene, NGModel, dx11backend)
+//   S7a  rs7atest  task timing, model data upload (Scene, NGModel, dx11backend)
 //   S7b  rs7btest  FX pass Apply counter, the renderer reads of the recorders' counters (dx11backend)
 //   S7c  rs7ctest  terrain counters and diagnostics, empty skip, oracle items, motion probes (edterrainGraphics41,
 //                  dx11backend, Visualizer), with the zone-check refusals
@@ -15,11 +15,11 @@
 // ===================================================================================================
 // S7a
 // ===================================================================================================
-// Offline tests for update-robust S7a: the developer counters and the direct-upload lever that used fixed RVAs.
+// Offline tests for update-robust S7a: the developer counters and the upload places that used fixed RVAs.
 //   TaskTiming         task_timing.h: Scene's seven culling task lambdas (vtables by RTTI, _Do_call by hash), the
 //                      task's group pointer learnt from them.
-//   DirectUploadCount  du_count.h / direct_upload.h: StructBufferManager's upload and the Page fields it reads;
-//   / DirectUpload     DX11StructuredBuffer Map (layout learnt), Unmap (exact bytes), update; DX11Renderer's vtable.
+//   DirectUploadCount  upload_resolve.h (the empty item skip's write guard): StructBufferManager's upload and the Page
+//                      fields it reads; DX11StructuredBuffer Map (layout learnt); DX11Renderer's vtable.
 //
 // On private copies of the installed DLLs (rstest::Image; the install is only read):
 //   identity     every place is the analysed build's (2.9.33) and every learnt value the compiled one;
@@ -166,23 +166,22 @@ void TaskTiming() {
 }
 
 // ---------------------------------------------------------------------------
-// DirectUploadCount / DirectUpload
+// DirectUploadCount: the upload places (upload_resolve.h)
 // ---------------------------------------------------------------------------
 
 struct Du {
   Image ng, dx;
   bool Load() { return ng.Load(L"NGModel.dll") && dx.Load(L"dx11backend.dll"); }
-  const char* Verify(bool direct, ducount::Resolved* r) {
+  const char* Verify(ducount::Resolved* r) {
     resolve::Engine e(rg::kManifest);
     e.ResolveModule(rg::kNGModel, ng.p, false);
     e.ResolveModule(rg::kdx11backend, dx.p, false);
-    return ducount::ResolveIn(e, ng.p, dx.p, direct, r);
+    return ducount::ResolveIn(e, ng.p, dx.p, r);
   }
 };
 bool Analysed(const ducount::Resolved& r) {
   return r.upload == ducount::kUploadRva && r.sbmVt == Hint(rg::NG_sbmVtbl) && r.sbVt == Hint(rg::DX_structuredBufferVtbl) &&
-         r.map == Hint(rg::DX_sbMap) && r.unmap == Hint(rg::DX_sbUnmap) && r.update == Hint(rg::DX_structuredBufferUpdate) &&
-         r.rendVt == Hint(rg::DX_rendererVtbl);
+         r.map == Hint(rg::DX_sbMap) && r.rendVt == Hint(rg::DX_rendererVtbl);
 }
 
 void DirectUpload() {
@@ -192,22 +191,19 @@ void DirectUpload() {
       Check(false, "S7a: NGModel and dx11backend mapped");
       return;
     }
-    ducount::Resolved a, b;
-    const char* wa = u.Verify(false, &a);
-    const char* wb = u.Verify(true, &b);
-    Check(!wa && !wb && Analysed(b) && a.upload == b.upload,
-          "S7a direct upload: installed build: upload NGModel+0xbdb0 (slot 8), Map 0x321e0, Unmap 0x5270, update "
-          "0x32290; Page used / data / GPU buffer / stride and the buffer's usage / D3D buffer / renderer / context "
-          "learnt = the compiled ones (counters and lever)");
-    Why(wa);
-    Why(wb);
+    ducount::Resolved r;
+    const char* why = u.Verify(&r);
+    Check(!why && Analysed(r),
+          "S7a direct upload: installed build: upload NGModel+0xbdb0 (slot 8), Map 0x321e0; Page used / data / GPU "
+          "buffer / stride and the buffer's usage / D3D buffer / renderer / context learnt = the compiled ones");
+    Why(why);
   }
   {
     Du u;
     u.Load();
     u.dx.Nt()->FileHeader.TimeDateStamp ^= 0x5a5a5au;
     ducount::Resolved r;
-    Check(!u.Verify(true, &r) && Analysed(r), "S7a direct upload M0: dx11backend restamped: same places");
+    Check(!u.Verify(&r) && Analysed(r), "S7a direct upload M0: dx11backend restamped: same places");
   }
   {
     Du u;
@@ -215,7 +211,7 @@ void DirectUpload() {
     int ptrs = 0;
     const uint32_t cave = MoveAll(u.dx, Hint(rg::DX_sbMap), rg::kSig_DX_sbMap, nullptr, &ptrs);
     ducount::Resolved r;
-    const char* why = u.Verify(true, &r);
+    const char* why = u.Verify(&r);
     Check(cave && ptrs >= 1 && !why && r.map == cave, "S7a direct upload M1: Map moved (slot 3 follows): found, same layout");
     Why(why);
   }
@@ -225,7 +221,7 @@ void DirectUpload() {
     int ptrs = 0;
     const uint32_t cave = MoveAll(u.ng, ducount::kUploadRva, rg::kSig_NG_sbmUpload, nullptr, &ptrs);
     ducount::Resolved r;
-    const char* why = u.Verify(true, &r);
+    const char* why = u.Verify(&r);
     Check(cave && ptrs >= 1 && !why && r.upload == cave &&
               r.uploadSlot.data() == u.ng.p + Hint(rg::NG_sbmVtbl) + 8 * ducount::kUploadSlot,
           "S7a direct upload M1: the upload moved (slot 8 follows): found, the slot grant unchanged");
@@ -234,20 +230,9 @@ void DirectUpload() {
   {
     Du u;
     u.Load();
-    u.dx.p[Hint(rg::DX_sbUnmap) + 0x16 - 1] ^= 0x08;  // jmp [rax+0x78] -> another slot
-    ducount::Resolved a, b;
-    const char* wa = u.Verify(false, &a);
-    const char* wb = u.Verify(true, &b);
-    Check(!wa && Names(wb, "dx.structuredBuffer.unmap"),
-          "S7a direct upload M2: Unmap's exact bytes changed: the lever refused (named), the counters (no Unmap) not");
-    Why(wb);
-  }
-  {
-    Du u;
-    u.Load();
     u.ng.p[ducount::kUploadRva + Unmasked(rg::kSig_NG_sbmUpload, 0x30)] ^= 0x01;
     ducount::Resolved r;
-    const char* why = u.Verify(false, &r);
+    const char* why = u.Verify(&r);
     Check(Names(why, "ng.structBufferManager.upload"), "S7a direct upload M2: a hashed byte of the upload changed: refused");
     Why(why);
   }
@@ -272,7 +257,7 @@ void DirectUpload() {
     clean.ResolveModule(f.ng ? rg::kNGModel : rg::kdx11backend, img.p, false);
     const int n = SetField(img, clean, f.dep, f.value);
     ducount::Resolved r;
-    const char* why = u.Verify(false, &r);
+    const char* why = u.Verify(&r);
     Check(n >= 1 && Names(why, f.name),
           (std::string("S7a direct upload M3: ") + rg::kDeps[f.dep].id + " shifted in every use: learnt, refused").c_str());
     Why(why);
@@ -284,7 +269,7 @@ void DirectUpload() {
     clean.ResolveModule(rg::kNGModel, u.ng.p, false);
     SetField(u.ng, clean, rg::NG_uploadPageUsed, 0x1c, 1);
     ducount::Resolved r;
-    const char* why = u.Verify(false, &r);
+    const char* why = u.Verify(&r);
     Check(Names(why, "ng.upload.page.used"), "S7a direct upload M3b: Page::used in one use only: refused");
     Why(why);
   }
@@ -294,7 +279,7 @@ void DirectUpload() {
     ducount::Resolved r;
     bool hooked = true;
     const uint64_t v = WithLedger([&] {
-      if (u.Verify(true, &r)) return void(hooked = false);
+      if (u.Verify(&r)) return void(hooked = false);
       resolve::ledger::Register(r.uploadSlot);
       resolve::ledger::Register(r.rendVtbl);
       void* orig = nullptr;
@@ -329,11 +314,11 @@ void Payload() {
     {
       std::lock_guard<std::mutex> lock(resolve::payload::Mu());
       a = ttiming::ResolveIn(resolve::payload::Get(), b(0), &t);
-      e = ducount::ResolveIn(resolve::payload::Get(), b(1), b(2), true, &d);
+      e = ducount::ResolveIn(resolve::payload::Get(), b(1), b(2), &d);
     }
     Check(!a && !e && t.vt[6] == ttiming::kHintVt[6] && Analysed(d),
-          "S7a: on the loader-mapped Scene, NGModel and dx11backend the payload's engine verifies task timing and direct "
-          "upload (relocated vtables)");
+          "S7a: on the loader-mapped Scene, NGModel and dx11backend the payload's engine verifies task timing and the "
+          "model data upload (relocated vtables)");
     Why(a);
     Why(e);
   } else {
@@ -347,7 +332,7 @@ void Run() {
   const bool saved = resolve::cache::g_disabled;
   resolve::cache::g_disabled = true;  // never the user's folder from a test
   if (!dcsinstall::Found()) {
-    dcsinstall::Skip("update-robust S7a (task timing, direct upload)");
+    dcsinstall::Skip("update-robust S7a (task timing, model data upload)");
   } else {
     TaskTiming();
     DirectUpload();

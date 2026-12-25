@@ -65,11 +65,6 @@ Layout g_layout;
 inline uint32_t& PageU32(uint8_t* page, uint32_t off) { return *reinterpret_cast<uint32_t*>(page + off); }
 inline uint8_t* PagesBegin(void* mgr) { return *reinterpret_cast<uint8_t**>(static_cast<uint8_t*>(mgr) + g_layout.begin); }
 inline uint8_t* PagesEnd(void* mgr) { return *reinterpret_cast<uint8_t**>(static_cast<uint8_t*>(mgr) + g_layout.end); }
-// The research paths that still read Page / kPageStride directly (direct_upload.h, du_count.h): only on that layout.
-inline bool LayoutIsAnalysed() {
-  const Layout a;
-  return memcmp(&a, &g_layout, sizeof(a)) == 0;
-}
 
 using AllocFn = uint8_t*(__fastcall*)(void* mgr, uint32_t size, uint32_t count, uint32_t* page, uint32_t* index);
 using ScanFn = uint8_t*(__fastcall*)(void* mgr, uint32_t size, uint32_t count);  // a Page record (g_layout)
@@ -90,15 +85,6 @@ DetourPage* g_page = nullptr;
 std::atomic<int> g_state{0};  // 0 = not installed, 1 = patch pending (next collect), 2 = active, -1 = failed
 std::atomic<void*> g_mgr{nullptr};
 std::atomic<uint64_t> g_resets{0};
-// Measurement observers (du_count.h), null outside its suite phase.
-std::atomic<void (*)(uint32_t bytes)> g_allocObs{nullptr};
-std::atomic<void (*)()> g_collectObs{nullptr};
-std::atomic<void (*)(void* mgr)> g_resetObs{nullptr};
-// Direct upload (direct_upload.h): every allocation's page and element index
-// (verify phase only, else null), and the per-frame reset (null until it is
-// installed).
-std::atomic<void (*)(uint32_t size, uint32_t count, uint32_t page, uint32_t index)> g_blockObs{nullptr};
-std::atomic<void (*)(void* mgr)> g_duReset{nullptr};
 
 struct Counters {
   uint64_t calls = 0, bytes = 0, slow = 0, cycles = 0;
@@ -136,7 +122,6 @@ uint8_t* AllocImpl(void* mgr, uint32_t size, uint32_t count, uint32_t* page, uin
   const uint32_t need = size * count;
   t.c->calls++;
   t.c->bytes += need;
-  if (auto* obs = g_allocObs.load(std::memory_order_relaxed)) obs(need);
   if (g_mgr.load(std::memory_order_relaxed) != mgr) g_mgr.store(mgr, std::memory_order_relaxed);
   const bool measure = texbind_measure().load(std::memory_order_relaxed);
   uint64_t c0 = measure ? __rdtsc() : 0;
@@ -189,7 +174,6 @@ uint8_t* AllocImpl(void* mgr, uint32_t size, uint32_t count, uint32_t* page, uin
 
 uint8_t* __fastcall HookAlloc(void* mgr, uint32_t size, uint32_t count, uint32_t* page, uint32_t* index) {
   uint8_t* r = AllocImpl(mgr, size, count, page, index);
-  if (auto* obs = g_blockObs.load(std::memory_order_relaxed)) obs(size, count, *page, *index);
   return r;
 }
 
@@ -235,8 +219,6 @@ void LogClasses() {
 void (*g_onReset)(void* mgr) = nullptr;  // set by big_pages.h
 
 void __fastcall HookReset(void* mgr) {
-  if (auto* obs = g_resetObs.load(std::memory_order_relaxed)) obs(mgr);
-  if (auto* du = g_duReset.load(std::memory_order_acquire)) du(mgr);
   NoteClasses(mgr);
   if (g_onReset) g_onReset(mgr);
   Invalidate();
@@ -308,7 +290,7 @@ const char* ResolveIn(resolve::Engine& e, const uint8_t* ng, Resolved* r) {
 // written at a quiet moment (the next collect call, on the render thread,
 // before any culling task of that frame runs).
 bool Prepare() {
-  // R144: callers on different threads (the worker's live enable / DirectUpload, the suite thread's
+  // R144: callers on different threads (the worker's live enable, the suite thread's
   // InstallDiagnostics) are serialised: two concurrent first calls would both build a detour page.
   static std::mutex s_prepareMu;
   std::lock_guard<std::mutex> prepareLock(s_prepareMu);
@@ -388,7 +370,7 @@ bool Prepare() {
 }
 
 // R144: a live enable of [Model] AllocSlabs (ini 0 -> 1, or the kill switch back ON) prepares the detour when nothing
-// did yet (AllocSlabs off at the start, no Diagnostics, no DirectUpload, no suite): after the worker's start installs,
+// did yet (AllocSlabs off at the start, no Diagnostics, no suite): after the worker's start installs,
 // with NGModel.dll loaded (Prepare latches a missing module as a failure), never in PerceptionOnly (LoadConfig returns
 // before). The 14-byte patch itself is then written by the next collect call exactly as after a start Prepare:
 // every other thread suspended and none inside the 14 bytes (PatchAllSuspended), before that frame's culling tasks.
@@ -403,7 +385,6 @@ inline bool LiveInstallWanted(bool on, int state, bool startInstallsDone, bool n
 // Called by the collect hook before the original runs: writes the pending
 // detour, and starts a new slab generation for this culling call.
 void OnCollect() {
-  if (auto* obs = g_collectObs.load(std::memory_order_relaxed)) obs();
   Invalidate();
   int expect = 1;
   if (!g_state.compare_exchange_strong(expect, 3)) return;

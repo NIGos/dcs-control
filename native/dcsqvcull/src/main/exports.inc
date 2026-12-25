@@ -248,7 +248,6 @@ extern "C" __declspec(dllexport) void DcsQvPayload_Stop() {
   if (!fixdepth::g_keptInside.load()) cpass::Shutdown();  // R42: our shaders and buffers (the draw hooks are out with fixation depth)
   if (!fixdepth::g_keptInside.load()) starsz::Shutdown();  // [Color] StarSize: the same
   w1::Shutdown();       // W1: held-back water passes flushed by the render thread, the pass intercept out
-  wmerge::Shutdown();   // F9: the sample add back to pass-through, the frustum tap out (no-op unless used)
   ShutdownContract();   // frame contract: taps out, render side drained, block closed (no-op unless [Contract] Enable ran)
   cbshare::Uninstall();  // [Suite] CbShareCount: FX Apply's slot back (no-op unless used)
   ShutdownDiag();       // [Diag] instruments: boundary callback, terrain hooks, queries, ETW provider out (no-op unless used)
@@ -264,7 +263,6 @@ extern "C" __declspec(dllexport) void DcsQvPayload_Stop() {
   shcat::Shutdown();       // f7 [Diag] ShaderCatalog: observers and HS / DS hooks out, writer joined (before the record goes)
   eshd::Shutdown(), vfix::Shutdown();  // 0.7 early shaders: boundary callback, draw arms, creation record out, objects released
   chainfast::Shutdown(); // R34: CSSetShader and CreateComputeShader hooks out, kernel pairs released (no-op unless used)
-  pflush::Shutdown();   // pass flush callback and xrBeginFrame hook out, our context reference released
   clipwatch::Uninstall();  // terrain tiles watch: its CreateTexture2D entry out (no-op unless installed)
   vbpin::Shutdown();    // VB pin: its CreateBuffer entry out of the shared device table (no-op unless installed)
   vramc::Shutdown();    // the VRAM count's device create hooks, if a phase was running
@@ -280,8 +278,6 @@ extern "C" __declspec(dllexport) void DcsQvPayload_Stop() {
   const bool gbDrained = gbbatch::Shutdown(drained);  // G-buffer batching callbacks first (the recorder uses its context)
   if (gbDrained) gbverify::Shutdown();  // else a pass (maybe inside Verify) still uses its copies
   drained &= gbDrained;
-  directupload::Shutdown();  // waits for mapped pages to be restored; before the update hook goes
-  parupload::Shutdown();
   drained &= shadowbatch::Shutdown();  // unhooks the batching callbacks before the VS objects go
   shadowinst::Shutdown(drained);  // joins the compile workers, then releases our VS objects (if nothing still reads them)
   StopAsyncLog();  // R90: the queued lines out; the next payload starts its own writer

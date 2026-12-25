@@ -1310,7 +1310,6 @@ void PerfLine(double t) {
       Pct(a.Dcs()).c_str(), vtext, a.verdicts[perfgov::kGpu], a.verdicts[perfgov::kCpu],
       a.verdicts[perfgov::kCapped], a.verdicts[perfgov::kMixed], a.n, g_engineOff.load() ? "off" : "on",
       g_govStage.load(), perfgov::g_views.load(), perfgov::g_pairs.load(), ProcCountsText(ReadProcCounts()).c_str());
-  wmerge::lwait::PerfTail();  // F9 [Log] LogicWait: its own line, the perf line unchanged (nothing while the key is 0)
   BudgetPerfTail(a.Dcs(), a.Gpu(), a.Fps());  // [Log] FrameBudget: its own line (nothing while it is off)
 }
 

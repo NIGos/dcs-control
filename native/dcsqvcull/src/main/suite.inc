@@ -456,11 +456,6 @@ DWORD WINAPI SuiteThread(void*) {
     shadowinst::SuitePhaseGbTex(1000, 5000, g_benchAbort, &g_quadFrame);
     Chime(1000, 60);
   }
-  if (ok && g_cfg.suiteDirectUploadCount && !g_benchAbort) {
-    Log("-- direct upload gates: draws and allocations around the mapped-page window (R16 G1-G3, 5 s) --");
-    ducount::Measure(5000, g_quadFrame, g_tscHz, g_benchAbort);
-    Chime(1000, 60);
-  }
   if (ok && g_cfg.suiteFxApplyCount && !g_benchAbort) {
     Log("-- FX pass Apply: same pass again (R14 lead 4 counter, 5 s) --");
     srvtrim::Detach();  // its code check covers the trim's call sites: measured on stock
@@ -671,61 +666,6 @@ DWORD WINAPI SuiteThread(void*) {
     ShadowRecPhase(true);
     Chime(1000, 60);
   }
-  if (ok && g_cfg.suiteBenchParUpload && parupload::Install() && !g_benchAbort) {
-    Log("-- A/B: parallel copy for large dynamic structured-buffer uploads --");
-    parupload::g_calls = parupload::g_bytes = parupload::g_cycles = 0;
-    const uint64_t f0 = g_quadFrame.load();
-    ok = RunBenchmark(24, false);
-    const double f = static_cast<double>(g_quadFrame.load() - f0);
-    if (f > 0)
-      Log("  parallel uploads during the ON blocks: %.1f/frame, %.2f MB/frame, %.3f ms/frame (whole run frames)",
-          parupload::g_calls / f, parupload::g_bytes / f / 1048576.0, parupload::g_cycles / g_tscHz * 1000.0 / f);
-    Chime(1000, 60);
-  }
-  if (ok && g_cfg.suiteDirectUploadVerify && !g_benchAbort) {
-    Log("-- direct upload: sentinel verify of the mapped model data pages (R16 checks a-c, 3 s), then 2 s direct --");
-    if (!DirectUploadReady()) {
-      // logged
-    } else if (directupload::g_disabled.load()) {
-      Log("  direct upload is latched off for this session; not verified");
-    } else if (!directupload::StartVerify()) {
-      Log("  direct upload verify: no memory for the block log");
-    } else {
-      const bool was = directupload::g_on.load();
-      directupload::ResetCounters();
-      uint64_t f0 = g_quadFrame.load();
-      directupload::g_on = true;
-      Sleep(3000);
-      directupload::g_on = was && !g_engineOff.load();  // a fault latch in between keeps it off
-      directupload::StopVerify();
-      Sleep(100);
-      directupload::LogCounters("verify", static_cast<double>(g_quadFrame.load() - f0));
-      directupload::LogVerify();
-      if (!directupload::g_disabled.load()) {
-        directupload::ResetCounters();
-        f0 = g_quadFrame.load();
-        directupload::g_on = true;
-        Sleep(2000);
-        directupload::g_on = was && !g_engineOff.load();  // a fault latch in between keeps it off
-        Sleep(100);
-        directupload::LogCounters("2 s direct", static_cast<double>(g_quadFrame.load() - f0));
-      }
-    }
-    Chime(1000, 60);
-  }
-  if (ok && g_cfg.suiteBenchDirectUpload && !g_benchAbort && DirectUploadReady()) {
-    Log("-- A/B: direct upload into mapped GPU pages (OFF = stock memcpy upload, ON = direct) --");
-    if (directupload::g_disabled.load()) {
-      Log("  direct upload is latched off for this session; A/B skipped");
-    } else {
-      directupload::ResetCounters();
-      const uint64_t f0 = g_quadFrame.load();
-      ok = RunBenchmark(26, false);
-      directupload::LogCounters("A/B, whole run (mapping in ON blocks only)",
-                                static_cast<double>(g_quadFrame.load() - f0));
-    }
-    Chime(1000, 60);
-  }
   if (ok && g_cfg.suiteSplitFilterVerify && !g_benchAbort) {
     Log("-- split-path D3D11 state filter (R15 F5): every skip checked against d3d11 (10 s), then 5 s filtered --");
     if (SplitFilterReady()) {
@@ -870,17 +810,6 @@ DWORD WINAPI SuiteThread(void*) {
     }
     Chime(1000, 60);
   }
-  if (ok && g_cfg.suiteBenchPassFlush && !g_benchAbort) {
-    const uint32_t mask = g_cfg.suiteBenchPassFlushMask ? g_cfg.suiteBenchPassFlushMask : g_cfg.passFlush;
-    Log("-- A/B: Flush at pass boundaries (OFF = no Flush, ON = mask 0x%x: %s); GPU timestamps (light) and the "
-        "frame-start probe run in both --",
-        mask, pflush::MaskText(mask).c_str());
-    if (!mask)
-      Log("  nothing to compare: [Suite] BenchPassFlushMask and [Model] PassFlush are 0");
-    else
-      ok = PassFlushBench(mask);
-    Chime(1000, 60);
-  }
   if (ok && g_cfg.suiteBenchShadowPlanAsync && shadowbatch::Install() && !g_benchAbort) {
     Log("-- A/B: shadow batching plans on planner threads --");
     if (!shadowbatch::g_on.load()) Log("  shadow batching is off ([Model] ShadowBatching or the kill switch)");
@@ -966,11 +895,6 @@ DWORD WINAPI SuiteThread(void*) {
   if (ok && g_cfg.suiteBenchFrameHeap && frameheap::Install() && !g_benchAbort) {
     Log("-- A/B: per-thread slabs for the edCore frame heap --");
     ok = RunBenchmark(18, false);
-    Chime(1000, 60);
-  }
-  if (ok && g_cfg.suiteBenchPacer && pacer::Install(g_tscHz, g_cfg.pacerTimeoutUs) && !g_benchAbort) {
-    Log("-- A/B: Main-thread pacer wait with MWAITX instead of PAUSE spinning --");
-    ok = RunBenchmark(17, false);
     Chime(1000, 60);
   }
   if (ok && g_cfg.suiteBenchCostWeights && partw::Install() && !g_benchAbort) {
