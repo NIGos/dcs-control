@@ -2,6 +2,7 @@
 #include "vulkan_overlay.hpp"
 #include "runtime_host_api.hpp"
 #include "overlay.hpp"
+#include "dcs_nr_hotkey.hpp"
 #include "../src/dcs_log_roll.hpp"
 #include <d3d11.h>
 #include <d3d12.h>
@@ -120,6 +121,28 @@ void present_frame(IDXGISwapChain* chain, UINT flags) noexcept {
             cheeky::standalone::overlay_set_color_space(chain,color);
         cheeky::standalone::OverlayRuntime ui{attachment, runtime_command, runtime_snapshot,
             active_host == 2 ? "OptiScaler" : "Standalone"};
+        // DCS VR Control: the chosen key toggles DLSS-NR while the game window is in front.
+        static cheeky::standalone::DcsNrHotkey nr_hotkey;
+        static const cheeky::standalone::DcsNrHotkeySpec nr_key = [] {
+            cheeky::standalone::DcsNrHotkeySpec spec{};
+            char text[16]{};
+            const auto length = GetEnvironmentVariableA("DCSVR_NR_HOTKEY", text, sizeof(text));
+            if (length > 0 && length < sizeof(text)) cheeky::standalone::dcs_nr_parse_hotkey(text, spec);
+            return spec;
+        }();
+        const auto foreground = GetForegroundWindow();
+        DWORD foreground_process{};
+        const bool game_foreground = foreground && GetWindowThreadProcessId(foreground, &foreground_process) &&
+            foreground_process == GetCurrentProcessId();
+        nr_hotkey.poll(cheeky::standalone::dcs_nr_hotkey_down(nr_key, [](unsigned key) { return (GetAsyncKeyState(int(key)) & 0x8000) != 0; }), game_foreground,
+            [](std::string& json) {
+                std::vector<char> buffer(32768);
+                if (!runtime_snapshot || !runtime_snapshot(buffer.data(), static_cast<std::uint32_t>(buffer.size()))) return false;
+                json = buffer.data();
+                return true;
+            },
+            [](const char* text) { return runtime_command && runtime_command(attachment, text); },
+            [](const char* message) { log_host(message); });
         cheeky::standalone::overlay_present(chain, queue.Get(), ui);
         static const char* last_status{};
         const auto status=cheeky::standalone::overlay_status();

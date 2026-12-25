@@ -20,6 +20,8 @@
 #include "../third_party/openxr/include/openxr/openxr_platform.h"
 #include "../third_party/openxr/include/openxr/openxr_loader_negotiation.h"
 #include "../openxr_layer/projection_selection.hpp"
+#include "../src/dcs_quad_focus_policy.hpp"
+#include "../standalone/dcs_nr_hotkey.hpp"
 #include "../src/dcs_status_block.hpp"
 #include "../src/diagnostics.hpp"
 #include "../src/dcs_trace_ring.hpp"
@@ -31,6 +33,7 @@
 #include "../src/dcs_log_roll.hpp"
 #include <filesystem>
 #include <fstream>
+#include "../uevr/dcs_session_settings.hpp"
 #include "cheeky_gaze_abi.h"
 #include "timing_list_alias.hpp"
 

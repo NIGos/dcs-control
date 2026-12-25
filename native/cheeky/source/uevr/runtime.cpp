@@ -19,8 +19,10 @@
 #include "d3d12_ngx_dispatch.hpp"
 #include "afw_compatibility.hpp"
 #include "version.h"
+#include "dcs_session_settings.hpp"
 #include "dcs_quad_focus_env.hpp"
 #include "dcs_trace_ring.hpp"
+#include "dcs_live_reload.hpp"
 #include "../src/dcs_log_roll.hpp"
 #include <atomic>
 #include <array>
@@ -273,20 +275,44 @@ std::string snapshot_locked(State& s) {
     }
     out << "],\"view_details_total\":" << details.size() << '}'; return out.str();
 }
+#include "dcs_live_reload_runtime.inc"
 DWORD WINAPI persistence_worker(void*) {
     auto& s = state();
+    cheeky::dcsvr::DcsSaveRetry save; // DCS Control: a failed save stays pending and is tried again after a pause.
     for (;;) {
-        WaitForSingleObject(s.save_event, INFINITE);
+        // DCS Control: wakes at least once a second for the live INI reload (dcs_live_reload_runtime.inc).
+        WaitForSingleObject(s.save_event, 1000);
         flush_log_ring(); // DCS Control (audit 2026-12-08, item 4): the trace lines of the last second
         try {
-            if (s.save_requested.exchange(false)) {
-                Settings settings; std::uint64_t revision;
-                { std::lock_guard lock(s.mutex); settings = configured_settings(); revision = s.revision; }
-                std::string error;
-                const auto success = write_settings_file(s.config, settings, error);
+            dcs_live_reload_check(s);
+            if (s.save_requested.exchange(false)) save.request();
+            if (const auto now = GetTickCount64(); save.due(now)) {
+                const auto save_try = save.attempt(now);
+                Settings settings; std::uint64_t revision{};
+                // DCS VR Control: fields changed only for this session are saved with their persisted values, start-only
+                // keys DCS Control changed with their staged values; an INI change that arrived meanwhile is taken first.
+                // One that still cannot be read is not overwritten: this save waits.
+                bool unread = false;
+                for (unsigned attempt = 0;; ++attempt) {
+                    dcs_live_reload_check(s);
+                    { std::lock_guard lock(s.mutex); settings = dcs_persisted_settings_locked(); revision = s.revision; }
+                    unread = cheeky::dcsvr::dcs_live_reload().stamp_changed(dcs_ini_stamp(s.config));
+                    if (attempt == 2 || !unread) break;
+                }
+                std::string error = "Cannot read the changed settings file";
+                const bool success = !unread && write_settings_file(s.config, settings, error);
+                if (success) { const auto saved = serialize_settings(settings); cheeky::dcsvr::dcs_live_reload().note_content(saved, saved); }
                 std::lock_guard lock(s.mutex);
-                if (success) s.saved_revision = revision;
-                else { s.message = error; log_error(error.c_str()); }
+                if (success) {
+                    s.saved_revision = revision;
+                    if (save.saved() > 1) {
+                        s.message = "Settings saved";
+                        trace_event("DCS Control: settings saved at attempt %u", save_try);
+                    }
+                } else if (save_try == 1) {
+                    error += "; trying again until it works";
+                    s.message = error; log_error(error.c_str());
+                }
             }
             if (s.report_requested.exchange(false)) {
                 const auto calibration = eye_calibration_stats();
@@ -436,6 +462,7 @@ extern "C" __declspec(dllexport) bool CheekyRuntime_Start(const CheekyRuntimeSta
                 }
             }
             update_settings(settings); s.revision = 1;
+            dcs_live_reload_start(s.config, settings); // DCS Control: the INI read at start is no reload.
             set_eye_calibration_learning(settings.eye_calibration_learned_method,
                 settings.eye_calibration_learned_signature, settings.eye_calibration_learned_sessions);
             s.save_event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
@@ -544,16 +571,18 @@ extern "C" __declspec(dllexport) void CheekyRuntime_Tick(std::uint64_t attachmen
                 gpu.recorded, gpu.submitted, gpu.completed, gpu.published, gpu.discarded,
                 gpu.waiting_submission, gpu.waiting_gpu, gpu.failures, gpu.last_error, native_observer_status().submissions);
         }
+        // DCS VR Control: under DCS quad focus DCS Control's own key owns DLSS 5; these keys would save to the INI.
+        const bool dcs_quad_focus = cheeky::dcsvr::dcs_quad_focus_env(); // read once per process
         static bool was_down{};
         const bool down = (GetAsyncKeyState(VK_MENU) & 0x8000) && (GetAsyncKeyState(VK_SHIFT) & 0x8000) && (GetAsyncKeyState(VK_OEM_2) & 0x8000);
-        if (down && !was_down) {
+        if (!dcs_quad_focus && down && !was_down) {
             auto settings = configured_settings(); settings.enabled = !settings.enabled; update_settings(settings); ++s.revision; request_save(s);
         }
         was_down = down;
         static bool nr_was_down{};
         const bool nr_down = (GetAsyncKeyState(VK_MENU) & 0x8000) &&
             (GetAsyncKeyState(VK_SHIFT) & 0x8000) && (GetAsyncKeyState(VK_OEM_PERIOD) & 0x8000);
-        if (nr_down && !nr_was_down) {
+        if (!dcs_quad_focus && nr_down && !nr_was_down) {
             auto settings = configured_settings();
             settings.nr_enabled = !settings.nr_enabled;
             update_settings(settings);
@@ -603,6 +632,7 @@ extern "C" __declspec(dllexport) bool CheekyRuntime_Command(std::uint64_t attach
         if (action == "save") { request_save(s); return true; }
         if (action == "reset_nr") { reset_dlss_nr(); return true; }
         auto settings = configured_settings();
+        std::vector<std::string> dcs_keys; // DCS VR Control: the keys this transaction sets.
         if (action == "defaults") {
             settings = Settings{};
         }
@@ -611,7 +641,7 @@ extern "C" __declspec(dllexport) bool CheekyRuntime_Command(std::uint64_t attach
                 s.message = "Unknown settings group"; return false;
             }
         }
-        else if (action == "set") {
+        else if (action == "set" || action == "set_session") {
             std::string line; unsigned count{};
             while (std::getline(in, line)) {
                 if (line.empty()) continue;
@@ -623,11 +653,23 @@ extern "C" __declspec(dllexport) bool CheekyRuntime_Command(std::uint64_t attach
                     s.message = "Rejected invalid settings transaction"; return false;
                 }
                 if (++count > 64) { s.message = "Too many settings"; return false; }
+                dcs_keys.emplace_back(std::string_view(line).substr(0, eq));
             }
             if (!count) return false;
         } else { s.message = "Unknown command"; return false; }
+        {
+            const auto before = serialize_settings(configured_settings()), after = serialize_settings(settings);
+            if (action == "set_session") cheeky::dcsvr::dcs_session_overrides().session(before, after, dcs_keys);
+            else if (action.starts_with("defaults")) {
+                cheeky::dcsvr::dcs_session_overrides().clear();
+                cheeky::dcsvr::dcs_live_reload().clear(); // DCS Control: staged INI values end with the defaults.
+            } else {
+                cheeky::dcsvr::dcs_session_overrides().persistent(before, after, dcs_keys);
+                cheeky::dcsvr::dcs_live_reload().forget(dcs_keys); // DCS Control: the overlay's own value replaces a staged one.
+            }
+        }
         update_settings(settings); ++s.revision; s.applied_request = id;
-        s.message = "Settings applied"; request_save(s); return true;
+        s.message = "Settings applied"; if (action != "set_session") request_save(s); return true;
     } catch (...) { return false; }
 }
 extern "C" __declspec(dllexport) bool CheekyUEVR_Command(std::uint64_t attachment, const char* command) {

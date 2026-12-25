@@ -5,6 +5,7 @@
 #include "runtime_search.hpp"
 #include "frame_cadence.hpp"
 #include "support_bundle.hpp"
+#include "dcs_live_reload.hpp"
 #include <uevr/API.h>
 #include <d3d12.h>
 #include <d3d11.h>
@@ -81,7 +82,9 @@ void wait_gpu(ID3D12Device* device, ID3D12CommandQueue* queue) {
     check(fence->SetEventOnCompletion(1, event), "SetEventOnCompletion");
     auto result = WaitForSingleObject(event, 10000); CloseHandle(event); require(result == WAIT_OBJECT_0, "GPU timeout");
 }
+#include "dcs_live_reload_tests.inc"
 void settings_tests(const std::filesystem::path& root) {
+    dcs_live_reload_tests();
     Settings s; require(s.d3d12_lower_hook, "Lower hook is the default");
     require(set_named_setting(s, "D3D12LowerHook", "false") && !s.d3d12_lower_hook, "Select higher hook");
     require(!set_named_setting(s, "D3D12LowerHook", "invalid"), "Reject invalid hook toggle");

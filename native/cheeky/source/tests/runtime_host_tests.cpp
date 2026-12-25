@@ -600,6 +600,7 @@ void verify_transport(CheekyRuntimeCommandFn command, CheekyRuntimeSnapshotFn ge
 }
 }
 
+#include "dcs_live_reload_host_tests.inc"
 int main(int argc, char** argv) {
     // The scenarios change DCSVR_QUAD_FOCUS inside this process: read it on every call (dcs_quad_focus_env.hpp).
     SetEnvironmentVariableW(L"DCSVR_QUAD_FOCUS_UNCACHED_FOR_TESTS", L"1");
@@ -626,6 +627,7 @@ int main(int argc, char** argv) {
             else if (arg == "--transport-release-drain") { transport = dx11 = release_drain = true; }
             else if (arg == "--transport-backpressure") { transport = dx11 = backpressure = true; }
             else if (arg == "--transport-forwarded") { transport = true; dx11 = true; forwarded_transport = true; }
+            else if (arg == "--dcs-live-reload") dcs_live_reload_mode = true;
             else if (arg.starts_with("--openvr-late-")) {
                 openvr_version = static_cast<unsigned>(std::stoul(arg.substr(14)));
                 require(openvr_version == 22 || openvr_version == 27 || openvr_version == 28 || openvr_version == 29, "Supported OpenVR fixture version");
@@ -640,6 +642,7 @@ int main(int argc, char** argv) {
             (std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64()));
         std::filesystem::create_directories(directory);
         const auto directory_text = directory.wstring();
+        printf("Test data: %s\n", directory.filename().string().c_str());
         HMODULE fake_openvr{};
         void* cached_compositor{};
         void* original_wait{};
@@ -744,7 +747,14 @@ int main(int argc, char** argv) {
             std::ofstream saved(directory / "CheekyFoveatedDLSS.ini");
             saved << "[CheekyFoveatedDLSS]\nSchemaVersion=1\nD3D11D3D12Transport=true\n";
         }
+        if (dcs_live_reload_mode) { std::ofstream saved(directory / "CheekyFoveatedDLSS.ini"); saved << dcs_writer_ini("1", "0.6", "1"); }
         require(start(&input) && attachment != 0, "Start before graphics discovery");
+        if (dcs_live_reload_mode) {
+            verify_dcs_live_reload(command, get, attachment, directory);
+            detach(attachment);
+            puts("PASS: DCS Control live INI reload: live keys applied, start-only keys staged, no reload of Cheeky's own saves");
+            return 0;
+        }
         if (uevr) require(contains(snapshot(get), "\"D3D11D3D12Transport\":true"), "UEVR loads saved transport preference");
         if (libovr_mode) {
             verify_libovr(libovr_mode, fake_libovr, fake_pvr, get, command, attachment);
