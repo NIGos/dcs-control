@@ -2887,18 +2887,13 @@ namespace openxr_api_layer {
 
             dcsvr::DepthFrame depth{};
             if (enabled) {
-                const XrExtent2Di& extent = proj->views[xr::QuadView::FocusLeft].subImage.imageRect.extent;
-                // DCSVR Far depth (0044): the two eyes' fields have one size, so eyes of different sizes are refused
-                // below (Aspect or Viewport), always: said once per session, and the app shows it.
-                const XrExtent2Di& extentRight = proj->views[xr::QuadView::FocusRight].subImage.imageRect.extent;
-                if (!m_dcsvrFarUnevenLogged && (extent.width != extentRight.width || extent.height != extentRight.height)) {
-                    Log(fmt::format("DCSVR Far depth: not applied, the headset's two eyes have images of different sizes "
-                                    "(focus {}x{} left, {}x{} right)\n",
-                                    extent.width, extent.height, extentRight.width, extentRight.height));
-                    m_dcsvrFarUnevenLogged = true;
-                }
+                // DCSVR Far depth (0052): each eye's depth against its own focus image; the two may differ in size.
+                const auto aspect = [&](uint32_t view) {
+                    const XrExtent2Di& extent = proj->views[view].subImage.imageRect.extent;
+                    return extent.height > 0 ? (float)extent.width / (float)extent.height : 0.f;
+                };
                 depth = depthImport.Validate(displayTime,
-                                             extent.height > 0 ? (float)extent.width / (float)extent.height : 0.f,
+                                             dcsvr::FocusAspect(aspect(xr::QuadView::FocusLeft), aspect(xr::QuadView::FocusRight)),
                                              m_dcsvrFarDepth.requireCoverage);
             }
             const bool depthValid = enabled && depth.reject == dcsvr::DepthReject::None && depth.view[0] && depth.view[1];
@@ -2997,7 +2992,7 @@ namespace openxr_api_layer {
                 using Reject = dcsvr::DepthReject;
                 Log(fmt::format("DCSVR Far depth: {} frames, {} warped ({} held), skipped {} without depth and {} at gain 0, gain {:.2f}, "
                                 "steps saccade {} blink {} cut {}; engine since start: {} pushes accepted, frames rejected missing {} "
-                                "frame {} generation {} flags {} projection {} aspect {} time {} swap {} viewport {} coverage {}; overlay coverage {} frames, "
+                                "frame {} generation {} flags {} projection {} aspect {} time {} swap {} coverage {}; overlay coverage {} frames, "
                                 "{:.2f}%% of the focus view drawn by overlays ({} samples, {} above {:.0f}%%), {} frames without it, copy read {}\n",
                                 stats.frames, stats.warped, stats.reused, stats.skipDepth, stats.skipGain, m_dcsvrFarControl.Gain(),
                                 stats.saccadeSteps, stats.blinkSteps, stats.cutSteps, depthImport.Accepted(),
@@ -3005,7 +3000,7 @@ namespace openxr_api_layer {
                                 depthImport.Rejects(Reject::Generation), depthImport.Rejects(Reject::Flags),
                                 depthImport.Rejects(Reject::Projection), depthImport.Rejects(Reject::Aspect),
                                 depthImport.Rejects(Reject::DisplayTime), depthImport.Rejects(Reject::Swap),
-                                depthImport.Rejects(Reject::Viewport), depthImport.Rejects(Reject::Coverage), m_dcsvrCoverageStats.frames,
+                                depthImport.Rejects(Reject::Coverage), m_dcsvrCoverageStats.frames,
                                 m_dcsvrCoverageStats.measured ? 100.0 * m_dcsvrCoverageStats.share / (double)m_dcsvrCoverageStats.measured : 0.0,
                                 m_dcsvrCoverageStats.measured, m_dcsvrCoverageStats.suspect, 100.0 * m_dcsvrFarDepth.overlaySuspectShare,
                                 m_dcsvrCoverageStats.missing, m_dcsvrCoverageEncoding ? "as its target" : "as the submitted image"));
@@ -5260,7 +5255,6 @@ namespace openxr_api_layer {
             if (!dcsvr::live::SameFarCurve(before, values)) {
                 dcsvr::live::FarCurve<dcsvr::DisparitySettings, dcsvr::FarDepthPreset>(values, m_dcsvrFarDepth);
                 m_dcsvrFarLogged = false;
-                m_dcsvrFarUnevenLogged = false;
             }
             // 0026: Far depth's key, polled by this thread; counted as held until released, so the press that set it in
             // DCS Control does not switch. Without a key the switch can no longer turn Far depth back on: on.
@@ -5892,7 +5886,6 @@ namespace openxr_api_layer {
         bool m_dcsvrFarFrameWarp{false};  // this display time's fields are valid for both eyes
         bool m_dcsvrFarWarp{false};       // and the projection layer being composited uses them
         bool m_dcsvrFarLogged{false};
-        bool m_dcsvrFarUnevenLogged{false};
         bool m_dcsvrFarNoMemoryLogged{false};
         uint64_t m_dcsvrFarFrames{0};
         std::chrono::steady_clock::time_point m_dcsvrFarStatsAt{};
