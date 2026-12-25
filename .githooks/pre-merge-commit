@@ -1,0 +1,5 @@
+#!/bin/sh
+# git runs this instead of pre-commit when a merge has no conflicts. What it refuses stays merged in the working copy:
+# mend it, git add it, then git commit ends the merge (git merge --abort drops it). A fast-forward and a cherry-pick run
+# no check at all: run scripts/check.ps1 after them.
+exec "$(dirname "$0")/pre-commit"
