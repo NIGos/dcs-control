@@ -86,7 +86,7 @@ def full(error):
         for f in os.listdir(src):
             q = os.path.join(src, f)
             if os.path.isfile(q) and os.path.getsize(q) < 64 << 20:
-                shutil.copy(q, a)
+                shutil.copy2(q, a)  # with its time: the reader looks for crash files up to the logs' last write
         shutil.copy(os.path.join(RUNS, R, 'rig', 'steps.log'), os.path.join(r, 'rig'))
         j = json.load(open(os.path.join(a, 'run.json'), encoding='utf-8-sig'))
         if error:

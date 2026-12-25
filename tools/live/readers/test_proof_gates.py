@@ -3,6 +3,7 @@ never read PASS / GO / CLEAN. Synthetic starts in the real line formats; no flig
   py -3 -I test_proof_gates.py"""
 import contextlib, datetime as dt, io, json, os, re, subprocess, sys, tempfile
 
+os.environ['DCSC_DCS_VERSION'] = '2.9.33.31054'  # the fixtures are of 2.9.33 (readout_verify2933 wants 2.9.34 by default since 2026-12-17)
 os.environ['DCSC_EXIT_SYSTEM'] = '0'      # exitrule: no machine-wide CrashDumps / WER reads in the synthetic tests
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)

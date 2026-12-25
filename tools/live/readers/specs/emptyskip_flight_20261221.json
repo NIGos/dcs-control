@@ -157,7 +157,7 @@
    "log": "module",
    "kind": "absent",
    "regex": "empty items lever: not started: ",
-   "why": "no prerequisite of the lever was missing"
+   "why": "no prerequisite of the lever was missing (before the terrain is loaded it says \"not there yet\", which is none)"
   },
   {
    "id": "empty_no_kill",
@@ -280,12 +280,11 @@
    "kind": "present",
    "regex": "empty items lever: list \\d+ (?:along the way )?made",
    "after": [
-    "empty items lever: a mission event",
     "empty items lever: list \\d+ (?:along the way )?made",
     "empty items lever: a mission event"
    ],
    "min": 1,
-   "why": "a list after the start's mission load and again after the restart's (the list is made again, not killed)"
+   "why": "a list again after the restart (the first mission event behind the first list; the start's own load may come before the lever is on, and the end is one as well)"
   },
   {
    "id": "report_lists",
@@ -308,10 +307,28 @@
    "id": "report_rerecord",
    "log": "module",
    "kind": "present",
-   "regex": "empty items lever: most chains list blocks the recordings did not have",
+   "regex": "empty items lever: (?:most chains list blocks|chains are refused for what) the recordings did not have",
    "report": true,
    "min": 1,
-   "why": "REPORT: recorded again for blocks"
+   "why": "REPORT: recorded again beside the list"
+  },
+  {
+   "id": "report_quiet",
+   "log": "module",
+   "kind": "present",
+   "regex": "empty items lever: quiet: ",
+   "report": true,
+   "min": 1,
+   "why": "REPORT: what was left out did not pay, and the lever rested"
+  },
+  {
+   "id": "report_back",
+   "log": "module",
+   "kind": "present",
+   "regex": "empty items lever: back after ",
+   "report": true,
+   "min": 1,
+   "why": "REPORT: ... and tried again"
   },
   {
    "id": "report_guard",

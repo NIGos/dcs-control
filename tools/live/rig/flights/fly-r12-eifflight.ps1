@@ -1,4 +1,4 @@
-﻿#Requires -Version 7
+#Requires -Version 7
 # fly-r12-eifflight.ps1 (2026-12-21, written before any flight of the flight mode): the flight test of [D3D] EmptyItemSkip=1 with
 # EmptyItemSkipFlight=1 (native/dcsqvcull/notes/empty-items-flight.md §8), UNATTENDED: nobody flies. Rule:
 # tools\live\readers\specs\emptyskip_flight_20261221.json (readout_logcheck.py; exactness and safety, no gain), then the per-phase
