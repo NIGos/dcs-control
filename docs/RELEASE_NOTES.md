@@ -34,6 +34,10 @@ City lights, stars and sun glare fixed with Quad Views, and cleaner frame genera
 - 3× could stay off for the rest of the flight after one failed start.
 - Foveated frame generation could lose its video memory savings for the rest of the flight after one late image.
 - Foveated frame generation drew the right eye too soft when its image is larger than the left one.
+- Changing **Motion resolution** or **Motion in both directions** in flight could freeze the picture.
+- Frame generation paused for a second whenever a kneeboard or another overlay opened.
+- The **Smoothness buffer** keeps working with a kneeboard or panel open.
+- Fixed 2× and 3× stay steadier after a missed frame on SteamVR and Virtual Desktop.
 
 **DLSS 5:**
 
