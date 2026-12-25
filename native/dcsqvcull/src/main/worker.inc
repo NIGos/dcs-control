@@ -493,7 +493,6 @@ DWORD WINAPI WorkerThread(void*) {
     bool k9 = keys.f9;
     bool k10 = keys.f10;
     bool k11 = keys.f11;
-    bool k8 = keys.f8;
     bool kT = keys.toggle;
     static bool fT = false;
     if (kT && !fT && ToggleEngine()) {
@@ -561,14 +560,6 @@ DWORD WINAPI WorkerThread(void*) {
         tviews::LogStatus();
       }
     }
-    static bool f8 = false;
-    if (k8 && !f8) {
-      bool on = !g_shadowDebugInvert.load();
-      g_shadowDebugInvert = on;
-      Log("hotkey: shadow debug invert %s (only the casters tightening removes are drawn)", on ? "ON" : "OFF");
-      Chime(on ? 1600 : 300, 120);
-    }
-    f8 = k8;
     if (k11 && !f11) {
       if (g_benchRunningFlag.load()) {
         g_benchAbort = true;
@@ -984,18 +975,15 @@ DWORD WINAPI WorkerThread(void*) {
       static uint64_t refreshPrev = 0;
       uint64_t tRefresh = timercache::RefreshesSince(&refreshPrev);  // R63: g_refreshes stays monotonic
       uint64_t shRend = g_shadowStats.shadowRend.exchange(0);
-      uint64_t shFrames = g_shadowStats.frames.exchange(0);
-      uint64_t shPlanes = g_shadowStats.planes.exchange(0);
-      uint64_t shNoLight = g_shadowStats.skipNoLight.exchange(0);
-      uint64_t shNoRecv = g_shadowStats.skipReceiver.exchange(0);
       if (calls == 0) continue;
       char classifyFaults[64] = "";  // only once the view classification faulted (HookCollect)
       if (const uint64_t cf = g_classifyFaults.load(std::memory_order_relaxed))
         snprintf(classifyFaults, sizeof(classifyFaults), " classify_faults=%llu%s", static_cast<unsigned long long>(cf),
                  g_classifyFaulted.load() ? " (latched off)" : "");
+      // shadow=dcs, planes/frame and skips are fixed text since the tighter caster culling was removed.
       Log("stats: %s%s boost=%s cull=%s engine=%s slabs=%s texdedupe=%s timer=%s refresh/s=%.0f keep=%.2f saccades/s=%.1f calls/s=%.1f quad/s=%.1f maxViews=%llu "
           "patched/quad=%.2f collect_ms/quad=%.3f collect_ms/s(all)=%.1f periph_rend/quad=%.0f "
-          "focus_rend/quad=%.0f shadow=%s%s shadow_rend/quad=%.0f planes/frame=%.2f skips(light/receiver)=%llu/%llu%s",
+          "focus_rend/quad=%.0f shadow=dcs shadow_rend/quad=%.0f planes/frame=0.00 skips(light/receiver)=0/0%s",
           g_enabled.load() ? "ON" : "OFF", g_faulted.load() ? " FAULTED" : "",
           // HookCollect's own condition for the boost (scene layout verified, a plausible stock thread limit)
           (g_partitionBoost.load() && g_sceneLayout.load() == 1 && g_defaultThreadsMax.load() - 1u < 32u) ? "on" : "off",
@@ -1003,10 +991,7 @@ DWORD WINAPI WorkerThread(void*) {
           sac / secs, calls / secs,
           q / secs, static_cast<unsigned long long>(mv), q ? double(pv) / q : 0.0,
           q ? usq / 1000.0 / q : 0.0, usa / 1000.0 / secs, q ? double(pr) / q : 0.0,
-          q ? double(fr) / q : 0.0, g_shadowTight.load() ? "tight" : "dcs",
-          g_shadowDebugInvert.load() ? "+invert" : "", q ? double(shRend) / q : 0.0,
-          shFrames ? double(shPlanes) / shFrames : 0.0, static_cast<unsigned long long>(shNoLight),
-          static_cast<unsigned long long>(shNoRecv), classifyFaults);
+          q ? double(fr) / q : 0.0, q ? double(shRend) / q : 0.0, classifyFaults);
     }
   }
   Log("payload: worker stopped");

@@ -79,24 +79,12 @@ void PerceptionGlobalsTick() {
   Log("perception: NGModel globals at NGModel+0x%x (the cockpit ipd's helmet and ownship matching)", a.globals);
 }
 
-void ApplyThreadsMax(void* scene) {
-  if (g_cfg.collectThreadsMax <= 0 || g_sceneLayout.load() != 1 || g_threadsApplied.exchange(true)) return;
-  auto* p = reinterpret_cast<uint32_t*>(static_cast<uint8_t*>(scene) + kSceneCollectThreadsMax);
-  uint32_t before = *p;
-  uint32_t v = static_cast<uint32_t>(g_cfg.collectThreadsMax);
-  if (v > 16) v = 16;
-  *p = v;
-  Log("scene: collect threads max %u -> %u", before, v);
-}
-
 // Returns false if an exception was raised; `patched` always reflects the
 // slots that were swapped so they can be restored.
 bool SehPrepare(uint32_t count, uint8_t* infos, Patch* patches, size_t maxPatches, int* pairs,
                 int* patched, std::vector<ViewInfo>* views) {
   __try {
     Prepare(count, infos, patches, maxPatches, pairs, patched, *views);
-    if (g_shadowTight.load() && *pairs >= 1 && !g_perceptionOnly.load(std::memory_order_relaxed))
-      PrepareShadows(count, infos, patches, maxPatches, patched);
     return true;
   } __except (EXCEPTION_EXECUTE_HANDLER) {
     g_faulted = true;
@@ -303,14 +291,13 @@ void __fastcall HookCollect(void* self, uint32_t count, uint8_t* infos, uint8_t*
     } else if (g_partitionBoost.load()) {
       if (*tmax < 8) *tmax = 8;
       if (flags < 7) flags = 7;
-    } else if (*tmax != g_defaultThreadsMax.load() && g_cfg.collectThreadsMax <= 0) {
+    } else if (*tmax != g_defaultThreadsMax.load()) {
       *tmax = g_defaultThreadsMax.load();
     }
-    ApplyThreadsMax(scene);
   }
 
   thread_local std::vector<ViewInfo> views;
-  // Every info slot is patched at most once by the views and once by the shadows.
+  // Every info slot is patched at most once, by the views.
   thread_local std::vector<Patch> patchBuf;
   // Sized only for calls we classify (count is DCS's; an unbounded count would
   // size the buffer from it), and a failed allocation must not throw through
@@ -508,8 +495,8 @@ void ApplyPacer() {
 }
 
 void ApplyCbUpload() {
-  if ((g_cbUploadSkipOn.load() || g_hookMeasure.load()) && !cbupload::Install()) return;
-  cbupload::SetAttached(g_cbUploadSkipOn.load() || g_hookMeasure.load());
+  if (g_hookMeasure.load() && !cbupload::Install()) return;
+  cbupload::SetAttached(g_hookMeasure.load());
 }
 
 void ApplyCbSkip() {

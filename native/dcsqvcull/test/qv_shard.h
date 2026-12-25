@@ -33,7 +33,7 @@ struct Cost {
 // The timing and gpu groups are not here (each kind has its own process).
 const Cost kCosts[] = {
     {"lptest", 1500}, {"fnvtest", 0}, {"iktest", 2300}, {"scdtest", 29}, {"r142test", 1500}, {"frustum", 0}, {"frame heap", 120},
-    {"allocator slabs", 39}, {"shadow caster", 51}, {"saccade", 0}, {"scene dll", 0}, {"shadow tex pure", 11}, {"gbbtest build", 15},
+    {"allocator slabs", 39}, {"saccade", 0}, {"scene dll", 0}, {"shadow tex pure", 11}, {"gbbtest build", 15},
     {"shadow tex ngmodel", 11}, {"sitest 1", 73000}, {"sitest cache", 212000}, {"sitest prewarm", 125000}, {"sttest", 16000}, {"sbtest", 15},
     {"putest", 39}, {"audiotest", 26000}, {"audiotest stress", 11000}, {"benchmark", 13000}, {"cktest", 18000}, {"cmtest", 21000}, {"r97test", 12000},
     {"vbsptest", 610}, {"dutest", 85}, {"gbbtest", 33}, {"ctxguardtest", 520}, {"wmtest", 1}, {"d2933test", 97}, {"rstest", 3100}, {"rs1test", 540},

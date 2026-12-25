@@ -144,9 +144,6 @@ Prefetch	SpinCap	tuning of the prefetch fix (0.7), default 600 ships, 0 = off, h
 Profile	*	measure only (sampling profiler window), dev ini
 OwnCensus	*	measure only: which terrain items our own code could draw from kept records, and what those rely on (terrain_own.h), developer ini, default 0
 RtMeasure	*	measure only (rt-audit 2026-12-05 round) and the EmptySkip research parts (engine parts under the kill switch, default 0; EmptySkip also needs [Dev] EmptySkipResearch); dev ini
-Shadow	FloorY	tuning of TightCasters (research, off)
-Shadow	MarginFrac	tuning of TightCasters (research, off)
-Shadow	MarginMin	tuning of TightCasters (research, off)
 Shadows	CascadeCacheMarginPct	tuning of CascadeCache, default ships
 Shadows	CascadeCacheMask	tuning of CascadeCache, default ships
 Shadows	CascadeCacheMaxAge	tuning of CascadeCache, default ships

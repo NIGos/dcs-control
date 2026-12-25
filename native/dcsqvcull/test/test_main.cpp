@@ -1414,7 +1414,7 @@ int main(int argc, char** argv) {
   if (QvGroup("r142test")) r142test::Run();  // R142: ini reload diff and engine key set (the LoadConfig kill-switch checks: "R142 reload")
   alignas(64) static uint8_t periph[0x700], focus[0x700];
   Vec3 eye{1000.0, 50.0, -2000.0}, fwd{0, 0, 1}, up{0, 1, 0};
-  // The views and volumes the group "frustum" builds and the groups "shadow caster" and "saccade" read (they run in
+  // The views and volumes the group "frustum" builds and the group "saccade" reads (they run in
   // its process: qvshard::GroupWith).
   alignas(64) static uint8_t vols[4][0x700];
   std::vector<ViewInfo> views;
@@ -1624,23 +1624,6 @@ int main(int argc, char** argv) {
       const HMODULE notSelf = frameheap::OtherImporter(&self, 1, "KERNEL32.dll", "GetCurrentProcess");
       Check(other && !none && notSelf != self,
             "frame heap R3: the import scan finds another importer of a function and skips the known ones");
-    }
-    // D4: the timer resolution request only on a change; released only if this payload made it.
-    {
-      const bool wasSet = g_timerResSet;
-      SetTimerResolution(false);
-      const uint64_t c0 = g_timerResCalls;
-      SetTimerResolution(false);  // never set by us: no FALSE call
-      const bool noRelease = g_timerResCalls == c0 && !g_timerResSet;
-      SetTimerResolution(true);
-      const bool set = g_timerResCalls == c0 + 1 && g_timerResSet;
-      SetTimerResolution(true);  // a reload with the same value: no call
-      const bool same = g_timerResCalls == c0 + 1;
-      SetTimerResolution(false);
-      const bool released = g_timerResCalls == c0 + 2 && !g_timerResSet;
-      SetTimerResolution(wasSet);
-      Check(noRelease && set && same && released,
-            "D4: NtSetTimerResolution only when the value changes, FALSE only after our own TRUE");
     }
     // D2: the cost-weight scale from the occupied slots equals the whole-table walk (random objects, costs and
     // weights, evictions and a rebuild in between).
@@ -1913,129 +1896,6 @@ int main(int argc, char** argv) {
     Check(totalSlow > 0 && totalSlow < totalCalls / 10, "slabs serve most requests without the lock");
     g_allocSlabsOn = false;
     allocslab::g_tramp = nullptr;
-  }
-
-  // Shadow caster tightening: no caster whose shadow can reach a view may be
-  // removed, and some casters must be removed.
-  if (QvGroupWith("shadow caster", "frustum")) {
-    g_enabled = false;
-    const Vec3 L = Normalize(Vec3{0.3, -0.7, 0.6});
-    auto basis = [&](double rot, Vec3& X, Vec3& Y) {
-      Vec3 x0 = Normalize(Cross(L, Vec3{0, 1, 0}));
-      Vec3 y0 = Cross(x0, L);
-      X = x0 * std::cos(rot) + y0 * std::sin(rot);
-      Y = Cross(X, L);
-    };
-    auto makeBox = [&](uint8_t* vol, Vec3 X, Vec3 Y, Vec3 c, double hx, double hy, double back, double front) {
-      memset(vol, 0, kVolSize);
-      Vec3 ax[3] = {X, Y, L};
-      double lo[3] = {Dot(X, c) - hx, Dot(Y, c) - hy, Dot(L, c) - back};
-      double hi[3] = {Dot(X, c) + hx, Dot(Y, c) + hy, Dot(L, c) + front};
-      for (int a = 0; a < 3; ++a) {
-        WritePlane(vol, 2 * a, Plane{ax[a], -lo[a]});
-        WritePlane(vol, 2 * a + 1, Plane{ax[a] * -1.0, hi[a]});
-      }
-      *reinterpret_cast<int32_t*>(vol + kPlaneCount) = 6;
-    };
-    alignas(64) static uint8_t casc[4][0x700], terr[0x700];
-    static uint8_t sinfos[9 * kCollectionInfoStride];
-    memset(sinfos, 0, sizeof(sinfos));
-    Vec3 X, Y;
-    basis(0.0, X, Y);
-    const double ext[4] = {30, 120, 900, 5000};
-    for (int c = 0; c < 4; ++c) {
-      Vec3 mid = eye + fwd * (ext[c] * 0.5);
-      makeBox(casc[c], X, Y, mid, ext[c], ext[c], ext[c] * 2, ext[c]);
-    }
-    Vec3 X2, Y2;
-    basis(0.2, X2, Y2);
-    makeBox(terr, X2, Y2, eye, 60000, 60000, 60000, 60000);
-    for (int i = 0; i < 4; ++i)
-      *reinterpret_cast<uint8_t**>(sinfos + i * kCollectionInfoStride + kCiClipVolume) = vols[i];
-    for (int c = 0; c < 4; ++c) {
-      uint8_t* ci = sinfos + (4 + c) * kCollectionInfoStride;
-      *reinterpret_cast<uint16_t*>(ci + kCiShadingModel) = 14;
-      *reinterpret_cast<uint8_t**>(ci + kCiClipVolume) = casc[c];
-    }
-    *reinterpret_cast<uint16_t*>(sinfos + 8 * kCollectionInfoStride + kCiShadingModel) = 15;
-    *reinterpret_cast<uint8_t**>(sinfos + 8 * kCollectionInfoStride + kCiClipVolume) = terr;
-
-    Patch sp[32];
-    int sn = 0;
-    g_shadowDebugInvert = false;
-    for (int pass = 0; pass < 3; ++pass) {
-    // pass 0: terrain map present (exact light); 1: tracking the cached light;
-    // 2: no reference, both non-horizontal axes treated as possible lights.
-    if (pass == 1) *reinterpret_cast<uint8_t**>(sinfos + 8 * kCollectionInfoStride + kCiClipVolume) = nullptr;
-    if (pass == 2) g_lightValid = false;
-    sn = 0;
-    PrepareShadows(9, sinfos, sp, 32, &sn);
-    Check(sn == 4, "all four cascades get a tightened volume");
-
-    // Receivers as plane lists, for the reference ray test.
-    std::vector<std::vector<Plane>> recv(4);
-    for (int i = 0; i < 4; ++i) ReadPlanes(vols[i], recv[i]);
-    // A receiver samples a cascade only inside its footprint (the box slabs
-    // across the light) and nothing visible lies below the floor height.
-    auto rayHits = [&](Vec3 p, const std::vector<Plane>& box) {
-      for (const auto& recvPlanes : recv) {
-        std::vector<Plane> pl = recvPlanes;
-        for (const Plane& q : box)
-          if (std::fabs(Dot(q.n, L)) < 0.999) pl.push_back(q);
-        pl.push_back({Vec3{0, 1, 0}, -g_cfg.shadowFloorY});
-        double t0 = 0, t1 = 1e6;
-        for (const Plane& q : pl) {
-          double a = Dot(q.n, L), b = Dot(q.n, p) + q.d;  // need b + a t >= 0
-          if (std::fabs(a) < 1e-12) {
-            if (b < 0) t1 = -1;
-          } else if (a > 0) {
-            t0 = std::max(t0, -b / a);
-          } else {
-            t1 = std::min(t1, -b / a);
-          }
-        }
-        if (t0 <= t1) return true;
-      }
-      return false;
-    };
-    int violations = 0, removed = 0, total = 0, addedMax = 0;
-    uint32_t seed = 12345;
-    auto rnd = [&]() {
-      seed = seed * 1664525u + 1013904223u;
-      return (seed >> 8) / double(1 << 24);
-    };
-    for (int c = 0; c < 4; ++c) {
-      uint8_t* tv = *reinterpret_cast<uint8_t**>(sinfos + (4 + c) * kCollectionInfoStride + kCiClipVolume);
-      int np = *reinterpret_cast<int32_t*>(tv + kPlaneCount);
-      addedMax = std::max(addedMax, np - 6);
-      std::vector<Plane> all;
-      ReadPlanes(tv, all);
-      std::vector<Plane> box;
-      ReadPlanes(casc[c], box);
-      for (int k = 0; k < 20000; ++k) {
-        Vec3 mid = eye + fwd * (ext[c] * 0.5);
-        Vec3 p = mid + X * ((rnd() * 2 - 1) * ext[c]) + Y * ((rnd() * 2 - 1) * ext[c]) +
-                 L * ((rnd() * 3 - 2) * ext[c]);
-        bool inBox = true;
-        for (const Plane& q : box)
-          if (Dot(q.n, p) + q.d < 0) inBox = false;
-        if (!inBox) continue;
-        ++total;
-        bool kept = true;
-        for (const Plane& q : all)
-          if (Dot(q.n, p) + q.d < 0) kept = false;
-        if (!kept) ++removed;
-        if (!kept && rayHits(p, box)) ++violations;
-      }
-    }
-    for (int i = 0; i < sn; ++i) *reinterpret_cast<uint8_t**>(sp[i].slot) = sp[i].original;
-    printf("     shadow tightening pass %d: %d of %d box points removed, max %d planes added\n", pass, removed, total,
-           addedMax);
-    Check(violations == 0, "no removed caster can shadow a view");
-    Check(removed > total / 20, "tightening removes a meaningful share of the cascade boxes");
-    Check(*reinterpret_cast<uint8_t**>(sinfos + 4 * kCollectionInfoStride + kCiClipVolume) == casc[0],
-          "cascade restore");
-    }
   }
 
   // Saccade detection: same views twice = no hold, moved focus = hold.
@@ -3199,7 +3059,6 @@ int main(int argc, char** argv) {
     g_cfg.suiteProfile = true;
     g_cfg.profileSeconds = 2;
     g_cfg.suiteBenchCull = false;
-    g_cfg.suiteBenchThreads = false;
     SuiteThread(nullptr);
     WIN32_FIND_DATAW fd;
     HANDLE h = FindFirstFileW(L"./report_*.txt", &fd);

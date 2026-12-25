@@ -222,9 +222,9 @@ void* OrigForSlow(void** vt, int slot) {
 
 using Ctx = ID3D11DeviceContext1;
 
-// 0 = count only, 1 = skip redundant calls, 2 = verify: redundant calls are
-// still forwarded, but first the real binding is read back from d3d11 and
-// compared with the shadow, so a skip that would have been wrong is counted.
+// 0 = count only, 2 = verify: before a redundant call is forwarded the real
+// binding is read back from d3d11 and compared with the shadow, so a wrong
+// "redundant" is counted. (1 was the removed [D3D] Filter.)
 std::atomic<int>& g_mode = g_d3dMode;
 std::atomic<int> g_depthSamples{0};
 std::mutex g_sampleMutex;
@@ -250,17 +250,12 @@ bool SameRange(T** got, UINT n, T* const* want) {
   return same;
 }
 
-// Shared tail of every state hook: count, then skip / verify / forward.
+// Shared tail of every state hook: count, verify, forward.
 #define DISPATCH(OP, SAME, VERIFY, CALL)        \
   do {                                          \
     bool same_ = (SAME);                        \
-    int m_ = Mode();                            \
-    if (m_ == 1) {                              \
-      if (same_) return;                        \
-    } else {                                    \
-      Count(OP, same_);                         \
-      if (same_ && m_ == 2 && !(VERIFY)) Mismatch(OP); \
-    }                                           \
+    Count(OP, same_);                           \
+    if (same_ && Mode() == 2 && !(VERIFY)) Mismatch(OP); \
     CALL;                                       \
   } while (0)
 
@@ -540,10 +535,6 @@ std::atomic<bool> g_stopRefresher{false};
 std::atomic<uint64_t> g_reverts{0};
 
 std::atomic<uint64_t> g_rewrites{0}, g_variantSwitches{0};
-
-// false: the refresher keeps d3d11's own pointers in the table (no hook
-// overhead at all); true: hooks are (re)applied.
-std::atomic<bool> g_hooksWanted{true};
 
 // [DLSS] ReplayLean (fixation_depth.h MaskKeep): context calls other than OMSetRenderTargets* that can change what is bound
 // to the output merger, counted after the call by the payload's standing hooks in those slots (split_filter.h:
@@ -957,7 +948,7 @@ DWORD WINAPI Refresher(void*) {
   SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
   HANDLE timer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
   while (!g_stopRefresher.load()) {
-    if (!SafeRefresh(g_hooksWanted.load())) {
+    if (!SafeRefresh(true)) {
       Log("d3d meter: context table no longer accessible; refresher stopped");
       break;
     }

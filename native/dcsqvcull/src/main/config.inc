@@ -25,14 +25,12 @@ struct Config {
   int saccadeHoldFrames = 6;     // frames without exclusion after a saccade
   double focusRatio = 0.80;      // focus half-angle must be below ratio * peripheral
   double apexTolerance = 0.02;   // metres between focus and peripheral eye position
-  int collectThreadsMax = 0;     // 0 = leave DCS default
   int statsIntervalSec = 10;     // [Log] StatsIntervalSec: the "stats:" line (10 since the overhead audit 2026-12-08, was 2)
   int dumpViews = 0;             // [Log] DumpViews: view dumps to the log, formatted on the render thread at the first 3D frame (~700 lines, 1-2 ms once; 0 since the overhead audit 2026-12-08, 1 before)
   int benchBlocks = 24;          // A/B benchmark: number of blocks (even)
   int benchBlockSec = 5;
   double benchSettleSec = 1.0;   // ignored time at the start of each block
   int benchAutoStartSec = 0;     // >0: start automatically this long after quad views appear
-  int benchThreadsB = 12;
   int profileSeconds = 20;
   int profileThreads = 24;
   int profilePeriodMs = 2;
@@ -40,18 +38,10 @@ struct Config {
   bool suiteProfile = false;
   bool suiteSelfTest = false;
   bool suiteBenchPartition = false;
-  bool suiteBenchIsolation = false;
-  bool suiteBenchTimerRes = false;
   bool diagnostics = false;      // measurement hooks always on
   int toggleVk = 122;            // [Hotkeys] Toggle, default Alt+Shift+F11
   int toggleMods = 6;
-  bool developerKeys = false;    // Ctrl+Alt+F8/F9/F10/F12/PgUp/PgDn
-  bool shadowTight = false;      // tighter cascade caster culling (shadow_tight.h)
-  bool shadowDebugInvert = false;
-  double shadowMarginFrac = 0.03;
-  double shadowMarginMin = 2.0;
-  double shadowFloorY = -1000.0;  // lowest visible receiver height (m)
-  bool suiteBenchShadow = false;
+  bool developerKeys = false;    // Ctrl+Alt+F9/F10/F12/PgUp/PgDn
   bool allocSlabs = false;       // [Model] AllocSlabs, per-thread slabs for NGModel's instance-data allocator
   int slabBytes = 4096;
   bool suiteBenchAllocSlabs = false;
@@ -68,8 +58,6 @@ struct Config {
   bool costWeights = false;       // [Scene] CostWeights
   bool suiteBenchCostWeights = false;
   bool suiteTerrain = false;
-  bool cbUploadSkip = false;      // [Effects] SkipSameConstantUpload
-  bool suiteBenchCbUpload = false;
   bool pacerLowPower = false;     // [General] LowPowerPacer
   int pacerTimeoutUs = 10;
   bool suiteBenchPacer = false;
@@ -459,12 +447,8 @@ struct Config {
   int suiteRunnableThreadsEvery = 16; // [Suite] RunnableThreadsEvery: frames between snapshots
   uint32_t bigPageBytes = 4u << 20;  // [Model] BigPageBytes
   bool suiteBenchFrameHeap = false;     // [Suite] MotionProfile: CPU profile of the sweep's translation phase        // [Suite] Quick: configuration check + A/B only
-  int suiteBenchFilter = 0;  // 1 = end-to-end A/B, 2 = also filter vs hooks
-  bool d3dFilter = false;        // skip redundant D3D11 state calls
-  bool fineTimer = false;
   bool partitionBoost = false;
   bool suiteBenchCull = false;
-  bool suiteBenchThreads = false;
   bool suiteBenchTimer = false;
   bool d3dMeter = false;         // [D3D] Meter: count redundant D3D11 state calls (diagnostic)
   bool shaderTimeCache = true;   // cache dx11backend's per-draw ED_get_time
@@ -871,9 +855,7 @@ cpass::Cfg g_colorCfg;
 bool g_starSize = false;  // [Color] StarSize (star_size.h), config thread
 int g_colorKeyVk = 0, g_colorKeyMods = 0;  // [Color] ModeKey, off unless set
 std::atomic<int> g_colorKeyMode{-1};
-std::atomic<int> g_d3dMode{0};  // D3D11 filter mode, see d3dstate.h
-std::atomic<bool> g_shadowTight{false};        // shadow_tight.h
-std::atomic<bool> g_shadowDebugInvert{false};  // draw only the casters that would be removed
+std::atomic<int> g_d3dMode{0};  // D3D11 state-call meter: 0 count, 2 verify (d3dstate.h)
 std::atomic<uint64_t> g_frameShadowRend{0};    // cascade renderables of the last quad frame (benchmark)
 std::atomic<bool> g_allocSlabsOn{false};       // alloc_slab.h
 std::atomic<uint32_t> g_allocSlabBytes{4096};
@@ -896,7 +878,6 @@ std::atomic<bool> g_triPlainOn{false};         // tricount (alloc_slab.h)
 std::atomic<bool> g_cbSkipOn{false};           // cbskip (tex_bind.h)
 std::atomic<bool> g_costWeightsOn{false};      // part_weights.h
 std::atomic<bool> g_costWeightsSanity{false};
-std::atomic<bool> g_cbUploadSkipOn{false};     // cbupload (tex_bind.h)
 std::atomic<bool> g_pacerLowPowerOn{false};    // pacer.h
 std::atomic<bool> g_taskClockOn{false};        // edtime.h
 std::atomic<bool> g_frameHeapOn{false};        // frame_heap.h
@@ -913,25 +894,6 @@ std::atomic<uint64_t> g_frameHeapGen{1};
 std::atomic<int64_t> g_sceneChangeQpc{0};
 std::atomic<bool> g_shadowTexSkipOn{false};    // shadow_tex.h        // time the allocator/texture hooks (suite counters only)
 
-// System timer resolution for the DCS process (NtSetTimerResolution, 100 ns
-// units). DCS reports 15.5 ms; Sleep(1) then lasts up to a full tick.
-// D4: the request is made only when it changes, and released (FALSE) only if this payload made it (TRUE): every
-// config reload called it, and a FALSE without a TRUE first could drop a request it never made.
-ULONG g_timerResCurrent = 0;
-bool g_timerResSet = false;  // this payload holds a 0.5 ms request
-uint64_t g_timerResCalls = 0;  // NtSetTimerResolution calls made (tests)
-bool SetTimerResolution(bool fine) {
-  using Fn = LONG(NTAPI*)(ULONG, BOOLEAN, PULONG);
-  static Fn fn = reinterpret_cast<Fn>(GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtSetTimerResolution"));
-  if (!fn) return false;
-  if (fine == g_timerResSet) return true;  // nothing to change
-  ULONG actual = 0;
-  const LONG st = fn(5000, fine ? TRUE : FALSE, &actual);
-  ++g_timerResCalls;
-  g_timerResCurrent = actual;
-  if (st == 0) g_timerResSet = fine;
-  return st == 0;
-}
 // OpenXR session state tracked from dcs.log by the worker thread.
 std::atomic<bool> g_xrFocused{true};
 std::atomic<uint64_t> g_focusLosses{0};
@@ -1096,13 +1058,10 @@ void PerceptionOnlyFlags() {
   g_triPlainOn = false;
   g_cbSkipOn = false;
   g_costWeightsOn = false;
-  g_cbUploadSkipOn = false;
   g_pacerLowPowerOn = false;
   g_taskClockOn = false;
   g_frameHeapOn = false;
   g_shadowTexSkipOn = false;
-  g_shadowTight = false;
-  g_shadowDebugInvert = false;
   g_d3dMode = 0;
 }
 
@@ -1123,6 +1082,7 @@ struct RetiredKey {
 };
 constexpr const char* kRetFbc = "R53 / R38 rank 2 focus broadcast, research_archive\\R53_R38_focus_broadcast";
 constexpr const char* kRetPif = "R38 rank 1 periph inst filter, research_archive\\R38_periph_inst_filter";
+constexpr const char* kRetOld = "closed shadow, thread, timer and D3D11 call experiments, tag archive/2026-12-25/before-cleanup";
 constexpr const char* kRetR40 = "R40 [Color] grading (superseded by R42 Mode), research_archive\\R40_color_grading";
 constexpr const char* kRetGpu = "R26-R29 closed GPU probes, research_archive\\R26_R29_closed_gpu_probes";
 constexpr const char* kRetOvl = "R74b cockpit mask overlay (value 128, producer retired in R107; 128 stays reserved)";
@@ -1146,6 +1106,17 @@ const RetiredKey kRetiredKeys[] = {
     {L"D3D", L"PeriphInstCoreShape", kRetPif, kTuning},
     {L"Suite", L"PeriphInstTiming", kRetPif, kSwitch},
     {L"Suite", L"PeriphInstVerify", kRetPif, kSwitch},
+    {L"Shadow", L"TightCasters", kRetOld, kSwitch},
+    {L"Scene", L"CollectThreadsMax", kRetOld, kSwitch},
+    {L"Scene", L"FineTimerResolution", kRetOld, kSwitch},
+    {L"Effects", L"SkipSameConstantUpload", kRetOld, kSwitch},
+    {L"D3D", L"Filter", kRetOld, kSwitch},
+    {L"Suite", L"BenchShadow", kRetOld, kSwitch},
+    {L"Suite", L"BenchThreads", kRetOld, kSwitch},
+    {L"Suite", L"BenchIsolation", kRetOld, kSwitch},
+    {L"Suite", L"BenchTimerRes", kRetOld, kSwitch},
+    {L"Suite", L"BenchCbUpload", kRetOld, kSwitch},
+    {L"Suite", L"BenchFilter", kRetOld, kSwitch},
     {L"Color", L"SrgbMatch", kRetR40, kSwitch},
     {L"Color", L"BlackFloor", kRetR40, kSwitch},
     {L"Color", L"Contrast", kRetR40, kSwitch},

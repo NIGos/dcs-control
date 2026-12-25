@@ -21,7 +21,8 @@ bytes, a table, a CPU copy, and a new bind per stage. Today those binds are drop
 
 ## What the known numbers said before the bench
 
-- `tools/cb_upload_bench`, repeated twice on 2026-12-08 (RTX 5090, thread pinned, other load 14-33 % of the CPU): one
+- `tools/cb_upload_bench` (removed, tag `archive/2026-12-25/before-cleanup`), repeated twice on 2026-12-08 (RTX 5090,
+  thread pinned, other load 14-33 % of the CPU): one
   upload **with its two binds** costs 45-46 ns at 304 bytes and 67-71 ns at 2,176 bytes; one ring slice (map, copy, two
   offset binds) 60-62 and 79-97 ns. A ring slice is slower than the upload it replaces, so a ring pays only through hits.
 - The claim's 2,104 hits (1,181 + 923) at 45-71 ns are 0.09-0.15 ms per frame if a hit cost **nothing**. The debate says
