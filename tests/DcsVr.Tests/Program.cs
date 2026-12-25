@@ -5122,6 +5122,19 @@ Test("Low-memory frame generation: off by default, saved only when on, waits for
     Require(VramAdvice.Lighter(fg).Contains("Low-memory frame generation") && !VramAdvice.Lighter(fg with { FrameGenLowMemory = true }).Contains("Low-memory")
         && !VramAdvice.Lighter(fg with { QuadViews = QuadProvider.QuadViewsFoveated }).Contains("Low-memory"), VramAdvice.Lighter(fg));
 });
+Test("Compare: every setting with pictures has both in the app, whole (git once took a byte out of three of them)", () =>
+{
+    var ui = Path.Combine(workspace, "src/DcsVr.App/ui");
+    var named = System.Text.RegularExpressions.Regex.Matches(File.ReadAllText(Path.Combine(ui, "catalog.js")), @"compare:\{pictures:'([a-z-]+)'").Select(m => m.Groups[1].Value).ToArray();
+    var expected = named.SelectMany(n => new[] { n + "-off.webp", n + "-on.webp" }).Order().ToArray();
+    Require(named.Length >= 2 && Directory.GetFiles(Path.Combine(ui, "compare")).Select(f => Path.GetFileName(f)!).Order().SequenceEqual(expected), string.Join(", ", expected));
+    foreach (var name in expected)
+    {
+        var bytes = File.ReadAllBytes(Path.Combine(ui, "compare", name));
+        Require(Encoding.ASCII.GetString(bytes, 0, 4) == "RIFF" && Encoding.ASCII.GetString(bytes, 8, 4) == "WEBP" && BitConverter.ToUInt32(bytes, 4) + 8 == bytes.Length, name + ": the length in its header is not the file's");
+    }
+    Require(File.ReadAllText(Path.Combine(workspace, ".gitattributes")).Contains("*.webp binary"), "git keeps them as they are");
+});
 Test("The occlusion fill of the 0.7.1 development builds is gone: a profile with it (a mode, a bool, frameGenOcclusionFillOverHud) loads without it", () =>
 {
     foreach (var json in new[] { "{\"frameGenOcclusionFill\":true}", "{\"frameGenOcclusionFill\":true,\"frameGenOcclusionFillOverHud\":true}",
