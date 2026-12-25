@@ -960,6 +960,7 @@ namespace openxr_api_layer {
                     m_eyeSpace = XR_NULL_HANDLE;
                     m_eyeTrackerFB = XR_NULL_HANDLE;
                     m_useQuadViews = false;
+                    m_fullFovResolution = {};  // DCSVR eye views (0055): the next session's own
 
                     m_session = XR_NULL_HANDLE;
                 }
@@ -1163,6 +1164,8 @@ namespace openxr_api_layer {
                                         return XR_ERROR_VALIDATION_FAILURE;
                                     }
                                 }
+
+                                dcsvrFollowViews(session, viewLocateInfo->displayTime, viewState->viewStateFlags, views);
 
                                 if (viewState->viewStateFlags &
                                     (XR_VIEW_STATE_POSITION_VALID_BIT | XR_VIEW_STATE_ORIENTATION_VALID_BIT)) {
@@ -1860,6 +1863,9 @@ namespace openxr_api_layer {
 
                     std::set<XrSwapchain> swapchainsToRelease;
 
+                    // DCSVR eye views (0055): the eyes' views of this frame, for everything that draws or shows them.
+                    m_dcsvrFrameViews = m_dcsvrEyeViews.At(frameEndInfo->displayTime);
+
                     for (uint32_t i = 0; i < frameEndInfo->layerCount; i++) {
                         if (!frameEndInfo->layers[i]) {
                             return XR_ERROR_LAYER_INVALID;
@@ -1889,8 +1895,8 @@ namespace openxr_api_layer {
                                 dcsvr::TemporalEye eyes[xr::StereoView::Count];
                                 for (uint32_t eye = 0; eye < xr::StereoView::Count; eye++) {
                                     const XrQuaternionf& pose = proj->views[eye].pose.orientation;
-                                    const XrQuaternionf& inView = m_cachedEyePoses[eye].orientation;
-                                    const XrFovf& fov = m_cachedEyeFov[eye];
+                                    const dcsvr::FocusTurn& inView = m_dcsvrFrameViews.turn[eye];
+                                    const XrFovf fov = dcsvrFrameFov(eye);
                                     eyes[eye].pose = {pose.x, pose.y, pose.z, pose.w};
                                     eyes[eye].eyeInView = {inView.x, inView.y, inView.z, inView.w};
                                     eyes[eye].fov = {std::tan(fov.angleLeft), std::tan(fov.angleRight), std::tan(fov.angleUp), std::tan(fov.angleDown)};
@@ -2012,7 +2018,7 @@ namespace openxr_api_layer {
                                 // Patch the view to reference the new swapchain at full FOV.
                                 XrCompositionLayerProjectionView& patchedView =
                                     projectionViewAllocator.back()[viewIndex];
-                                patchedView.fov = m_cachedEyeFov[viewIndex];
+                                patchedView.fov = dcsvrFrameFov(viewIndex);
                                 if (dcsvrTwoLayers) {
                                     // DCSVR two layers: the periphery at its own size, from our pass or, with no
                                     // periphery pass (now or earlier in the session), the application's own image as
@@ -2622,6 +2628,12 @@ namespace openxr_api_layer {
                 return false;
             }
 
+            // DCSVR eye views (0055): called valid, but no rotation.
+            if (!dcsvr::Usable(dcsvrTurn(eyeGaze.gaze[xr::StereoView::Left].gazePose)) ||
+                !dcsvr::Usable(dcsvrTurn(eyeGaze.gaze[xr::StereoView::Right].gazePose))) {
+                return false;
+            }
+
             if (!getStateOnly) {
                 // Average the poses from both eyes.
                 const auto gaze = LoadXrPose(Pose::Slerp(
@@ -2658,7 +2670,7 @@ namespace openxr_api_layer {
             }
             TraceLoggingWrite(g_traceProvider, "EyeGazeInteraction", TLArg(location.locationFlags, "LocationFlags"));
 
-            if (!Pose::IsPoseValid(location.locationFlags)) {
+            if (!Pose::IsPoseValid(location.locationFlags) || !dcsvr::Usable(dcsvrTurn(location.pose))) {
                 return false;
             }
 
@@ -2693,6 +2705,12 @@ namespace openxr_api_layer {
             case Tracker::EyeGazeInteraction:
                 result = getEyeGazeInteraction(time, getStateOnly, unitVector);
                 break;
+            }
+
+            // DCSVR eye views (0055): a gaze that is not finite is no gaze. Kept as the last good one it sent the focus to
+            // the middle and back.
+            if (result && !getStateOnly && !std::isfinite(unitVector.x + unitVector.y + unitVector.z)) {
+                result = false;
             }
 
             if (result) {
@@ -3913,7 +3931,7 @@ namespace openxr_api_layer {
                 ProjectionVSConstants projection;
                 {
                     const DirectX::XMMATRIX baseLayerViewProjection =
-                        ComposeProjectionMatrix(m_cachedEyeFov[viewIndex], NearFar{0.1f, 20.f});
+                        ComposeProjectionMatrix(dcsvrFrameFov(viewIndex), NearFar{0.1f, 20.f});
                     const DirectX::XMMATRIX layerViewProjection =
                         ComposeProjectionMatrix(focusView.fov, NearFar{0.1f, 20.f});
 
@@ -3940,7 +3958,7 @@ namespace openxr_api_layer {
                 // DCSVR Far depth: this eye's field moves the focus sample and the periphery sample alike
                 // (dcsvr_depthwarp_ps.hlsli). Without it every Far depth constant stays 0 and nothing is bound at t2.
                 if (m_dcsvrFarWarp && m_dcsvrField[viewIndex].srv) {
-                    const XrFovf& eyeFov = m_cachedEyeFov[viewIndex];
+                    const XrFovf eyeFov = dcsvrFrameFov(viewIndex);
                     drawing.dcsvrWarp[0] = 1.f;
                     // Focus uv to periphery uv: the focus view's tangent span over the composited view's (one orientation).
                     drawing.dcsvrWarp[1] = (std::tan(focusView.fov.angleRight) - std::tan(focusView.fov.angleLeft)) /
@@ -4538,7 +4556,7 @@ namespace openxr_api_layer {
                                  ID3D11ShaderResourceView* peripherySource,
                                  ID3D11ShaderResourceView* focusSource,
                                  ID3D11ShaderResourceView* plainFocusSource) {
-            const XrFovf& eyeFov = m_cachedEyeFov[viewIndex];
+            const XrFovf eyeFov = dcsvrFrameFov(viewIndex);
             // The eye's own, or the layer's array (xrEndFrame set them for this eye).
             if (!m_dcsvrEyeOut[0] || !m_dcsvrEyeOut[1]) {
                 return;
@@ -4599,7 +4617,7 @@ namespace openxr_api_layer {
                 ProjectionVSConstants projection;
                 {
                     const DirectX::XMMATRIX baseLayerViewProjection =
-                        ComposeProjectionMatrix(m_cachedEyeFov[viewIndex], NearFar{0.1f, 20.f});
+                        ComposeProjectionMatrix(eyeFov, NearFar{0.1f, 20.f});
                     const DirectX::XMMATRIX layerViewProjection =
                         ComposeProjectionMatrix(focusView.fov, NearFar{0.1f, 20.f});
 
@@ -4933,13 +4951,27 @@ namespace openxr_api_layer {
 
         void populateFovTables(XrSystemId systemId, XrSession session) {
             if (!m_needComputeBaseFov) {
+                // DCSVR eye views (0055): a session begun again, or another one. The first xrLocateViews asks where the eyes
+                // are now: that takes no frame of the layer's own, which a runtime may hold here (xrBeginSession).
+                m_dcsvrMeasureTries = MeasureTries;
+                if (!m_fullFovResolution.width) {
+                    dcsvrMeasureOutput(systemId);
+                }
                 return;
             }
 
             cacheStereoView(session);
             dcsvrMeasureEyes();
             dcsvrPlaceFocus();
+            m_dcsvrEyeViews.Add(dcsvrCachedViews(std::numeric_limits<XrTime>::min()));
+            dcsvrMeasureOutput(systemId);
+            dcsvrLogFocusPlace();
+            m_needComputeBaseFov = false;
+        }
 
+        // The size of the pictures handed to the runtime. DCSVR eye views (0055): once per session (the swapchains of one
+        // keep it).
+        void dcsvrMeasureOutput(XrSystemId systemId) {
             {
                 XrViewConfigurationView stereoViews[xr::StereoView::Count]{{XR_TYPE_VIEW_CONFIGURATION_VIEW},
                                                                            {XR_TYPE_VIEW_CONFIGURATION_VIEW}};
@@ -4967,25 +4999,114 @@ namespace openxr_api_layer {
             }
 
             Log(fmt::format("Composited stereo resolution: {}x{}\n", m_fullFovResolution.width, m_fullFovResolution.height));
-            {
-                // DCSVR focus place (0049): once, how far each eye's resting focus lies outward of the plain direction.
-                float outward[xr::StereoView::Count]{};
-                for (uint32_t eye = 0; eye < xr::StereoView::Count; eye++) {
-                    const XrFovf& fov = m_cachedEyeFov[eye];
-                    const float left = std::tan(fov.angleLeft), right = std::tan(fov.angleRight);
-                    const auto angle = [&](float x) { return std::atan(left + (right - left) * 0.5f * (x + 1.f)) * 57.2957795f; };
-                    XrVector2f plain{};
-                    ProjectPoint(XrView{XR_TYPE_VIEW, nullptr, m_cachedEyePoses[eye], fov}, {0.f, 0.f, -1.f}, 0.f, {}, plain);
-                    outward[eye] = (angle(m_centerOfFov[eye].x) - angle(plain.x)) * (eye == xr::StereoView::Left ? -1.f : 1.f);
-                }
-                const float distance = m_dcsvrGaze.focusDistance;
-                Log(fmt::format("DCSVR focus place: {}, {:.1f} degrees outward in the left eye, {:.1f} in the right (dcsvr_focus_distance={:g})\n",
-                                distance < 0.f    ? std::string("moved by the eyes' places")
-                                : distance > 0.f ? fmt::format("aimed at a point {:g} m away", distance)
-                                                 : std::string("the same direction for both eyes"),
-                                outward[0], outward[1], distance));
+        }
+
+        // DCSVR focus place (0049): at the start and with the eyes' views, how far each eye's resting focus lies outward of
+        // the plain direction.
+        void dcsvrLogFocusPlace() {
+            float outward[xr::StereoView::Count]{};
+            for (uint32_t eye = 0; eye < xr::StereoView::Count; eye++) {
+                const XrFovf& fov = m_cachedEyeFov[eye];
+                const float left = std::tan(fov.angleLeft), right = std::tan(fov.angleRight);
+                const auto angle = [&](float x) { return std::atan(left + (right - left) * 0.5f * (x + 1.f)) * 57.2957795f; };
+                XrVector2f plain{};
+                ProjectPoint(XrView{XR_TYPE_VIEW, nullptr, m_cachedEyePoses[eye], fov}, {0.f, 0.f, -1.f}, 0.f, {}, plain);
+                outward[eye] = (angle(m_centerOfFov[eye].x) - angle(plain.x)) * (eye == xr::StereoView::Left ? -1.f : 1.f);
             }
-            m_needComputeBaseFov = false;
+            const float distance = m_dcsvrGaze.focusDistance;
+            Log(fmt::format("DCSVR focus place: {}, {:.1f} degrees outward in the left eye, {:.1f} in the right (dcsvr_focus_distance={:g})\n",
+                            distance < 0.f    ? std::string("moved by the eyes' places")
+                            : distance > 0.f ? fmt::format("aimed at a point {:g} m away", distance)
+                                             : std::string("the same direction for both eyes"),
+                            outward[0], outward[1], distance));
+        }
+
+        static dcsvr::FocusArea dcsvrArea(const XrFovf& fov) { return {fov.angleLeft, fov.angleRight, fov.angleUp, fov.angleDown}; }
+        static dcsvr::FocusTurn dcsvrTurn(const XrPosef& pose) {
+            return {pose.orientation.x, pose.orientation.y, pose.orientation.z, pose.orientation.w};
+        }
+        dcsvr::EyeViews dcsvrCachedViews(XrTime from) const {
+            return {from, {dcsvrArea(m_cachedEyeFov[0]), dcsvrArea(m_cachedEyeFov[1])}, {dcsvrTurn(m_cachedEyePoses[0]), dcsvrTurn(m_cachedEyePoses[1])}};
+        }
+        // This eye's view in the frame xrEndFrame is at.
+        XrFovf dcsvrFrameFov(uint32_t eye) const {
+            const dcsvr::FocusArea& area = m_dcsvrFrameViews.area[eye];
+            return {area.left, area.right, area.up, area.down};
+        }
+
+        // DCSVR eye views (0055): xrLocateViews has the eyes' views as the runtime gives them now. Others than before (the
+        // lenses moved apart, a setting of the headset's software, another session): the focus is placed on these, and the
+        // frames from this display time on are composed and shown with them. Quad Views kept the first session's: DCS drew
+        // the new views, and they were shown as the old ones.
+        void dcsvrFollowViews(XrSession session, XrTime time, XrViewStateFlags flags, const XrView* views) {
+            const dcsvr::FocusArea now[xr::StereoView::Count] = {dcsvrArea(views[0].fov), dcsvrArea(views[1].fov)};
+            if (!dcsvr::Usable(now[0]) || !dcsvr::Usable(now[1])) {
+                return;
+            }
+            const bool others = !dcsvr::Same(now[0], dcsvrArea(m_cachedEyeFov[0])) || !dcsvr::Same(now[1], dcsvrArea(m_cachedEyeFov[1]));
+            if (others) {
+                m_dcsvrMeasureTries = MeasureTries;
+                m_cachedEyeFov[0] = views[0].fov;
+                m_cachedEyeFov[1] = views[1].fov;
+            }
+            // Where the eyes are, as soon as the runtime knows it.
+            bool moved = false;
+            if (m_dcsvrMeasureTries && (flags & (XR_VIEW_STATE_POSITION_VALID_BIT | XR_VIEW_STATE_ORIENTATION_VALID_BIT))) {
+                m_dcsvrMeasureTries--;
+                XrPosef pose[xr::StereoView::Count];
+                if (dcsvrEyesInHead(session, time, pose)) {
+                    m_dcsvrMeasureTries = 0;
+                    moved = memcmp(pose, m_cachedEyePoses, sizeof(pose)) != 0;
+                    m_cachedEyePoses[0] = pose[0];
+                    m_cachedEyePoses[1] = pose[1];
+                }
+            }
+            if (!others && !moved) {
+                return;
+            }
+            dcsvrMeasureEyes();
+            dcsvrPlaceFocus();
+            m_dcsvrFilter.PlaceChanged();
+            m_dcsvrEyeViews.Add(dcsvrCachedViews(time));
+            if (others && m_dcsvrViewLines < 20) {
+                m_dcsvrViewLines++;
+                const auto degrees = [](const dcsvr::FocusArea& a) {
+                    return fmt::format("{:.1f} {:.1f} {:.1f} {:.1f}", a.left * 57.2957795f, a.right * 57.2957795f, a.up * 57.2957795f, a.down * 57.2957795f);
+                };
+                Log(fmt::format("DCSVR eye views: the runtime gives other fields of view, left eye {}, right eye {} (degrees left, right, up, down)\n",
+                                degrees(now[0]), degrees(now[1])));
+                dcsvrLogFocusPlace();
+            }
+        }
+
+        // The eyes in the head's frame at a display time; false when the runtime does not say.
+        bool dcsvrEyesInHead(XrSession session, XrTime time, XrPosef (&pose)[xr::StereoView::Count]) {
+            XrReferenceSpaceCreateInfo spaceCreateInfo{XR_TYPE_REFERENCE_SPACE_CREATE_INFO};
+            spaceCreateInfo.referenceSpaceType = XR_REFERENCE_SPACE_TYPE_VIEW;
+            spaceCreateInfo.poseInReferenceSpace = Pose::Identity();
+            XrViewLocateInfo locateInfo{XR_TYPE_VIEW_LOCATE_INFO};
+            locateInfo.viewConfigurationType = XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
+            // A time no frame has: a layer below that keeps the views of each display time (Cheeky's) would take these for
+            // the ones DCS located.
+            locateInfo.displayTime = time - 1;
+            if (XR_FAILED(OpenXrApi::xrCreateReferenceSpace(session, &spaceCreateInfo, &locateInfo.space))) {
+                return false;
+            }
+            XrViewState state{XR_TYPE_VIEW_STATE};
+            XrView view[xr::StereoView::Count]{{XR_TYPE_VIEW}, {XR_TYPE_VIEW}};
+            uint32_t count = 0;
+            const XrResult result = OpenXrApi::xrLocateViews(session, &locateInfo, &state, xr::StereoView::Count, &count, view);
+            OpenXrApi::xrDestroySpace(locateInfo.space);
+            if (XR_FAILED(result) || !(state.viewStateFlags & (XR_VIEW_STATE_POSITION_VALID_BIT | XR_VIEW_STATE_ORIENTATION_VALID_BIT)) ||
+                !dcsvrIsPose(view[0].pose) || !dcsvrIsPose(view[1].pose)) {
+                return false;
+            }
+            pose[0] = view[0].pose;
+            pose[1] = view[1].pose;
+            return true;
+        }
+        static bool dcsvrIsPose(const XrPosef& pose) {
+            return dcsvr::Usable(dcsvrTurn(pose)) && std::isfinite(pose.position.x + pose.position.y + pose.position.z);
         }
 
         // Where the focus rests on each eye's view (straight ahead) and the fixed focus around it. DCSVR focus place (0049): at
@@ -5059,6 +5180,7 @@ namespace openxr_api_layer {
             viewLocateInfo.viewConfigurationType = XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
 
             XrView view[xr::StereoView::Count]{{XR_TYPE_VIEW}, {XR_TYPE_VIEW}};
+            const auto dcsvrStart = std::chrono::steady_clock::now();
             while (true) {
                 XrFrameState frameState{XR_TYPE_FRAME_STATE};
                 CHECK_XRCMD(OpenXrApi::xrWaitFrame(session, nullptr, &frameState));
@@ -5069,8 +5191,18 @@ namespace openxr_api_layer {
                 XrViewState viewState{XR_TYPE_VIEW_STATE};
                 uint32_t count;
                 CHECK_XRCMD(OpenXrApi::xrLocateViews(session, &viewLocateInfo, &viewState, 2, &count, view));
-                if (viewState.viewStateFlags &
-                    (XR_VIEW_STATE_POSITION_VALID_BIT | XR_VIEW_STATE_ORIENTATION_VALID_BIT)) {
+                // DCSVR eye views (0055): a headset nothing tracks yet (its base stations off, in its bag) held DCS here for
+                // good. After two seconds its fields of view are enough, and xrLocateViews asks for the eyes' places. The
+                // same time is given to a runtime whose first answer cannot be drawn.
+                const bool located = viewState.viewStateFlags & (XR_VIEW_STATE_POSITION_VALID_BIT | XR_VIEW_STATE_ORIENTATION_VALID_BIT);
+                const bool usable = dcsvr::Usable(dcsvrArea(view[0].fov)) && dcsvr::Usable(dcsvrArea(view[1].fov));
+                if (!located || !dcsvrIsPose(view[0].pose) || !dcsvrIsPose(view[1].pose)) {
+                    view[0].pose = view[1].pose = Pose::Identity();
+                    m_dcsvrMeasureTries = MeasureTries;
+                } else {
+                    m_dcsvrMeasureTries = 0;
+                }
+                if ((located && usable) || ((located || usable) && std::chrono::steady_clock::now() - dcsvrStart > 2s)) {
                     break;
                 }
             }
@@ -5998,6 +6130,12 @@ namespace openxr_api_layer {
         XrVector2f m_centerOfFov[xr::StereoView::Count]{};
         XrVector2f m_dcsvrUnit[xr::StereoView::Count]{{1.f, 1.f}, {1.f, 1.f}};  // DCSVR uneven eyes (dcsvrMeasureEyes)
         XrVector2f m_eyeGaze[xr::StereoView::Count]{};
+        // DCSVR eye views (0055): the ones above are xrLocateViews' own; xrEndFrame takes its frame's from the history.
+        static constexpr uint32_t MeasureTries = 100;
+        uint32_t m_dcsvrMeasureTries{0};  // xrLocateViews has yet to ask where the eyes are, at most this often
+        uint32_t m_dcsvrViewLines{0};
+        dcsvr::EyeViewHistory m_dcsvrEyeViews;
+        dcsvr::EyeViews m_dcsvrFrameViews{};
         // DCSVR saccade: settings and state (native/quadviews/dcsvr_gaze.h).
         dcsvr::GazeSettings m_dcsvrGaze{};
         dcsvr::HeadSettings m_dcsvrHead{}, m_dcsvrHeadLive{};
