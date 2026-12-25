@@ -127,7 +127,8 @@ that dot-source `quiet-lock.ps1` find it with `DCSC_QUIET_LOCK_SCRIPT`.
   incremental MSBuild run would relink every time (the project's pre-build step rewrites `version.h`) and a relink
   does not give the same bytes as a full link.
 - Every native test suite is skipped when nothing it reads changed since it last passed (`scripts/test-cache.ps1`:
-  the built programs and libraries, the tests' sources, the scripts, the environment the tests read, DCS's files).
+  the built programs and libraries, the tests' sources, the scripts, the environment the tests read, DCS's files; for
+  DcsQvCull, pupil shift and BinauralCore also Windows' build and the graphics driver).
   The DcsQvCull tests read the Quad Views DLL, so a new Quad Views build runs them again.
   OFXR also keeps the outcome of its last run: with `-LocalOnly`, a run that failed (the known environmental
   `xrfg_layer_two_layers_deep_hold_arming_single`) is reused and stamped local-only again; without it the tests run.
@@ -136,10 +137,14 @@ that dot-source `quiet-lock.ps1` find it with `DCSC_QUIET_LOCK_SCRIPT`.
   dcs-cpu-opt, side by side, in processes of their own, while it publishes the app; once they have all ended, DcsQvCull's
   timing tests, then pupil shift's timing tests, then BinauralCore, each alone. Their output goes to
   `artifacts\native\<name>-release.log` (`dcsqvcull-functional` and `dcsqvcull`, `pupil-shift-functional` and
-  `pupil-shift`) and is printed when they end. The second DcsQvCull or pupil shift call leaves the functional tests out
-  only when the first passed them under the same run id with the same inputs (for DcsQvCull, with its GPU groups run).
-  With `-Sign` they always run their tests (`DCSC_FORCE_TESTS=1`); without it a suite
-  whose inputs are unchanged is skipped as above.
+  `pupil-shift`) and is printed when they end (`scripts/native-builds.ps1`).
+- A signed release skips an unchanged suite too: only the tests a change needs are run, and an unchanged component keeps
+  its recorded pass. `build-release.ps1 -ForceTests` runs them all. What counts for a release is a full pass, functional
+  and timing tests, of exactly these inputs. These never count: a run without the timing tests (the pilot-busy flag,
+  `DCSC_SKIP_TIMING_TESTS=1`), a pass of a `-LocalOnly` build, and a BinauralCore pass whose real-time test was skipped
+  on a busy PC. The functional tests of DcsQvCull and pupil shift are recorded on their own, so when a timing test fails
+  only the timing tests run again. The records lie in the build folders: a new worktree starts without them.
+  `scripts/test-native-suites.ps1` tests all of this.
 - Run the component builds (Cheeky, OFXR, Quad Views) one after another, not side by side: OFXR's second test phase
   needs the machine to itself, Cheeky's build resets `external\cheeky`, whose OpenXR headers the pupil shift build
   reads, and the Cheeky and Quad Views tests both use the GPU.
@@ -181,8 +186,10 @@ next to a page's title opens. `UI.manual` in `catalog.js` names the section of e
   signing key, the prebuilt components and the files the package copies, the upgrade fixtures, DCS and DCS Control
   closed, the pilot-busy flag, the tag, the GitHub release, `tools/check_levers_doc.py` (its failure fails a release
   to publish), the Retest queue's open release blockers (fail at `-Stage Upload`, warn before), whether
-  `KnownComponents.txt` will gain lines, and the tests no build runs (`scripts/test-scripts.ps1`: the release scripts,
-  the flight matrix, the flight readers, the rig; about a minute, once per commit). One
+  `KnownComponents.txt` will gain lines, and the tests no build runs (`scripts/test-scripts.ps1 -Cached`: the release
+  scripts, the flight matrix, the flight readers, the rig; some minutes). Each of those is left out when it passed with
+  the files as they are now: the key is the content of the whole tree but the few files `scripts/script-tests-key.ps1`
+  names, so a new line in `KnownComponents.txt` or in the release notes repeats none. `-NoScriptTests` leaves them out. One
   line per check (`PASS` / `WARN` / `FAIL`, with what to do); exit 1 on any `FAIL`. `-Stage Build|Test|Upload` runs
   one phase's checks, `-Offline` leaves GitHub out. `build-release.ps1` runs the Build stage itself before anything
   long starts or is deleted (a build without `-Sign` gets the release-only checks as warnings).
@@ -192,10 +199,11 @@ next to a page's title opens. `UI.manual` in `catalog.js` names the section of e
      published ZIP in `artifacts/release/published-<version>`. When this version has a one-time profile update, its
      release time in `ProfileMigrations.cs` (`ReleasedAfter<last version>`) is the hour of the build; the preflight stops
      a signed build while it is not, and prints the line to write. Commit. Close DCS and DCS Control.
-  2. `scripts/release-preflight.ps1`: fix every `FAIL`, commit, run it again.
+  2. `scripts/release-preflight.ps1 -NoScriptTests`: fix every `FAIL`, commit, run it again. Then
+     `scripts/known-components.ps1`: exit code 3 means new lines in `KnownComponents.txt`, commit them.
   3. `scripts/build-release.ps1 -Sign` (add `-Priority BelowNormal` while the PC is in use; the timing tests still
-     measure at Normal). When it stops with new `KnownComponents.txt` lines (it compiles the engine and compares the
-     hashes before the long tests): commit the file, build again.
+     measure at Normal). It runs both again (seconds), then the script tests, then builds. When it fails, mend that and
+     start it again: what passed is not run again.
   4. `py -3 scripts/package-sources.py`.
   5. `scripts/release-preflight.ps1 -Stage Test`, then `scripts/test-release.ps1 -Publish`.
   6. Tag the tested commit `v<version>` and push it; create the GitHub release as a draft.
@@ -203,8 +211,9 @@ next to a page's title opens. `UI.manual` in `catalog.js` names the section of e
   8. Check the draft, publish it on GitHub, submit the setup and the ZIP to Microsoft (below), merge to `main`.
 - `build-release.ps1` says how it ended in three ways, so a wrapper cannot lose it: the exit code (0 or 1, run it with
   `pwsh -File`), the last line (`RELEASE BUILD: PASS` or `RELEASE BUILD: FAIL (<step>)`), and
-  `artifacts/release/build-status.json` (`result` is `RUNNING`, `PASS` or `FAIL`, with the step and the message). The
-  first native build that fails stops the others at once; while they run, a line every 30 s shows where each one is.
+  `artifacts/release/build-status.json` (`result` is `RUNNING`, `PASS` or `FAIL`, with the step and the message). A
+  native build that fails is printed at once, the others go on, and the release fails with all failures in one message;
+  while they run, a line every 30 s shows where each one is.
 - The release test updates from 0.3.0 and from the latest published release. Both packages are fixtures, never
   downloaded by a script: `scripts/release-fixtures.ps1` names them and looks in `DCSC_RELEASE_FIXTURES`, in this
   checkout's `artifacts/release`, then in the main checkout's, so a worktree needs no copy of its own.
@@ -212,13 +221,15 @@ next to a page's title opens. `UI.manual` in `catalog.js` names the section of e
 - A release to publish is built with `scripts/build-release.ps1 -Sign` from a clean tree, at the commit that is then
   tagged. The script refuses a tree with uncommitted or untracked files (`-AllowDirty` overrides it, for a build that
   is not published) and writes the commit into `release-manifest.json`.
-- New component hashes go into `src/DcsVr.Core/KnownComponents.txt` before the signed build, in this order: (1) build
-  (`scripts/build-release.ps1`, or `-Sign` itself) and it records the new lines; (2) commit the file; (3) build with
-  `-Sign` again, and tag that commit. When the file would gain lines, `build-release.ps1 -Sign` stops before packaging
-  (no ZIP, setup or signature) after writing them, so a signed package is never built from a commit that lacks them. A
-  build without `-Sign` writes them and goes on. Only a `-Sign` build labels its lines with the version; any other
-  build labels them `(dev <commit>)`: an integration build is not that release, and Back to stock DCS recognises it all
-  the same.
+- New component hashes go into `src/DcsVr.Core/KnownComponents.txt` before the signed build, in this order: (1)
+  `scripts/known-components.ps1` compiles the engine and dcs-cpu-opt, runs no test, and writes the new lines; (2) commit
+  the file; (3) build with `-Sign`, and tag that commit. When the file would gain lines,
+  `build-release.ps1 -Sign` stops before packaging (no ZIP, setup or signature) after writing them, so a signed package
+  is never built from a commit that lacks them; it asks before any test runs and before the last build is deleted, and
+  once more on the packaged files. A
+  build without `-Sign` writes them and goes on. Only the step and a `-Sign` build label lines with the version; any
+  other build, and the step on a changed tree, label them `(dev <commit>)`: an integration build is not that release, and
+  Back to stock DCS recognises it all the same.
 - `-NoRestore` does nothing: the ReadyToRun publish restores its own runtime packs (`--no-restore` gave NETSDK1094).
   With every package in `.cache\nuget` that restore needs no network.
 - The components (Quad Views, OFXR, Cheeky) are not rebuilt by a release: it takes them as built and refuses one
@@ -246,8 +257,8 @@ next to a page's title opens. `UI.manual` in `catalog.js` names the section of e
   - `upload-release.ps1 -Tag` refuses while a Retest queue row has "Blocks release" yes and its State is not done,
     closed or PASS. `-AcceptOpenBlockers "Q48, Q49"` accepts exactly those rows; any other open row still stops it.
     `-MatrixWaiver "<why>"` is recorded the same way, with the matrix failure it lifted.
-  - The script tests are in `pwsh -File scripts/test-release-gates.ps1`, which is part of `scripts/test-scripts.ps1`.
-    It builds and uploads nothing.
+  - Their tests are `scripts/test-release-gates.ps1`, `test-known-components.ps1` and `test-native-suites.ps1`, part of
+    `scripts/test-scripts.ps1`. They build and upload nothing.
 - A new version is set in `Directory.Build.props` (`VersionPrefix`), in `native/dcs-cpu-opt/Cargo.toml` and
   `Cargo.lock` (the same number: `scripts/build-dcs-cpu-opt.ps1` refuses a different one), in the first heading of
   `docs/RELEASE_NOTES.md` ("# 0.7.2 preview"), and in the pilots' texts: the version line, a "New in" section with
