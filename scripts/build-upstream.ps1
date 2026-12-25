@@ -27,7 +27,7 @@ if ($Component -eq 'cheeky') {
     Invoke-Python (Join-Path $PSScriptRoot 'cheeky-stereo-runtime.py')
     if ($LASTEXITCODE -ne 0) { throw 'The runtime of the profiles without Quad Views was not made.' }
 }
-$testOptions = @('--test-dir',$nativeBuild,'--output-on-failure','--parallel','2')
+$testOptions = @('--test-dir',$nativeBuild,'--no-tests=error','--output-on-failure','--parallel','2')
 # These upstream tests show windows and exercise input capture. The user has
 # explicitly requested verification without desktop interaction.
 if ($Component -eq 'cheeky') {
@@ -93,7 +93,7 @@ foreach ($phase in @(@('-LE', 'alone'), @('-L', 'alone'))) {
 }
 if ($Component -eq 'cheeky') {
     # Through msvc.cmd: its gate waits again for a lock taken while the first run was going.
-    & $nativeWrapper ctest --test-dir $nativeBuild --output-on-failure --parallel 1 -R MixedCalibration
+    & $nativeWrapper ctest --test-dir $nativeBuild --no-tests=error --output-on-failure --parallel 1 -R MixedCalibration
     if ($LASTEXITCODE -ne 0) { Stop-FailedTests 'Mixed calibration tests failed.' }
 }
 if ($timingSkip -and @(Get-CtestTimingTests ($testOptions + @('-L', 'alone'))).Count) { return }   # timing tests not run: nothing recorded

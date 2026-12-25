@@ -211,8 +211,7 @@ Intro text | not a table.
         } finally { foreach ($name in $saved.Keys) { if ($null -ne $saved[$name]) { Set-Item "env:$name" $saved[$name] } else { Remove-Item "env:$name" -ErrorAction SilentlyContinue } } }
     }
     # A suite whose tests were not registered must not pass: ctest exits 0 on "No tests were found" without the switch.
-    # build-upstream.ps1 is an input of the Cheeky stamp: its calls change with the next Cheeky rebuild.
-    $bare = @(foreach ($file in Get-ChildItem -LiteralPath $PSScriptRoot -Filter 'build-*.ps1' -File | Where-Object Name -ne 'build-upstream.ps1') {
+    $bare = @(foreach ($file in Get-ChildItem -LiteralPath $PSScriptRoot -Filter 'build-*.ps1' -File) {
         Select-String -LiteralPath $file.FullName -Pattern '^\s*[^#\s].*\bctest --test-dir' | Where-Object { $_.Line -notmatch '--no-tests=error|--show-only' } | ForEach-Object { "$($file.Name):$($_.LineNumber)" } })
     Check 'ctest: every call has --no-tests=error' ($bare.Count -eq 0) ($bare -join ', ')
 
