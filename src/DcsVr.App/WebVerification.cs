@@ -356,7 +356,7 @@ internal static partial class WebVerification
             // The browser's PDF viewer needs processes of its own: as one process (the software fixture) the browser ends.
             await ManualView(SoftwareOnly ? await Browser("browser-manual", software.Replace(" --in-process-gpu --single-process", "")) : env, source.Handle, output, Log);
             var screenshots = new List<object>(); var index = 0;
-            // Every page of the rail, in a fixed order (the first ten as before); a page added to app.js without being
+            // Every page of the rail, in a fixed order (the first ten as before); a page added to the rail without being
             // listed here fails the run, so no page goes without screenshots.
             string[] shotPages = ["home","engine","boost","helpers","quad","framegen","dlss","dlss5","fsr","color","lights","night","gvision","dof","far","depthboost","eyedist","pupil","audio","keys","panel","live","flight","presets","dcs","addons","help"];
             var railPages = JsonSerializer.Deserialize<string[]>(JsonSerializer.Deserialize<string>(await core.ExecuteScriptAsync("JSON.stringify(window.UI.sections.flatMap(s => s.tabs.length ? s.tabs : [s.id]))"))!)!;

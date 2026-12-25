@@ -7,7 +7,7 @@ namespace DcsVr.Tests;
 
 static partial class SettingsMatrixTests
 {
-    /// <summary>What the page says of one setting for one profile (app.js, buildFields), read in Node.</summary>
+    /// <summary>What the page says of one setting for one profile (fields.js, buildFields), read in Node.</summary>
     sealed record Shown(string Path, string Prop, string Group, bool Hidden, bool Inactive, string? Why, string? Need, string? DeadEnd, bool InFlight)
     {
         public bool Offered => !Hidden && !Inactive;

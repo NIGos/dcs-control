@@ -7,7 +7,7 @@ namespace DcsVr.Tests;
 /// not read from the writer, so a renamed key, a moved section or a flipped default fails offline. Each state is the
 /// default profile with Engine Optimizations on (as the other engine tests build it) and only that option changed; a key
 /// the option does not list must not change between its states. A guard compares the table with the options the Engine
-/// page defines (src/DcsVr.App/ui/app.js, the engineControls card), so a new option without a row fails.</summary>
+/// page defines (src/DcsVr.App/ui, the engineControls card), so a new option without a row fails.</summary>
 static class EngineKeysTests
 {
     /// <summary>"Section.Key" -> the value written, or null: the key must be absent.</summary>

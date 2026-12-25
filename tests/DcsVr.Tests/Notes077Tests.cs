@@ -156,17 +156,17 @@ static class Notes077Tests
                 return JsonDocument.Parse(output.Result).RootElement;
             }
         }
-        // A function of app.js as it is written there: from its name to the closing brace in the first column.
+        // A function of the page as it is written there: from its name to the closing brace in the first column.
         string Function(string app, string name)
         {
             var m = Regex.Match(app, @"^(?:async )?function " + name + @"\(.*?^\}\n", RegexOptions.Multiline | RegexOptions.Singleline);
-            Require(m.Success, "app.js: function " + name); return m.Value;
+            Require(m.Success, "the page: function " + name); return m.Value;
         }
         // The lines from the one that starts with first to the one that starts with last, both included.
         string Between(string app, string first, string last)
         {
             var from = app.IndexOf("\n" + first, StringComparison.Ordinal) + 1; var to = from == 0 ? -1 : app.IndexOf("\n" + last, from - 1, StringComparison.Ordinal);
-            Require(from > 0 && to >= 0, "app.js: " + first); var end = app.IndexOf('\n', to + 1);
+            Require(from > 0 && to >= 0, "the page: " + first); var end = app.IndexOf('\n', to + 1);
             return app[from..end];
         }
     }

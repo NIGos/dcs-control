@@ -107,7 +107,7 @@ static class AudioTests
             };
             foreach (var (key, (def, min, max)) in expected)
                 Require(keys[key].Default == def && keys[key].Min == min && keys[key].Max == max, $"{key}: header {keys[key].Default} {keys[key].Min}..{keys[key].Max}, app {def} {min}..{max}");
-            // The interface's slider ranges are the same (app.js field(...,'number',[min,max,step])).
+            // The interface's slider ranges are the same (fields.js field(...,'number',[min,max,step])).
             var app = PageScript();
             foreach (var (path, key) in new[] { ("headCircumferenceCm", "HeadCircumferenceCm"), ("binauralMaxObjects", "MaxObjects"), ("binauralLevelTrimDb", "LevelTrimDb"), ("binauralCpuBudgetPercent", "CpuBudgetPercent") })
             {

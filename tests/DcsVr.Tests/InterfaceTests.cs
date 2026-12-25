@@ -179,7 +179,7 @@ static class InterfaceTests
                 const fs = require('fs'), vm = require('vm');
                 const [, , appPath, profilesPath, catalogPath] = process.argv;
                 const regions = [...fs.readFileSync(appPath, 'utf8').matchAll(/\/\/ <uses-rules>\r?\n([\s\S]*?)\/\/ <\/uses-rules>/g)].map(m => m[1]);
-                if (regions.length === 0) throw new Error('No <uses-rules> region in app.js');
+                if (regions.length === 0) throw new Error('No <uses-rules> region on the page');
                 const profiles = JSON.parse(fs.readFileSync(profilesPath, 'utf8'));
                 // The page's catalog as the app sets it (WebHost.CatalogScript): the parts of DLSS improvements.
                 const window = {}; vm.runInNewContext(fs.readFileSync(catalogPath, 'utf8'), {window});
@@ -338,7 +338,7 @@ static class InterfaceTests
                 if (!Accepts(with(fov[0]), code) || Accepts(with(fov[0] - fov[2]), code)) mismatches.Add($"FOCUS_RANGES.fov: the minimum {fov[0]} is not ProfileValidation's {code} floor");
                 if (!Accepts(with(fov[1]), "quad-coverage-cap") || Accepts(with(fov[1] + fov[2]), "quad-coverage-cap")) mismatches.Add($"FOCUS_RANGES.fov: the maximum {fov[1]} is not the bundled Quad Views' coverage cap");
             }
-            Require(mismatches.Count == 0, "app.js differs from C#:\n  " + string.Join("\n  ", mismatches));
+            Require(mismatches.Count == 0, "The page differs from C#:\n  " + string.Join("\n  ", mismatches));
         });
         Test("Checks: every issue code ProfileValidation and the bridge emit has a title and a way to its fix in app.js", () =>
         {
@@ -348,7 +348,7 @@ static class InterfaceTests
                 .Select(m => m.Groups[1].Success ? m.Groups[1].Value : m.Groups[2].Value).Distinct().ToList();
             var app = PageScript();
             var start = app.IndexOf("const CHECK_INFO = {", StringComparison.Ordinal);
-            Require(start >= 0, "CHECK_INFO in app.js");
+            Require(start >= 0, "CHECK_INFO in the page's scripts");
             var block = app[start..app.IndexOf("\n};", start, StringComparison.Ordinal)];
             var known = System.Text.RegularExpressions.Regex.Matches(block, "'([a-z0-9-]+)':\\[").Select(m => m.Groups[1].Value).ToHashSet();
             // Handled outside CHECK_INFO: key conflicts (conflictInfo), app lists (APP_LIST_CHECKS) and Visual realism ranges (visualInfo).
@@ -356,7 +356,7 @@ static class InterfaceTests
             Require(codes.Count > 80, "codes found: " + codes.Count);
             var missing = codes.Where(c => !known.Contains(c) && !handled.Contains(c) && !c.StartsWith("visual-", StringComparison.Ordinal)).ToList();
             Require(missing.Count == 0, "no CHECK_INFO entry for: " + string.Join(", ", missing));
-            foreach (var c in handled) Require(app.Contains("'" + c + "'", StringComparison.Ordinal), "app.js handles " + c);
+            foreach (var c in handled) Require(app.Contains("'" + c + "'", StringComparison.Ordinal), "the page handles " + c);
         });
         Test("Far depth's help says it grows with Depth boost's eye distance (FAR_DEPTH.md section 1: the rendered IPD, Depth boost included)", () =>
         {

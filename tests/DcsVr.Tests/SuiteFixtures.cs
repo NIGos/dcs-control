@@ -43,7 +43,7 @@ static partial class Suite
         var folder = Path.Combine(workspace, "src", project);
         return string.Join("\n", Directory.GetFiles(folder, name + ".*.cs").Order(StringComparer.Ordinal).Prepend(Path.Combine(folder, name + ".cs")).Select(File.ReadAllText));
     }
-    // app.js's <uses-rules> regions as one text (what the page's pure rules are made of; the twin test above evaluates the same regions).
+    // The page's <uses-rules> regions as one text (what the page's pure rules are made of; the twin test above evaluates the same regions).
     internal static string UsesRulesRegions(string app) => string.Join("\n", System.Text.RegularExpressions.Regex.Matches(app, @"// <uses-rules>\r?\n([\s\S]*?)// </uses-rules>").Select(m => m.Groups[1].Value));
     internal static string ReleaseFixture(string name, string version, string content)
     {
