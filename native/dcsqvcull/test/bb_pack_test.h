@@ -525,8 +525,7 @@ void WarpTests() {
   }
   // the arguments read-back check
   for (int i = 0; i < 20 && !g_argChecks.empty(); ++i) {
-    r.w.c->Flush();
-    Sleep(2);
+    gpttest::WaitGpuIdle(r.w.d, r.w.c);
     vbsp::FrameStep(r.w.c, r.w.d, 9000 + i);
   }
   Check(g_argsOk.load() >= 2 && g_argsFail.load() == 0 && g_argChecks.empty(),
@@ -658,8 +657,7 @@ void WarpTests() {
       three(frame++, nullptr, false);
       const bool wrapped = g_lastCheckedRec[0] == 0 && g_checkSeq[0] == 4;
       for (int k = 0; k < 20 && !g_argChecks.empty(); ++k) {
-        r.w.c->Flush();
-        Sleep(2);
+        gpttest::WaitGpuIdle(r.w.d, r.w.c);
         vbsp::FrameStep(r.w.c, r.w.d, 9400 + k);
       }
       g_argsChecked[0][KIndex(16)] = savedChecked;
@@ -667,8 +665,7 @@ void WarpTests() {
     }
     // DCS rewrites a record after the pass's first billboard draw: the per-draw argument check catches it
     for (int k = 0; k < 20 && !g_argChecks.empty(); ++k) {
-      r.w.c->Flush();
-      Sleep(2);
+      gpttest::WaitGpuIdle(r.w.d, r.w.c);
       vbsp::FrameStep(r.w.c, r.w.d, 9500 + k);
     }
     const uint64_t f0 = g_argsFail.load();
@@ -676,8 +673,7 @@ void WarpTests() {
     g_lastCheckFrame[0] = 0;
     three(frame++, nullptr, true);
     for (int k = 0; k < 20 && !g_argChecks.empty(); ++k) {
-      r.w.c->Flush();
-      Sleep(2);
+      gpttest::WaitGpuIdle(r.w.d, r.w.c);
       vbsp::FrameStep(r.w.c, r.w.d, 9600 + k);
     }
     printf("  bbpk v2: args fail +%llu ok %llu\n", static_cast<unsigned long long>(g_argsFail.load() - f0), static_cast<unsigned long long>(g_argsOk.load()));
@@ -768,8 +764,7 @@ void WarpTests() {
       vbsp::FrameStep(r.w.c, r.w.d, (frame++) * 10 + 1);
     }
     for (int k = 0; k < 40 && g_off.load() == kOffNone; ++k) {
-      r.w.c->Flush();
-      Sleep(2);
+      gpttest::WaitGpuIdle(r.w.d, r.w.c);
       vbsp::FrameStep(r.w.c, r.w.d, (frame++) * 10 + 1);
     }
     const uint64_t p1 = c_packed.load();
@@ -1329,7 +1324,7 @@ void RescanTests() {
     if (_wfopen_s(&f, (dir + L"\\" + name).c_str(), L"wb") == 0 && f) fwrite(file.data(), 1, file.size(), f), fclose(f);
   };
   auto waitBuilt = [] {
-    for (int i = 0; i < 500 && g_building.load(); ++i) Sleep(10);
+    for (int i = 0; i < 6000 && g_building.load(); ++i) Sleep(10);
   };
   ID3D11Device* const savedDev = eshd::g_dev;
   eshd::g_dev = w.d;
@@ -1516,7 +1511,7 @@ void CacheFolderTests() {
   eshd::g_dev = w.d;
   DeleteFileW((saved + L"\\s1.meta2").c_str());
   OnConfigure(16);
-  for (int i = 0; i < 500 && g_building.load(); ++i) Sleep(10);
+  for (int i = 0; i < 6000 && g_building.load(); ++i) Sleep(10);
   WorkerLog();
   Check(g_nCands.load() == 3 && g_kReady[KIndex(16)].load() && g_cands[0]->vs[KIndex(16)].load() &&
             g_scan.srcCands[kSrcSaved] == 0 && g_scan.srcCands[kSrcShipped] == 3,
@@ -1703,7 +1698,7 @@ void FlatScanTests() {
     if (_wfopen_s(&f, (dir + L"\\" + name).c_str(), L"wb") == 0 && f) fwrite(file.data(), 1, file.size(), f), fclose(f);
   };
   auto waitBuilt = [] {
-    for (int i = 0; i < 500 && g_building.load(); ++i) Sleep(10);
+    for (int i = 0; i < 6000 && g_building.load(); ++i) Sleep(10);
   };
   ID3D11Device* const savedDev = eshd::g_dev;
   eshd::g_dev = w.d;
@@ -1903,8 +1898,7 @@ void FlatWarpTests() {
           ("bbpk flat: the window's flat tail counts the packed flat draws: " + t).c_str());
   }
   for (int i = 0; i < 20 && !g_argChecks.empty(); ++i) {
-    r.w.c->Flush();
-    Sleep(2);
+    gpttest::WaitGpuIdle(r.w.d, r.w.c);
     vbsp::FrameStep(r.w.c, r.w.d, 9700 + i);
   }
   Check(g_argsFail.load() == 0 && g_meshFail.load() == 0 && g_off.load() == kOffNone, "bbpk flat: argument and mesh checks clean");

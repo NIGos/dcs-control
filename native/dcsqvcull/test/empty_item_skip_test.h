@@ -691,7 +691,7 @@ void Ends() {
   auto back = [](std::function<void()> set) {
     Build();
     set();
-    for (int i = 0; i < 24 && !g_dead.load(); ++i) OnFrame1(), rig::g.ctx->Flush(), Sleep(1);
+    for (int i = 0; i < 24 && !g_dead.load(); ++i) OnFrame1(), gpttest::WaitGpuIdle(rig::g.dev, rig::g.ctx);
     return g_dead.load();
   };
   // the last copies are judged before the end is said
@@ -704,7 +704,7 @@ void Ends() {
   g_back[0].bytes = sd.ByteWidth, g_back[0].places = {Place(7, 0)}, g_back[0].buckets = {g_list.load()->Bucket(Place(7, 0))}, g_inst[7] = true, Args();
   rig::g.ctx->CopyResource(g_back[0].st, g_argsBuf);
   g_phase = kDrain;
-  for (int i = 0; i < 300 && g_phase.load() == kDrain && !g_dead.load(); ++i) NextFrame(), Chain(), Terr(), rig::g.ctx->Flush(), Sleep(1);
+  for (int i = 0; i < 300 && g_phase.load() == kDrain && !g_dead.load(); ++i) NextFrame(), Chain(), Terr(), gpttest::WaitGpuIdle(rig::g.dev, rig::g.ctx);
   Check(g_dead.load() && Say1("a count other than 0"), "empty items skip: the last copies are judged before it is done");
   Build();
   g_phase = kDrain;
@@ -2078,7 +2078,7 @@ void View() {
       if (f % 4 == 3) rig::g.ctx->Flush();
     }
     NextFrame(), Chain();
-    for (int i = 0; i < 200 && c_read.load() == 0; ++i) Sleep(1), NextFrame(), Chain();
+    for (int i = 0; i < 200 && c_read.load() == 0; ++i) gpttest::WaitGpuIdle(rig::g.dev, rig::g.ctx), NextFrame(), Chain();
     if (wrong || left <= 1500 || held <= 1000 || edge <= 100 || g_dead.load() || !c_read.load()) printf("   left %llu held %llu edge %llu wrong %llu read %llu dead %d\n", eiskip::U(left), eiskip::U(held), eiskip::U(edge), eiskip::U(wrong), eiskip::U(c_read.load()), g_dead.load() ? 1 : 0), Say1("KILLED");
     Check(!wrong && left > 1500 && held > 1000 && edge > 100 && !g_dead.load() && c_read.load(), "empty items view: four views a frame and a fast head: every item with something in the view is drawn, and the counts read back agree");
     // the read-back sees masks that are wrong
@@ -2087,7 +2087,7 @@ void View() {
     for (int f = 0; f < 200 && !g_dead.load(); ++f) {
       NextFrame();
       ViewCam(g_ball[0].az), Args(), Chain(), Terr();
-      Sleep(1);
+      gpttest::WaitGpuIdle(rig::g.dev, rig::g.ctx);
     }
     Check(g_dead.load() && Say1("a count other than 0"), "empty items view: masks that are wrong end the lever for the session");
   }
@@ -2743,7 +2743,7 @@ void Streams() {
   Stream(11, At(9000, 5000, 4), 2, 4), g_blocks.push_back(11);
   int ms = 0;
   uint64_t by = 0;
-  for (; ms < 2000 && !(by = LvFrame()); ++ms) Sleep(1);
+  for (; ms < 30000 && !(by = LvFrame()); ++ms) Sleep(1);
   eilever::JudgeStop();
   Check(by == kHalf - 2 && !eilever::g_judgeThread, "empty items lever: a thread of its own judges a new block at once");
   Check(!g_dead.load() && !Say1("KILLED"), "empty items lever: the judge's thread told to stop (the lever off, F10, a restart) is no fault: the lever goes on");

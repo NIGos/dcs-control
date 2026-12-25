@@ -813,8 +813,7 @@ void ColorIdentity() {
     int v = cpass::IdVerdict(c, &o, 0);
     *first = v;
     for (int i = 0; i < 50 && v == cpass::kIdIssued; ++i) {
-      c->Flush();
-      Sleep(2);
+      gpttest::WaitGpuIdle(dev, c);
       v = cpass::IdVerdict(c, &o, 0);
     }
     return v;

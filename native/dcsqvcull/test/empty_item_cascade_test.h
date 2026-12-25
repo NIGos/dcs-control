@@ -180,7 +180,7 @@ void Run() {
       }
     }
     NextFrame(), Chain();
-    for (int i = 0; i < 200 && c_read.load() == 0; ++i) Sleep(1), NextFrame(), Chain();
+    for (int i = 0; i < 200 && c_read.load() == 0; ++i) gpttest::WaitGpuIdle(rig::g.dev, rig::g.ctx), NextFrame(), Chain();
     if (wrong || left <= 1500 || held <= 500 || g_dead.load() || !c_read.load()) printf("   left %llu held %llu wrong %llu read %llu dead %d (%s)\n", eiskip::U(left), eiskip::U(held), eiskip::U(wrong), eiskip::U(c_read.load()), g_dead.load() ? 1 : 0, g_cascNot);
     Check(!wrong && left > 1500 && held > 500 && !g_dead.load() && c_read.load(), "empty items cascade: four cascades a frame: every item with something in its box is drawn, and the counts read back agree");
     // the read-back sees boxes that are wrong
@@ -189,7 +189,7 @@ void Run() {
     for (int f = 0; f < 200 && !g_dead.load(); ++f) {
       NextFrame();
       Cam(g_ball[0].az, 1000), Args(), Chain(), Terr();
-      Sleep(1);
+      gpttest::WaitGpuIdle(rig::g.dev, rig::g.ctx);
     }
     Check(g_dead.load() && Say1("a count other than 0"), "empty items cascade: boxes that are wrong end the lever for the session");
   }
