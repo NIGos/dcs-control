@@ -95,7 +95,8 @@ void ArmOld(const slotres::Slot s[3]) {
   g_frame = ~0ull, g_depth = 0, g_cur = tahead::Cursor{};
 }
 std::atomic<int> g_stage{0};  // 1: the call is inside the hook, 2: the reinstall is done
-uint64_t g_asked = 0, g_made = 0;
+std::atomic<uint64_t> g_asked{0};
+uint64_t g_made = 0;
 void __fastcall CountDraw(void*, void*, void*, void*) { ++g_made; }
 struct Held { bool draws, counts, place; };
 // A render call of another thread is held inside the hook while `arm` reinstalls: once drawing items all the time, once waiting.
@@ -111,7 +112,11 @@ Held HoldDuring(void (*arm)(const slotres::Slot*)) {
       TerrHook(r.self, 0, r.ctx, 0);
     });
     while (g_stage.load() != 1) YieldProcessor();
-    for (int i = 0; i < 20; ++i) arm(s);
+    for (int i = 0; i < 20;) {  // in the drawing call only a reinstall with a draw inside counts: on a busy PC it may not run for long
+      const uint64_t asked = g_asked;
+      arm(s);
+      i += s[1].fn != reinterpret_cast<void*>(&CountDraw) || g_asked != asked;
+    }
     g_stage = 2;
     t.join();
     ptiming::g_topTid = GetCurrentThreadId();
