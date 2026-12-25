@@ -1634,17 +1634,22 @@ void AfterTogglePoint(Ctx* c) {
   sfast::Rearm(c);
   if (vt[sfast::g_slot] == reinterpret_cast<void*>(&sfast::H_Dispatch)) Bump(c_tpRepairs);
 }
+void* TpOnward(Ctx* c, int i) { return g_tpVt ? d3ds::Onward(c, &g_tpVt[g_tpSlot[i]], &g_tpOrig[i]) : g_tpOrig[i]; }  // #62
 HRESULT STDMETHODCALLTYPE H_TpMap(Ctx* c, ID3D11Resource* r, UINT s, D3D11_MAP t, UINT f, D3D11_MAPPED_SUBRESOURCE* m) {
-  const HRESULT hr = reinterpret_cast<MapFn>(g_tpOrig[kTpMap])(c, r, s, t, f, m);
+  void* const to = TpOnward(c, kTpMap);
+  if (!to) return E_FAIL;
+  const HRESULT hr = reinterpret_cast<MapFn>(to)(c, r, s, t, f, m);
   AfterTogglePoint(c);
   return hr;
 }
 void STDMETHODCALLTYPE H_TpFlush(Ctx* c) {
-  reinterpret_cast<FlushFn>(g_tpOrig[kTpFlush])(c);
+  if (void* const to = TpOnward(c, kTpFlush)) reinterpret_cast<FlushFn>(to)(c);
   AfterTogglePoint(c);
 }
 HRESULT STDMETHODCALLTYPE H_TpGetData(Ctx* c, ID3D11Asynchronous* a, void* p, UINT n, UINT f) {
-  const HRESULT hr = reinterpret_cast<GetDataFn>(g_tpOrig[kTpGetData])(c, a, p, n, f);
+  void* const to = TpOnward(c, kTpGetData);
+  if (!to) return E_FAIL;
+  const HRESULT hr = reinterpret_cast<GetDataFn>(to)(c, a, p, n, f);
   AfterTogglePoint(c);
   return hr;
 }
@@ -1654,7 +1659,7 @@ HRESULT STDMETHODCALLTYPE H_TpGetData(Ctx* c, ID3D11Asynchronous* a, void* p, UI
 std::atomic<void (*)(Ctx*, ID3D11Resource*, const D3D11_BOX*, const void*)> g_obsUpload{nullptr};
 std::atomic<uint64_t> c_upArms{0}, c_upRefused{0};
 void STDMETHODCALLTYPE H_TpUpdate(Ctx* c, ID3D11Resource* r, UINT s, const D3D11_BOX* b, const void* p, UINT rp, UINT dp) {
-  reinterpret_cast<UpdFn>(g_tpOrig[kTpUpdate])(c, r, s, b, p, rp, dp);
+  if (void* const to = TpOnward(c, kTpUpdate)) reinterpret_cast<UpdFn>(to)(c, r, s, b, p, rp, dp);
   if (c == chainfast::g_ctx && s == 0 && !t_inTp)
     if (auto f = g_obsUpload.load(std::memory_order_acquire)) f(c, r, b, p);
   if (g_tpIn) AfterTogglePoint(c);
@@ -1671,7 +1676,7 @@ void* const kTpHooks[kTps] = {reinterpret_cast<void*>(&H_TpMap), reinterpret_cas
                               reinterpret_cast<void*>(&H_TpGetData), reinterpret_cast<void*>(&H_TpUpdate)};
 const bool g_upCaptureNamed = (d3ds::g_upCaptureHook = reinterpret_cast<void*>(&H_TpUpdate), true);
 const bool g_upCaptureOverNamed = (d3ds::g_upCaptureOver = [](void* cur) {
-  if (d3ds::InPayload(cur) || !d3ds::AdoptOnArm(cur, g_tpSeen[kTpUpdate])) return false;
+  if (d3ds::InPayload(cur) || !d3ds::AdoptOnArm(cur, g_tpSeen[kTpUpdate], &g_tpVt[g_tpSlot[kTpUpdate]])) return false;
   g_tpOrig[kTpUpdate] = cur;
   return true;
 }, true);
@@ -1685,7 +1690,7 @@ void ArmTp(Ctx* c) {
     if (g_tpSlot[i] < 0) continue;
     void* cur = vt[g_tpSlot[i]];
     if (cur == kTpHooks[i]) continue;
-    if (d3ds::InPayload(cur) || !d3ds::AdoptOnArm(cur, g_tpSeen[i])) {  // F1: nor another program's hook after ours
+    if (d3ds::InPayload(cur) || !d3ds::AdoptOnArm(cur, g_tpSeen[i], &vt[g_tpSlot[i]])) {  // F1: nor another program's hook after ours
       Bump(c_tpRefused);
       continue;
     }
@@ -1698,7 +1703,10 @@ void WithdrawTp() {
   if (!g_tpVt || !g_tpIn) return;
   for (int i = 0; i < kTps; ++i) {
     if (i == kTpUpdate && g_upWanted) continue;  // the upload capture keeps it
-    if (g_tpSlot[i] >= 0 && g_tpVt[g_tpSlot[i]] == kTpHooks[i]) d3ds::WriteTablePointer(&g_tpVt[g_tpSlot[i]], g_tpOrig[i]);
+    if (g_tpSlot[i] >= 0 && g_tpVt[g_tpSlot[i]] == kTpHooks[i]) {
+      d3ds::WriteTablePointer(&g_tpVt[g_tpSlot[i]], g_tpOrig[i]);
+      g_tpSeen[i] = g_tpOrig[i];
+    }
   }
   g_tpIn = false;
 }
@@ -1711,7 +1719,7 @@ void ArmUpload(Ctx* c) {
   g_tpVt = vt;
   void* cur = vt[g_tpSlot[kTpUpdate]];
   if (cur == kTpHooks[kTpUpdate]) return;
-  if (d3ds::InPayload(cur) || !d3ds::AdoptOnArm(cur, g_tpSeen[kTpUpdate])) {  // F1
+  if (d3ds::InPayload(cur) || !d3ds::AdoptOnArm(cur, g_tpSeen[kTpUpdate], &vt[g_tpSlot[kTpUpdate]])) {  // F1
     Bump(c_upRefused);
     return;
   }
@@ -1722,8 +1730,10 @@ void ArmUpload(Ctx* c) {
 void WithdrawUpload() {
   g_upWanted = false;
   if (!g_tpVt || g_tpIn || g_tpSlot[kTpUpdate] < 0) return;
-  if (g_tpVt[g_tpSlot[kTpUpdate]] == kTpHooks[kTpUpdate])
+  if (g_tpVt[g_tpSlot[kTpUpdate]] == kTpHooks[kTpUpdate]) {
     d3ds::WriteTablePointer(&g_tpVt[g_tpSlot[kTpUpdate]], g_tpOrig[kTpUpdate]);
+    g_tpSeen[kTpUpdate] = g_tpOrig[kTpUpdate];
+  }
 }
 
 void AfterSetter(Ctx* c) {
@@ -1750,18 +1760,19 @@ void AfterSetter(Ctx* c) {
   sfast::Rearm(c);
   if (vt[sfast::g_slot] != before) c_setterRearms.fetch_add(1, std::memory_order_relaxed);
 }
+void* SetOnward(Ctx* c, int i) { return g_setVt ? d3ds::Onward(c, &g_setVt[g_setSlot[i]], &g_setOrig[i]) : g_setOrig[i]; }  // #62
 void STDMETHODCALLTYPE H_SetSrv(Ctx* c, UINT s, UINT n, ID3D11ShaderResourceView* const* v) {
-  reinterpret_cast<SrvFn>(g_setOrig[kSetSrv])(c, s, n, v);
+  if (void* const to = SetOnward(c, kSetSrv)) reinterpret_cast<SrvFn>(to)(c, s, n, v);
   AfterSetter(c);
 }
 void STDMETHODCALLTYPE H_SetUav(Ctx* c, UINT s, UINT n, ID3D11UnorderedAccessView* const* v, const UINT* ic) {
-  reinterpret_cast<UavFn>(g_setOrig[kSetUav])(c, s, n, v, ic);
+  if (void* const to = SetOnward(c, kSetUav)) reinterpret_cast<UavFn>(to)(c, s, n, v, ic);
   d3ds::OmTouched(HookLean(kHlLocks) && GetCurrentThreadId() == ptiming::g_topTid.load(std::memory_order_relaxed));  // d3d11 unbinds an output-merger view of the same resource with no OM call (fixation_depth.h MaskKeep)
   AfterSetter(c);
 }
 const bool g_csUavHookNamed = (d3ds::g_csUavHook = reinterpret_cast<void*>(&H_SetUav), true);
 void STDMETHODCALLTYPE H_SetCb(Ctx* c, UINT s, UINT n, ID3D11Buffer* const* b) {
-  reinterpret_cast<CbFn>(g_setOrig[kSetCb])(c, s, n, b);
+  if (void* const to = SetOnward(c, kSetCb)) reinterpret_cast<CbFn>(to)(c, s, n, b);
   AfterSetter(c);
 }
 void* const kSetHooks[kSetters] = {reinterpret_cast<void*>(&H_SetSrv), reinterpret_cast<void*>(&H_SetUav),
@@ -1777,7 +1788,7 @@ void ArmSetters(Ctx* c) {
     if (g_setSlot[i] < 0) continue;
     void* cur = vt[g_setSlot[i]];
     if (cur == kSetHooks[i]) continue;
-    if (d3ds::InPayload(cur) || !d3ds::AdoptOnArm(cur, g_setSeen[i])) {  // F1: nor another program's hook after ours
+    if (d3ds::InPayload(cur) || !d3ds::AdoptOnArm(cur, g_setSeen[i], &vt[g_setSlot[i]])) {  // F1: nor another program's hook after ours
       c_setterRefused.fetch_add(1, std::memory_order_relaxed);
       continue;
     }
@@ -1788,8 +1799,10 @@ void ArmSetters(Ctx* c) {
 void WithdrawSetters() {
   if (!g_setVt) return;
   for (int i = 0; i < kSetters; ++i)
-    if (g_setSlot[i] >= 0 && g_setVt[g_setSlot[i]] == kSetHooks[i])
+    if (g_setSlot[i] >= 0 && g_setVt[g_setSlot[i]] == kSetHooks[i]) {
       d3ds::WriteTablePointer(&g_setVt[g_setSlot[i]], g_setOrig[i]);
+      g_setSeen[i] = g_setOrig[i];
+    }
 }
 // shader_fast.h's OnSet (every bind on DCS's context, before it): for an identified object the bind count and the
 // setter hooks. True: re-arm the Dispatch hook (also while identifying: every dispatch is then classified).
