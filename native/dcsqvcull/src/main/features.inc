@@ -41,7 +41,7 @@ static const bool g_resolveWired = (resolve::ledger::g_hookSlot = &HookSlot, res
 #include "dlss_views.h"  // R122: per-view DLSS preset ([DLSS] PeripheryPreset / FocusPreset / IgnoreDriverPreset, default 0)
 #include "night_tone.h"   // R37: opt-in night darkening through DCS's tone mapper ([Night] NightTone, default 0)
 #include "run_threads.h"
-#include "d3d11_submit_xr.h"  // r10: the submission thread's OpenXR section wrapper state; our OpenXR hooks chain behind it (HookXr)
+#include "xr_hook.h"  // our hooks on DCS's OpenXR dispatch table: still in place, and out
 #include "frame_start.h"
 #include "frame_heap.h"
 #include "big_pages.h"
@@ -99,4 +99,3 @@ static const bool g_resolveWired = (resolve::ledger::g_hookSlot = &HookSlot, res
 #include "terrain_phases.h"  // Fable audit G6 ([Diag] TerrainPhases, measure only, default 0): DCS's own terrain update phase timers
 #include "raw_model_time.h"  // frame contract revision 2: DCS's raw model time ([Contract] RawModelTime, Visualizer's stored sample or World.dll's export)
 #include "contract_frame.h"  // frame contract ([Contract] Enable, passive): views, passes, content time, HUD range, events
-#include "d3d11_submit_wire.h"  // f7 [D3D] SubmitThread (default 0, prototype): d3d11 submission thread wiring

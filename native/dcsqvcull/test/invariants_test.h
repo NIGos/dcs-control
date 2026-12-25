@@ -79,9 +79,6 @@ const NotParts kNotParts[] = {
      "treesByLimit treesByLimitGpuMs treesByLimitRtMs treesByLimitMarginMs treesByLimitSec treesByLimitDwellSec "
      "treesByLimitRenderPct treesByLimitPinnedGpuMs treesByLimitPinnedRtMs "
      "treesByLimitPinnedMarginMs"},
-    {"f7 d3d11 submission thread (d3d11_submit_wire.h): its own latched kill path (the engine kill switch, the key at 0, "
-     "a foreign table or dispatch entry, payload stop) in the submit worker's tick; prototype, off by default",
-     "submitThread submitThreadLogSec submitThreadPause mtLockBench"},
     {"R2 prefilter size cache and the 2026-12-14 O2 fast reject (vb_spread.h): the prefilter's own table and where its "
      "rejects go, exact (one-way); off by default",
      "billboardPrefilterCache billboardFastReject"},

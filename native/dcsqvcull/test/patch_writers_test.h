@@ -75,7 +75,6 @@ int ChildWorkerDead() {
   eskiplive::g_on = eskiplive::g_hookLive = eskiplive::g_v2 = true;
   ccull::g_want = true;
   tslots::g_want = 1;
-  const bool liveBefore = !d3dsub::g_killReq.load();
   OnPayloadThreadFault(reinterpret_cast<const void*>(&WorkerThread));
   const struct {
     const char* name;
@@ -84,13 +83,12 @@ int ChildWorkerDead() {
       {"EmptySkip", eskiplive::g_on.load() || eskiplive::g_hookLive.load() || eskiplive::g_v2.load()},
       {"ComputeCull", ccull::g_want.load()},
       {"TerrainPrefetch", tslots::g_want.load() != 0},
-      {"SubmitThread", !d3dsub::g_killReq.load()},
   };
   int left = 0;
   for (const auto& l : levers)
     if (l.on) ++left, printf("     still on after the worker died: %s\n", l.name);
   fflush(stdout);
-  return !liveBefore ? 90 : !g_engineOff.load() ? 91 : left;
+  return !g_engineOff.load() ? 91 : left;
 }
 
 // The child's exit code; -1: it did not end within `ms` (ended here); -2: not started.
@@ -172,7 +170,7 @@ void Run() {
     Check(rc == 0, msg);
   }
   Check(RunChild(L"workerdead", kHangMs) == 0, "worker's death: every lever's own flag is off (empty skip, compute "
-                                               "cull, terrain prefetch, submission thread)");
+                                               "cull, terrain prefetch)");
 }
 
 }  // namespace writerstest

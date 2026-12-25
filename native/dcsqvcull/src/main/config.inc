@@ -152,10 +152,6 @@ struct Config {
   // Render-thread efficiency round (2026-12-05, cockpit_ipd.h kLean*): 16 exact levers, one bit each; a set bit holds one
   // off. The default 512 ships 15 on and holds one off (command lists released off the render thread).
   uint32_t rtLeanOff = 512;               // [D3D] RtLeanOff (live; 16 exact levers, 15 on by default): bit 1 ownship scan prefetch, 2 DrawPre masks-only path, 4 G-buffer probe VS memo, 8 G-buffer probe back-off, 16 table-write region cache, 32 mask replay save, 64 recorder texture-check prefetch, 128 pass record cache, 256 pass name compare in place, 512 recorder command lists released off the render thread, 1024 G-buffer observer per-thread counters, 2048 billboard DrawPre single-writer counters, 4096 texture-bind hook one flag load, 8192 mask replay reuse (blend from the classification, no glass shader save), 16384 idle log writer woken by queued lines, 32768 prefilter size cache; 65535 = all off
-  int submitThread = 0;                  // [D3D] SubmitThread (f7 d3d11 submission thread, d3d11_submit.h; prototype, default 0 = nothing installed; read at start, 0 live = killed for the session)
-  int submitThreadLogSec = 10;           // [D3D] SubmitThreadLogSec: seconds per "d3d submit:" line (0 = none; 2..3600)
-  int submitThreadPause = 0;             // [D3D] SubmitThreadPause (live, measure only; needs SubmitThread=1): 1 closes the submit window at the next xrEndFrame return (calls go straight to d3d11 through the private table), 0 opens it again; each switch logs "d3d submit: SWITCH ... qpc="
-  int mtLockBench = 0;                   // [D3D] MtLockBench (live, measure only; needs SubmitThread=1 and the window closed): the render thread times d3d11 context Enter+Leave pairs at its frame boundary and the "d3d submit: mtlock probe:" line reports them
   bool smallRt2Timing = false;           // [D3D] SmallRt2Timing (measure only, live, default 0): the small RT 2 levers' rdtsc scope timers, one "small rt2:" line per SmallExactLogSec window
   int smallExactLogSec = 0;              // [D3D] SmallExactLogSec: seconds per "small exact:" window line (0 = no line, the default; else 2..3600)
   int smallExactBlock = 0;               // [D3D] SmallExactBlock: the A/B runner's block tag (a change starts a new window; measure only)
@@ -1029,6 +1025,7 @@ constexpr const char* kRetOvl = "R74b cockpit mask overlay (value 128, producer 
 constexpr const char* kRetView = "three views and periphery LOD, tag archive/2026-12-25/before-cleanup";
 constexpr const char* kRetRes = "focus twin, per-eye pass, VRS probe, old texture table, tag archive/2026-12-25/before-cleanup";
 constexpr const char* kRetStereo = "stereo terrain (timing only), tag archive/2026-12-25/before-cleanup";
+constexpr const char* kRetSub = "f7 D3D11 submission thread (slower), tag archive/2026-12-25/before-cleanup";
 constexpr const char* kRetSig = "S6 hook_sigs.h signature scan (DCS code is always found by content: src/resolve)";
 const RetiredKey kRetiredKeys[] = {
     {L"D3D", L"FocusBroadcast", kRetFbc, kSwitch},
@@ -1060,6 +1057,7 @@ const RetiredKey kRetiredKeys[] = {
     {L"Suite", L"BenchTimerRes", kRetOld, kSwitch},
     {L"Suite", L"BenchCbUpload", kRetOld, kSwitch},
     {L"Suite", L"BenchFilter", kRetOld, kSwitch},
+    {L"D3D", L"SubmitThread", kRetSub, kSwitch},
     {L"Color", L"SrgbMatch", kRetR40, kSwitch},
     {L"Color", L"BlackFloor", kRetR40, kSwitch},
     {L"Color", L"Contrast", kRetR40, kSwitch},
