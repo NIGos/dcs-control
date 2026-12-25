@@ -17,8 +17,9 @@
 // depth texture, bound only inside its passes [M memory note dcs-depth-targets]). Review 3: the view is that texture's
 // identity, not its ordinal among the targets seen this frame (a skipped view shifted every later one and could move a
 // periphery view into the focus pair, flipping the FocusTwin verdict). ViewMap learns texture -> HMD view from a frame
-// with exactly four G-buffer depth textures in the QV shape (two equal periphery widths, then two equal larger focus
-// widths; DCS renders periphery L, periphery R, focus L, focus R) and keeps it while later frames skip, add (MFD sensor
+// with exactly four G-buffer depth textures in the QV shape (two periphery widths, then two larger focus widths; the eyes
+// equal, or, with a lens offset or a field of view set per eye, in the same ratio in both pairs, GitHub #78: 1826 / 1700
+// and 1960 / 1824; DCS renders periphery L, periphery R, focus L, focus R) and keeps it while later frames skip, add (MFD sensor
 // views in F1) or reorder views; a texture it does not know is view 4 "other" (not counted as focus). A new clean
 // four-target frame with other textures (a resize, a new mission) relearns.
 // Empty items: on every TerrainItemsEmptyEvery-th frame each indirect draw an Instancer2 item issues gets its
@@ -60,9 +61,17 @@ struct ViewMap {
   uint32_t w[4] = {};
   bool learnt = false;
   uint64_t learns = 0;
+  // Periphery L, R, focus L, R: equal eyes, or each eye's focus wider than its periphery and the two eyes' widths in the
+  // same ratio in both pairs (each width rounded: up to 2 px off).
+  static bool Shape(const uint32_t* wd) {
+    if (wd[0] == wd[1] && wd[2] == wd[3]) return wd[2] > wd[0];
+    if (!(wd[2] > wd[0] && wd[3] > wd[1])) return false;
+    const int64_t a = static_cast<int64_t>(wd[1]) * wd[2], b = static_cast<int64_t>(wd[0]) * wd[3];
+    return std::llabs(a - b) <= 2 * (static_cast<int64_t>(wd[0]) + wd[1] + wd[2] + wd[3]);
+  }
   // A frame's G-buffer depth textures (distinct, first-bind order) and their widths: learnt when it has the QV shape.
   bool Learn(const void* const* t, const uint32_t* wd, int n) {
-    if (n != 4 || !(wd[0] == wd[1] && wd[2] == wd[3] && wd[2] > wd[0])) return false;
+    if (n != 4 || !Shape(wd)) return false;
     for (int i = 0; i < 4; ++i)
       if (!t[i]) return false;
     bool same = learnt;

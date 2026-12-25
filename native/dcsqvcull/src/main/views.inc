@@ -148,6 +148,40 @@ void DumpViews(uint32_t count, const uint8_t* infos, const std::vector<ViewInfo>
 // every feature keyed on quad frames stood still. This is only a sanity bound.
 constexpr uint32_t kMaxCollectInfos = 4096;
 
+// The widths alone (Classify's rule) do not give one pair per eye with a focus view of about 60 % of the picture or more
+// (53 to 75 % by the headset's field of view), nor with one eye's picture cut much smaller than the other's (Pimax's
+// field of view per eye). Then by the eyes: a periphery view is the larger of two views from one eye position, the focus
+// view the smaller, its centre inside the periphery's. By the image's area at distance 1, not by the angle: in a lopsided
+// wide view a large focus view near the middle spans as many degrees as the whole. Taken only when that gives exactly two
+// pairs of four different views; else Classify's result stays.
+double ImageArea(const Frustum& f) { return Len(Cross(f.corners[1] - f.corners[0], f.corners[2] - f.corners[1])); }
+int PairByEye(std::vector<ViewInfo>& views, int pairs) {
+  int per[2] = {-1, -1}, foc[2] = {-1, -1}, n = 0;
+  for (size_t i = 0; i < views.size(); ++i) {
+    const Frustum& p = views[i].fr;
+    if (!p.valid) continue;
+    double bestDist = g_cfg.apexTolerance;
+    int best = -1;
+    for (size_t k = 0; k < views.size(); ++k) {
+      const Frustum& f = views[k].fr;
+      if (k == i || !f.valid || ImageArea(f) >= ImageArea(p) * 0.98) continue;
+      if (Dot(f.centerDir, p.centerDir) < std::cos(p.meanHalfAngle)) continue;
+      const double dist = Len(f.apex - p.apex);
+      if (dist <= bestDist) bestDist = dist, best = static_cast<int>(k);
+    }
+    if (best < 0) continue;
+    if (n == 2) return pairs;
+    per[n] = static_cast<int>(i), foc[n++] = best;
+  }
+  if (n != 2 || foc[0] == foc[1] || per[0] == foc[1] || per[1] == foc[0]) return pairs;
+  for (ViewInfo& v : views) v.partner = -1;
+  for (int k = 0; k < 2; ++k) {
+    views[per[k]].role = 1, views[per[k]].partner = foc[k];
+    views[foc[k]].role = 2;
+  }
+  return 2;
+}
+
 // Classifies the views of one call into peripheral/focus pairs.
 int Classify(uint32_t count, const uint8_t* infos, std::vector<ViewInfo>& views) {
   views.clear();
@@ -189,7 +223,7 @@ int Classify(uint32_t count, const uint8_t* infos, std::vector<ViewInfo>& views)
       ++pairs;
     }
   }
-  return pairs;
+  return pairs == 2 ? pairs : PairByEye(views, pairs);
 }
 
 // Quad-Views-Foveated blends the focus layer over the periphery with

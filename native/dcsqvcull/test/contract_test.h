@@ -102,6 +102,7 @@ void Top(void* p) {
 }
 
 // One DCS frame: shadows, `hmd` HMD views (depth target order `order`), a sensor view, an unknown pass.
+uint32_t g_depthW[4] = {2000, 2000, 2400, 2400};  // the depth targets' widths: periphery L, R, focus L, R
 void RunFrame(Scene& s, int hmd, const int* order, bool sensor = true) {
   perfgov::g_frames.fetch_add(1);
   Top(&s.c0);
@@ -113,7 +114,7 @@ void RunFrame(Scene& s, int hmd, const int* order, bool sensor = true) {
     dpass::OnBoundary(&s.gb, true, 0);
     dpass::OnBoundary(&s.nested, true, 1);
     dpass::OnBoundary(&s.nested, false, 1);
-    fct::OnDepth(&s.texObj[order[v]], order[v] < 2 ? 2000u : 2400u);  // fixation_depth.h's capture at the G-buffer end
+    fct::OnDepth(&s.texObj[order[v]], g_depthW[order[v]]);  // fixation_depth.h's capture at the G-buffer end
     dpass::OnBoundary(&s.gb, false, 0);
     Top(&s.fwd);
     Top(&s.hud);
@@ -199,6 +200,36 @@ void On(bool on) {
   fct::g_on = on;
   if (on) dpass::g_users.fetch_or(dpass::kUserContract);
   else dpass::g_users.fetch_and(~dpass::kUserContract);
+}
+
+// Eyes of different widths (GitHub #78, eye_layouts.h): the map is learnt from them too, so the second frame's views are
+// confirmed by depth and a swapped focus pair is found.
+void EyeWidths() {
+  int bad = 0;
+  const int straight[4] = {0, 1, 2, 3}, swapped[4] = {0, 1, 3, 2};
+  for (const eyelay::Layout& y : eyelay::kLayouts) {
+    eyelay::Widths(y, 0.5, 520, 1120, g_depthW);
+    if (y.e[0].l == eyelay::kB.l && y.e[0].u == eyelay::kB.u) g_depthW[0] = 1826, g_depthW[1] = 1700, g_depthW[2] = 1960, g_depthW[3] = 1824;
+    Reset();
+    On(true);
+    Scene s;
+    dfc::Frame f[3]{};
+    for (int k = 0; k < 3; ++k) {
+      Collect(2);
+      RunFrame(s, 4, k == 2 ? swapped : straight);
+      FakeEndInfo e;
+      e.displayTime = 1000000000 + k * 11111111;
+      fct::OnXrEnd(&e);
+      fct::Latest(f[k]);
+    }
+    On(false);
+    const bool ok = (f[0].flags & dfc::frame_flags::depth_learnt) && fct::g_map.learnt &&
+                    (f[1].view[5].source & dfc::view_source::depth) && f[1].view[5].type == dfc::view_type::focus_left &&
+                    f[2].view[5].type == dfc::view_type::focus_right && f[2].view[6].type == dfc::view_type::focus_left;
+    if (!ok) printf("     layout %s (%u %u %u %u): not learnt\n", y.name, g_depthW[0], g_depthW[1], g_depthW[2], g_depthW[3]), ++bad;
+  }
+  g_depthW[0] = g_depthW[1] = 2000, g_depthW[2] = g_depthW[3] = 2400;
+  Check(!bad, "contract: depth identity with eyes of different widths: learnt, confirmed by depth, a swapped focus pair found");
 }
 
 void Sequence() {
@@ -799,6 +830,7 @@ void Run() {
   Block();
   StopRace();
   BadViewProj();
+  EyeWidths();
   if (getenv("QV_CONTRACT_PERF")) Perf();
 }
 

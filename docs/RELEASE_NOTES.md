@@ -33,6 +33,8 @@ City lights, stars and sun glare fixed with Quad Views, and cleaner frame genera
 - Pimax native Quad Views: the app now also notices when Quad View was turned off from a game's page in Pimax.
 - Checks warns when Pimax's half refresh rate lock is on.
 - Light glare and night blur did not work at very high resolutions (views over 2560 pixels).
+- Several performance optimizations did nothing when your eyes get images of different sizes, as with a lens offset in
+  Pimax Play (GitHub #78), or with a focus area of about 60% or more.
 - Cull hidden distant trees kept turning itself on and off on slower graphics cards.
 
 # 0.8.1 preview
