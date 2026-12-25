@@ -754,7 +754,7 @@ public static partial class Diagnostics
     /// has no mark of its own, and read as UTF-8 no name in it could be found and removed.</summary>
     internal static string HeadAndTail(string path, long head, long tail)
     {
-        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        using var stream = SharedFile.Open(path);
         var length = stream.Length;
         if (length <= head + tail) { using var whole = new StreamReader(stream, Encoding.UTF8, true); return whole.ReadToEnd(); }
         var start = new byte[head];
@@ -782,7 +782,7 @@ public static partial class Diagnostics
     /// <summary>The last <paramref name="limit"/> bytes of a file another program may be writing.</summary>
     internal static string Tail(string path, long limit)
     {
-        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        using var stream = SharedFile.Open(path);
         if (stream.Length <= limit) { using var whole = new StreamReader(stream, Encoding.UTF8, true); return whole.ReadToEnd(); }
         // The cut-off tail has no byte order mark: the encoding comes from the file's first bytes, as in HeadAndTail.
         Span<byte> mark = stackalloc byte[3];

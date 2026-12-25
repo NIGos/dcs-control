@@ -334,7 +334,7 @@ public static class SetupDetection
     {
         try
         {
-            using var stream = new FileStream(log, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using var stream = SharedFile.Open(log);
             // The line is written once per SteamVR start, so a long session can push it out of a tail window:
             // read the tail first, then the whole log.
             const string marker = "Active HMD set to ";

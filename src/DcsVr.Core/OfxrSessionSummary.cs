@@ -71,7 +71,7 @@ public static partial class Diagnostics
     /// <summary>Every line of a file another program may be writing.</summary>
     private static IEnumerable<string> ReadAllShared(string path)
     {
-        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        using var stream = SharedFile.Open(path);
         using var reader = new StreamReader(stream, Encoding.UTF8, true);
         while (reader.ReadLine() is { } line) yield return line;
     }

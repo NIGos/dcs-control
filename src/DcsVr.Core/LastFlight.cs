@@ -348,7 +348,7 @@ public static partial class LastFlight
     internal static List<string> ReadLines(string path, long maxBytes, Func<string, bool> keep, string? earlier = null)
     {
         var lines = new List<string>();
-        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 1 << 16, FileOptions.SequentialScan);
+        using var stream = SharedFile.Open(path, 1 << 16, FileOptions.SequentialScan);
         var skipFirst = stream.Length > maxBytes;
         string? begun = null;
         if (skipFirst && !string.IsNullOrEmpty(earlier)) begun = EarlierLines(stream, stream.Length - maxBytes, earlier, keep, lines);
