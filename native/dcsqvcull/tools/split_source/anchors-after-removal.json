@@ -1,0 +1,1467 @@
+{
+ "fixation_depth.h": [
+  {
+   "part": "records",
+   "purpose": "The shared records, their names and seq guard, DCS's projection, the depth window and its summary; where the eye distance is read",
+   "start": [
+    "// ---------------------------------------------------------------------------",
+    "// Shared structs (exactly as FIXATION_DEPTH.md)"
+   ],
+   "end": [
+    "// ---------------------------------------------------------------------------",
+    "// Compute shader"
+   ],
+   "was": [
+    137,
+    603
+   ]
+  },
+  {
+   "part": "shaders",
+   "purpose": "The compute shaders of the cone and the grid, the grid's cells, their compilation, the depth formats",
+   "start": [
+    "// ---------------------------------------------------------------------------",
+    "// Compute shader"
+   ],
+   "end": [
+    "// ---------------------------------------------------------------------------",
+    "// Statistics (any thread)"
+   ],
+   "was": [
+    604,
+    916
+   ]
+  },
+  {
+   "part": "state",
+   "purpose": "Statistics, the latched fault and its sites, the render thread's state (Slot, Run, State)",
+   "start": [
+    "// ---------------------------------------------------------------------------",
+    "// Statistics (any thread)"
+   ],
+   "end": [
+    "#include \"far_depth.h\"  // [Perception] FarDepthExport: the focus views' depth for Quad Views' Far depth"
+   ],
+   "was": [
+    917,
+    1104
+   ]
+  },
+  {
+   "part": "worker",
+   "purpose": "The worker thread: a sample's summary and its publication",
+   "start": [
+    "// ---------------------------------------------------------------------------",
+    "// Worker (summary + publication)"
+   ],
+   "end": [
+    "// ---------------------------------------------------------------------------",
+    "// Render thread"
+   ],
+   "was": [
+    1131,
+    1414
+   ]
+  },
+  {
+   "part": "device",
+   "purpose": "The device's objects and the depth SRV cache",
+   "start": [
+    "// ---------------------------------------------------------------------------",
+    "// Render thread"
+   ],
+   "end": [
+    "// The G-buffer's frame buffer is bound only inside the pass. Measured"
+   ],
+   "was": [
+    1415,
+    1629
+   ]
+  },
+  {
+   "part": "upload_draw_hooks",
+   "purpose": "The in-pass hooks on uploads and draws, and what puts them back when d3d11 changes its table",
+   "start": [
+    "// The G-buffer's frame buffer is bound only inside the pass. Measured"
+   ],
+   "end": [
+    "// Far depth pre-overlay (far_depth.h 5): while an overlay-class pass runs, the"
+   ],
+   "was": [
+    1630,
+    2498
+   ]
+  },
+  {
+   "part": "bind_hooks",
+   "purpose": "The render target and viewport hooks; arming and taking out every in-pass entry",
+   "start": [
+    "// Far depth pre-overlay (far_depth.h 5): while an overlay-class pass runs, the"
+   ],
+   "end": [
+    "// Captures the G-buffer's depth target (bound inside the pass), viewport and"
+   ],
+   "was": [
+    2499,
+    3101
+   ]
+  },
+  {
+   "part": "sample",
+   "purpose": "A G-buffer run captured, the gaze, DCS's state kept around our dispatch, the dispatch",
+   "start": [
+    "// Captures the G-buffer's depth target (bound inside the pass), viewport and"
+   ],
+   "end": [
+    "#include \"cockpit_mask.h\"  // R65: [Perception] CockpitMaskExport (per-view cockpit mask for a frame-generation layer)"
+   ],
+   "was": [
+    3102,
+    3497
+   ]
+  },
+  {
+   "part": "target",
+   "purpose": "Which run is sampled and with which gaze (Decide, Sample), the readback (Poll)",
+   "start": [
+    "// #64 round 5 (declared above ProcessJob): the last kLocatedLook records of the cockpit mask's xrLocateViews ring."
+   ],
+   "end": [
+    "// #64 round 5: the frame-boundary trace. One letter per boundary of the passes that number the views and end the"
+   ],
+   "was": [
+    3500,
+    4169
+   ]
+  },
+  {
+   "part": "run_end",
+   "purpose": "The frame-boundary trace, a run's end, the grid's sampling, Far depth's copies",
+   "start": [
+    "// #64 round 5: the frame-boundary trace. One letter per boundary of the passes that number the views and end the"
+   ],
+   "end": [
+    "// ---------------------------------------------------------------------------",
+    "// R41 live probes (dev, measure only; [Color] ToneProbe / SwapProbe, [Suite] GeoOnlyProbe; color_grade.h)."
+   ],
+   "was": [
+    4170,
+    4769
+   ]
+  },
+  {
+   "part": "probes",
+   "purpose": "Developer probes: tone map, swap, geometry only; colour mode arming; the symbology and effects traces",
+   "start": [
+    "// ---------------------------------------------------------------------------",
+    "// R41 live probes (dev, measure only; [Color] ToneProbe / SwapProbe, [Suite] GeoOnlyProbe; color_grade.h)."
+   ],
+   "end": [
+    "// [DLSS] EdgeRepairLightMask (dlss_masks.h): in each HMD view's TransparentDecalPass / TransparentPass the draw"
+   ],
+   "was": [
+    4770,
+    5631
+   ]
+  },
+  {
+   "part": "draw_masks",
+   "purpose": "The masks of DCS's transparent draws for the DLSS repair: classes, replay into our target, DCS's state back",
+   "start": [
+    "// [DLSS] EdgeRepairLightMask (dlss_masks.h): in each HMD view's TransparentDecalPass / TransparentPass the draw"
+   ],
+   "end": [
+    "// R46: s.hmdOrd counts CopyToHMDPass ends since a frame start this install saw (EndFrame). Fixation depth installs"
+   ],
+   "was": [
+    5632,
+    6874
+   ]
+  },
+  {
+   "part": "color",
+   "purpose": "Per HMD view: the tone map's inputs, the colour modes' and the star size's pass boundaries",
+   "start": [
+    "// R46: s.hmdOrd counts CopyToHMDPass ends since a frame start this install saw (EndFrame). Fixation depth installs"
+   ],
+   "end": [
+    "// Before a draw DCS issues while the draw entries are ours. Returns 1 when the"
+   ],
+   "was": [
+    6875,
+    7115
+   ]
+  },
+  {
+   "part": "draw_entries",
+   "purpose": "What runs before and after a draw while the draw entries are ours, and its fault guards",
+   "start": [
+    "// Before a draw DCS issues while the draw entries are ours. Returns 1 when the"
+   ],
+   "end": [
+    "// Called while an overlay-class pass runs: `rtv` was bound by DCS in that pass"
+   ],
+   "was": [
+    7116,
+    7333
+   ]
+  },
+  {
+   "part": "far_overlay",
+   "purpose": "Far depth's overlay mask and pre-overlay colour (LDR and HDR), its trace",
+   "start": [
+    "// Called while an overlay-class pass runs: `rtv` was bound by DCS in that pass"
+   ],
+   "end": [
+    "void FlushPending(bool afterWater, bool seaEnd) {"
+   ],
+   "was": [
+    7334,
+    8041
+   ]
+  },
+  {
+   "part": "boundary",
+   "purpose": "DCS's pass boundaries: what waits is flushed, the frame's end, each feature's part per pass",
+   "start": [
+    "void FlushPending(bool afterWater, bool seaEnd) {"
+   ],
+   "end": [
+    "// ---------------------------------------------------------------------------",
+    "// Control (config thread)"
+   ],
+   "was": [
+    8042,
+    8677
+   ]
+  },
+  {
+   "part": "control",
+   "purpose": "Config thread: mappings, install and uninstall, statistics lines, Tick",
+   "start": [
+    "// ---------------------------------------------------------------------------",
+    "// Control (config thread)"
+   ],
+   "end": [
+    "}  // namespace fixdepth"
+   ],
+   "was": [
+    8678,
+    9383
+   ]
+  }
+ ],
+ "cockpit_ipd.h": [
+  {
+   "part": "config",
+   "purpose": "Configuration (config thread writes, render thread reads)",
+   "start": [
+    "// ---------------------------------------------------------------------------",
+    "// Configuration (config thread writes; render thread reads)"
+   ],
+   "end": [
+    "// ---------------------------------------------------------------------------",
+    "// cPerView layout and the patch (pure)"
+   ],
+   "was": [
+    261,
+    381
+   ]
+  },
+  {
+   "part": "patch_math",
+   "purpose": "cPerView's layout and patch, the eye axis: maths, and the log line for a view left alone",
+   "start": [
+    "// ---------------------------------------------------------------------------",
+    "// cPerView layout and the patch (pure)"
+   ],
+   "end": [
+    "// ---------------------------------------------------------------------------",
+    "// Pairing the layer's records with the frame DCS renders (pure)"
+   ],
+   "was": [
+    382,
+    683
+   ]
+  },
+  {
+   "part": "pairing",
+   "purpose": "The layer's records paired with the frame DCS renders (pure)",
+   "start": [
+    "// ---------------------------------------------------------------------------",
+    "// Pairing the layer's records with the frame DCS renders (pure)"
+   ],
+   "end": [
+    "// ---------------------------------------------------------------------------",
+    "// Shared memory: BoostOut (read-only) and the gaze ring (fixation_depth.h's"
+   ],
+   "was": [
+    684,
+    1090
+   ]
+  },
+  {
+   "part": "shared",
+   "purpose": "Shared memory: BoostOut, the gaze ring, the StereoAck block; the statistics",
+   "start": [
+    "// ---------------------------------------------------------------------------",
+    "// Shared memory: BoostOut (read-only) and the gaze ring (fixation_depth.h's"
+   ],
+   "end": [
+    "// ---------------------------------------------------------------------------",
+    "// Render-thread state"
+   ],
+   "was": [
+    1091,
+    1365
+   ]
+  },
+  {
+   "part": "state",
+   "purpose": "The render thread's state, what an upload buffer holds and how it is put back",
+   "start": [
+    "// ---------------------------------------------------------------------------",
+    "// Render-thread state"
+   ],
+   "end": [
+    "void ResetOwnship();  // (the ownship section)"
+   ],
+   "was": [
+    1366,
+    1813
+   ]
+  },
+  {
+   "part": "frame",
+   "purpose": "A frame's camera latched and checked, the previous frame's matrices",
+   "start": [
+    "void ResetOwnship();  // (the ownship section)"
+   ],
+   "end": [
+    "// An overlay pass's cPerView describes the view's own camera: DCS's camera of"
+   ],
+   "was": [
+    1814,
+    2372
+   ]
+  },
+  {
+   "part": "uploads",
+   "purpose": "DCS's constant uploads: world-view-projections found and patched, the overlay effect's, the hook's decision",
+   "start": [
+    "// An overlay pass's cPerView describes the view's own camera: DCS's camera of"
+   ],
+   "end": [
+    "// ---------------------------------------------------------------------------",
+    "// gbpass observer: the G-buffer executions (render thread)"
+   ],
+   "was": [
+    2373,
+    3101
+   ]
+  },
+  {
+   "part": "helmet",
+   "purpose": "The G-buffer observer's slots; helmet models anchored to one eye",
+   "start": [
+    "// ---------------------------------------------------------------------------",
+    "// gbpass observer: the G-buffer executions (render thread)"
+   ],
+   "end": [
+    "// ---------------------------------------------------------------------------",
+    "// Own aircraft's exterior model at the true eye ([Perception] CockpitTrueIpdOwnship, default 0; stage 1)"
+   ],
+   "was": [
+    3102,
+    3731
+   ]
+  },
+  {
+   "part": "ownship",
+   "purpose": "The own aircraft's exterior model at the true eye ([Perception] CockpitTrueIpdOwnship)",
+   "start": [
+    "// ---------------------------------------------------------------------------",
+    "// Own aircraft's exterior model at the true eye ([Perception] CockpitTrueIpdOwnship, default 0; stage 1)"
+   ],
+   "end": [
+    "void GbBegin(void* pass, void* ctx) {"
+   ],
+   "was": [
+    3732,
+    4616
+   ]
+  },
+  {
+   "part": "gbuffer",
+   "purpose": "The G-buffer pass: begin, end, the world item traces",
+   "start": [
+    "void GbBegin(void* pass, void* ctx) {"
+   ],
+   "end": [
+    "// ---------------------------------------------------------------------------",
+    "// Other passes (fixation_depth.h's boundary callback, render thread)"
+   ],
+   "was": [
+    4617,
+    5111
+   ]
+  },
+  {
+   "part": "passes",
+   "purpose": "The other passes: transparent and overlay, the acknowledgement, the frame's end",
+   "start": [
+    "// ---------------------------------------------------------------------------",
+    "// Other passes (fixation_depth.h's boundary callback, render thread)"
+   ],
+   "end": [
+    "// ---------------------------------------------------------------------------",
+    "// Phase 2: stencil-split lighting (render thread, inside GBufferLightingPass)"
+   ],
+   "was": [
+    5112,
+    5720
+   ]
+  },
+  {
+   "part": "split_light",
+   "purpose": "Phase 2: lighting split at the cockpit's stencil",
+   "start": [
+    "// ---------------------------------------------------------------------------",
+    "// Phase 2: stencil-split lighting (render thread, inside GBufferLightingPass)"
+   ],
+   "end": [
+    "// ---------------------------------------------------------------------------",
+    "// [Perception] CockpitTrueIpdFrameDump=N (dev only, default 0): N consecutive"
+   ],
+   "was": [
+    5721,
+    6081
+   ]
+  },
+  {
+   "part": "frame_dump",
+   "purpose": "[Perception] CockpitTrueIpdFrameDump: consecutive frames written to disk (developer)",
+   "start": [
+    "// ---------------------------------------------------------------------------",
+    "// [Perception] CockpitTrueIpdFrameDump=N (dev only, default 0): N consecutive"
+   ],
+   "end": [
+    "// ---------------------------------------------------------------------------",
+    "// R128: dormant mode (render thread; the counters are read by LogStats)"
+   ],
+   "was": [
+    6082,
+    6781
+   ]
+  },
+  {
+   "part": "control",
+   "purpose": "Dormant mode; config thread: Configure, Start, Stop, statistics lines",
+   "start": [
+    "// ---------------------------------------------------------------------------",
+    "// R128: dormant mode (render thread; the counters are read by LogStats)"
+   ],
+   "end": [
+    "}  // namespace ckipd"
+   ],
+   "was": [
+    6782,
+    7306
+   ]
+  }
+ ],
+ "gb_rec.h": [
+  {
+   "part": "scope",
+   "purpose": "Constants, the reasons a draw stays stock, which execution is which view",
+   "start": [
+    "// ---------------------------------------------------------------------------",
+    "// Constants, scope, reasons"
+   ],
+   "end": [
+    "// ---------------------------------------------------------------------------",
+    "// Pure helpers (offline tested)"
+   ],
+   "was": [
+    211,
+    672
+   ]
+  },
+  {
+   "part": "tables",
+   "purpose": "Pure helpers; the reads table and the key tables with their compaction",
+   "start": [
+    "// ---------------------------------------------------------------------------",
+    "// Pure helpers (offline tested)"
+   ],
+   "end": [
+    "// ---------------------------------------------------------------------------",
+    "// Environment of a job (DCS's classes and globals; fakes in the tests)"
+   ],
+   "was": [
+    673,
+    1054
+   ]
+  },
+  {
+   "part": "job",
+   "purpose": "A job's environment, the job and its build on a worker",
+   "start": [
+    "// ---------------------------------------------------------------------------",
+    "// Environment of a job (DCS's classes and globals; fakes in the tests)"
+   ],
+   "end": [
+    "// ---------------------------------------------------------------------------",
+    "// Recording (worker)"
+   ],
+   "was": [
+    1055,
+    2373
+   ]
+  },
+  {
+   "part": "record",
+   "purpose": "Recording on a worker",
+   "start": [
+    "// ---------------------------------------------------------------------------",
+    "// Recording (worker)"
+   ],
+   "end": [
+    "// ---------------------------------------------------------------------------",
+    "// Render thread: checks, streaming replay, restores"
+   ],
+   "was": [
+    2374,
+    2767
+   ]
+  },
+  {
+   "part": "checks",
+   "purpose": "Render thread: the job's checks, streaming replay, restores; the texture table's upkeep",
+   "start": [
+    "// ---------------------------------------------------------------------------",
+    "// Render thread: checks, streaming replay, restores"
+   ],
+   "end": [
+    "// ---------------------------------------------------------------------------",
+    "// Probes: DCS's own draw, read back"
+   ],
+   "was": [
+    2768,
+    3097
+   ]
+  },
+  {
+   "part": "probe_check",
+   "purpose": "Probes: DCS's own draw read back and compared; probe lean",
+   "start": [
+    "// ---------------------------------------------------------------------------",
+    "// Probes: DCS's own draw, read back"
+   ],
+   "end": [
+    "// ---------------------------------------------------------------------------",
+    "// Runtime state"
+   ],
+   "was": [
+    3098,
+    3604
+   ]
+  },
+  {
+   "part": "state",
+   "purpose": "Runtime state, fault containment, the pass state at the front entry",
+   "start": [
+    "// ---------------------------------------------------------------------------",
+    "// Runtime state"
+   ],
+   "end": [
+    "// ---------------------------------------------------------------------------",
+    "// Render thread: the pass"
+   ],
+   "was": [
+    3605,
+    4105
+   ]
+  },
+  {
+   "part": "segments",
+   "purpose": "The front entry, segments recorded again when their textures changed, their execution",
+   "start": [
+    "// ---------------------------------------------------------------------------",
+    "// Render thread: the pass"
+   ],
+   "end": [
+    "// ---- Probe call ----"
+   ],
+   "was": [
+    4106,
+    4576
+   ]
+  },
+  {
+   "part": "probe_call",
+   "purpose": "The probe call and the state dump ([Suite] GBufferRecStateDump)",
+   "start": [
+    "// ---- Probe call ----"
+   ],
+   "end": [
+    "void __fastcall SwapOrigRaw(void* pass, void* ctx) {"
+   ],
+   "was": [
+    4577,
+    5099
+   ]
+  },
+  {
+   "part": "pass",
+   "purpose": "The pass: run, verified run, taking the job, the wrapper of DCS's execution",
+   "start": [
+    "void __fastcall SwapOrigRaw(void* pass, void* ctx) {"
+   ],
+   "end": [
+    "// ---------------------------------------------------------------------------",
+    "// Render thread: RenderGraph::render entry; arming; stale jobs"
+   ],
+   "was": [
+    5100,
+    5946
+   ]
+  },
+  {
+   "part": "render_entry",
+   "purpose": "RenderGraph::render entry: arming, stale jobs",
+   "start": [
+    "// ---------------------------------------------------------------------------",
+    "// Render thread: RenderGraph::render entry; arming; stale jobs"
+   ],
+   "end": [
+    "// ---------------------------------------------------------------------------",
+    "// Install / teardown"
+   ],
+   "was": [
+    5947,
+    6300
+   ]
+  },
+  {
+   "part": "control",
+   "purpose": "Install, shutdown, statistics lines, the stock reasons of a view profile",
+   "start": [
+    "// ---------------------------------------------------------------------------",
+    "// Install / teardown"
+   ],
+   "end": [
+    "}  // namespace gbrec"
+   ],
+   "was": [
+    6301,
+    7016
+   ]
+  }
+ ],
+ "shadow_rec.h": [
+  {
+   "part": "keys",
+   "purpose": "Constants, the reasons a caster stays stock, the static facts of a key, the key and mesh tables",
+   "start": [
+    "// ---------------------------------------------------------------------------",
+    "// Constants, scope, reasons"
+   ],
+   "end": [
+    "// ---------------------------------------------------------------------------",
+    "// Compaction (render thread; both recorders)"
+   ],
+   "was": [
+    123,
+    875
+   ]
+  },
+  {
+   "part": "textures",
+   "purpose": "Compaction (both recorders); the texture classes and the texture table",
+   "start": [
+    "// ---------------------------------------------------------------------------",
+    "// Compaction (render thread; both recorders)"
+   ],
+   "end": [
+    "// ---------------------------------------------------------------------------",
+    "// Environment of a job (DCS's classes and globals; fakes in the tests)"
+   ],
+   "was": [
+    876,
+    1498
+   ]
+  },
+  {
+   "part": "job",
+   "purpose": "A job's environment and the job",
+   "start": [
+    "// ---------------------------------------------------------------------------",
+    "// Environment of a job (DCS's classes and globals; fakes in the tests)"
+   ],
+   "end": [
+    "// ---------------------------------------------------------------------------",
+    "// Stage A, part 1: the reads (any worker, chunks of casters)"
+   ],
+   "was": [
+    1499,
+    2022
+   ]
+  },
+  {
+   "part": "build",
+   "purpose": "Stage A on workers: the reads, then the commit in vector order",
+   "start": [
+    "// ---------------------------------------------------------------------------",
+    "// Stage A, part 1: the reads (any worker, chunks of casters)"
+   ],
+   "end": [
+    "// Groups one phase's live records (vector order within a group), sorted by"
+   ],
+   "was": [
+    2023,
+    2703
+   ]
+  },
+  {
+   "part": "record",
+   "purpose": "Stage B on workers: groups, recording, the job's body and its start",
+   "start": [
+    "// Groups one phase's live records (vector order within a group), sorted by"
+   ],
+   "end": [
+    "// ---------------------------------------------------------------------------",
+    "// Probes: DCS's own draw, read back"
+   ],
+   "was": [
+    2704,
+    3395
+   ]
+  },
+  {
+   "part": "probe_check",
+   "purpose": "Probes: DCS's own draw read back and compared",
+   "start": [
+    "// ---------------------------------------------------------------------------",
+    "// Probes: DCS's own draw, read back"
+   ],
+   "end": [
+    "// ---------------------------------------------------------------------------",
+    "// Runtime state"
+   ],
+   "was": [
+    3396,
+    3835
+   ]
+  },
+  {
+   "part": "state",
+   "purpose": "Runtime state, the pass target",
+   "start": [
+    "// ---------------------------------------------------------------------------",
+    "// Runtime state"
+   ],
+   "end": [
+    "// ---------------------------------------------------------------------------",
+    "// Render thread: the pass"
+   ],
+   "was": [
+    3836,
+    4209
+   ]
+  },
+  {
+   "part": "pass",
+   "purpose": "The pass: first caster, probe call, run, verified run, taking the job, the wrapper",
+   "start": [
+    "// ---------------------------------------------------------------------------",
+    "// Render thread: the pass"
+   ],
+   "end": [
+    "// ---------------------------------------------------------------------------",
+    "// Render thread: RenderGraph::render entry (the vectors are final)"
+   ],
+   "was": [
+    4210,
+    5118
+   ]
+  },
+  {
+   "part": "render_entry",
+   "purpose": "RenderGraph::render entry; the early start at Scene's sort",
+   "start": [
+    "// ---------------------------------------------------------------------------",
+    "// Render thread: RenderGraph::render entry (the vectors are final)"
+   ],
+   "end": [
+    "// ---------------------------------------------------------------------------",
+    "// Install / teardown"
+   ],
+   "was": [
+    5119,
+    5599
+   ]
+  },
+  {
+   "part": "control",
+   "purpose": "Install, shutdown, statistics lines, the stock reasons of a view profile",
+   "start": [
+    "// ---------------------------------------------------------------------------",
+    "// Install / teardown"
+   ],
+   "end": [
+    "}  // namespace shrec"
+   ],
+   "was": [
+    5600,
+    6136
+   ]
+  }
+ ],
+ "shadow_inst.h": [
+  {
+   "part": "fx_parser",
+   "purpose": "FX11 fx_5_0 binaries read (pure); the resources a shadow technique reads",
+   "start": [
+    "// ---------------------------------------------------------------------------",
+    "// FX11 fx_5_0 binary parser (pure; unit tested on DCS's own .fxo files)"
+   ],
+   "end": [
+    "// ---------------------------------------------------------------------------",
+    "// In-memory source edits (R12 sec. 1.3). Without QV_SHADOW_INSTANCED the edited"
+   ],
+   "was": [
+    90,
+    611
+   ]
+  },
+  {
+   "part": "sources",
+   "purpose": "DCS's shader sources: in-memory edits, the include handler",
+   "start": [
+    "// ---------------------------------------------------------------------------",
+    "// In-memory source edits (R12 sec. 1.3). Without QV_SHADOW_INSTANCED the edited"
+   ],
+   "end": [
+    "// ---------------------------------------------------------------------------",
+    "// Compiler (d3dcompiler_47 from System32, as DCS uses) and the static checks"
+   ],
+   "was": [
+    612,
+    853
+   ]
+  },
+  {
+   "part": "compile",
+   "purpose": "The compiler and the static checks of a variant against DCS's",
+   "start": [
+    "// ---------------------------------------------------------------------------",
+    "// Compiler (d3dcompiler_47 from System32, as DCS uses) and the static checks"
+   ],
+   "end": [
+    "// ---------------------------------------------------------------------------",
+    "// Check 4 (R12 sec. 1.3): disassembly diff of (a) and (b), as a dataflow"
+   ],
+   "was": [
+    854,
+    1156
+   ]
+  },
+  {
+   "part": "dataflow_check",
+   "purpose": "Check 4: the disassembly difference followed as a dataflow; the material constants a stage reads",
+   "start": [
+    "// ---------------------------------------------------------------------------",
+    "// Check 4 (R12 sec. 1.3): disassembly diff of (a) and (b), as a dataflow"
+   ],
+   "end": [
+    "// ---------------------------------------------------------------------------",
+    "// Runtime: observed shaders, compile workers, the variant map"
+   ],
+   "was": [
+    1157,
+    1806
+   ]
+  },
+  {
+   "part": "runtime",
+   "purpose": "Observed shaders, snapshots, the published variants, a shadow key compiled",
+   "start": [
+    "// ---------------------------------------------------------------------------",
+    "// Runtime: observed shaders, compile workers, the variant map"
+   ],
+   "end": [
+    "// ---------------------------------------------------------------------------",
+    "// G-buffer keys (R13 stage 1): normal* / normal_cockpit*, every pass"
+   ],
+   "was": [
+    1807,
+    2756
+   ]
+  },
+  {
+   "part": "gbuffer_keys",
+   "purpose": "G-buffer keys (normal*, normal_cockpit*): compiled and logged",
+   "start": [
+    "// ---------------------------------------------------------------------------",
+    "// G-buffer keys (R13 stage 1): normal* / normal_cockpit*, every pass"
+   ],
+   "end": [
+    "// ---------------------------------------------------------------------------",
+    "// Disk cache of compiled keys: [Model] ShaderCacheDir (DCS Control's state"
+   ],
+   "was": [
+    2757,
+    3050
+   ]
+  },
+  {
+   "part": "disk_cache",
+   "purpose": "The disk cache of compiled keys ([Model] ShaderCacheDir)",
+   "start": [
+    "// ---------------------------------------------------------------------------",
+    "// Disk cache of compiled keys: [Model] ShaderCacheDir (DCS Control's state"
+   ],
+   "end": [
+    "// ---------------------------------------------------------------------------",
+    "// Prewarm: the cache's own entries name the keys of earlier sessions. After a"
+   ],
+   "was": [
+    3051,
+    3642
+   ]
+  },
+  {
+   "part": "prewarm",
+   "purpose": "Prewarm from the cache, the compile workers, the observer of DCS's draws",
+   "start": [
+    "// ---------------------------------------------------------------------------",
+    "// Prewarm: the cache's own entries name the keys of earlier sessions. After a"
+   ],
+   "end": [
+    "// ---------------------------------------------------------------------------",
+    "// G-buffer observer (R13): NGModel SceneRenderable (vtable 0x59810) vt[1]"
+   ],
+   "was": [
+    3643,
+    4176
+   ]
+  },
+  {
+   "part": "gbuffer_observer",
+   "purpose": "The G-buffer observer; the texture counter ([Suite] GBufferTexCount)",
+   "start": [
+    "// ---------------------------------------------------------------------------",
+    "// G-buffer observer (R13): NGModel SceneRenderable (vtable 0x59810) vt[1]"
+   ],
+   "end": [
+    "// Shaders root from the NGModel.dll location: <DCS>\\bin\\NGModel.dll ->"
+   ],
+   "was": [
+    4177,
+    4697
+   ]
+  },
+  {
+   "part": "control",
+   "purpose": "Install, the suite's phases, statistics, shutdown",
+   "start": [
+    "// Shaders root from the NGModel.dll location: <DCS>\\bin\\NGModel.dll ->"
+   ],
+   "end": [
+    "}  // namespace shadowinst"
+   ],
+   "was": [
+    4698,
+    5284
+   ]
+  }
+ ],
+ "cockpit_mask.h": [
+  {
+   "part": "config",
+   "purpose": "Configuration, statistics and the pure helpers",
+   "start": [
+    "// ---------------------------------------------------------------------------",
+    "// Configuration (config thread writes; render thread reads)"
+   ],
+   "end": [
+    "// ---------------------------------------------------------------------------",
+    "// The shader"
+   ],
+   "was": [
+    173,
+    549
+   ]
+  },
+  {
+   "part": "shaders",
+   "purpose": "The mask, depth and motion compute shaders and their compilation",
+   "start": [
+    "// ---------------------------------------------------------------------------",
+    "// The shader"
+   ],
+   "end": [
+    "// ---------------------------------------------------------------------------",
+    "// D3D resources, the shared block (render thread; install / uninstall on the config thread)"
+   ],
+   "was": [
+    550,
+    812
+   ]
+  },
+  {
+   "part": "resources",
+   "purpose": "D3D resources and the shared blocks: atlases, the builder thread, the sets handed to readers",
+   "start": [
+    "// ---------------------------------------------------------------------------",
+    "// D3D resources, the shared block (render thread; install / uninstall on the config thread)"
+   ],
+   "end": [
+    "// ---------------------------------------------------------------------------",
+    "// The frame (render thread)"
+   ],
+   "was": [
+    813,
+    2013
+   ]
+  },
+  {
+   "part": "frame",
+   "purpose": "A view's capture on the render thread; a new set taken in, the layout",
+   "start": [
+    "// ---------------------------------------------------------------------------",
+    "// The frame (render thread)"
+   ],
+   "end": [
+    "// ---------------------------------------------------------------------------",
+    "// Debug: [Perception] CockpitMaskDump (N committed frames as PGM + text) and CockpitMaskLog (N commit lines)"
+   ],
+   "was": [
+    2014,
+    2934
+   ]
+  },
+  {
+   "part": "debug_dump",
+   "purpose": "[Perception] CockpitMaskDump and CockpitMaskLog (developer)",
+   "start": [
+    "// ---------------------------------------------------------------------------",
+    "// Debug: [Perception] CockpitMaskDump (N committed frames as PGM + text) and CockpitMaskLog (N commit lines)"
+   ],
+   "end": [
+    "// ---------------------------------------------------------------------------",
+    "// R71: [Perception] CockpitFgDump=N (dev only, default 0): a frame-generation fixture of N CONSECUTIVE committed DCS"
+   ],
+   "was": [
+    2935,
+    3385
+   ]
+  },
+  {
+   "part": "fg_fixture",
+   "purpose": "[Perception] CockpitFgDump: consecutive frames as a frame generation fixture (developer)",
+   "start": [
+    "// ---------------------------------------------------------------------------",
+    "// R71: [Perception] CockpitFgDump=N (dev only, default 0): a frame-generation fixture of N CONSECUTIVE committed DCS"
+   ],
+   "end": [
+    "// R70: the motion slot of this frame (render thread, in the commit, before the depth and mask headers). Returns true"
+   ],
+   "was": [
+    3386,
+    4029
+   ]
+  },
+  {
+   "part": "commit",
+   "purpose": "A frame committed: motion, depth and mask slots",
+   "start": [
+    "// R70: the motion slot of this frame (render thread, in the commit, before the depth and mask headers). Returns true"
+   ],
+   "end": [
+    "// ---------------------------------------------------------------------------",
+    "// The xrEndFrame hook (OpenXR dispatch slot 35, the table frame_start.h finds)"
+   ],
+   "was": [
+    4030,
+    4393
+   ]
+  },
+  {
+   "part": "xr_hook",
+   "purpose": "The xrEndFrame hook",
+   "start": [
+    "// ---------------------------------------------------------------------------",
+    "// The xrEndFrame hook (OpenXR dispatch slot 35, the table frame_start.h finds)"
+   ],
+   "end": [
+    "// ---------------------------------------------------------------------------",
+    "// Control (config thread)"
+   ],
+   "was": [
+    4394,
+    4567
+   ]
+  },
+  {
+   "part": "control",
+   "purpose": "Config thread: install, uninstall, Tick, statistics lines",
+   "start": [
+    "// ---------------------------------------------------------------------------",
+    "// Control (config thread)"
+   ],
+   "end": [
+    "}  // namespace cmask"
+   ],
+   "was": [
+    4568,
+    5232
+   ]
+  }
+ ],
+ "symbology.h": [
+  {
+   "part": "helmet_control",
+   "purpose": "Config thread: the handshake with OFXR's layer about the helmet symbols (TickHelmet)",
+   "start": [
+    "// Private V2 handshake with the loaded reader. Resolve under a short DLL"
+   ],
+   "end": [
+    "// A box in view pixels, exclusive ends."
+   ],
+   "was": [
+    145,
+    196
+   ]
+  },
+  {
+   "part": "windows",
+   "purpose": "Maths, tested offline: directions, the learned field, a view's window, its statistics",
+   "start": [
+    "// A box in view pixels, exclusive ends."
+   ],
+   "end": [
+    "// ---------------------------------------------------------------------------",
+    "// Compute shaders: the accumulation (MODE 0: TYPE 1 / 2, INIT 1 for the view's first run) and the scan (MODE 1: the"
+   ],
+   "was": [
+    197,
+    1212
+   ]
+  },
+  {
+   "part": "shaders",
+   "purpose": "The accumulation, scan and veil compute shaders and their objects",
+   "start": [
+    "// ---------------------------------------------------------------------------",
+    "// Compute shaders: the accumulation (MODE 0: TYPE 1 / 2, INIT 1 for the view's first run) and the scan (MODE 1: the"
+   ],
+   "end": [
+    "// ---------------------------------------------------------------------------",
+    "// Render-thread state"
+   ],
+   "was": [
+    1213,
+    1682
+   ]
+  },
+  {
+   "part": "state",
+   "purpose": "The render thread's state, bound state kept and put back, GPU timestamps",
+   "start": [
+    "// ---------------------------------------------------------------------------",
+    "// Render-thread state"
+   ],
+   "end": [
+    "// ---------------------------------------------------------------------------",
+    "// Render thread: the frame"
+   ],
+   "was": [
+    1683,
+    2091
+   ]
+  },
+  {
+   "part": "frame",
+   "purpose": "The frame: runs of symbology replayed into our target, the second tone map's inputs",
+   "start": [
+    "// ---------------------------------------------------------------------------",
+    "// Render thread: the frame"
+   ],
+   "end": [
+    "// The search's end: what the helmet's runs taught with the overlay among them is dropped, and scanned again without it."
+   ],
+   "was": [
+    2092,
+    2993
+   ]
+  },
+  {
+   "part": "commit",
+   "purpose": "Learning from a read-back frame, the frame's end, the commit",
+   "start": [
+    "// The search's end: what the helmet's runs taught with the overlay among them is dropped, and scanned again without it."
+   ],
+   "end": [
+    "// ---------------------------------------------------------------------------",
+    "// Config thread (cockpit_mask.h Tick, once per second): Quad Views' settings and the pupil shift layer's block"
+   ],
+   "was": [
+    2994,
+    3420
+   ]
+  },
+  {
+   "part": "config",
+   "purpose": "Config thread: Quad Views' settings, the focus layout, statistics text",
+   "start": [
+    "// ---------------------------------------------------------------------------",
+    "// Config thread (cockpit_mask.h Tick, once per second): Quad Views' settings and the pupil shift layer's block"
+   ],
+   "end": [
+    "}  // namespace sym"
+   ],
+   "was": [
+    3421,
+    3680
+   ]
+  }
+ ],
+ "color_pass.h": [
+  {
+   "part": "shaders",
+   "purpose": "The tone map, adaptation and glare shaders",
+   "start": [
+    "inline const char kPsHlsl[] = R\"("
+   ],
+   "end": [
+    "// ---------------------------------------------------------------------------",
+    "// Compilation (any thread; d3dcompiler_47 from System32 as fixation_depth.h)"
+   ],
+   "was": [
+    73,
+    686
+   ]
+  },
+  {
+   "part": "objects",
+   "purpose": "Compilation and the D3D objects",
+   "start": [
+    "// ---------------------------------------------------------------------------",
+    "// Compilation (any thread; d3dcompiler_47 from System32 as fixation_depth.h)"
+   ],
+   "end": [
+    "// ---------------------------------------------------------------------------",
+    "// Shared state: the config thread writes, the render thread reads"
+   ],
+   "was": [
+    687,
+    1189
+   ]
+  },
+  {
+   "part": "state",
+   "purpose": "Shared state; the render thread's state and the checks of what DCS bound",
+   "start": [
+    "// ---------------------------------------------------------------------------",
+    "// Shared state: the config thread writes, the render thread reads"
+   ],
+   "end": [
+    "// Collects finished sets (never waits) and opens this frame's set."
+   ],
+   "was": [
+    1190,
+    1730
+   ]
+  },
+  {
+   "part": "steps",
+   "purpose": "Per frame: timing, readbacks, glare; [VrFx] steps and constants",
+   "start": [
+    "// Collects finished sets (never waits) and opens this frame's set."
+   ],
+   "end": [
+    "// ---------------------------------------------------------------------------",
+    "// Update-robust F3: Mode 0 replaces DCS's tone-map pixel shader with our stock replica (ps / psFx / psFxStock / psSym,"
+   ],
+   "was": [
+    1731,
+    2247
+   ]
+  },
+  {
+   "part": "identity",
+   "purpose": "Mode 0's check that our stock replica gives DCS's pixels",
+   "start": [
+    "// ---------------------------------------------------------------------------",
+    "// Update-robust F3: Mode 0 replaces DCS's tone-map pixel shader with our stock replica (ps / psFx / psFxStock / psSym,"
+   ],
+   "end": [
+    "// Before DCS's tone-map draw of HMD view v (render thread, inside the draw hook). Returns 1: our shader is bound"
+   ],
+   "was": [
+    2248,
+    2480
+   ]
+  },
+  {
+   "part": "tone_draw",
+   "purpose": "The tone map draw: our pixel shader in, DCS's back",
+   "start": [
+    "// Before DCS's tone-map draw of HMD view v (render thread, inside the draw hook). Returns 1: our shader is bound"
+   ],
+   "end": [
+    "// ---------------------------------------------------------------------------",
+    "// Config thread (once per second)"
+   ],
+   "was": [
+    2481,
+    2772
+   ]
+  },
+  {
+   "part": "control",
+   "purpose": "Config thread: Tick",
+   "start": [
+    "// ---------------------------------------------------------------------------",
+    "// Config thread (once per second)"
+   ],
+   "end": [
+    "}  // namespace cpass"
+   ],
+   "was": [
+    2773,
+    3014
+   ]
+  }
+ ],
+ "dlss_repair.h": [
+  {
+   "part": "shaders",
+   "purpose": "The flags and constants shared with the shaders; the age, tone, blend, meter and injection shaders",
+   "start": [
+    "// The passes' shader flags (Params::flags, the shaders' gFlags) and the constants the shaders and the CPU side share:"
+   ],
+   "end": [
+    "struct Params {"
+   ],
+   "was": [
+    67,
+    963
+   ]
+  },
+  {
+   "part": "view_state",
+   "purpose": "Per DLSS view: the gate, its state, the developer tuning file, flags, timing",
+   "start": [
+    "struct Params {"
+   ],
+   "end": [
+    "// Worker: compile the four repair shaders and the emitter mask's pixel shader once (d3dcompiler_47 from System32, as cockpit_mask.h)."
+   ],
+   "was": [
+    964,
+    1499
+   ]
+  },
+  {
+   "part": "objects",
+   "purpose": "Compilation and the D3D objects: per view, idle release, tile lists, tone",
+   "start": [
+    "// Worker: compile the four repair shaders and the emitter mask's pixel shader once (d3dcompiler_47 from System32, as cockpit_mask.h)."
+   ],
+   "end": [
+    "// Worker (each tick until found): Cheeky creates the block when it attaches; opened read-only."
+   ],
+   "was": [
+    1500,
+    2138
+   ]
+  },
+  {
+   "part": "evaluate",
+   "purpose": "Around DCS's DLSS call: Cheeky's status, the inputs, what is due, the dispatches (Before, After)",
+   "start": [
+    "// Worker (each tick until found): Cheeky creates the block when it attaches; opened read-only."
+   ],
+   "end": [
+    "}  // namespace drep"
+   ],
+   "was": [
+    2139,
+    2893
+   ]
+  }
+ ],
+ "dlss_views.h": [
+  {
+   "part": "detour",
+   "purpose": "NGX's parameter object and names; the detour of a function by its first bytes",
+   "start": [
+    "// ---- NGX / NvAPI constants (the DLSS SDK 310.9.16 headers and NvApiDriverSettings.h) ------------------------------"
+   ],
+   "end": [
+    "// ---- driver profile (read-only) ------------------------------------------------------------------------------------"
+   ],
+   "was": [
+    86,
+    621
+   ]
+  },
+  {
+   "part": "presets",
+   "purpose": "The preset per view: the driver's override, the view sizes, the decision",
+   "start": [
+    "// ---- driver profile (read-only) ------------------------------------------------------------------------------------"
+   ],
+   "end": [
+    "// ---- R130: DLSS feature lifetime instrumentation (READ-ONLY; [DLSS] Instrument=1, dev key, default 0) -------------"
+   ],
+   "was": [
+    622,
+    925
+   ]
+  },
+  {
+   "part": "feature_life",
+   "purpose": "DLSS features followed from creation to release; idle sets released",
+   "start": [
+    "constexpr uint32_t kMax = 256;            // entries (8 per mission load in DCS: 32 loads); more are counted, not kept"
+   ],
+   "end": [
+    "#include \"dlss_repair.h\""
+   ],
+   "was": [
+    957,
+    1967
+   ]
+  },
+  {
+   "part": "feature_hooks",
+   "purpose": "The evaluate and release hooks",
+   "start": [
+    "",
+    "int __cdecl EvalHook(void* ctx, const void* h, const NgxParam* p, void* cb) {"
+   ],
+   "end": [
+    "}  // namespace life"
+   ]
+  },
+  {
+   "part": "control",
+   "purpose": "The create hook, the driver's settings hook, install and Tick",
+   "start": [
+    "",
+    "// #61: DCS's creation flags read, and auto exposure added when [DLSS] ForceAutoExposure is on, under SEH: NGX's"
+   ],
+   "end": [
+    "#include \"dlss_repair_tick.h\""
+   ],
+   "was": [
+    2230,
+    2602
+   ]
+  }
+ ]
+}
