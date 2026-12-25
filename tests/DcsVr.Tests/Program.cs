@@ -59,7 +59,7 @@ DcsProcess.HelperProvider = () => []; // nor its DCS_updater or DCS_server (Hard
 OwnQuadTurbo.UserSettingsProvider = () => Path.Combine(root, "no-quad-views/settings.cfg"); // nor its Quad Views settings
 VectorXr.ConfigPathProvider = () => Path.Combine(root, "no-vectorxr/settings.json"); // never the build machine's VectorXR settings
 // The diagnostic package reads Windows events, running programs, OpenXR layers and XR_* variables: never the build machine's.
-Diagnostics.EventQuery = (_, _) => null; Diagnostics.ProcessNames = () => []; Diagnostics.RegisteredLayers = () => []; Diagnostics.XrEnvironment = () => [];
+Diagnostics.EventQuery = (_, _) => null; Diagnostics.ProcessNames = () => []; Diagnostics.RunsElevated = _ => null; Diagnostics.RegisteredLayers = () => []; Diagnostics.XrEnvironment = () => [];
 // A test that cannot run here calls Skip(reason) and returns: it is listed with its reason at the end of the run.
 var skipped = new List<(string Test, string Reason)>(); var currentTest = "";
 void Skip(string reason) { skipped.Add((currentTest, reason)); Console.WriteLine("SKIP " + currentTest + ": " + reason); }
@@ -4267,6 +4267,25 @@ Test("The diagnostic package adds crash reports, WER reports, Windows events, ru
     }
     finally { (Diagnostics.EventQuery, Diagnostics.ProcessNames, Diagnostics.RegisteredLayers, Diagnostics.XrEnvironment) = (eventQuery, processNames, layers, environment); }
 });
+// GitHub #75: a head tracker that runs as administrator beside a DCS that never does (Launch DCS) was not to be seen in a package.
+Test("The package's list of running tools says which run as administrator, by name only, and that Launch DCS never starts DCS so", () =>
+{
+    var (names, elevated) = (Diagnostics.ProcessNames, Diagnostics.RunsElevated);
+    try
+    {
+        Diagnostics.ProcessNames = () => ["TrackIR5", "opentrack", "OpenKneeboardApp", "svchost"];
+        Diagnostics.RunsElevated = name => name switch { "TrackIR5" => true, "opentrack" => false, "svchost" => throw new Exception("only the known tools are asked"), _ => null };
+        var text = Diagnostics.ToolsText();
+        Require(text.Contains("  TrackIR (TrackIR5.exe), as administrator\n") && text.Contains("  opentrack (opentrack.exe)\n") && text.Contains("  OpenKneeboard (OpenKneeboardApp.exe), rights not readable\n") && !text.Contains("svchost"), text);
+        Require(text.Contains("Launch DCS always starts DCS without administrator rights."), text);
+        Diagnostics.ProcessNames = () => ["DCS", "TrackIR5"]; Diagnostics.RunsElevated = _ => true;
+        Require(Diagnostics.ToolsText().Contains("  DCS (DCS.exe), as administrator\n"), "a running DCS is listed with its rights");
+    }
+    finally { (Diagnostics.ProcessNames, Diagnostics.RunsElevated) = (names, elevated); }
+    // The real reading: this test runs as the signed-in user or as administrator, and says which; a name nobody runs is unknown.
+    var self = System.Diagnostics.Process.GetCurrentProcess().ProcessName;
+    Require(Diagnostics.ReadElevated(self) == Environment.IsPrivilegedProcess && Diagnostics.ReadElevated("no-such-program-" + Guid.NewGuid().ToString("N")) is null, "Windows' own answer");
+});
 Test("The diagnostic package removes the user's SID from the ProgramData layer folder in every kind of file it collects", () =>
 {
     const string sid = "S-1-5-21-1111111111-2222222222-3333333333-1001";
@@ -4386,6 +4405,17 @@ Test("Configured vs ran: the applied profile against the logs of the last DCS st
     var stale = Diagnostics.ConfiguredVsRan(profile with { QuadViews = QuadProvider.None }, flight, null, null, ran with { LogTime = start.LocalDateTime.AddDays(-1) }, new LaunchEvidence("launch-dcs", start, start)).Single(r => r.Part == "Quad Views");
     Require(own is { Configured: "off", Mismatch: false } && own.Ran.StartsWith("your own Quad Views: ran on PimaxXR 1.2.3", StringComparison.Ordinal), own.ToString());
     Require(stale is { Configured: "off", Mismatch: false } && stale.Ran.StartsWith("ran on PimaxXR", StringComparison.Ordinal), stale.ToString());
+    // GitHub #90: the headset panel's row says whether DCS had its layer, from the list dcs.log keeps; the panel alone writes no log.
+    var panelProfile = profile with { HeadsetPanel = true, DiagnosticOverlayAtStart = true };
+    RanRow Panel(VrProfile p, bool? layer) => Diagnostics.ConfiguredVsRan(p, flight, null, null, bypassed, new LaunchEvidence("other", null, start), panelLayer: layer).Single(r => r.Part == "Headset panel");
+    Require(Panel(panelProfile, false) is { Configured: "on, key Alt+Shift+F12, shown at start", Mismatch: true, Ran: "not loaded: DCS had no panel layer (OFXR) at this start" }, Panel(panelProfile, false).ToString());
+    Require(Panel(panelProfile, true) is { Mismatch: false, Ran: "its layer (OFXR) was loaded" } && Panel(panelProfile, null) is { Mismatch: false, Ran: "no OpenXR layer list in dcs.log" }, "loaded, or not known");
+    Require(Panel(panelProfile with { DiagnosticOverlayKey = "joy:044F:0402:5", DiagnosticOverlayAtStart = false }, true).Configured == "on, key Joystick button 5" && Panel(panelProfile with { DiagnosticOverlayKey = "Off" }, true).Configured == "on, no key, shown at start", "its key and start");
+    Require(Row("Headset panel") is { Configured: "off", Mismatch: false } && Panel(profile, false) is { Configured: "off", Mismatch: false }, "off is no mismatch");
+    var panelLog = Path.Combine(root, "panel-dcs.log");
+    bool? Listed(params string[] lines) { File.WriteAllLines(panelLog, ["=== Log opened UTC 2026-12-24 18:00:00", .. lines]); return Diagnostics.PanelLayerListed(panelLog); }
+    Require(Listed("x OpenXR: Available Layers: (1)", "x OpenXR:   Name=XR_APILAYER_XRFrameBridge_diagnostic SpecVersion=1.0.0") == true && Listed("x OpenXR: Available Layers: (1)", "x OpenXR:   Name=XR_APILAYER_OTHER_tool SpecVersion=1.0.0") == false
+        && Listed("x DCS on the monitor") is null && Diagnostics.PanelLayerListed(Path.Combine(root, "no-such-dcs.log")) is null, "the layer list in dcs.log");
     var none = Diagnostics.ConfiguredVsRan(null, null, null, null, null, null);
     Require(none.Count == rows.Count && none.All(r => !r.Mismatch) && none.Single(r => r.Part == "Pupil shift").Configured == "no profile applied", "without a profile nothing is a mismatch");
     // GitHub #72: the files Launch DCS installed came from an earlier version (updated, DCS started another way): named.
