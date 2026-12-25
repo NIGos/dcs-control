@@ -169,11 +169,12 @@ static partial class SettingsMatrixTests
 
     sealed record Claim(string Route, string Set, VrProfile P, Shown[] Page) { public string Name => Route + " / " + Set; }
 
-    /// <summary>Every route with a new profile, with everything on, and with one of the other sets in turn.</summary>
-    static List<Claim>? Claims(string workspace, string root, string neural, string folder)
+    /// <summary>Every route (of a part: every <paramref name="parts"/>th from <paramref name="part"/>) with a new profile,
+    /// with everything on, and with one of the other sets in turn.</summary>
+    static List<Claim>? Claims(string workspace, string root, string neural, string folder, int part = 0, int parts = 1)
     {
         var list = new List<Claim>();
-        for (var r = 0; r < ClaimRoutes.Length; r++)
+        for (var r = part; r < ClaimRoutes.Length; r += parts)
             foreach (var (set, change) in ClaimSets.Where((_, i) => i < 2 || i == 2 + r % (ClaimSets.Length - 2)))
                 list.Add(new(ClaimRoutes[r].Name, set, ProfileValidation.ResolveFeatures(ClaimRoutes[r].Apply(change(new VrProfile { Id = "claims", NeuralRuntimePath = neural, RefreshFromHeadset = false }))), []));
         var state = new { gpu = new { nvidiaRtx = true, vramGb = 24 }, savedRuntime = new { version = "310.9.0.0" }, inventory = new { dcsSettings = new Dictionary<string, string> { ["graphics.Upscaling"] = "DLSS", ["difficulty.geffect"] = "none" } } };
@@ -216,17 +217,20 @@ static partial class SettingsMatrixTests
         require(wrong.IsEmpty, "The page and the routes disagree:\n" + Report(wrong));
     }
 
+    const int LiveParts = 3;
+
     /// <summary>On every route, for each setting the page offers: tagged Live means that Live mode writes it and says so
     /// (the tray counts a tagged change as "live in DCS"), and one that was written live in full is tagged. Generated
-    /// frames are left out: their tag also depends on DCS's frame limit (LiveSettings.AvailableFields).</summary>
-    static void RoutesLive(Action<bool, string> require, Action<string> skip, string workspace, string root)
+    /// frames are left out: their tag also depends on DCS's frame limit (LiveSettings.AvailableFields).
+    /// In <see cref="LiveParts"/> tests that run side by side: it was one of two minutes, and the whole run waited for it.</summary>
+    static void RoutesLive(Action<bool, string> require, Action<string> skip, string workspace, string root, int part)
     {
-        var neural = MakePc(workspace, Path.Combine(root, "route-live"), "plans", live: true).NeuralDll;
-        if (Claims(workspace, root, neural, "route-live") is not { } claims) { skip("node is not on PATH"); return; }
+        var folder = "route-live-" + (part + 1); var neural = MakePc(workspace, Path.Combine(root, folder), "plans", live: true).NeuralDll;
+        if (Claims(workspace, root, neural, folder, part, LiveParts) is not { } claims) { skip("node is not on PATH"); return; }
         var wrong = new System.Collections.Concurrent.ConcurrentBag<(string, string)>(); var tagged = 0; var numbers = 0;
         Parallel.ForEach(claims, new ParallelOptions { MaxDegreeOfParallelism = 3 }, c =>
         {
-            var pc = MakePc(workspace, Path.Combine(root, "route-live"), "live" + Interlocked.Increment(ref numbers), live: true); var p = c.P with { NeuralRuntimePath = pc.NeuralDll };
+            var pc = MakePc(workspace, Path.Combine(root, folder), "live" + Interlocked.Increment(ref numbers), live: true); var p = c.P with { NeuralRuntimePath = pc.NeuralDll };
             var before = Parts(pc.Service.Preview(p, pc.Inventory));
             require(pc.Service.SyncApplied(p, pc.Inventory).Kind == LaunchSyncKind.Applied, c.Name + ": not applied");
             var applied = pc.Service.ReadAppliedProfile()!; var live = LiveSettings.AvailableFields(applied.Profile, applied.Journal, pc.Inventory.DcsSettings).ToHashSet();
@@ -247,7 +251,7 @@ static partial class SettingsMatrixTests
             }
             pc.Service.RestoreOriginals();
         });
-        require(tagged > 1000, "only " + tagged + " tagged settings compared");
+        require(tagged * LiveParts > 1000, "only " + tagged + " tagged settings compared in this part");
         require(wrong.IsEmpty, "The Live tags and Live mode disagree:\n" + Report(wrong));
     }
 }
