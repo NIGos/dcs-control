@@ -137,15 +137,18 @@ if (claims is not null) Console.SetOut(new StreamWriter(Console.OpenStandardOutp
 var times = new SortedDictionary<string, double>(StringComparer.Ordinal); // milliseconds per test run here
 foreach (var twice in tests.GroupBy(t => t.Name).Where(g => g.Count() > 1)) failed.Add("two tests have the name: " + twice.Key);
 var total = tests.Count;
-// The slowest tests of the last whole run first (a worker claims in this order), the others as written.
+// The slowest tests of the last whole run first (a worker claims in this order), before them the ones it did not know (a
+// new slow test would otherwise start last and hold up the end), the others as written.
 var timesPath = Path.Combine(testsRoot, "times.json");
-if (claims is not null && File.Exists(timesPath))
-    try
-    {
-        var last = System.Text.Json.JsonSerializer.Deserialize<Dictionary<string, double>>(File.ReadAllText(timesPath)) ?? [];
-        var ordered = tests.OrderByDescending(t => last.GetValueOrDefault(t.Name) is var ms && ms >= 1000 ? ms : 0).ToList(); tests.Clear(); tests.AddRange(ordered);
-    }
-    catch (Exception e) when (e is IOException or System.Text.Json.JsonException) { }
+Dictionary<string, double> LastTimes()
+{
+    try { return File.Exists(timesPath) ? System.Text.Json.JsonSerializer.Deserialize<Dictionary<string, double>>(File.ReadAllText(timesPath)) ?? [] : []; }
+    catch (Exception e) when (e is IOException or System.Text.Json.JsonException) { return []; }
+}
+if (claims is not null && LastTimes() is { Count: > 0 } last)
+{
+    var ordered = tests.OrderByDescending(t => !last.TryGetValue(t.Name, out var ms) ? double.MaxValue : ms >= 1000 ? ms : 0).ToList(); tests.Clear(); tests.AddRange(ordered);
+}
 if (jobs > 1) RunWorkers();
 foreach (var (name, action) in tests)
 {
@@ -220,7 +223,12 @@ try
     if (claims is not null) throw new IOException("a worker: the process that started it writes the list");
     Directory.CreateDirectory(testsRoot);
     var ran = times.Keys.ToHashSet(StringComparer.Ordinal);
-    if (only is null && failed.Count == 0) AtomicFile.WriteText(timesPath, JsonData.Serialize(times));
+    if (only is null)
+    {
+        // A failed test keeps the time it had: it may have stopped at its first check.
+        var before = LastTimes();
+        AtomicFile.WriteText(timesPath, JsonData.Serialize(new SortedDictionary<string, double>(times.Where(t => !failed.Contains(t.Key)).Concat(before.Where(t => failed.Contains(t.Key))).ToDictionary(), StringComparer.Ordinal)));
+    }
     var kept = only is null || !File.Exists(lastFailedPath) ? [] : File.ReadAllLines(lastFailedPath).Where(l => l.Length > 0 && !ran.Contains(l)).ToArray();
     AtomicFile.WriteText(lastFailedPath, string.Join("\n", kept.Concat(failed).Distinct()) + "\n");
 }
