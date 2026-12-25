@@ -844,14 +844,8 @@ namespace openxr_api_layer {
             TraceLoggingWrite(g_traceProvider, "xrDestroySession", TLXArg(session, "Session"));
 
             // Wait for deferred frames to finish before teardown.
-            if (isSessionHandled(session) && m_asyncWaitPromise.valid()) {
-                TraceLocalActivity(local);
-
-                TraceLoggingWriteStart(local, "xrDestroySession_AsyncWaitNow");
-                m_asyncWaitPromise.wait_for(5s);
-                TraceLoggingWriteStop(local, "xrDestroySession_AsyncWaitNow");
-
-                m_asyncWaitPromise = {};
+            if (isSessionHandled(session)) {
+                dcsvrTurboReset(session);
             }
 
             const XrResult result = OpenXrApi::xrDestroySession(session);
@@ -982,6 +976,11 @@ namespace openxr_api_layer {
                 "xrBeginSession",
                 TLXArg(session, "Session"),
                 TLArg(xr::ToCString(beginInfo->primaryViewConfigurationType), "PrimaryViewConfigurationType"));
+
+            // DCSVR turbo (0053): a session begun again starts without the frame Turbo waited for before its end.
+            if (isSessionHandled(session)) {
+                dcsvrTurboReset(session);
+            }
 
             // We will implement quad views on top of stereo.
             XrSessionBeginInfo chainBeginInfo = *beginInfo;
@@ -1490,7 +1489,8 @@ namespace openxr_api_layer {
             {
                 std::unique_lock lock(m_frameMutex);
 
-                if (m_asyncWaitPromise.valid()) {
+                // DCSVR turbo (0053): not while it waits for an xrBeginFrame the application has yet to call.
+                if (m_asyncWaitPromise.valid() && !m_dcsvrRealWaits) {
                     TraceLocalActivity(local);
 
                     TraceLoggingWriteStart(local, "xrDestroySwapchain_AsyncWaitNow");
@@ -1616,9 +1616,6 @@ namespace openxr_api_layer {
             XrResult result = XR_ERROR_RUNTIME_FAILURE;
 
             if (isSessionHandled(session)) {
-                const auto lastFrameWaitTimestamp = m_lastFrameWaitTimestamp;
-                m_lastFrameWaitTimestamp = std::chrono::steady_clock::now();
-
                 {
                     std::unique_lock lock(m_frameMutex);
 
@@ -1634,35 +1631,38 @@ namespace openxr_api_layer {
                                           TLArg(m_lastAppFrameGpuTime, "AppGpuTime"));
                     }
 
+                    // DCSVR turbo (0053): the frame waited for here. Turbo starts with it when it could not at the end of
+                    // the frame before (xrEndFrame).
+                    const uint64_t frame = ++m_dcsvrAppFrame;
+                    if (std::exchange(m_dcsvrTurboNext, false) && !m_asyncWaitPromise.valid()) {
+                        dcsvrTurboWait(session, frame);
+                    }
+
                     if (m_asyncWaitPromise.valid()) {
                         TraceLoggingWrite(g_traceProvider, "xrWaitFrame_AsyncWaitMode");
 
                         // In Turbo mode, we accept pipelining of exactly one frame.
-                        if (m_asyncWaitPolled) {
+                        if (frame > m_dcsvrRuntimeFrame) {
                             TraceLocalActivity(local);
 
-                            // On second frame poll, we must wait.
+                            // On second frame poll, we must wait. DCSVR turbo (0053): without the lock, or the frame before
+                            // could not end.
                             TraceLoggingWriteStart(local, "xrWaitFrame_AsyncWaitNow");
-                            m_asyncWaitPromise.wait();
+                            const std::shared_future<void> asyncWait = m_asyncWaitPromise;
+                            lock.unlock();
+                            asyncWait.wait();
+                            lock.lock();
                             TraceLoggingWriteStop(local, "xrWaitFrame_AsyncWaitNow");
                         }
-                        m_asyncWaitPolled = true;
 
                         // In Turbo mode, we don't actually wait, we make up a predicted time.
-                        {
-                            std::unique_lock lock(m_asyncWaitMutex);
-
-                            frameState->predictedDisplayTime =
-                                m_asyncWaitCompleted ? m_lastPredictedDisplayTime
-                                                     : (m_lastPredictedDisplayTime +
-                                                        (m_lastFrameWaitTimestamp - lastFrameWaitTimestamp).count());
-                            frameState->predictedDisplayPeriod = m_lastPredictedDisplayPeriod;
-                        }
-                        frameState->shouldRender = m_lastShouldRender ? XR_TRUE : XR_FALSE;
+                        dcsvrPredict(frame, *frameState);
 
                         result = XR_SUCCESS;
 
                     } else {
+                        m_dcsvrRuntimeFrame = frame;
+                        m_dcsvrRealWaits++;
                         lock.unlock();
                         {
                             TraceLocalActivity(local);
@@ -1674,9 +1674,9 @@ namespace openxr_api_layer {
 
                         if (XR_SUCCEEDED(result)) {
                             // We must always store those values to properly handle transitions into Turbo Mode.
-                            m_lastPredictedDisplayTime = frameState->predictedDisplayTime;
-                            m_lastPredictedDisplayPeriod = frameState->predictedDisplayPeriod;
-                            m_lastShouldRender = frameState->shouldRender;
+                            dcsvrPredicted(frame, *frameState);
+                        } else {
+                            m_dcsvrRealWaits--;
                         }
                     }
                 }
@@ -1720,7 +1720,8 @@ namespace openxr_api_layer {
             if (isSessionHandled(session)) {
                 std::unique_lock lock(m_frameMutex);
 
-                if (m_asyncWaitPromise.valid()) {
+                // DCSVR turbo (0053): a frame whose xrWaitFrame reached the runtime gets its xrBeginFrame there as well.
+                if (m_asyncWaitPromise.valid() && !m_dcsvrRealWaits) {
                     // In turbo mode, we do nothing here.
                     TraceLoggingWrite(g_traceProvider, "xrBeginFrame_AsyncWaitMode");
                     result = XR_SUCCESS;
@@ -1729,6 +1730,10 @@ namespace openxr_api_layer {
                     TraceLoggingWriteStart(local, "xrBeginFrame_BeginFrame");
                     result = OpenXrApi::xrBeginFrame(session, frameBeginInfo);
                     TraceLoggingWriteStop(local, "xrBeginFrame_BeginFrame");
+                    if (m_dcsvrRealWaits) {
+                        m_dcsvrRealWaits--;
+                        m_dcsvrBegun = XR_SUCCEEDED(result);
+                    }
                 }
             } else {
                 result = OpenXrApi::xrBeginFrame(session, frameBeginInfo);
@@ -2212,17 +2217,15 @@ namespace openxr_api_layer {
                     std::unique_lock lock(m_frameMutex);
 
                     result = XR_SUCCESS;
-                    if (m_asyncWaitPromise.valid()) {
+                    // DCSVR turbo (0053): not for a frame that has begun; the wait is then for the next one.
+                    if (!std::exchange(m_dcsvrBegun, false) && m_asyncWaitPromise.valid()) {
                         {
                             TraceLocalActivity(local);
 
                             // This is the latest point we must have fully waited a frame before proceeding.
                             //
-                            // Note: we should not wait infinitely here, however certain patterns of engine calls
-                            // may cause us to attempt a "double xrWaitFrame" when turning on Turbo. Use a timeout
-                            // to detect that, and refrain from enqueing a second wait further down. This isn't a
-                            // pretty solution, but it is simple and it seems to work effectively (minus the 1s
-                            // freeze observed in-game).
+                            // Note: we should not wait infinitely here. The frame before has begun, so only a runtime
+                            // that stalls takes longer; the wait is then kept, and none started further down.
                             TraceLoggingWriteStart(local, "xrEndFrame_AsyncWaitNow");
                             const auto ready = m_asyncWaitPromise.wait_for(1s) == std::future_status::ready;
                             TraceLoggingWriteStop(local, "xrEndFrame_AsyncWaitNow", TLArg(ready, "Ready"));
@@ -2256,33 +2259,14 @@ namespace openxr_api_layer {
 
                     if (XR_SUCCEEDED(result)) {
                         if (m_useTurboMode && !m_asyncWaitPromise.valid()) {
-                            m_asyncWaitPolled = false;
-                            m_asyncWaitCompleted = false;
-
-                            // In Turbo mode, we kick off a wait thread immediately.
-                            TraceLoggingWrite(g_traceProvider, "xrEndFrame_AsyncWaitStart");
-                            m_asyncWaitPromise = std::async(std::launch::async, [&, session] {
-                                TraceLocalActivity(local);
-
-                                XrFrameState frameState{XR_TYPE_FRAME_STATE};
-                                TraceLoggingWriteStart(local, "AsyncWaitFrame");
-                                CHECK_XRCMD(OpenXrApi::xrWaitFrame(session, nullptr, &frameState));
-                                TraceLoggingWriteStop(
-                                    local,
-                                    "AsyncWaitFrame",
-                                    TLArg(!!frameState.shouldRender, "ShouldRender"),
-                                    TLArg(frameState.predictedDisplayTime, "PredictedDisplayTime"),
-                                    TLArg(frameState.predictedDisplayPeriod, "PredictedDisplayPeriod"));
-                                {
-                                    std::unique_lock lock(m_asyncWaitMutex);
-
-                                    m_lastPredictedDisplayTime = frameState.predictedDisplayTime;
-                                    m_lastPredictedDisplayPeriod = frameState.predictedDisplayPeriod;
-                                    m_lastShouldRender = frameState.shouldRender;
-
-                                    m_asyncWaitCompleted = true;
-                                }
-                            });
+                            // In Turbo mode, we kick off a wait thread immediately. DCSVR turbo (0053): unless the
+                            // application waits for the next frame in the runtime already (on another thread), then at its
+                            // wait for the one after it. The runtime never sees two xrWaitFrame at once.
+                            if (m_dcsvrRealWaits) {
+                                m_dcsvrTurboNext = true;
+                            } else {
+                                dcsvrTurboWait(session, m_dcsvrRuntimeFrame + 1);
+                            }
                         }
                     }
                 }
@@ -5754,6 +5738,79 @@ namespace openxr_api_layer {
             return systemId == m_systemId;
         }
 
+        // DCSVR turbo (0053): the background wait for a frame. Under m_frameMutex, and only when no other xrWaitFrame is in
+        // the runtime.
+        void dcsvrTurboWait(XrSession session, uint64_t frame) {
+            TraceLoggingWrite(g_traceProvider, "AsyncWaitStart", TLArg(frame, "Frame"));
+            m_dcsvrRuntimeFrame = frame;
+            m_asyncWaitPromise = std::async(std::launch::async, [this, session, frame] {
+                TraceLocalActivity(local);
+
+                XrFrameState frameState{XR_TYPE_FRAME_STATE};
+                TraceLoggingWriteStart(local, "AsyncWaitFrame");
+                CHECK_XRCMD(OpenXrApi::xrWaitFrame(session, nullptr, &frameState));
+                TraceLoggingWriteStop(local,
+                                      "AsyncWaitFrame",
+                                      TLArg(!!frameState.shouldRender, "ShouldRender"),
+                                      TLArg(frameState.predictedDisplayTime, "PredictedDisplayTime"),
+                                      TLArg(frameState.predictedDisplayPeriod, "PredictedDisplayPeriod"));
+                dcsvrPredicted(frame, frameState);
+            });
+        }
+
+        // What the runtime said of a frame, and how many periods its frames are apart: the smaller of the last two steps, so
+        // that one late frame does not count.
+        void dcsvrPredicted(uint64_t frame, const XrFrameState& frameState) {
+            std::unique_lock lock(m_asyncWaitMutex);
+            const XrDuration period = frameState.predictedDisplayPeriod;
+            const bool next = m_dcsvrPredictedFrame && frame == m_dcsvrPredictedFrame + 1 && period > 0;
+            const XrDuration step =
+                next ? std::max(XrDuration(1), (frameState.predictedDisplayTime - m_lastPredictedDisplayTime + period / 2) / period) : 1;
+            m_dcsvrPeriods = std::min(step, std::exchange(m_dcsvrLastStep, step));
+            m_dcsvrPredictedAt = std::chrono::steady_clock::now();
+            m_dcsvrPredictedFrame = frame;
+            m_lastPredictedDisplayTime = frameState.predictedDisplayTime;
+            m_lastPredictedDisplayPeriod = frameState.predictedDisplayPeriod;
+            m_lastShouldRender = frameState.shouldRender;
+        }
+
+        // What Turbo tells the application of a frame. While the runtime has not said it: the last frame it spoke of and as
+        // many whole periods as its frames are apart (two at half the refresh rate), or as have passed since then.
+        void dcsvrPredict(uint64_t frame, XrFrameState& frameState) {
+            std::unique_lock lock(m_asyncWaitMutex);
+            const XrDuration period = m_lastPredictedDisplayPeriod;
+            XrDuration ahead = 0;
+            if (frame > m_dcsvrPredictedFrame && period > 0) {
+                const std::chrono::nanoseconds since = std::chrono::steady_clock::now() - m_dcsvrPredictedAt;
+                ahead = std::max(XrDuration(frame - m_dcsvrPredictedFrame) * m_dcsvrPeriods, since.count() / period + 1);
+            }
+            frameState.predictedDisplayTime = m_lastPredictedDisplayTime + ahead * period;
+            frameState.predictedDisplayPeriod = period;
+            frameState.shouldRender = m_lastShouldRender ? XR_TRUE : XR_FALSE;
+        }
+
+        // The frame Turbo waits for ends with its session: no background wait stays, every count starts over.
+        void dcsvrTurboReset(XrSession session) {
+            std::unique_lock lock(m_frameMutex);
+            if (m_asyncWaitPromise.valid()) {
+                TraceLocalActivity(local);
+
+                // The application left without this xrBeginFrame, and the runtime holds the wait until it comes.
+                for (; m_dcsvrRealWaits; m_dcsvrRealWaits--) {
+                    OpenXrApi::xrBeginFrame(session, nullptr);
+                }
+                TraceLoggingWriteStart(local, "TurboReset_AsyncWaitNow");
+                m_asyncWaitPromise.wait_for(5s);
+                TraceLoggingWriteStop(local, "TurboReset_AsyncWaitNow");
+
+                m_asyncWaitPromise = {};
+            }
+            m_dcsvrPredictedFrame = m_dcsvrAppFrame = m_dcsvrRuntimeFrame = 0;
+            m_dcsvrLastStep = m_dcsvrPeriods = 1;
+            m_dcsvrRealWaits = 0;
+            m_dcsvrBegun = m_dcsvrTurboNext = false;
+        }
+
         bool isSessionHandled(XrSession session) const {
             return session == m_session;
         }
@@ -6002,16 +6059,24 @@ namespace openxr_api_layer {
         ComPtr<ID3D11ComputeShader> m_sharpeningCS;
 
         // Turbo mode.
-        std::chrono::time_point<std::chrono::steady_clock> m_lastFrameWaitTimestamp{};
         std::mutex m_frameMutex;
-        XrTime m_waitedFrameTime;
-        std::mutex m_asyncWaitMutex;
-        std::future<void> m_asyncWaitPromise;
+        XrTime m_waitedFrameTime{0};
+        std::mutex m_asyncWaitMutex;  // the last prediction: the background wait writes it without m_frameMutex
+        std::shared_future<void> m_asyncWaitPromise;
         XrTime m_lastPredictedDisplayTime{0};
         XrTime m_lastPredictedDisplayPeriod{0};
         bool m_lastShouldRender{true};
-        bool m_asyncWaitPolled{false};
-        bool m_asyncWaitCompleted{false};
+        // DCSVR turbo (0053): of the last prediction, its frame, when it came and how many periods the frames are apart.
+        uint64_t m_dcsvrPredictedFrame{0};
+        std::chrono::steady_clock::time_point m_dcsvrPredictedAt{};
+        XrDuration m_dcsvrLastStep{1};
+        XrDuration m_dcsvrPeriods{1};
+        // The session's frames, counted, under m_frameMutex.
+        uint64_t m_dcsvrAppFrame{0};        // the last one the application waited for
+        uint64_t m_dcsvrRuntimeFrame{0};    // the last one waited for in the runtime, by the application or in the background
+        uint32_t m_dcsvrRealWaits{0};       // the application's waits in the runtime whose xrBeginFrame is to come
+        bool m_dcsvrBegun{false};           // the frame to end next began in the runtime
+        bool m_dcsvrTurboNext{false};       // Turbo starts at the application's next xrWaitFrame
 
         bool m_needDeferredSwapchainReleaseQuirk{false};
 
