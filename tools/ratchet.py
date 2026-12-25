@@ -54,11 +54,12 @@ TOOL_NAME = re.compile(r'\.(?:py|ps1|cmd|bat|cpp|c)\.?$')
 IMPORT = re.compile(r'(?m)^\s*(?:from\s+(\w+)|import\s+([\w, ]+))')
 INCLUDE = re.compile(r'(?m)^\s*#\s*include\s+"([^"]+)"')
 
+LAYER_SIZE = 'upstream\'s file stays whole: put the new part into a file of its own beside it'
 WAY_OUT = {
-    'size': 'move something out of it, or',
-    'rejected': 'take the code out (an archive tag keeps it), or say in its Status cell why it stays, "kept: <reason>", or',
-    'unused': 'name it in a README, or remove it, or',
-    'unbuilt': 'include it where it belongs, or remove it, or',
+    'size': 'move a part of it into a file with a name of its own',
+    'rejected': 'take the code out (an archive tag keeps it), or say in its Status cell why it stays, "kept: <reason>"',
+    'unused': 'name it in a README, or remove it',
+    'unbuilt': 'include it where it belongs, or remove it',
 }
 
 
@@ -260,10 +261,13 @@ def main(argv=None):
     if a.update and better != record:
         save(a.root, better)
         print('ratchet: record tightened (%d lines before, %d now)' % (len(record), len(better)))
-    for rule, item, value, known in worse:
-        what = '%d' % value if known is None else '%d, was %d' % (value, known)
-        way = 'an upstream file: put our part into a file of its own beside it, or' if rule == 'size' and UPSTREAM.match(item) else WAY_OUT[rule]
-        print('WORSE %-8s %s (%s): %s\n      py -3 -I tools/ratchet.py --accept %s "%s" "<reason>"' % (rule, item, what, way, rule, item))
+    for rule in dict.fromkeys(w[0] for w in worse):
+        items = [w for w in worse if w[0] == rule]
+        for _, item, value, known in items:
+            print('WORSE %-8s %s (%s)' % (rule, item, '%d' % value if known is None else '%d, was %d' % (value, known)))
+        way = LAYER_SIZE if rule == 'size' and all(UPSTREAM.match(w[1]) for w in items) else WAY_OUT[rule]
+        print('      %s, or allow it:\n      py -3 -I tools/ratchet.py --accept %s "%s" "<reason>"'
+              % (way, rule, items[0][1] if len(items) == 1 else '<name, or several with a *>'))
     if not worse:
         gone = len(record) - len(better) + sum(better[k][0] < record[k][0] for k in better)
         note = '; %d could be tightened (--update)' % gone if gone and not a.update else ''

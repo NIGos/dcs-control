@@ -16,19 +16,20 @@ $root = Split-Path -Parent $PSScriptRoot
 $python = @(Get-PythonCommand) + '-I'
 $sdk = Join-Path $root '.tools/dotnet/dotnet.exe'
 $dotnet = if (Test-Path -LiteralPath $sdk) { $sdk } else { 'dotnet' }
+$env:NO_COLOR = '1'  # the output of the checks is read and printed again here
 $engine = '^(native|patches|src/DcsVr\.Core|scripts)/'
 $docsHelp = 'Give the new key its row in docs/LEVERS.md, or mend the line it names (tools/check_levers_doc.py explains each check at its top).'
 $keysHelp = 'A key the app writes and nothing reads does nothing for the pilot: take it out, or mend its name. A key only the module reads is a line in scripts/module-only-keys.txt.'
 $trackingDocs = '^docs/(LEVERS|MEASUREMENTS|PARKED)\.md$'
 $files = @(); if ($Staged) { $files = @(& git -C $root diff --cached --name-only --no-renames); if (-not $files.Count) { Write-Host 'check: nothing staged'; exit 0 } }
-# Name; When: the paths that can break it (-Staged); Run: the program, from the root; Next: how to go on when it fails.
+# Name; When: the paths that can break it (-Staged; NotRemoved: not by going away); Run: the program, from the root; Next: how to go on when it fails.
 $checks = @(
     @{ Name = 'personal data'; When = '.'; Run = @('scripts/check-personal-data.ps1') + $(if (-not $Staged) { '-All' })
        Next = 'Take it out of the file: git history is public and stays.' }
     @{ Name = 'text'; When = '.'; Run = @('tools/check_text.py') + $(if ($Staged) { '--staged' })
        Next = 'Mend the line it names. A page or file that moved: git grep its name.' }
     @{ Name = 'ratchet'; When = '\.(h|hpp|inc|cpp|c|cs|js|css|py|ps1|rs|hlsl)$|^docs/LEVERS\.md$'; Run = @('tools/ratchet.py') + $(if ($Staged) { '--staged' })
-       Next = 'Each line says what to do; its second line allows the thing after all, with a reason. A good reason is enough.' }
+       Next = 'Do what the line under it says, or allow it with your reason: a good one is enough.' }
     # Staged code can only lose a key's row; the rules of the tracking pages are for a commit that changes one of them.
     @{ Name = 'levers'; When = "$engine|$trackingDocs"; Run = @('tools/check_levers_doc.py') + $(if ($Staged -and -not @($files -match $trackingDocs).Count) { '--only', 'keys,links' })
        Next = $docsHelp }
@@ -39,7 +40,7 @@ $checks = @(
        Next = 'Change every copy of the header alike, then scripts/check-contracts.ps1 -Update.' }
     # Comes with the layers as whole files (native/<layer>/source); until then there are patch folders, and no such script.
     if (Test-Path -LiteralPath (Join-Path $PSScriptRoot 'test-no-patch-folders.ps1')) {
-        @{ Name = 'patch folders'; When = '^patches/'; Run = @('scripts/test-no-patch-folders.ps1'); Next = 'docs/DEVELOPING.md, "The three patched layers".' }
+        @{ Name = 'patch folders'; When = '^patches/'; NotRemoved = $true; Run = @('scripts/test-no-patch-folders.ps1'); Next = 'docs/DEVELOPING.md, "The three patched layers".' }
     }
     if ($Build) {
         @{ Name = 'app build'; When = '.'; Run = @($dotnet, 'build', 'DcsControl.slnx', '-c', 'Release', '-v', 'q', '-nologo', '-p:EnforceCodeStyleInBuild=true')
@@ -47,7 +48,10 @@ $checks = @(
     }
     if ($Tests) { @{ Name = 'script tests'; When = '.'; Run = @('scripts/test-scripts.ps1'); Next = 'Run the one test alone: scripts/test-scripts.ps1 -Only <path>.' } }
 ) | Where-Object { $_.Name -like $Only }
-if ($Staged) { $checks = @($checks | Where-Object { $when = $_.When; @($files | Where-Object { $_ -match $when }).Count }) }
+if ($Staged) {
+    $left = @(& git -C $root diff --cached --name-only --no-renames --diff-filter=d)
+    $checks = @($checks | Where-Object { $check = $_; @($(if ($check.NotRemoved) { $left } else { $files }) | Where-Object { $_ -match $check.When }).Count })
+}
 if (-not @($checks).Count) { Write-Host "check: no check matches '$Only'"; exit 1 }
 
 $results = @($checks | ForEach-Object -ThrottleLimit 8 -Parallel {
