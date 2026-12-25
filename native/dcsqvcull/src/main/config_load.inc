@@ -157,12 +157,6 @@ void LoadConfig(bool initial) {
     if (!ParseHotkey(hk, c.toggleVk, c.toggleMods)) Log("config: [Hotkeys] Toggle=%ls is invalid; key disabled", hk);
     c.developerKeys = GetPrivateProfileIntW(L"Hotkeys", L"DeveloperKeys", 0, ini.c_str()) != 0;
   }
-  c.shadowTight = GetPrivateProfileIntW(L"Shadow", L"TightCasters", 0, ini.c_str()) != 0;
-  c.shadowDebugInvert = GetPrivateProfileIntW(L"Shadow", L"DebugInvert", 0, ini.c_str()) != 0;
-  c.shadowMarginFrac = ReadDouble(L"Shadow", L"MarginFrac", 0.03, ini);
-  c.shadowMarginMin = ReadDouble(L"Shadow", L"MarginMin", 2.0, ini);
-  c.shadowFloorY = ReadDouble(L"Shadow", L"FloorY", -1000.0, ini);
-  c.suiteBenchShadow = GetPrivateProfileIntW(L"Suite", L"BenchShadow", 0, ini.c_str()) != 0;
   c.allocSlabs = GetPrivateProfileIntW(L"Model", L"AllocSlabs", 0, ini.c_str()) != 0;
   c.slabBytes = GetPrivateProfileIntW(L"Model", L"SlabBytes", 4096, ini.c_str());
   if (c.slabBytes < 256) c.slabBytes = 256;
@@ -1060,8 +1054,6 @@ void ApplyLoadedConfig(const Config& c) {
   ApplyPoseTest(c.holdPitchDeg, c.poseRotateDps, c.holdPose, c.poseWallClock);
   SetTimerResolution(c.fineTimer);
   g_d3dMode = c.d3dFilter ? 1 : 0;
-  g_shadowTight = c.shadowTight;
-  g_shadowDebugInvert = c.shadowDebugInvert;
   Log("config: enabled=%d debugHole=%d keepFraction=%.3f safetyNdc=%.3f saccadeDeg=%.2f "
       "saccadeHold=%d focusRatio=%.2f apexTol=%.3f collectThreadsMax=%d",
       c.enabled, c.debugHole, c.keepFraction, c.safetyNdc, c.saccadeDeg, c.saccadeHoldFrames,

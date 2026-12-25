@@ -464,7 +464,6 @@ bool RunBenchmark(int mode, bool beeps) {
         : mode == 5 ? "bench: mode timer resolution, OFF = system default, ON = 0.5 ms"
         : mode == 6 ? "bench: mode D3D11 filter, OFF = all calls forwarded, ON = redundant calls skipped"
         : mode == 7 ? "bench: mode D3D11 filter end to end, OFF = no hooks installed, ON = filter"
-        : mode == 8 ? "bench: mode shadow casters, OFF = DCS culling, ON = tightened"
         : mode == 9 ? "bench: mode allocator slabs, OFF = DCS allocator (locked), ON = per-thread slabs"
         : mode == 10 ? "bench: mode texture streaming dedupe, OFF = every request, ON = repeats within 1 ms skipped"
         : mode == 11 ? "bench: mode all engine optimizations, OFF = parts off, module loaded, ON = as configured"
@@ -618,7 +617,6 @@ bool RunBenchmark(int mode, bool beeps) {
   if (mode == 2) ApplyTimerConfig();  // back to the configured state
   if (mode == 3) g_partitionBoost = g_cfg.partitionBoost && !g_engineOff.load();
   if (mode == 5) SetTimerResolution(g_cfg.fineTimer);
-  if (mode == 8) g_shadowTight = g_cfg.shadowTight;
   if (mode == 9) g_allocSlabsOn = g_cfg.allocSlabs && !g_engineOff.load();
   if (mode == 10) {
     g_texDedupeOn = g_cfg.texDedupe && !g_engineOff.load();
@@ -690,7 +688,6 @@ bool RunBenchmark(int mode, bool beeps) {
             : mode == 5 ? "system timer resolution 0.5 ms"
             : mode == 6 ? "skip redundant D3D11 state calls"
             : mode == 7 ? "D3D11 filter end to end (OFF = no hooks)"
-            : mode == 8 ? "tighter shadow caster culling"
             : mode == 9 ? "per-thread slabs for the model data allocator"
             : mode == 10 ? "skip repeated texture streaming requests within 1 ms"
             : mode == 11 ? "all engine optimizations vs parts off, module loaded"

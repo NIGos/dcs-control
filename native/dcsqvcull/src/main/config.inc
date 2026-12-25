@@ -45,13 +45,7 @@ struct Config {
   bool diagnostics = false;      // measurement hooks always on
   int toggleVk = 122;            // [Hotkeys] Toggle, default Alt+Shift+F11
   int toggleMods = 6;
-  bool developerKeys = false;    // Ctrl+Alt+F8/F9/F10/F12/PgUp/PgDn
-  bool shadowTight = false;      // tighter cascade caster culling (shadow_tight.h)
-  bool shadowDebugInvert = false;
-  double shadowMarginFrac = 0.03;
-  double shadowMarginMin = 2.0;
-  double shadowFloorY = -1000.0;  // lowest visible receiver height (m)
-  bool suiteBenchShadow = false;
+  bool developerKeys = false;    // Ctrl+Alt+F9/F10/F12/PgUp/PgDn
   bool allocSlabs = false;       // [Model] AllocSlabs, per-thread slabs for NGModel's instance-data allocator
   int slabBytes = 4096;
   bool suiteBenchAllocSlabs = false;
@@ -872,8 +866,6 @@ bool g_starSize = false;  // [Color] StarSize (star_size.h), config thread
 int g_colorKeyVk = 0, g_colorKeyMods = 0;  // [Color] ModeKey, off unless set
 std::atomic<int> g_colorKeyMode{-1};
 std::atomic<int> g_d3dMode{0};  // D3D11 filter mode, see d3dstate.h
-std::atomic<bool> g_shadowTight{false};        // shadow_tight.h
-std::atomic<bool> g_shadowDebugInvert{false};  // draw only the casters that would be removed
 std::atomic<uint64_t> g_frameShadowRend{0};    // cascade renderables of the last quad frame (benchmark)
 std::atomic<bool> g_allocSlabsOn{false};       // alloc_slab.h
 std::atomic<uint32_t> g_allocSlabBytes{4096};
@@ -1101,8 +1093,6 @@ void PerceptionOnlyFlags() {
   g_taskClockOn = false;
   g_frameHeapOn = false;
   g_shadowTexSkipOn = false;
-  g_shadowTight = false;
-  g_shadowDebugInvert = false;
   g_d3dMode = 0;
 }
 

@@ -1117,11 +1117,6 @@ DWORD WINAPI SuiteThread(void*) {
     ok = RunBenchmark(10, false);
     Chime(1000, 60);
   }
-  if (ok && g_cfg.suiteBenchShadow && !g_benchAbort) {
-    Log("-- A/B: tighter shadow caster culling --");
-    ok = RunBenchmark(8, false);
-    Chime(1000, 60);
-  }
   if (ok && g_cfg.suiteBenchFilter && filterSafe && !g_benchAbort) {
     if (g_cfg.suiteBenchFilter > 1) {
       Log("-- A/B: D3D11 filter, OFF = hooks forwarding everything, ON = filter --");

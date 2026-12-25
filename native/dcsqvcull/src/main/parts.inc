@@ -96,7 +96,6 @@ const EnginePart kEngineParts[] = {
     // Research experiments from before the kill switch (no app option; written 0 only in developer mode).
     QV_PART("peripheral exclusion", "[Cull] Enabled", c.enabled, QV_REQ(g_enabled.load()), kGateNone),
     QV_PART("collect threads max", "[Scene] CollectThreadsMax", c.collectThreadsMax > 0, nullptr, kGateNone),
-    QV_PART("tight shadow casters", "[Shadow] TightCasters", c.shadowTight, QV_REQ(g_shadowTight.load()), kGateNone),
     QV_PART("D3D state filter (old)", "[D3D] Filter", c.d3dFilter, QV_REQ(g_d3dMode.load() != 0), kGateNone),
     QV_PART("fine timer resolution", "[Scene] FineTimerResolution", c.fineTimer, nullptr, kGateNone),
 };

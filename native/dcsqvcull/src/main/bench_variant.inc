@@ -150,10 +150,6 @@ void SetBenchVariant(bool on) {
     g_allocSlabsOn = on;
     return;
   }
-  if (g_benchActiveMode.load() == 8) {
-    g_shadowTight = on;
-    return;
-  }
   if (g_benchActiveMode.load() == 7) {
     d3ds::g_hooksWanted = on;
     g_d3dMode = on ? 1 : 0;

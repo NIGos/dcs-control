@@ -299,7 +299,7 @@ bool ModifiersMatch(int mods) { return HeldModifiers(&KeyDown) == mods; }
 // cockpit ipd's own toggle ([Perception] CockpitTrueIpdToggle); the engine
 // toggle and every Ctrl+Alt key are inert whatever the ini says.
 struct HeldKeys {
-  bool toggle = false, cockpit = false, f8 = false, f9 = false, f10 = false, f11 = false, f12 = false, up = false,
+  bool toggle = false, cockpit = false, f9 = false, f10 = false, f11 = false, f12 = false, up = false,
        down = false;
 };
 HeldKeys ReadKeys(const Config& c, bool perceptionOnly, KeyDownFn down) {
@@ -312,7 +312,6 @@ HeldKeys ReadKeys(const Config& c, bool perceptionOnly, KeyDownFn down) {
   const bool chord = held == 3;  // exactly Ctrl+Alt (AltGr is not Ctrl+Alt: HeldModifiers)
   const bool dev = c.developerKeys;
   k.toggle = c.toggleVk > 0 && down(c.toggleVk) && mods(c.toggleMods);
-  k.f8 = dev && chord && down(VK_F8);
   k.f9 = dev && chord && down(VK_F9);
   k.f10 = dev && chord && down(VK_F10);
   k.f11 = chord && down(VK_F11);

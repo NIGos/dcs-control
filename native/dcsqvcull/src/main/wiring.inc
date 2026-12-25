@@ -95,8 +95,6 @@ bool SehPrepare(uint32_t count, uint8_t* infos, Patch* patches, size_t maxPatche
                 int* patched, std::vector<ViewInfo>* views) {
   __try {
     Prepare(count, infos, patches, maxPatches, pairs, patched, *views);
-    if (g_shadowTight.load() && *pairs >= 1 && !g_perceptionOnly.load(std::memory_order_relaxed))
-      PrepareShadows(count, infos, patches, maxPatches, patched);
     return true;
   } __except (EXCEPTION_EXECUTE_HANDLER) {
     g_faulted = true;
@@ -310,7 +308,7 @@ void __fastcall HookCollect(void* self, uint32_t count, uint8_t* infos, uint8_t*
   }
 
   thread_local std::vector<ViewInfo> views;
-  // Every info slot is patched at most once by the views and once by the shadows.
+  // Every info slot is patched at most once, by the views.
   thread_local std::vector<Patch> patchBuf;
   // Sized only for calls we classify (count is DCS's; an unbounded count would
   // size the buffer from it), and a failed allocation must not throw through
