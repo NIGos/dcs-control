@@ -197,7 +197,7 @@ const char* const kNames[kBuckets] = {"outside", "gbuffer", "cascades", "flat", 
 inline bool Has(const char* s, const char* w) { return s && *s && strstr(s, w) != nullptr; }
 // The bucket of a pass from its RTTI name and its inline pass name (either may be empty). Pure; offline tested on the
 // pass kinds of the 2026-11-18 GPU map (artifacts\gpu-review\gap\runs\c_f1\precise\report.txt) and the forward
-// pass names of fwd_rec_count.h.
+// pass names SceneRenderer gives addSimpleRenderingPass.
 inline int Classify(const char* rtti, const char* inl) {
   auto any = [&](const char* w) { return Has(rtti, w) || Has(inl, w); };
   if (any("DLSS")) return kDlss;
@@ -218,7 +218,7 @@ inline int Classify(const char* rtti, const char* inl) {
   return kOther;
 }
 
-// The inline pass name copied by the pass constructor (length at +8, at most 32 chars at +0x10; periph_lod.h KindRaw).
+// The inline pass name copied by the pass constructor (length at +8, at most 32 chars at +0x10; pass_kind.h KindRaw).
 void InlineNameRaw(const void* pass, char* out, size_t cap) {
   out[0] = 0;
   __try {

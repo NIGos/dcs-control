@@ -6,7 +6,7 @@
 //
 // Ported 2026-12-07 (G1, audit round after 0.7.5) from the levers-round tool (tag archive/wip-agent-a4abcf69376e90ee6,
 // 640f1bf8). Left out: the shader_exact.h device hooks (shader ids now come from early_shaders.h's creation record),
-// the W1 water readers / identity hashes, the one-frame capture and the periph_lod.h terms. Added: W2 (empty indirect
+// the W1 water readers / identity hashes, the one-frame capture and the periphery LOD terms. Added: W2 (empty indirect
 // draws culled by the last non-blocking read of their InstanceCount, term "e:1", gap_run.h).
 //
 // Classes. Every draw DCS issues on its immediate context inside a render pass, and every draw the shadow and

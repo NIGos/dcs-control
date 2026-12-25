@@ -1755,7 +1755,7 @@ void Measure(int ms, std::atomic<uint64_t>& frames, double tscHz, const std::ato
   if (!shadowbatch::InstallRenderer()) {
     Log("  gbuffer rec counter: DX11Renderer not matched: +0xd4/+0x2120 and ratios not read");
   } else {
-    // By content (update-robust S7d, as fwd_rec_count.h): kLeverForwardRenderer.
+    // By content (update-robust S7d): kLeverForwardRenderer.
     const char* why;
     {
       std::lock_guard<std::mutex> lock(resolve::payload::Mu());

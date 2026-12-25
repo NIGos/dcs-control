@@ -1202,7 +1202,6 @@ void PerfSmall() {
 void PerfReplayLean() {
   using namespace dlssval;
   printf("-- rt lean timings: [DLSS] ReplayLean, the mask replays (hardware device) --\n");
-  subvar::NoWrap noWrap;
   D3D_FEATURE_LEVEL fl = D3D_FEATURE_LEVEL_11_1;
   if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, &fl, 1, D3D11_SDK_VERSION, &g_rig.dev, nullptr,
                                &g_rig.c))) {

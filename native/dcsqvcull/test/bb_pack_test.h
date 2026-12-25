@@ -1284,7 +1284,8 @@ void ConfigureTests() {
   vbsp::Configure(0, 1, 0, 10, 0, 16);
   vbsp::Configure(0, 1, 0, 10, 0, 16);
   const std::string log = StopReportCapture();
-  Check(vbsp::g_packK.load() == 0 && !vbsp::Wanted() && shelvedtest::Count(log, "it needs [D3D] BillboardVbSpread") == 1,
+  const size_t said = log.find("it needs [D3D] BillboardVbSpread");
+  Check(vbsp::g_packK.load() == 0 && !vbsp::Wanted() && said != std::string::npos && log.find("it needs [D3D] BillboardVbSpread", said + 1) == std::string::npos,
         "bbpk: BillboardPack=16 with the spread off: not applied, nothing wanted, said once");
   vbsp::Configure(vbsp::kAppStride, 1, 0, 10, 0, kAppK);
   Check(vbsp::g_packK.load() == kAppK && vbsp::g_stride.load() == vbsp::kAppStride, "bbpk: the app's pair (256, 16) applied");

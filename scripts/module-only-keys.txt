@@ -47,16 +47,6 @@ D3D	ComputeCullMB	tuning of ComputeCull=2 / 3 (MB its buffers may take, 64-512; 
 D3D	HookLean	open: the hooks' locks, one set (config.inc kHl*), not flown yet; developer ini, default 0
 D3D	TerrainTilesWatch	measure only (writes into DCS's ground texture arrays since their creation, clip_watch.h); default 0 ships
 D3D	CubeOverlapLogSec	measure only (CubeOverlap's line period; default 10)
-D3D	LateDrawRuns	repeated state calls left out in the transparent passes (late_run.h), not flown yet: default 0 ships; no app option until its A/B passes
-D3D	LateDrawRunsVerify	tuning of LateDrawRuns (one short Apply in N compared with DCS's; default 1024)
-D3D	LateDrawRunsLogSec	measure only (LateDrawRuns' line period; default 10)
-D3D	StereoTerrain	TIMING ONLY prototype, the right eye's picture is WRONG while it runs (stereo terrain, sps_terrain.h; dev ini, one rig A/B); default 0 ships, never an app option in this form
-D3D	StereoTerrainArm	StereoTerrain's preparation at the start of DCS (keeps the terrain shaders' bytes); default 0 ships, dev ini
-D3D	FxApplySkip	opt-in research part (A3), default 0 = nothing installed; no app option
-D3D	FxApplySkipLogSec	tuning of FxApplySkip (log period)
-D3D	FxApplySkipVerify	tuning of FxApplySkip (test only)
-D3D	FxApplySkipVerifyEvery	tuning of FxApplySkip (test only)
-D3D	MtLockBench	measure only (live, needs SubmitThread=1 and the window closed: the render thread times d3d11 context Enter+Leave pairs at its frame boundary, "d3d submit: mtlock probe:" line; default 0, dev ini)
 D3D	ProxyGuard	safety guard (R146), default 1 ships; 0 only for an A/B in a dev ini
 D3D	RtLeanOff	measure only (render-thread efficiency levers A/B: a set bit holds one off, 1..16 first round, 32 mask replay save, 64 texture-check prefetch, 128 pass record cache, 256 pass name compare, 512 recorder lists released off the render thread, 1024 observer lanes, 2048 DrawPre counters, 4096 texture-bind one flag load, 8192 mask replay reuse, 16384 log writer kick, 32768 prefilter size cache; default 512 ships (bit 512 held off), dev ini)
 D3D	SmallExact2Off	measure only (small exact 2 A/B master: 1 holds PassInfoCache / CheckBoundCache off and the census on; default 0 ships, dev ini)
@@ -64,9 +54,6 @@ D3D	SmallExactBlock	measure only (small exact levers A/B block tag, dev ini)
 D3D	SmallExactLogSec	measure only (small exact levers A/B window line period; default 0 = no line)
 D3D	SmallExactOff	measure only (small exact levers A/B master: 1 holds them off; default 0 ships, dev ini)
 D3D	SmallRt2Timing	measure only (small RT 2 levers' rdtsc scope timers and their "small rt2:" line; default 0, dev ini)
-D3D	SubmitThread	opt-in prototype (f7 d3d11 submission thread, D3D11-SUBMIT-DESIGN.md), default 0 = nothing installed until a rig A/B; no app option
-D3D	SubmitThreadLogSec	measure only (d3d11 submission thread summary line period; default 10)
-D3D	SubmitThreadPause	measure only (live, needs SubmitThread=1: 1 closes the d3d11 submission window at the next xrEndFrame return, 0 opens it; each switch logs "d3d submit: SWITCH ... qpc="; default 0, dev ini)
 D3D	TerrainPrefetch	terrain item list read ahead with prefetch instructions, exact, live; default 0 until a paired flight; dev ini
 D3D	TerrainPrefetchAhead	TerrainPrefetch: items ahead; dev ini
 D3D	TerrainPrefetchSpanSec	measure only (terrain loop time per frame, hooks in for both sides of an A/B), dev ini
@@ -83,7 +70,6 @@ Dev	AudioRoomNoMatch	dev bisection of the cockpit-space level match (audio.inc);
 Dev	EmptySkipResearch	developer key (REVIEW-3 §4: [RtMeasure] EmptySkip needs it too; research only, never shipped)
 Dev	OffPartsTest	developer key (GitHub #73 live check: these bits read as turned off in the in-headset panel; nothing is switched off), default 0
 Dev	SymbologyPublishAlways	developer key (R97: publish without the reader's heartbeat)
-Dev	TrimAfterFlySec	developer key (f7 VRAM item H: one IDXGIDevice3::Trim after a load, live check only), default 0
 Diag	*	measure only (Fable audit field instruments, main/diag.inc): black box per kBlackBoxDefault, the rest default 0; dev ini
 DLSS	EdgeRepairDepthRatio	tuning of EdgeRepair (depth source)
 DLSS	EdgeRepairFlatFrames	tuning of EdgeRepair (flat backgrounds)
@@ -111,11 +97,7 @@ Log	Async	lossless infrastructure (R90 async log), default 1 ships; 0 only for a
 Log	CostTiming	measure only (the render thread's cost timers and counters, overhead audit 2026-12-08); default 0 ships, Diagnostics=1 turns it on
 Log	FrameBudget	measure only (audit 2026-12-14 T2 + T3: the "frame budget:" line after each perf line, diag_kit.h fbud); default kFrameBudgetDefault (0 until its self cost is measured in flight at <= 20 us/frame)
 Log	FrameBudgetMaxUs	tuning of FrameBudget (its self-cost guard, us per frame; 0 = no guard); default 20 ships
-Log	LogicWait	measure only (F9: DCS's render-waits-for-logic timer, a line after each perf line, dev ini), default 0 ships
 Log	MaskReplayCensus	measure only (audit 2026-12-14 O1: DLSS mask replay state census, dev ini)
-Model	FocusTwin	opt-in research part (R123, shelved R151), default 0 = nothing installed; no app option
-Model	FocusTwinInstancer	tuning of FocusTwin
-Model	PeripheralLodScale	opt-in LOSSY prototype, default 0 = nothing installed; no app option
 Model	ShadowPlanWaitUs	tuning of ShadowPlanAsync (R90 H1), default ships
 Model	ShadowRecorderNest	opt-in measurement variant of the shadow recorder (perf audit A6 b), default 0
 Model	SmallGpuBundle	opt-in measurement variant of the shadow recorder (perf audit A6), default 0
@@ -149,9 +131,7 @@ Shadows	CascadeCacheMask	tuning of CascadeCache, default ships
 Shadows	CascadeCacheMaxAge	tuning of CascadeCache, default ships
 Shadows	CascadeCacheNear	not exact, not flown, open defect (moving scenery casts old shadows); for measuring only, default 0 ships
 Shadows	CascadeCacheVerify	test only (CascadeCache verify), default 0
-Suite	BenchFxApplySkip	measure only (suite / bench, dev ini)
 Suite	BenchGBufferRecorderCockpit	measure only (suite / bench, dev ini)
-Suite	BenchPeripheralLod	measure only (suite / bench, dev ini)
 Suite	BenchPrefetchTableBits	measure only (suite / bench, dev ini)
 Suite	CbShareCount	measure only (suite / census, dev ini)
 Suite	ChainCensusSec	measure only (suite / census, dev ini)
@@ -159,17 +139,6 @@ Suite	ChainDeriveCensus	measure only (suite / census, dev ini)
 Suite	ChainDeriveCensusMB	measure only (suite / census, dev ini)
 Suite	CheckBoundCacheVerify	measure only (small exact 2: the tone-map check cache verified on hits, dev ini)
 Suite	EarlyShaderCensus	measure only (suite / census, dev ini)
-Suite	FocusTwinAuditEvery	tuning of FocusTwin (research, off)
-Suite	FocusTwinChunk	tuning of FocusTwin (research, off)
-Suite	FocusTwinEarlyStop	tuning of FocusTwin (research, off)
-Suite	FocusTwinIsland	tuning of FocusTwin (research, off)
-Suite	FocusTwinPatches	tuning of FocusTwin (research, off)
-Suite	FocusTwinPredTol	tuning of FocusTwin (research, off)
-Suite	FocusTwinShadow	tuning of FocusTwin (research, off)
-Suite	FocusTwinTapBaseline	tuning of FocusTwin (research, off)
-Suite	FocusTwinTrust	tuning of FocusTwin (research, off)
-Suite	FocusTwinVerify	tuning of FocusTwin (research, off)
-Suite	ForwardSplit	measure only (suite, dev ini)
 Suite	GapAttrib	measure only (GPU map: between-pass gap attribution, suite, dev ini)
 Suite	GapAttribCalEvery	measure only (GPU map: between-pass gap attribution, suite, dev ini)
 Suite	GapAttribDump	measure only (GPU map: between-pass gap attribution, suite, dev ini)
@@ -185,43 +154,12 @@ Suite	HoldPose	test only (synthetic pose, dev ini)
 Suite	Label	measure only (suite report label, dev ini)
 Suite	PassInfoCacheVerify	measure only (small exact 2: the pass records verified against the stock maps, dev ini)
 Suite	PassTimelineSec	measure only (suite, dev ini)
-Suite	PerEyeC2	parked research (per-eye single pass, per_eye_live.h), default 0 = nothing installed; dev ini
-Suite	PerEyeC4	parked research (per-eye single pass, per_eye_live.h), default 0 = nothing installed; dev ini
-Suite	PerEyeC5	parked research (per-eye single pass, per_eye_live.h), default 0 = nothing installed; dev ini
-Suite	PerEyeC7	parked research (per-eye single pass, per_eye_live.h), default 0 = nothing installed; dev ini
-Suite	PerEyeLogSec	measure only (per-eye single-pass log period, parked research), dev ini
-Suite	PerEyePassCensus	measure only (suite / census, dev ini)
-Suite	PeriphLodImage	measure only (suite, dev ini)
-Suite	PeriphLodTiming	measure only (suite, dev ini)
 Suite	PoseRotateDps	test only (synthetic pose, dev ini)
 Suite	PoseWallClock	test only (synthetic pose, dev ini)
-Suite	ThreeViewsTiming	measure only (suite, dev ini)
-Suite	VrsProbe	R138 VRS study (closed), research builds only (vrs_probe.h under DCSQV_DEV_RESEARCH); dev ini
-Suite	VrsProbeArms	R138 VRS study (closed), research builds only (vrs_probe.h under DCSQV_DEV_RESEARCH); dev ini
-Suite	VrsProbeImage	R138 VRS study (closed), research builds only (vrs_probe.h under DCSQV_DEV_RESEARCH); dev ini
-Suite	VrsProbeImageArms	R138 VRS study (closed), research builds only (vrs_probe.h under DCSQV_DEV_RESEARCH); dev ini
-Suite	VrsProbeImageWaitSec	R138 VRS study (closed), research builds only (vrs_probe.h under DCSQV_DEV_RESEARCH); dev ini
-Suite	VrsProbeInnerDeg	R138 VRS study (closed), research builds only (vrs_probe.h under DCSQV_DEV_RESEARCH); dev ini
-Suite	VrsProbePasses	R138 VRS study (closed), research builds only (vrs_probe.h under DCSQV_DEV_RESEARCH); dev ini
-Suite	VrsProbeRate	R138 VRS study (closed), research builds only (vrs_probe.h under DCSQV_DEV_RESEARCH); dev ini
-Suite	VrsProbeRepeats	R138 VRS study (closed), research builds only (vrs_probe.h under DCSQV_DEV_RESEARCH); dev ini
-Suite	VrsProbeRingDeg	R138 VRS study (closed), research builds only (vrs_probe.h under DCSQV_DEV_RESEARCH); dev ini
-Suite	VrsProbeSettleMs	R138 VRS study (closed), research builds only (vrs_probe.h under DCSQV_DEV_RESEARCH); dev ini
-Suite	VrsProbeStartDelay	R138 VRS study (closed), research builds only (vrs_probe.h under DCSQV_DEV_RESEARCH); dev ini
-Suite	VrsProbeViews	R138 VRS study (closed), research builds only (vrs_probe.h under DCSQV_DEV_RESEARCH); dev ini
 Suite	WaterSkipTiming	measure only (suite, dev ini)
 Suite	WaterSkipTimingFrames	measure only (suite, dev ini)
-TerrainCensus	*	development, not in any build (DCSQV_DEV_TERRAIN_REC 0): what the terrain binders read (terrain_census.h), developer ini
 TerrainHold	*	measure only: what share of the later views' terrain commands repeats an earlier view's (terrain_hold.h; WithSkip: of the items EmptyItemSkip leaves to DCS, terrain_hold_ride.h), developer ini, default 0
-TerrainRec	*	development, not in any build (DCSQV_DEV_TERRAIN_REC 0): the archived terrain item recorder (terrain_rec.h), developer ini
 Threads	CensusSec	measure only (thread census period)
 Threads	PlaceRecheckMode	lossless infrastructure (R90), default 1 ships; 0 only for an A/B in a dev ini
 Views	FarGroundShade	clear far ground in the periphery (view_fix.h), under what an eye sees there; developer ini, default 0
-Views	ThreeViews	ThreeViews research part (0.7 three_views.h), developer ini, default 0 = nothing installed; no app option
-Views	ThreeViewsIsolate	ThreeViews research part (0.7 three_views.h), developer ini, default 0 = nothing installed; no app option
-Views	ThreeViewsKey	ThreeViews research part (0.7 three_views.h), developer ini, default 0 = nothing installed; no app option
-Views	ThreeViewsStripNdc	ThreeViews research part (0.7 three_views.h), developer ini, default 0 = nothing installed; no app option
-Water	FrustumLogEvery	measure only (F9 water vs main frustum lines, dev ini), default 0 ships
-Water	MergeLogSec	tuning of MergeWaterSample (window line period; default 10)
-Water	MergeWaterSample	F9 research part (water_merge.h, live key for an ABBA in one start), default 0 = nothing installed; no app option
 Water	NoSubmitProbe	tuning of SkipHiddenWater, default 4 ships

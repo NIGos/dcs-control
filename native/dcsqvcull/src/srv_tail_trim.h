@@ -53,14 +53,10 @@
 // log line; the sites are checked again before every patch. Found by content
 // on any build (srv_span_count.h ResolveIn).
 // Included once from main.cpp inside its anonymous namespace, after
-// srv_span_count.h (constants), pacer.h (AllocNear), pose_sweep.h
+// srv_span_count.h (constants), near_alloc.h (AllocNear), pose_sweep.h
 // (PatchAllSuspended), shadow_tex.h (CodeIs) and alloc_slab.h (ReadBytes).
 #pragma once
 
-// Built with DCSQV_DEV_SRVTRIM (build_flags.h), on in every build since 2026-12-13. A build with it off gets the stand-in
-// at the end of this file: [Model] SrvTailTrim and the suite keys are still read (config_load.inc), Install refuses once
-// with a "not in this build" line, and nothing is patched (build-release refuses such a payload).
-#if DCSQV_DEV_SRVTRIM
 namespace srvtrim {
 
 using srvspan::kCountOff;
@@ -463,19 +459,3 @@ void Detach() {
 void Shutdown() { Detach(); }
 
 }  // namespace srvtrim
-#else   // !DCSQV_DEV_SRVTRIM: the stand-in (same names as above; nothing is ever patched)
-namespace srvtrim {
-std::atomic<int> g_state{0};          // -1 after the first Install: not in this build (the worker stops retrying)
-std::atomic<int> g_patched{0};        // always 0 (stock)
-std::atomic<bool> g_disabled{false};  // never latched
-bool Install() {
-  if (g_state.exchange(-1) == 0) Log("srv tail trim: not in this build ([Model] SrvTailTrim ignored)");
-  return false;
-}
-bool Attach(bool) { return false; }
-void Detach() {}
-void Shutdown() {}
-void ResetCounters() {}
-void LogCounters(const char*, double) {}
-}  // namespace srvtrim
-#endif  // DCSQV_DEV_SRVTRIM

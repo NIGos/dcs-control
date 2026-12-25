@@ -12,12 +12,6 @@ set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded")
 # and KnownComponents.txt see an unchanged payload as unchanged. Nothing compares this module's own timestamp.
 set(DCSQV_OPTS /W4 /O2 /wd4201 /Brepro $<$<COMPILE_LANGUAGE:CXX>:/EHsc /permissive->)
 set(DCSQV_DEFS WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE)
-# Shelved research code (src/build_flags.h): off in the shipped build; a developer build turns it back on
-# (scripts/build-dcsqvcull.ps1 -Research) and the parts' own tests build and run with it. The SRV tail trim is on in
-# every build since 2026-12-13 (its option stays for a hand-made build without it).
-option(DCSQV_DEV_RESEARCH "Build the shelved research parts (focus twin, per-eye live captures, VRS probe, three views, periphery LOD capture)" OFF)
-option(DCSQV_DEV_SRVTRIM "Build the setShaderResources tail trim ([Model] SrvTailTrim; shipped since 2026-12-13)" ON)
-set(DCSQV_FLAG_DEFS DCSQV_DEV_RESEARCH=$<BOOL:${DCSQV_DEV_RESEARCH}> DCSQV_DEV_SRVTRIM=$<BOOL:${DCSQV_DEV_SRVTRIM}>)
 
 # Stable loader, loaded once by the Lua hook; hot-reloads the payload.
 add_library(DcsQvCull SHARED src/loader.cpp)
@@ -64,7 +58,7 @@ target_compile_definitions(DcsQvCullPayload PRIVATE ${DCSQV_DEFS})
 target_include_directories(DcsQvCullPayload PRIVATE ${DCSQV_BINAURAL_INCLUDE})
 target_link_libraries(DcsQvCullPayload PRIVATE DcsQvBinauralCore)
 target_link_options(DcsQvCullPayload PRIVATE /Brepro)
-target_compile_definitions(DcsQvCullPayload PRIVATE DCSQV_HAVE_BINAURAL_CORE=1 DCSQV_HAVE_ROOM=1 ${DCSQV_FLAG_DEFS})
+target_compile_definitions(DcsQvCullPayload PRIVATE DCSQV_HAVE_BINAURAL_CORE=1 DCSQV_HAVE_ROOM=1)
 # The linker maps next to the module's two DLLs: a crash or a render-thread profile (profile_*.txt: "active_<n>.dll+0x...") can be read with our
 # function names (artifacts/rt-audit-2026-12-05/measure/tools/symbolize_profile.py). /MAP writes a text file only: the DLLs' bytes are the same with or
 # without it. On in every build of scripts/build-dcsqvcull.ps1; no map is in the package.
@@ -95,7 +89,7 @@ endif()
 enable_testing()
 add_executable(DcsQvCullTests test/test_main.cpp src/d3d_vtbl.c test/audio_fake_core.cpp test/audio_rt_alloc.cpp)
 target_compile_options(DcsQvCullTests PRIVATE /W4 /O2 /wd4201 /bigobj $<$<COMPILE_LANGUAGE:CXX>:/EHsc>)
-target_compile_definitions(DcsQvCullTests PRIVATE UNICODE _UNICODE NOMINMAX DCSQV_HAVE_BINAURAL_CORE=1 DCSQV_HAVE_ROOM=1 ${DCSQV_FLAG_DEFS})
+target_compile_definitions(DcsQvCullTests PRIVATE UNICODE _UNICODE NOMINMAX DCSQV_HAVE_BINAURAL_CORE=1 DCSQV_HAVE_ROOM=1)
 target_include_directories(DcsQvCullTests PRIVATE ${DCSQV_BINAURAL_INCLUDE})
 target_link_libraries(DcsQvCullTests PRIVATE user32 kernel32)
 # The profiler check looks for its own module name in the samples.
@@ -137,44 +131,27 @@ file(MAKE_DIRECTORY ${DCSQV_TEST_DIR})
 # compiles of DCS's model sources;
 # DcsQvCullTests_s1..sN the other groups, balanced by their measured time, side by side (ctest --parallel). Together
 # they are the whole suite, each group once. The whole suite in one process: test_main.exe by hand, without --shard (QV_SHARD in
-# the environment changes only such a run). A shard and a Submit shard may run the same group at the
-# same time: the groups name their temporary files and shared blocks per process.
+# the environment changes only such a run). The groups name their temporary files and shared blocks per process.
 set(DCSQV_TEST_SHARDS 6)
-set(DCSQV_TEST_SUBMIT_SHARDS 3)
 add_test(NAME DcsQvCullTests COMMAND DcsQvCullTests --shard timing WORKING_DIRECTORY ${DCSQV_TEST_DIR})
 set_tests_properties(DcsQvCullTests PROPERTIES PASS_REGULAR_EXPRESSION "\n0 failure\\(s\\)" TIMEOUT 900)  # about 4 min idle; much longer when another game loads the PC
-# The same suite with the f7 d3d11 submission thread ([D3D] SubmitThread) on every device it creates (test_main.cpp
-# subvar): every test's context calls go through the private table, the shadow getters and the deferred releases. The
-# groups that create no such device (kOnce in test/qv_shard.h, checked on every run) are left out: the plain run above
-# has them.
-add_test(NAME DcsQvCullTestsSubmit COMMAND DcsQvCullTests --shard timing WORKING_DIRECTORY ${DCSQV_TEST_DIR})
-set_tests_properties(DcsQvCullTestsSubmit PROPERTIES ENVIRONMENT "DCSQV_TEST_SUBMIT=1"
-  PASS_REGULAR_EXPRESSION "submit variant: [1-9][0-9]* contexts ran it.*\n0 failure\\(s\\)" TIMEOUT 1200)
 # The groups on the real GPU without a wall-clock verdict (QvGpuGroup): never two GPU processes at once (RESOURCE_LOCK
 # here and on the label-alone entries below; test/gpu_lock.h for another worktree's run). No label: they also run with
 # DCSC_SKIP_TIMING_TESTS=1. TIMEOUT includes the wait for that lock (15 minutes at most).
 add_test(NAME DcsQvCullTests_gpu COMMAND DcsQvCullTests --shard gpu WORKING_DIRECTORY ${DCSQV_TEST_DIR})
 set_tests_properties(DcsQvCullTests_gpu PROPERTIES PASS_REGULAR_EXPRESSION "\n0 failure\\(s\\)" TIMEOUT 1800 RESOURCE_LOCK gpu)
-add_test(NAME DcsQvCullTestsSubmit_gpu COMMAND DcsQvCullTests --shard gpu WORKING_DIRECTORY ${DCSQV_TEST_DIR})
-set_tests_properties(DcsQvCullTestsSubmit_gpu PROPERTIES ENVIRONMENT "DCSQV_TEST_SUBMIT=1"
-  PASS_REGULAR_EXPRESSION "submit variant: [1-9][0-9]* contexts ran it.*\n0 failure\\(s\\)" TIMEOUT 1800 RESOURCE_LOCK gpu)
-set_tests_properties(DcsQvCullTests DcsQvCullTestsSubmit PROPERTIES RESOURCE_LOCK gpu)
+set_tests_properties(DcsQvCullTests PROPERTIES RESOURCE_LOCK gpu)
 # The long compiles of DCS's model sources, whose result a hardware device creates at the end (QvSourcesGroup): beside
 # the GPU processes (no RESOURCE_LOCK), it takes the machine's GPU lock for that moment only.
 add_test(NAME DcsQvCullTests_sources COMMAND DcsQvCullTests --shard sources WORKING_DIRECTORY ${DCSQV_TEST_DIR})
 set_tests_properties(DcsQvCullTests_sources PROPERTIES PASS_REGULAR_EXPRESSION "\n0 failure\\(s\\)" TIMEOUT 1800)
-# A first run (ctest has no times yet) starts the longest chain first: the two GPU processes one after the other, then the
-# sources process, which waits for them at its end.
+# A first run (ctest has no times yet) starts the longest chain first: the GPU process, then the sources process, which
+# waits for it at its end.
 set_property(TEST DcsQvCullTests_gpu PROPERTY COST 300)
-set_property(TEST DcsQvCullTestsSubmit_gpu DcsQvCullTests_sources PROPERTY COST 200)
+set_property(TEST DcsQvCullTests_sources PROPERTY COST 200)
 foreach(k RANGE 1 ${DCSQV_TEST_SHARDS})
   add_test(NAME DcsQvCullTests_s${k} COMMAND DcsQvCullTests --shard ${k}/${DCSQV_TEST_SHARDS} WORKING_DIRECTORY ${DCSQV_TEST_DIR})
   set_tests_properties(DcsQvCullTests_s${k} PROPERTIES PASS_REGULAR_EXPRESSION "\n0 failure\\(s\\)" TIMEOUT 900)
-endforeach()
-foreach(k RANGE 1 ${DCSQV_TEST_SUBMIT_SHARDS})
-  add_test(NAME DcsQvCullTestsSubmit_s${k} COMMAND DcsQvCullTests --shard ${k}/${DCSQV_TEST_SUBMIT_SHARDS} WORKING_DIRECTORY ${DCSQV_TEST_DIR})
-  set_tests_properties(DcsQvCullTestsSubmit_s${k} PROPERTIES ENVIRONMENT "DCSQV_TEST_SUBMIT=1"
-    PASS_REGULAR_EXPRESSION "submit variant: [1-9][0-9]* contexts ran it.*\n0 failure\\(s\\)" TIMEOUT 1200)
 endforeach()
 
 # Binaural audio end to end: the payload's audio module on the fake ed_sound image with the real BinauralCore and the
@@ -182,7 +159,7 @@ endforeach()
 # radio centred, no allocation on the audio threads.
 add_executable(DcsQvCullAudioE2ETests test/audio_e2e_test.cpp src/d3d_vtbl.c test/audio_rt_alloc.cpp)
 target_compile_options(DcsQvCullAudioE2ETests PRIVATE /W4 /O2 /wd4201 /bigobj $<$<COMPILE_LANGUAGE:CXX>:/EHsc>)
-target_compile_definitions(DcsQvCullAudioE2ETests PRIVATE UNICODE _UNICODE NOMINMAX DCSQV_HAVE_BINAURAL_CORE=1 DCSQV_HAVE_ROOM=1 ${DCSQV_FLAG_DEFS})
+target_compile_definitions(DcsQvCullAudioE2ETests PRIVATE UNICODE _UNICODE NOMINMAX DCSQV_HAVE_BINAURAL_CORE=1 DCSQV_HAVE_ROOM=1)
 target_include_directories(DcsQvCullAudioE2ETests PRIVATE ${DCSQV_BINAURAL_DIR}/test ${DCSQV_BINAURAL_DIR}/src)
 target_link_libraries(DcsQvCullAudioE2ETests PRIVATE DcsQvBinauralCore user32 kernel32)
 set_target_properties(DcsQvCullAudioE2ETests PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/test)
@@ -190,11 +167,11 @@ add_test(NAME DcsQvCullAudioE2ETests COMMAND DcsQvCullAudioE2ETests --functional
 add_test(NAME DcsQvCullAudioE2EClock COMMAND DcsQvCullAudioE2ETests --clock WORKING_DIRECTORY ${DCSQV_TEST_DIR})
 set_tests_properties(DcsQvCullAudioE2ETests DcsQvCullAudioE2EClock PROPERTIES PASS_REGULAR_EXPRESSION "\n0 failure\\(s\\)" TIMEOUT 600)
 # Wall-clock verdicts: label alone, so msvc.cmd's ctest gate runs them under the exclusive quiet lock and
-# scripts/build-dcsqvcull.ps1 leaves them out while the pilot uses the PC. DcsQvCullTests (and its Submit variant)
+# scripts/build-dcsqvcull.ps1 leaves them out while the pilot uses the PC. DcsQvCullTests
 # runs the suite's groups with ungated time checks (QvTimingGroup in test_main.cpp), among them (ownship matcher < 5 ms, OVL idle end < 50 us, R90 log p99 < 50 us, frame A/B
 # ON < OFF per pair, prefetch spin 0.5-2 ms, log writer kick < 100 ms, shadow plan wait < 10 ms, R97 cost < full/4);
 # DcsQvCullAudioE2EClock: the module's wall-clock p99 <= 2.5 ms, the room's <= 0.5 ms, no budget back-off.
-set_tests_properties(DcsQvCullTests DcsQvCullTestsSubmit DcsQvCullAudioE2EClock PROPERTIES LABELS alone)
+set_tests_properties(DcsQvCullTests DcsQvCullAudioE2EClock PROPERTIES LABELS alone)
 # The payload's own copy of kernels_avx2.cpp (DcsQvBinauralCore, compiled here, not native/binaural's object): it must
 # define no function outside binaural::kernels, or the linker may keep an AVX2 COMDAT for SSE2 code (the same check as
 # native/binaural's ctest binaural_avx2_object).
@@ -232,17 +209,6 @@ target_link_libraries(DcsQvCullDetourTests PRIVATE user32 kernel32)
 add_test(NAME DcsQvCullDetourTests COMMAND DcsQvCullDetourTests WORKING_DIRECTORY ${DCSQV_TEST_DIR})
 set_tests_properties(DcsQvCullDetourTests PROPERTIES PASS_REGULAR_EXPRESSION "\n0 failure\\(s\\)" TIMEOUT 300)
 
-# d3d11 submission thread (src/d3d11_submit.h; artifacts/fable-audit-2026-12-07/D3D11-SUBMIT-DESIGN.md): slot map,
-# vptr kept across d3d11's table rewrites, shadow getters field by field against d3d11's, deferred final releases, the
-# replayed scene byte-identical to the direct one (kill switch, foreign thread, mutations caught) on WARP and on the
-# hardware device. "D3d11SubmitTests --bench" is a CPU timing bench (quiet machine), not run by ctest.
-add_executable(D3d11SubmitTests test/d3d11_submit_test.cpp)
-target_compile_options(D3d11SubmitTests PRIVATE ${DCSQV_OPTS})
-target_compile_definitions(D3d11SubmitTests PRIVATE ${DCSQV_DEFS})
-add_test(NAME D3d11SubmitTests COMMAND D3d11SubmitTests WORKING_DIRECTORY ${DCSQV_TEST_DIR})
-set_tests_properties(D3d11SubmitTests PROPERTIES PASS_REGULAR_EXPRESSION "PASS d3d11 submit" TIMEOUT 1500 LABELS alone RESOURCE_LOCK gpu)
-# alone: its hardware check read a wrong texture value once while another build drove the GPU (2026-12-12); under the quiet lock.
-
 # Signature scanner and relocation of the hook sites after a DCS patch ([General] SigScan), checked offline.
 add_executable(DcsQvCullSigscanTests test/sigscan_test_main.cpp)
 target_compile_options(DcsQvCullSigscanTests PRIVATE /W4 /O2 /EHsc)
@@ -272,16 +238,8 @@ set_tests_properties(DcsQvCullLoaderTests PROPERTIES PASS_REGULAR_EXPRESSION "(^
 # <build>/test/dlss_jitter_harness.exe <_nvngx.dll> <DLSS directory> <out dir> [all|quick].
 add_executable(DcsQvCullDlssJitterHarness EXCLUDE_FROM_ALL test/dlss_jitter_harness.cpp src/d3d_vtbl.c test/audio_fake_core.cpp test/audio_rt_alloc.cpp)
 target_compile_options(DcsQvCullDlssJitterHarness PRIVATE /W4 /O2 /wd4201 /bigobj $<$<COMPILE_LANGUAGE:CXX>:/EHsc>)
-target_compile_definitions(DcsQvCullDlssJitterHarness PRIVATE UNICODE _UNICODE NOMINMAX DCSQV_HAVE_BINAURAL_CORE=1 DCSQV_HAVE_ROOM=1 ${DCSQV_FLAG_DEFS})
+target_compile_definitions(DcsQvCullDlssJitterHarness PRIVATE UNICODE _UNICODE NOMINMAX DCSQV_HAVE_BINAURAL_CORE=1 DCSQV_HAVE_ROOM=1)
 target_include_directories(DcsQvCullDlssJitterHarness PRIVATE ${DCSQV_BINAURAL_INCLUDE})
 target_link_libraries(DcsQvCullDlssJitterHarness PRIVATE user32 kernel32 d3d11 dxgi)
 set_target_properties(DcsQvCullDlssJitterHarness PROPERTIES OUTPUT_NAME dlss_jitter_harness RUNTIME_OUTPUT_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/test)
 
-# Probe P1 of PER_EYE_PASS_DESIGN.md: a toy app for an NVIDIA GPU (single-pass stereo with a second position: the
-# pixel shader's view index, a patched clone against two stock passes). Built, never run by ctest (it needs the GPU);
-# run <build>/test/pep_p1_probe.exe by hand (QV_PEP_ARCHIVE=<copy of metashaders2> also offers the cache's clones
-# to NvAPI).
-add_executable(DcsQvCullPepP1Probe test/pep_p1_probe.cpp)
-target_compile_options(DcsQvCullPepP1Probe PRIVATE /W4 /O2 /EHsc)
-target_compile_definitions(DcsQvCullPepP1Probe PRIVATE NOMINMAX)
-set_target_properties(DcsQvCullPepP1Probe PROPERTIES OUTPUT_NAME pep_p1_probe RUNTIME_OUTPUT_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/test)

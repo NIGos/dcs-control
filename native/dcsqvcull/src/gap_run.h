@@ -1039,7 +1039,7 @@ DWORD WINAPI RunThread(void*) {
   g_on = false;
   Sleep(60);
   ClearAllModes();
-  {  // F6: cleared only while it is ours (vrs_probe.h may hold it)
+  {  // F6: cleared only while it is ours (another probe may hold it)
     auto mine = &AfterEcl;
     sfilt::g_afterEclProbe.compare_exchange_strong(mine, nullptr);
   }

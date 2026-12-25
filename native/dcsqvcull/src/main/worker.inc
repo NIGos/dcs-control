@@ -10,8 +10,8 @@ uint64_t WorldFrames() {
 }
 void VbPinAtStart() {
   if (g_perceptionOnly.load() || g_engineOff.load()) return;
-  if (g_cfg.terrainTilesWatch) clipwatch::Tick(true, g_cfg.submitThread != 0, WorldFrames() == 0);
-  vbpin::AtStart(g_cfg.billboardPinAtCreation, WorldFrames(), g_cfg.submitThread != 0);
+  if (g_cfg.terrainTilesWatch) clipwatch::Tick(true, WorldFrames() == 0);
+  vbpin::AtStart(g_cfg.billboardPinAtCreation, WorldFrames());
 }
 
 // Worker start, after LoadConfig(true): [D3D] ChainFast's creation hook and the self tests' private device.
@@ -28,8 +28,6 @@ void ChainFastAtStart() {
   eshd::AtStart(g_cfg.suiteEarlyShaderCensus);
   // f7 [Diag] ShaderCatalog (measure only, default 0): every shader DCS creates from now on, written once.
   shcat::AtStart(g_cfg.diagShaderCatalog, g_cfg.diagShaderCatalogDir, g_dir);
-  // Stereo terrain, timing only ([D3D] StereoTerrainArm, dev ini only, default 0): the terrain shaders' bytes as DCS creates them.
-  if (g_cfg.stereoTerrainArm) Log("stereo terrain: armed at payload start: shader creation record %s", spst::Arm() ? "in" : "NOT installed (it cannot run)");
   // GPU map ([GapDev] Enable, dev ini only, default 0): the same creation record, for classes.csv's shader ids.
   if (g_cfg.gapDev && !eshd::g_createHooked.load())
     Log("gap: [GapDev] Enable=1 at payload start: shader creation record %s",
@@ -74,9 +72,8 @@ void TickViewFixes() {
 // The worker's once-a-second engine applies (kill switch, retries until DCS's modules are there; not in PerceptionOnly).
 // A function of its own so the offline invariant tests (test/invariants_test.h) can run it with the kill switch on.
 void TickEngineParts() {
-  // Frame heap and pacer: an install that found a module not loaded yet left the state at 0 ("not yet"): retried.
+  // Frame heap: an install that found a module not loaded yet left the state at 0 ("not yet"): retried.
   if (g_frameHeapOn.load() && frameheap::g_state.load() == 0 && !g_benchRunningFlag.load()) ApplyFrameHeap();
-  if (g_pacerLowPowerOn.load() && pacer::g_state.load() == 0 && !g_benchRunningFlag.load()) ApplyPacer();
   if (g_shadowTexSkipOn.load() && (shadowtex::g_state.load() == 0 || shadowinst::g_state.load() == 0) &&
       !g_benchRunningFlag.load())
     ApplyShadowTexSkip();
@@ -97,8 +94,6 @@ void TickEngineParts() {
     ApplyShadowRecorder();
   if (g_cfg.gbufferRecorder && !g_engineOff.load() && gbrec::g_state.load() == 0 && !g_benchRunningFlag.load())
     ApplyGBufferRecorder();
-  if (g_cfg.passFlush && !g_engineOff.load() && !pflush::Ready() && !g_benchRunningFlag.load()) ApplyPassFlush();
-  if (!g_benchRunningFlag.load()) plod::Apply(g_engineOff.load() ? 0 : g_cfg.peripheralLodScale);
   if (!g_benchRunningFlag.load() && (g_cfg.cascadeCache || cascache::g_on.load())) ApplyCascadeCache();
   if (!g_benchRunningFlag.load() && (g_cfg.chainFast || chainfast::g_mask.load()))
     chainfast::Apply(g_engineOff.load() ? 0 : g_cfg.chainFast);  // R34 (default 7; off at 0)
@@ -119,11 +114,6 @@ void TickEngineParts() {
       (g_cfg.shaderFast || sfast::g_mask.load() || sfast::g_extLive.load() || sfast::g_cubeLive.load() || sfast::g_live.load()))
     sfast::Apply(g_engineOff.load() ? 0 : g_cfg.shaderFast);  // R36 (default 3; off at 0)
   if (!g_benchRunningFlag.load()) ApplyWaterSkip(g_engineOff.load());  // W1 (default 0: nothing installed)
-  // F9 water merge / frustum instrument / logic wait (default 0: nothing installed): installs once Visualizer.dll is in,
-  // the "water merge:" window line every [Water] MergeLogSec.
-  if (!g_benchRunningFlag.load() && (g_cfg.waterMerge || g_cfg.waterFrustumLog || g_cfg.logicWait || wmerge::g_mode.load()))
-    ApplyWaterMerge(g_engineOff.load());
-  wmerge::WorkerTick();
   {  // W1: the "water skip:" line every 10 s while its intercept is in (only when counters moved)
     static ULONGLONG lastW1 = 0;
     if (ptiming::g_intercept.load() && GetTickCount64() - lastW1 >= 10000) {
@@ -134,9 +124,6 @@ void TickEngineParts() {
   // Audit A2/B4 census (measure only, default 0: nothing installed); needs chain fast's CSSetShader hook.
   if (g_cfg.suiteChainDeriveCensus || chainderive::g_state.load())
     chainderive::Tick(g_cfg.suiteChainDeriveCensus, g_cfg.suiteChainDeriveCensusMB);
-  // Audit B6 periphery instance census (measure only, default 0: nothing installed).
-  if (g_cfg.suitePeriphCensus || pcensus::g_installed.load() || pcensus::g_releasePending.load())
-    pcensus::Tick(g_cfg.suitePeriphCensus, g_benchRunningFlag.load());
   // 0.7 early shaders (default 0: nothing installed): SSAO water skip, hot-air idle skip (kill switch: off), census.
   // While a benchmark / suite runs the mask is held as it was (like every other feature's Apply above), so a
   // suite measures with the configured features instead of silently without them.
@@ -155,9 +142,8 @@ void TickEngineParts() {
   // out (stride 0) while every billboard VB is pinned and the packing (which rides on that hook) is not configured.
   // One fallback (a VB without a fast address) and the spread is back at the next tick, exactly as today.
   const bool pinBypass = vbpin::SpreadBypass(vbpin::CoversNow(), vbCfg, pkCfg);
-  clipwatch::Tick(g_cfg.terrainTilesWatch && !g_engineOff.load(), g_cfg.submitThread != 0, false);  // counts only; nothing installed at 0
-  vbpin::Tick(g_engineOff.load() ? 0 : g_cfg.billboardPinAtCreation, WorldFrames(), pinBypass,
-              g_cfg.submitThread != 0);
+  clipwatch::Tick(g_cfg.terrainTilesWatch && !g_engineOff.load(), false);  // counts only; nothing installed at 0
+  vbpin::Tick(g_engineOff.load() ? 0 : g_cfg.billboardPinAtCreation, WorldFrames(), pinBypass);
   // r10 vbpin gate: N4 judges with the pinned cost set while the billboard VBs are pinned, all but 1 in 100 (perf_mon.h TreesByLimitTick).
   perfmon::g_treesPinned.store(vbpin::CoversLimitNow(), std::memory_order_relaxed);
   perfmon::g_treesMissing = vbpin::MissingNow();  // for the waiting line (this thread reads it too: perfmon::Tick)
@@ -192,21 +178,6 @@ void TickEngineParts() {
     if (tmp) tmp->Release();
   }
   // (The DLSS parts are not engine parts: TickDlssParts below, outside this tick and the engine kill switch.)
-  // R123 focus twin (opt-in, default 0: nothing installed). The kill switch / a benchmark / key 0 take it out.
-  if (g_cfg.focusTwin || ftwin::g_state.load() == 1) {
-    ftwin::g_shadowKey = g_cfg.suiteFocusTwinShadow;
-    ftwin::g_tapBaseline = g_cfg.suiteFocusTwinTapBaseline;
-    ftwin::g_earlyStop = g_cfg.suiteFocusTwinEarlyStop;
-    ftwin::g_auditEvery = g_cfg.suiteFocusTwinAuditEvery;
-    ftwin::g_trustNeeded = g_cfg.suiteFocusTwinTrust;
-    ftwin::g_island = g_cfg.suiteFocusTwinIsland;
-    ftwin::g_chunk = g_cfg.suiteFocusTwinChunk;
-    ftwin::g_predTol = g_cfg.suiteFocusTwinPredTol;
-    ftwin::g_verifyEvery = g_cfg.suiteFocusTwinVerify;
-    ftwin::g_instKey = g_cfg.focusTwinInstancer;    // R125
-    ftwin::g_patchesKey = g_cfg.suiteFocusTwinPatches;
-    ftwin::Tick(g_cfg.focusTwin, g_engineOff.load(), g_benchRunningFlag.load(), g_quadFrame.load());
-  }
 }
 
 // The DLSS parts (dlss_views.h): the per-view presets (PeripheryPreset, FocusPreset, IgnoreDriverPreset), the edge
@@ -340,7 +311,6 @@ void OnPayloadThreadFault(const void* body) {
   // that sets g_on again (suite.inc) still passes through.
   shadowbatch::g_disabled = true;
   gbbatch::g_disabled = true;
-  directupload::g_disabled = true;
   shadowinst::g_on = false;
   eshd::g_mask = 0;  // 0.7 early shaders
   vfix::g_keys = 0;  // view fixes
@@ -348,41 +318,29 @@ void OnPayloadThreadFault(const void* body) {
   bbpk::LatchOff(bbpk::kOffFault);  // billboard packing: DCS's own tree draws from the next draw on
   cubeov::g_mode = 0;  // a run under way ends itself
   // The levers only the worker's tick turns off (all off by default), each by its own flag; their hooks stay and pass on.
-  laterun::g_mode = 0;                     // late draw runs: stock at the next pass
   eskiplive::Tick(false, false, false);    // EmptySkip / EmptySkip2: flag stores when off, as in SetEngineOff
   ccull::g_want = false;                   // compute cull: the render thread lets go of it at its next frame
-  spst::g_dead = true;                     // stereo terrain: a run under way ends itself
   tslots::g_want = 0;                      // terrain prefetch
-  d3dsub::Kill("the worker thread died");  // submission thread: closed at the render thread's next check
   eilever::WorkerDied();  // empty terrain items: every item is DCS's from the next call on
   asubg::g_disabled = true;  // addsubobjects grid (Faster object culling): DCS's own grid from the next dispatch on
-  // F5: the levers the worker's tick turns off with a flag store (all off by default): W1 water skip, water merge,
-  // VB pin, three views, focus twin.
+  // F5: the levers the worker's tick turns off with a flag store (all off by default): W1 water skip, VB pin.
   w1::g_mode = 0;
   w1::g_benchMode = -1;
-  wmerge::SetMode(0);
   vbpin::g_want = false, vbpin::g_mode = 0;  // as SetEngineOff: the CreateBuffer hook forwards
-  tvc::g_engaged = false;  // three views (research builds): the right periphery drawn whole again (vstrip arms only while engaged)
-  ftwin::g_active = false;  // focus twin: DCS draws everything
-  g_pacerLowPowerOn = false;
-  pacer::SetLowPower(false);  // the slot back to the PAUSE stub (one interlocked pointer store)
-  // Split filter, srv tail trim, lean FX Apply: latched as after a verify mismatch (their hooks forward from now on;
+  // Split filter, srv tail trim: latched as after a verify mismatch (their hooks forward from now on;
   // the call sites stay patched until DcsQvPayload_Stop, which no longer needs the worker).
   if (!sfilt::g_disabled.exchange(true)) sfilt::g_live = nullptr;
   srvtrim::g_disabled = true;
-  fxskip::g_disabled = true;
-  // Chain fast, shader fast, uploads and the cascade cache: the worker's tick (chainfast/sfast Apply(0)) and
+  // Chain fast, shader fast and the cascade cache: the worker's tick (chainfast/sfast Apply(0)) and
   // SetEngineOff turn them off with these stores; nothing runs that tick any more.
   chainfast::g_mask = 0;
   sfast::g_mask = 0;
   sfast::g_live = false;
-  parupload::g_on = false;
-  directupload::g_on = false;
   cascache::g_on = false;
   // A suite or A/B on its own thread would put the engine back on at its end (SetEngineOff(false)): stop it.
   g_benchAbort = true;
   Log("payload: the worker thread died; status words detached, engine optimizations latched OFF for this session "
-      "(recorders, batching, split filter, srv trim, FX Apply skip, pacer, timer cache and task clock pass through)");
+      "(recorders, batching, split filter, srv trim, timer cache and task clock pass through)");
 }
 
 DWORD WINAPI WorkerThread(void*) {
@@ -417,8 +375,8 @@ DWORD WINAPI WorkerThread(void*) {
           ps.files, ps.dirs, ps.bytes / 1048576.0, static_cast<unsigned long long>(GetTickCount64() - t0),
           prune::kKeepFiles, static_cast<unsigned>(prune::kQvcCapBytes >> 20), prune::kQvcCapFiles);
   }
-  // The TSC calibration before the first config apply: LoadConfig(true) runs the Apply chain (the pacer installs
-  // with g_tscHz), so a 0 there latched a too-early install.
+  // The TSC calibration before the first config apply: LoadConfig(true) runs the Apply chain (what installs there
+  // reads g_tscHz), so a 0 there latched a too-early install.
   {
     LARGE_INTEGER a, b;
     QueryPerformanceCounter(&a);
@@ -432,10 +390,6 @@ DWORD WINAPI WorkerThread(void*) {
   perfmon::Start();  // R30 L3: the env line (DCS, CPU, OpenXR runtime and layers, streamers)
   g_dumpsLeft = g_cfg.dumpViews;
   const bool po = g_perceptionOnly.load();  // latched by LoadConfig(true)
-  // f7 [D3D] SubmitThread: its capture of DCS's first draw goes in before anything of this payload can hook the
-  // context's table (the private table must be under every table hook); retried each tick while dx11backend is absent.
-  const bool submitAtStart = g_cfg.submitThread != 0;  // read at start only (a live 1 -> 0 kills it for the session)
-  if (submitAtStart) d3dsubw::Arm(po, g_cfg.d3dMeter);
   if (!Install()) {  // the collect hook (observer only in PerceptionOnly: HookCollect)
     if (g_stop.load()) return 0;
     if (po) {
@@ -481,11 +435,6 @@ DWORD WINAPI WorkerThread(void*) {
     Sleep(50);
     eilever::Fast(g_tscHz);  // [D3D] EmptyItemSkip: its recordings and the steps around its checks do not wait for the second
     fixdepth::cmask::sym::TickHelmet();  // native switch follows the key poll, not the one-second ini reload
-    if (submitAtStart) {  // f7 [D3D] SubmitThread: capture retry, kill inputs, log
-      if (d3dsubw::g_state.load() == 0 && g_cfg.submitThread) d3dsubw::Arm(po, g_cfg.d3dMeter);
-      d3dsubw::Tick(g_cfg.submitThread != 0, g_engineOff.load(), g_cfg.submitThreadLogSec, g_tscHz, g_cfg.submitThreadPause != 0,
-                    g_cfg.mtLockBench != 0);
-    }
     // Small RT 2 (config.inc kSr2ClRelease): recorder lists still queued (a recorder turned off, its workers idle) are
     // released here at the latest; a pool worker's job end takes them first in flight. One relaxed load when empty.
     defrec::DrainRetired(defrec::kDrainTick);
@@ -544,22 +493,6 @@ DWORD WINAPI WorkerThread(void*) {
       }
       fK = kK;
     }
-    {  // 0.7 three views ([Views] ThreeViews, default 0): engage / disengage, its toggle key, a status line every 10 s
-      if (static_cast<uint32_t>(g_cfg.threeViewsIsolate) != tvc::g_isolate.load()) {
-        tvc::g_isolate = static_cast<uint32_t>(g_cfg.threeViewsIsolate);
-        Log("three views: isolate 0x%x (1 no post-transparent depth, 2 no engine fill, 4 no terrain chain narrowing, 8 no "
-            "motion target record, 16 terrain planes in our own constant buffer)", tvc::g_isolate.load());
-      }
-      const bool tvKey = g_cfg.threeViewsKeyVk > 0 && KeyDown(g_cfg.threeViewsKeyVk) && ModifiersMatch(g_cfg.threeViewsKeyMods);
-      if (g_cfg.threeViews || tvc::g_cfgOn.load() || tviews::vstrip::CbOnTable())
-        tviews::Tick(g_cfg.threeViews && !g_perceptionOnly.load(), g_cfg.threeViewsStripNdc, g_cfg.threeViewsKeyVk,
-                     g_cfg.threeViewsKeyMods, g_engineOff.load() || g_faulted.load(), fixdepth::g_installed.load(), tvKey);
-      static ULONGLONG lastTv = 0;
-      if (tvc::g_cfgOn.load() && GetTickCount64() - lastTv >= 10000) {
-        lastTv = GetTickCount64();
-        tviews::LogStatus();
-      }
-    }
     if (k11 && !f11) {
       if (g_benchRunningFlag.load()) {
         g_benchAbort = true;
@@ -615,7 +548,6 @@ DWORD WINAPI WorkerThread(void*) {
       ftl::TaskScope ts(ftl::kTPerf);
       perfmon::Tick();  // once per second: samples, governor; perf/features/vram/env lines on their own cadence
     }
-    fxskip::Tick(now, g_quadFrame.load(), g_tscHz, g_cfg.fxApplySkipLogSec);  // A3: the "fx repeat:" line while hooked
     TickReloadFrameTimes();  // R142 [Log] ReloadFrameTimes (default 0): frame times around each ini reload
     {
       ftl::TaskScope ts(ftl::kTPlace);
@@ -661,9 +593,6 @@ DWORD WINAPI WorkerThread(void*) {
       // NGModel.dll may load after the payload: retry until the hook installs.
       TickViewFixes();  // PerceptionOnly too
       if (!po) TickEngineParts();
-      // R139 VRS probe ([Suite] VrsProbe, default 0): only its start gate here (steady frames); the probe itself is
-      // a suite phase.
-      if (vrsp::g_keyBlock.load(std::memory_order_relaxed) > 0) vrsp::NoteFrames(g_quadFrame.load());
       // [Bench] FrameAb (measure only, default 0): before ConfigurePerception, which applies [D3D] RtLeanOff unless a
       // frame-block A/B run owns it.
       TickFrameAb(po);
@@ -683,20 +612,6 @@ DWORD WINAPI WorkerThread(void*) {
       if (!po)  // the A/B lines (measure only)
         smallx::Tick(g_cfg.smallExactLogSec, g_cfg.smallExactBlock, g_cfg.smallExactOff, g_cfg.smallExact2Off,
                      g_censusOn.load(std::memory_order_relaxed));
-#if DCSQV_DEV_TERRAIN_REC
-      if (!po) {  // terrain binder census ([TerrainCensus], measure only; On=0: nothing installed)
-        tcen::Keys tk;
-        tk.on = g_cfg.tcenOn, tk.sec = g_cfg.tcenSec, tk.every = g_cfg.tcenEvery, tk.block = g_cfg.tcenBlock;
-        tcen::Tick(tk, g_tscHz);
-        trec::Keys rk;
-        rk.observe = g_cfg.trecObserve && !g_engineOff.load(), rk.replay = g_cfg.trecReplay && !g_engineOff.load(), rk.verify = g_cfg.trecVerify, rk.verifySec = g_cfg.trecVerifySec, rk.alternate = g_cfg.trecAlternate, rk.logSec = g_cfg.trecLogSec, rk.block = g_cfg.trecBlock;
-        trec::Tick(rk);  // terrain shadow recorder observe mode ([TerrainRec] Observe=0: nothing installed)
-      }
-#else
-      static bool terrRecSaid = false;
-      if (!po && !terrRecSaid && (g_cfg.tcenOn || g_cfg.trecObserve || g_cfg.trecReplay))
-        terrRecSaid = true, Log("[TerrainRec] / [TerrainCensus]: not in this build");
-#endif
       if (!po)  // small RT 2's scopes ([D3D] SmallRt2Timing, measure only)
         srt2::Tick(g_cfg.smallExactLogSec, g_cfg.smallExactBlock, g_cfg.rtLeanOff, g_cfg.smallRt2Timing);
       {  // rt-audit 2026-12-05 measurement round ([RtMeasure]; all 0: nothing installed). Audit 2026-12-08 I3: always
@@ -729,8 +644,6 @@ DWORD WINAPI WorkerThread(void*) {
           lk.refuse = "[Texture] StreamDedupe is off (the texture requests of the items left out go through it)";
         else if (!g_cfg.shaderFast || !g_cfg.chainFast)
           lk.refuse = "ShaderFast or ChainFast is off (the culling chains are seen through their hooks)";
-        else if (g_cfg.peripheralLodScale)
-          lk.refuse = "[Model] PeripheralLodScale is on (it writes the level tables the proof reads)";
         const bool lever = lk.on && lk.refuse.empty();
         if (!lever || eilever::AtRest()) eilever::Tick(lk, g_tscHz);  // off: its hooks out before the oracle's go (its chains are seen through them); at rest in a turn: is it over?
         const bool up = lever && !eilever::AtRest();
@@ -741,16 +654,6 @@ DWORD WINAPI WorkerThread(void*) {
         eiskip::Tick(sk, g_tscHz);
         if (up) eilever::Tick(lk, g_tscHz);
         tride::Tick(up && !eilever::AtRest() && g_cfg.tholdWithSkip, g_cfg.tholdLogSec, g_tscHz);  // [TerrainHold] WithSkip: after the lever's tick, which can let the slot go
-      }
-      {  // [D3D] LateDrawRuns: off like an engine part, and beside every other user of its two slots
-        laterun::Keys rk;
-        rk.mode = po || g_engineOff.load() ? 0 : g_cfg.lateDrawRuns;
-        rk.verifyEvery = g_cfg.lateDrawRunsVerify, rk.logSec = g_cfg.lateDrawRunsLogSec;
-        if (g_benchRunningFlag.load()) rk.refuse = "a benchmark or suite runs";
-        else if (g_cfg.fxApplySkip) rk.refuse = "[D3D] FxApplySkip is on";
-        else if (g_cfg.suiteForwardSplit || g_cfg.suiteForwardRecCount || g_cfg.suiteFxApplyCount || g_cfg.suiteCbShareCount)
-          rk.refuse = "a [Suite] counter of the same calls is on (ForwardSplit, ForwardRecCount, FxApplyCount, CbShareCount)";
-        laterun::Tick(rk, now, g_quadFrame.load(), g_tscHz);
       }
       nighttone::Tick({g_cfg.nightTone, g_cfg.nightFloor, g_cfg.nightToe, g_cfg.nightEv, g_cfg.nightGate});  // R37, opt-in
       ColorTick();  // R42 colour modes, opt-in ([Color] Mode, default 0)
@@ -784,10 +687,6 @@ DWORD WINAPI WorkerThread(void*) {
           ((g_cfg.srvTailTrim && !g_engineOff.load() && srvtrim::g_state.load() == 0) ||
            (srvtrim::g_disabled.load() && srvtrim::g_patched.load())))
         ApplySrvTailTrim(g_cfg.srvTailTrim && !g_engineOff.load());
-      // FX Apply repeat counter / lean Apply ([D3D] FxApplySkip): waits for dx11backend.
-      if (!po && !g_benchRunningFlag.load() && g_cfg.fxApplySkip && !g_engineOff.load() && !fxskip::Hooked() &&
-          fxskip::g_state.load() == 0)
-        ApplyFxApplySkip(g_cfg.fxApplySkip, g_cfg.fxApplySkipVerify, g_cfg.fxApplySkipVerifyEvery);
     }
     // Re-read the Quad-Views-Foveated edge smoothing every 10 s once quad views run.
     static ULONGLONG lastQv = 0;
@@ -934,8 +833,6 @@ DWORD WINAPI WorkerThread(void*) {
         Log("xr: session %s", focused ? "FOCUSED" : first ? "not FOCUSED yet" : "left FOCUSED (headset asleep or not worn)");
       }
     }
-    // A5: forward pass split, one "fwd split:" line every [Suite] ForwardSplit s (0 = never installed).
-    if (!po && g_cfg.suiteForwardSplit > 0) fwdsplit::Tick(now, g_cfg.suiteForwardSplit, g_quadFrame.load(), g_tscHz);
     if (now - lastCensus >= 10000) {
       lastCensus = now;
       ftl::TaskScope ts(ftl::kTCensus);

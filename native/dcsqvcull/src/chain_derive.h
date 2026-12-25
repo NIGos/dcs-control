@@ -14,7 +14,7 @@
 //   and, once matched, mainBuffer / counts / sums are kept (AddRef). The census needs [D3D] ChainFast != 0 (its
 //   hook) and the calccounters pair identified.
 // - Views: DCS renders periphery L, periphery R, focus L, focus R, each starting with a top-level LightsBuffersPass
-//   that holds its culling chain (periph_lod.h, R34 §2). A HeightMapPass / CascadeShadowPass start resets the order.
+//   that holds its culling chain (R34 §2). A HeightMapPass / CascadeShadowPass start resets the order.
 // - Capture (one frame every kCaptureMs, never while the last one is being read or analysed): at the end of each of
 //   the four LightsBuffersPasses that ran calccounters, CopySubresourceRegion of sums (first bytes), counts (whole),
 //   mainBuffer (first [Suite] ChainDeriveCensusMB MB) and the TerrainContext (CS b11 as bound at calccounters) into
@@ -44,7 +44,7 @@
 //   inside). Pivot tests are diagnostics; the derivability verdict rests on exact record matching.
 // - Log (every [Suite] ChainDeriveCensus seconds): one "chain derive census:" line (counts per pair, GPU ms per
 //   view, verdict) and one "chain derive census gpu:" line with the nested passes.
-// Included once from main.cpp after chain_fast.h and periph_lod.h.
+// Included once from main.cpp after chain_fast.h and pass_kind.h.
 #pragma once
 
 #include <algorithm>

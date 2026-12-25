@@ -142,7 +142,7 @@ Many GPU levers touch no DCS code. They intercept D3D11/DXGI and recognise DCS's
   output they produce (at creation, or by bind-time identification during the first 180 s of flight); Packed distant trees
   identifies DCS's billboard VS by a stream-output compare; a periodic verify turns a lever off on a mismatch;
 - **draw shape and bound state**: the 720-byte SpeedTree billboard vertex buffer (Faster distant trees, VB pin), the
-  tone-map draw's bound resources (colour modes, check-bound cache), the terrain constant buffer by its size (three views).
+  tone-map draw's bound resources (colour modes, check-bound cache).
 
 A DCS update that changes a shader or a pass makes these levers stay stock (no match), never draw wrong.
 
@@ -236,8 +236,8 @@ virtual calls matter:
 
 #### Retired
 
-- **Focus twin** (`[Model] FocusTwin`, `FocusTwinInstancer`): shelved R151, compiled only in the research build, its
-  places fixed RVAs of 2.9.30-2.9.32. Not ported (no gain even if fixed); it never installs ("retired" line), row in
+- **Focus twin** (`[Model] FocusTwin`, `FocusTwinInstancer`): shelved R151, its places fixed RVAs of
+  2.9.30-2.9.32. Not ported (no gain even if fixed); removed on 2026-12-25 (retired key), row in
   [LEVERS.md](LEVERS.md#removed).
 
 ## Open list: items that are not robust yet

@@ -96,10 +96,8 @@ Rules for keeping it current:
   Rolln-dev/dcs-cpu-opt).
 - [native/dcsqvcull/tools/README_hook_sigs.md](../native/dcsqvcull/tools/README_hook_sigs.md): byte signatures of the
   engine module's hook sites, to check them after a DCS update.
-- [native/dcsqvcull/PER_EYE_PASS_DESIGN.md](../native/dcsqvcull/PER_EYE_PASS_DESIGN.md): design and gates of one
-  geometry pass per eye (parked).
-- [native/dcsqvcull/FOCUS_TWIN_RETEST.md](../native/dcsqvcull/FOCUS_TWIN_RETEST.md): the FocusTwin retest and why it was
-  shelved.
+- [archive/PER_EYE_PASS_DESIGN.md](archive/PER_EYE_PASS_DESIGN.md): design and gates of one geometry pass per eye
+  (closed; the code was removed on 2026-12-25).
 - [native/dcsqvcull/LIVE_MEASUREMENT_PLAN.md](../native/dcsqvcull/LIVE_MEASUREMENT_PLAN.md): the live measurement plan of
   the 2026-11-10 audit (a record).
 - [native/pupil_shift/virtual_lens/README.md](../native/pupil_shift/virtual_lens/README.md): the virtual lens study for

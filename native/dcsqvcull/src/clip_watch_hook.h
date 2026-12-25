@@ -38,16 +38,12 @@ inline void Uninstall() {
   if (*g_slot == reinterpret_cast<void*>(&H_CreateTexture2D)) d3ds::WriteTablePointer(g_slot, g_orig), g_everIn = false;
 }
 // Worker: at payload start and every second.
-inline void Tick(bool on, bool submitThread, bool mayCreate) {
+inline void Tick(bool on, bool mayCreate) {
   static bool told = false;
   static ULONGLONG next = 0;
   if (!on) {
     if (g_on.load() || g_in.load()) Uninstall(), Log("terrain tiles watch: out");
     told = false;
-    return;
-  }
-  if (submitThread) {  // another thread replays DCS's calls through a table of its own: the writes are not seen here
-    if (!told) told = true, Log("terrain tiles watch: not with [D3D] SubmitThread");
     return;
   }
   if (!g_in.load()) {

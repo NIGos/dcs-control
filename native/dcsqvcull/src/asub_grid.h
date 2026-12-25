@@ -65,7 +65,7 @@
 // worker. One window line every [ChainFast] AsubGpuGridLogSec seconds (2..3600, default 60), tagged with
 // [ChainFast] AsubGpuGridBlock; a change of any key ends the window (a line never mixes two settings; marked partial).
 //
-// Included once from main.cpp (main/features.inc) after shader_fast.h and periph_lod.h (uses sfast, chainfast,
+// Included once from main.cpp (main/features.inc) after shader_fast.h and pass_kind.h (uses sfast, chainfast,
 // ptiming, plod, d3ds, Log).
 #pragma once
 

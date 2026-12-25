@@ -16,14 +16,6 @@ void SetBenchVariant(bool on) {
     g_partitionBoost = on;
     return;
   }
-  if (g_benchActiveMode.load() == 24) {
-    ApplyParUpload(on);
-    return;
-  }
-  if (g_benchActiveMode.load() == 26) {
-    directupload::g_on = on;
-    return;
-  }
   if (g_benchActiveMode.load() == 27) {
     if (on)
       sfilt::Attach();
@@ -43,14 +35,6 @@ void SetBenchVariant(bool on) {
     gbrec::g_on = on;
     return;
   }
-  if (g_benchActiveMode.load() == 30) {
-    pflush::SetMask(on ? g_passFlushBenchMask.load() : 0);
-    return;
-  }
-  if (g_benchActiveMode.load() == 32) {
-    plod::g_swapOn = on;
-    return;
-  }
   if (g_benchActiveMode.load() == 34) {  // measurement kit: the repeat table size alone (Mode as configured)
     pffix::SetTableBits(on ? static_cast<unsigned>(g_cfg.prefetchTableBits > 16 ? g_cfg.prefetchTableBits : 20) : 16u);
     return;
@@ -61,12 +45,6 @@ void SetBenchVariant(bool on) {
   }
   if (g_benchActiveMode.load() == 33) {
     pffix::g_mode = on ? pffix::kSkip : pffix::kObserve;
-    return;
-  }
-  if (g_benchActiveMode.load() == 36) {  // A3: OFF = SPassBlock Apply slot stock (hook out), ON = lean Apply on identical repeats
-    fxskip::g_bench = true;
-    fxskip::g_timing = false;
-    fxskip::SetMode(on ? 2 : 0);
     return;
   }
   if (g_benchActiveMode.load() == 31) {
@@ -88,10 +66,6 @@ void SetBenchVariant(bool on) {
     ApplyBigPages(on);
     return;
   }
-  if (g_benchActiveMode.load() == 20) {
-    BenchUseCompactTexTable(on);
-    return;
-  }
   if (g_benchActiveMode.load() == 19) {
     g_shadowTexSkipOn = on;
     ApplyShadowTexSkip();
@@ -99,11 +73,6 @@ void SetBenchVariant(bool on) {
   }
   if (g_benchActiveMode.load() == 18) {
     g_frameHeapOn = on;
-    return;
-  }
-  if (g_benchActiveMode.load() == 17) {
-    g_pacerLowPowerOn = on;
-    ApplyPacer();
     return;
   }
   if (g_benchActiveMode.load() == 15) {

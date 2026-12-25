@@ -11,7 +11,7 @@
 namespace tholdtest {
 
 using namespace thold;
-namespace rig = trectest::bench;
+namespace rig = terrig;
 
 constexpr int kN = 64;
 struct Fake {
@@ -75,9 +75,9 @@ void __fastcall FakeTerr(void*, int, void*, uint32_t) {
 void Dep(int d, uint32_t start, uint32_t n, void* fx, void* bound) {
   U(g_deps[d], start), U(g_deps[d] + 4, n), P(g_deps[d] + 8, fx), P(g_deps[d] + 0x10, bound);
 }
-tcentest::FakeCb* g_cb = nullptr;
+terrig::FakeCb* g_cb = nullptr;
 void Build() {
-  static tcentest::FakeCb cb(48);
+  static terrig::FakeCb cb(48);
   g_cb = &cb;
   cb.raw[0x5c] = 0;
   auto* bytes = reinterpret_cast<uint8_t*>(g_cbv);
@@ -752,8 +752,6 @@ void Off() {
   const uint32_t users = dpass::g_users.load();
   thold::Tick(Keys{}, true, 1e9);
   Check(!Wanted() && g_nHooked == 0 && !g_on.load() && dpass::g_users.load() == users, "terrain hold: On=0 (the default) installs nothing");
-  // the archived parts that can skip DCS's call or hook targets nobody verified
-  Check(!DCSQV_DEV_TERRAIN_REC && !trec::Install() && !tcen::Install(), "terrain recorder and binder census: never installed in this build");
 }
 
 void Installed() {

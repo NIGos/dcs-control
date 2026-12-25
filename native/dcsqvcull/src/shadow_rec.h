@@ -4315,7 +4315,6 @@ void FirstCaster(PassCtx& pc) {
       }
       sfilt::NotifyEcl(g_ctx);  // d3d11 toggled the context table's draw / update entries (in-pass hooks repair)
       pc.executeNs = NsSince(e0);
-      pflush::AfterExecute();  // [Model] PassFlush 0x20 (one relaxed load when off)
       if (sfilt::Live()) sfilt::g_sh.ForgetAll();  // restored exactly, but the filter's shadow is cheap to rebuild
       pc.state = kPsExecuted;
       pc.reason = kPExecuted;

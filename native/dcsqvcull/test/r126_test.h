@@ -164,14 +164,6 @@ void TestCostScope() {
   Check(us3 >= 950 && us3 < 20000, "R126 S3: a draw hook's cost scope times its draw while cockpit ipd is on (1 ms -> 1 ms)");
 }
 
-// FocusTwin = 0 (the default) costs nothing: not installed, so no observer around the G-buffer executions, no collect
-// tap, no worker pool; what remains is the two null checks the shared hooks always made (R124: while ON it costs
-// 1.0-1.9 ms of render thread and never matched live).
-void TestFocusTwinOff() {
-  Check(::ftwin::g_state.load() != 1 && ::gbpass::g_obs2.load() == nullptr && ::g_collectTap.load() == nullptr,
-        "R126: with FocusTwin off nothing of the focus twin is installed (no observer, no collect tap)");
-}
-
 // R126 (log only, Dev's requests after R124): (1) with DCS Control's OpenXR layer hosting the driver preset filter
 // (DCSQV_DLSS_DRIVER_PRESET_HIDDEN=1 in the process), the late IgnoreDriverPreset line says so instead of "not
 // possible"; nothing is installed either way. (2) The create line ends with the caller (module + offset) and the
@@ -234,7 +226,6 @@ void Run() {
   printf("-- R126 overhead optimisation (lossless) --\n");
   TestMatchWorld();
   TestCostScope();
-  TestFocusTwinOff();
   TestDlssLines();
 }
 

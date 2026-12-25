@@ -277,24 +277,6 @@ std::atomic<uint64_t> g_mCommits{0}, g_mViews{0}, g_mResets{0}, g_mResetPrev{0},
 std::atomic<ULONGLONG> g_lastMotionMs{0};
 // Revision 4: focus views copied, depth-plane views written, slots with focus_partial, larger sets that failed.
 std::atomic<uint64_t> g_mFocusViews{0}, g_mPlaneViews{0}, g_mFocusPartial{0}, g_mExtFails{0};
-// 0.7 three views x frame generation: while the right periphery is drawn as strip + cockpit (tvc::g_engaged), DCS's
-// MVs of that view outside the strip are the culled view's (the engine fill writes its MVs later, at the view's
-// TransparentCockpitPass, after this sample point). The commit then publishes view 1 WITHOUT view_flags::valid (and
-// the slot partial, the contract's existing per-view rule): a reader uses flow for that eye. The mask and the cockpit
-// depth stay as they are (the cockpit is still drawn). The flag holds kTvMvTail commits after a disengage (a frame
-// culled before the worker's change may commit after it). g_mTvViews counts the views left out.
-constexpr int kTvMvTail = 3;
-int g_tvMvHold = 0;  // render thread (the commit)
-std::atomic<uint64_t> g_mTvViews{0};
-inline bool TvRightMvUnproven(bool engaged) {
-  if (engaged) {
-    g_tvMvHold = kTvMvTail;
-    return true;
-  }
-  if (g_tvMvHold <= 0) return false;
-  --g_tvMvHold;
-  return true;
-}
 // R70: the live checks (R70 �10): T1 (still frames, DLSS jitter 0.3-0.95 px between frames): DCS's MVs are 0 +- 0.001
 // px, i.e. JITTER-FREE (includes_jitter is never set; jitter_free is); T2 (synthetic yaw turns): every terrain / sky /
 // model texel's MV equals the head rotation's motion at infinity within 0.016 px (p99.9 at 20 deg/s), the sky included.
@@ -4075,13 +4057,7 @@ bool CommitMotion(const Frame& f, uint64_t seq, int64_t displayTime, bool paired
     if (!jitCurOk[v] || !(g_mPrev.valid && g_mPrev.jitOk[v])) rJit = true;
     ms.view[v] = m;
   }
-  // 0.7 three views: the right periphery's MVs are unproven while it is culled (see TvRightMvUnproven).
-  uint32_t mvMask = f.motionMask;
-  if (TvRightMvUnproven(tvc::g_engaged.load(std::memory_order_relaxed)) && (mvMask & 2u)) {
-    mvMask &= ~2u;
-    ms.view[1].flags &= ~cmv::view_flags::valid;
-    g_mTvViews++;
-  }
+  const uint32_t mvMask = f.motionMask;
   const bool reset = rPrev || rGen || rSeq || rCut || rJit;
   ms.seq = seq;
   ms.engineFrame = f.engineFrame;
@@ -4401,9 +4377,6 @@ constexpr int kXeSlot = 35;  // XrGeneratedDispatchTable: ... xrWaitFrame 33, xr
 // content with the instance static (vis_xr.h, lever "cockpit mask xrEndFrame").
 XrEndFn g_xeOrig = nullptr;  // kept after the unhook (a call in flight still forwards through it)
 void** g_xeSlot = nullptr;
-// r10: the hook sits behind the d3d11 submission thread's section wrapper (it owned the entry first; d3d11_submit_xr.h):
-// the wrapper calls this hook, not the slot.
-bool g_xeViaWrap = false;
 // R93: an observer chained behind this hook ([Perf] FrameTimeline's xrEndFrame hook, frame_timeline.h): when set, the
 // hook forwards to it instead of g_xeOrig, and it calls g_xeOrig. The slot keeps one owner (this hook); the loader
 // registry's one-true-original rule is untouched. Cleared by its owner (frame_timeline.h) and by UninstallXr.
@@ -4510,8 +4483,7 @@ bool InstallXr() {
     return false;
   }
   char where[200];
-  // r10: behind the d3d11 submission thread's section wrapper when it owns the entry (either install order: one chain)
-  void* orig = ::d3dsubw::OriginalFor(&disp[kXeSlot]);
+  void* orig = SlotOriginal(&disp[kXeSlot]);
   if (!orig || !gpt::ModRva(orig, where, sizeof(where))) {
     Log("cockpit mask: xrEndFrame dispatch entry is not in a loaded image; retried");
     return false;
@@ -4519,18 +4491,15 @@ bool InstallXr() {
   g_xeOrig = reinterpret_cast<XrEndFn>(orig);
   const resolve::Grant slotGrant = visxr::Slot(table, kXeSlot);
   resolve::ledger::Register(slotGrant);
-  // r11: written only through the slot's grant (update-robust), chained behind the section wrapper where it owns it (r10)
-  if (!::d3dsubw::HookXrGranted(slotGrant, reinterpret_cast<void*>(&H_EndFrame), &orig, &g_xeViaWrap,
-                                "cockpit mask xrEndFrame")) {
+  // r11: written only through the slot's grant (update-robust)
+  if (!resolve::ledger::HookSlot(slotGrant, reinterpret_cast<void*>(&H_EndFrame), nullptr)) {
     Log("cockpit mask: could not hook xrEndFrame");
     return false;
   }
-  g_xeOrig = reinterpret_cast<XrEndFn>(orig);  // as HookXr took it under its lock (the same unless the wrapper just came)
   g_xeSlot = &disp[kXeSlot];
   g_xeOn = true;
   g_xrHooked = true;
-  Log("cockpit mask: xrEndFrame hooked (-> %s%s): masks committed with DCS's displayTime", where,
-      g_xeViaWrap ? ", behind the d3d11 submission thread's section wrapper" : "");
+  Log("cockpit mask: xrEndFrame hooked (-> %s): masks committed with DCS's displayTime", where);
   ctime::Install(vis, disp);  // R74a: xrLocateViews, the same table, its own trampoline verified (failure: no slotTime, logged)
   return true;
 }
@@ -4540,7 +4509,7 @@ bool InstallXr() {
 // we own 35 / 36). Displaced: logged once, the stats say "not hooked", slot_time no longer advertised.
 std::atomic<bool> g_xeLost{false};
 void CheckXrSlots() {
-  if (g_xeSlot && !g_xeLost.load() && !::d3dsubw::Reaches(g_xeSlot, reinterpret_cast<void*>(&H_EndFrame))) {
+  if (g_xeSlot && !g_xeLost.load() && !::xrhook::Holds(g_xeSlot, reinterpret_cast<void*>(&H_EndFrame))) {
     g_xeLost = true;
     g_xrHooked = false;
     Log("cockpit mask: the xrEndFrame dispatch slot was replaced by another hook: frames committed late (no "
@@ -4555,9 +4524,7 @@ void UninstallXr() {
   g_xeNext = nullptr;  // R93: a chained observer (FrameTimeline) re-arms on its own once the slot is free
   if (g_xeSlot) {
     // R76: put the original back only while the slot still holds our hook (else it is another feature's now).
-    // r10: or unchain it from behind the submission thread's section wrapper (UnhookXr does both).
-    ::d3dsubw::UnhookXr(g_xeSlot, reinterpret_cast<void*>(&H_EndFrame), reinterpret_cast<void*>(g_xeOrig), g_xeViaWrap);
-    g_xeViaWrap = false;
+    ::xrhook::Unhook(g_xeSlot, reinterpret_cast<void*>(&H_EndFrame), reinterpret_cast<void*>(g_xeOrig));
     g_xeSlot = nullptr;
   }
   g_xeLost = false;
@@ -5218,9 +5185,9 @@ void LogStats() {
       sprintf_s(age, "%.0f ms ago", (q.QuadPart - static_cast<int64_t>(hb)) * 1000.0 / static_cast<double>(g_qpcFreq));
     Log("cockpit mask: motion companion %llu commits, %llu views copied, %llu partial; reset %llu (first / after idle "
         "%llu, generation %llu, sequence %llu, camera cut %llu, jitter unknown %llu; origin rebases not counted as cuts %llu); no MV target %llu, no SRV %llu, "
-        "size %llu, ambiguous binds %llu; three views: right view left out %llu; motion reader %s (heartbeat %s; %llu -> idle, %llu -> active)",
+        "size %llu, ambiguous binds %llu; motion reader %s (heartbeat %s; %llu -> idle, %llu -> active)",
         u(g_mCommits), u(g_mViews), u(g_mPartial), u(g_mResets), u(g_mResetPrev), u(g_mResetGen), u(g_mResetSeq),
-        u(g_mResetCut), u(g_mResetJit), u(g_mRebaseNoCut.load()), u(g_mNoMv), u(g_mNoSrv), u(g_mBadFmt), u(fixdepth::g_mvAmbiguous), u(g_mTvViews),
+        u(g_mResetCut), u(g_mResetJit), u(g_mRebaseNoCut.load()), u(g_mNoMv), u(g_mNoSrv), u(g_mBadFmt), u(fixdepth::g_mvAmbiguous),
         g_mIdleA.load() ? "idle" : "active", age, u(g_mToIdle), u(g_mToActive));
     if (g_motionFocus.load() || g_motionPlane.load() || g_mFocusViews.load() || g_mPlaneViews.load())
       Log("cockpit mask: motion revision 4: focus views copied %llu (focus_partial slots %llu), depth-plane views %llu, "

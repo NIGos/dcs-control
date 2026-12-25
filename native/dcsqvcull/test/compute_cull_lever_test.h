@@ -814,17 +814,15 @@ void Worker(Rig& r) {
   diagw::State& s = diagw::g_s;
   const auto refused = [&](auto&& set) {
     Config c = keep;
-    c.submitThread = c.focusTwin = 0, c.rtmEmptySkip2 = c.gapDev = c.d3dMeter = false;
+    c.rtmEmptySkip2 = c.gapDev = c.d3dMeter = false;
     const bool free = !diagw::CullRefused(c);
     set(c);
     return free && diagw::CullRefused(c);
   };
-  Check(refused([](Config& c) { c.submitThread = 1; }), "ccull lever refuses: beside [D3D] SubmitThread");
-  Check(refused([](Config& c) { c.focusTwin = 1; }), "ccull lever refuses: beside [Model] FocusTwin");
   Check(refused([](Config& c) { c.rtmEmptySkip2 = true; }), "ccull lever refuses: beside [RtMeasure] EmptySkip2");
   Check(refused([](Config& c) { c.gapDev = true; }), "ccull lever refuses: beside [GapDev]");
   Check(refused([](Config& c) { c.d3dMeter = true; }), "ccull lever refuses: beside [D3D] Meter");
-  g_cfg.submitThread = g_cfg.focusTwin = 0, g_cfg.rtmEmptySkip2 = g_cfg.gapDev = g_cfg.d3dMeter = false;
+  g_cfg.rtmEmptySkip2 = g_cfg.gapDev = g_cfg.d3dMeter = false;
   const auto running = [&](int mode) {  // as after its start
     Alive();
     Start(r);
@@ -846,9 +844,9 @@ void Worker(Rig& r) {
   diagw::CullTick(true);
   Check(on && out(), "ccull lever worker: mode 2 and the GPU does not limit: out, nothing held");
   on = running(3);
-  g_cfg.focusTwin = 1;
+  g_cfg.rtmEmptySkip2 = true;
   diagw::CullTick(true);
-  g_cfg.focusTwin = 0;
+  g_cfg.rtmEmptySkip2 = false;
   Check(on && out(), "ccull lever worker: a refused key set while it runs: out");
   on = running(3);
   Kill("a test");

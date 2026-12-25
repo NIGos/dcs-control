@@ -72,7 +72,7 @@
 // the production features' engagement counters over the timed window.
 //
 // Included once from main.cpp after pass_timing.h, d3dstate.h, shadow_inst.h,
-// split_filter.h, pass_flush.h and the globals it uses (Log, g_qpcToUs, HookSlot).
+// split_filter.h and the globals it uses (Log, g_qpcToUs, HookSlot).
 #pragma once
 
 // Measure-only probes defined later (frame_start.h, run_threads.h); each
@@ -374,7 +374,7 @@ void STDMETHODCALLTYPE H_UpdateSubresource(Ctx* c, ID3D11Resource* d, UINT ds, c
   }
   OpStamp os(c, sample_ ? static_cast<int>(kUpdateSubresource) : -1);
   if (c == g_ctx) zerotiles::OnWrite(c, d, ds, b ? b->left : 0, b ? b->top : 0, b ? b->right - b->left : 0, b ? b->bottom - b->top : 0, false, _ReturnAddress());
-  if (auto o = ptiming::g_uploadObserver.load(std::memory_order_relaxed)) o(c, d, ds, b, p);  // R139 (VRS probe)
+  if (auto o = ptiming::g_uploadObserver.load(std::memory_order_relaxed)) o(c, d, ds, b, p);  // R139
   // W1 (w1_water.h): inside a predicated water block a buffer upload is kept for the replay after it, anything else
   // goes through unpredicated.
   ID3D11Predicate* unp = c == g_ctx ? ptiming::g_unpred.load(std::memory_order_relaxed) : nullptr;
@@ -890,7 +890,6 @@ uint64_t __fastcall XrEndHook(void* a, void* b, void* c, void* d) {
     fstart::OnXrEndReturn(tid);
     g_xrWallTicks.fetch_add(static_cast<uint64_t>(w1.QuadPart - w0.QuadPart), std::memory_order_relaxed);
     g_xrWallCalls.fetch_add(1, std::memory_order_relaxed);
-    pflush::NoteXrEnd();  // bench mode 30's frame-start probe
     return r;
   }
   const bool light = g_light.load(std::memory_order_relaxed);
@@ -921,7 +920,6 @@ uint64_t __fastcall XrEndHook(void* a, void* b, void* c, void* d) {
   g_rXrSeen = true;
   QueryPerformanceCounter(&t1);
   g_rOverheadTicks += t1.QuadPart - t0.QuadPart;
-  pflush::NoteXrEnd();
   return r;
 }
 
@@ -1131,13 +1129,13 @@ Result AnalyzeWith(std::vector<Done>& done, NameFn nameOf) {
 Result Analyze(std::vector<Done>& done, std::string (*nameOf)(uint32_t) = &pident::NameOf) {
   return AnalyzeWith(done, [nameOf](void*, uint32_t id) { return nameOf(id); });
 }
-// Named by pass pointer, for callers that classified the pointers themselves while the passes ran (vrs_probe.h's
-// tags, three_views.h, w1_water.h): a key only. Never pass a function that reads the object (ptiming::RttiName):
+// Named by pass pointer, for callers that classified the pointers themselves while the passes ran
+// (w1_water.h): a key only. Never pass a function that reads the object (ptiming::RttiName):
 // it may have been freed or reused since; use the identity overload.
 Result Analyze(std::vector<Done>& done, std::string (*nameOf)(void*)) {
   return AnalyzeWith(done, [nameOf](void* p, uint32_t) { return nameOf(p); });
 }
-// Both (per_eye_live.h: its stand-in pass pointers by pointer, every other pass by identity).
+// Both, for stand-in pass pointers.
 Result Analyze(std::vector<Done>& done, std::string (*nameOf)(void*, uint32_t)) {
   return AnalyzeWith(done, nameOf);
 }
