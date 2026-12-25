@@ -66,7 +66,7 @@ const NotParts kNotParts[] = {
     {"tuning of a part: acts only while that part is on",
      "keepFraction safetyNdc nativeKeepFraction saccadeDeg saccadeHoldFrames focusRatio apexTolerance debugHole "
      "shadowMarginFrac shadowMarginMin shadowFloorY slabBytes pacerTimeoutUs "
-     "cascadeCacheMask cascadeCacheMaxAge cascadeCacheMarginPct cascadeCacheVerify cascadeCacheNear "
+     "cascadeCacheMask cascadeCacheMaxAge cascadeCacheMarginPct cascadeCacheVerify "
      "threeViewsStripNdc threeViewsIsolate threeViewsKeyVk threeViewsKeyMods splitFilterOps shadowRecorderScope "
      "shadowRecorderWaitUs shadowRecorderPriority shadowRecorderSplit shadowRecorderHelpers shadowRecorderInstancing "
      "shadowRecorderNest smallGpuBundle recordersEmulatedLists focusTwinInstancer suiteFocusTwinTapBaseline "
@@ -728,7 +728,6 @@ const KeyRow kKeys[] = {
     {L"D3D", L"PayloadLean", kNum, L"0", IV(g_cfg.payloadLean)},  // small payload savings, one set; the app writes 3 with Multi-threaded G-buffer
     {L"ChainFast", L"AsubGpuGrid", kNum, L"0", IV(g_cfg.asubGpuGrid)},  // the app writes 1 (on) or 0
     {L"Shadows", L"CascadeCache", kNum, L"0", IV(g_cfg.cascadeCache)},
-    {L"Shadows", L"CascadeCacheNear", kNum, L"0", IV(g_cfg.cascadeCacheNear)},  // no app key (not exact, for measuring)
     {L"Model", L"AllocSlabs", kNum, L"0", IV(g_cfg.allocSlabs)},
     {L"Model", L"PlainTriangleCounter", kNum, L"0", IV(g_cfg.triPlain)},
     {L"Model", L"FrameHeapSlabs", kNum, L"0", IV(g_cfg.frameHeapSlabs)},
