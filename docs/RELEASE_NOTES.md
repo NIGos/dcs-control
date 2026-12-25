@@ -42,9 +42,9 @@ City lights, stars and sun glare fixed with Quad Views, and cleaner frame genera
 **DLSS 5:**
 
 - Bright colours keep their hue. The sky turned pale and greenish, and green HUD symbols turned white.
-- With Quad Views, DLSS 5 now sees dusk and night at DCS's own brightness, for a steadier picture.
-- Without Quad Views, changes to DLSS 5 settings in flight were reported as applied but did nothing. The app now says they
-  apply at the next DCS start, and shows that the DLSS 5 key and **Match brightness** need Quad Views.
+- DLSS 5 now sees dusk and night at DCS's own brightness, for a steadier picture.
+- Without Quad Views, changes to DLSS 5 settings in flight were reported as applied but did nothing. They now apply at once,
+  and the DLSS 5 key and **Match brightness** work there too.
 - DLSS 5 starts up to a quarter of a second faster.
 
 **Quad Views and picture:**

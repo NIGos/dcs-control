@@ -18,7 +18,7 @@ struct DcsLayerFixture {
     Evaluate evaluate{};
     MockNgxParameters parameters{};
     std::array<ComPtr<ID3D11Texture2D>, 4> textures{};
-    void (*publish)(const CheekyGazeSnapshotV1*, const cheeky::foveated_dlss::DcsQuadLayoutV1*){};
+    DcsPublishLayer publish{};
     unsigned sequence{40U};
 
     unsigned log_count(const char* text, const char* also = "") const {
@@ -59,37 +59,10 @@ struct DcsLayerFixture {
         }
         const auto layer = LoadLibraryW((bin / "test-fixtures/dcs-layer/CheekyOpenXRLayer.dll").c_str());
         require(layer != nullptr, "Load the Quad Views layer fixture");
-        publish = proc<void(*)(const CheekyGazeSnapshotV1*, const DcsQuadLayoutV1*)>(layer, "CheekyFakeDcsLayer");
+        publish = proc<DcsPublishLayer>(layer, "CheekyFakeDcsLayer");
     }
     // The game's output proven as the left focus view, as the adapted OpenXR layer does every frame.
-    void publish_proven() {
-        using namespace cheeky::foveated_dlss;
-        IUnknown* identity{};
-        require(SUCCEEDED(textures[3]->QueryInterface(IID_PPV_ARGS(&identity))), "Output identity");
-        const auto output_identity = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(identity));
-        identity->Release();
-        LARGE_INTEGER now{};
-        QueryPerformanceCounter(&now);
-        DcsQuadLayoutV1 layout{};
-        layout.structure_size = sizeof(layout); layout.valid = 1U; layout.session_generation = 1U; layout.sequence = 1U;
-        layout.width = {128U, 128U, 256U, 256U}; layout.height = {128U, 128U, 256U, 256U};
-        layout.swapchain = {1U, 2U, 3U, 4U};
-        layout.publication_qpc = static_cast<std::uint64_t>(now.QuadPart);
-        CheekyGazeSnapshotV1 sample{};
-        sample.abi_version = CHEEKY_GAZE_ABI_VERSION; sample.structure_size = sizeof(sample);
-        sample.status_flags = dcs_quad_focus_required_flags;
-        sample.view_count = 2U;
-        sample.session_generation = 1U; sample.predicted_display_time = 1;
-        sample.publication_qpc = layout.publication_qpc;
-        for (unsigned eye = 0; eye < 2U; ++eye) {
-            auto& view = sample.views[eye];
-            view.structure_size = sizeof(view); view.view_index = eye; view.flags = CHEEKY_GAZE_VIEW_RESOURCE_VALID;
-            view.image_rect_width = view.image_rect_height = 256U;
-            view.resource_identity = eye == 0U ? output_identity : 0x1234U;
-            view.swapchain_identity = layout.swapchain[2U + eye];
-        }
-        publish(&sample, &layout);
-    }
+    void publish_proven() { dcs_publish_focus(publish, textures[3].Get()); }
     cheeky::foveated_dlss::NgxHandle* new_feature() {
         cheeky::foveated_dlss::NgxHandle* handle{};
         publish_proven();

@@ -184,6 +184,10 @@ static partial class SettingsMatrixTests
     {
         var pc = MakePc(workspace, Path.Combine(root, "route-offers"), "pc", live: true);
         if (Claims(workspace, root, pc.NeuralDll, "route-offers") is not { } claims) { skip("node is not on PATH"); return; }
+        // DLSS 5 runs DCS Control's build of Cheeky with Quad Views and without: its key and Match brightness are in both.
+        var dlss5 = claims.Where(c => c.P.NeuralRendering).ToArray();
+        require(dlss5.Any(c => c.P.UsesQuadFocus) && dlss5.Any(c => !c.P.UsesQuadFocus), "DLSS 5 with Quad Views and without");
+        foreach (var c in dlss5) require(c.Page.Count(s => s.Path is "neuralToggleKey" or "neuralBrightnessMatch" && s.Offered) == 2, c.Name + ": the DLSS 5 key and Match brightness are offered");
         var wrong = new System.Collections.Concurrent.ConcurrentBag<(string, string)>(); var checkedSettings = 0;
         Parallel.ForEach(claims, new ParallelOptions { MaxDegreeOfParallelism = 3 }, c =>
         {
@@ -220,6 +224,7 @@ static partial class SettingsMatrixTests
             var before = Parts(pc.Service.Preview(p, pc.Inventory));
             require(pc.Service.SyncApplied(p, pc.Inventory).Kind == LaunchSyncKind.Applied, c.Name + ": not applied");
             var applied = pc.Service.ReadAppliedProfile()!; var live = LiveSettings.AvailableFields(applied.Profile, applied.Journal, pc.Inventory.DcsSettings).ToHashSet();
+            require(!c.P.NeuralRendering || live.IsSupersetOf(["neuralIntensity", "neuralBrightnessMatch", "neuralModel"]), c.Name + ": DLSS 5 changes while DCS runs");
             foreach (var shown in c.Page.Where(s => s.Offered && s.Prop != "frameGenFactor" && LiveSettings.Find(s.Prop) is not null))
             {
                 if (Property(shown) is not { } prop || OtherValue(p, prop) is not { } other) continue;
