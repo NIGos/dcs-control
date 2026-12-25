@@ -191,6 +191,9 @@ that dot-source `quiet-lock.ps1` find it with `DCSC_QUIET_LOCK_SCRIPT`.
 
 ## Releases
 
+One command makes a release, `pwsh -NoProfile -File scripts\release.ps1`: see the runbook below. `-Status` says at any time
+where it stands and what to do next.
+
 The app carries the user manual (`src/DcsVr.App/ui/manual`). Before a release with a new manual, run
 `python scripts/set-manual.py <User-Manual.pdf>`: it copies the PDF and lists the page of each section, which the **?**
 next to a page's title opens. `UI.manual` in `catalog.js` names the section of each page.
@@ -212,22 +215,26 @@ next to a page's title opens. `UI.manual` in `catalog.js` names the section of e
   line per check (`PASS` / `WARN` / `FAIL`, with what to do); exit 1 on any `FAIL`. `-Stage Build|Test|Upload` runs
   one phase's checks, `-Offline` leaves GitHub out. `build-release.ps1` runs the Build stage itself before anything
   long starts or is deleted (a build without `-Sign` gets the release-only checks as warnings).
-- **Runbook.** One release, in this order; each step ends before the next starts:
+- **Runbook.** `scripts/release.ps1` runs the scripts below in their order, stops where a person is needed and says what
+  to type. Run again, it goes on at the open step. `-WhatIf` shows what it would run.
   1. Set the version (see below), write the release notes and the "New in" texts, and after the previous release was
      published change the one line in `scripts/release-fixtures.ps1` (its version and ZIP digest) and put its
      published ZIP in `artifacts/release/published-<version>`. When this version has a one-time profile update, its
      release time in `ProfileMigrations.cs` (`ReleasedAfter<last version>`) is the hour of the build; the preflight stops
      a signed build while it is not, and prints the line to write. Commit. Close DCS and DCS Control.
-  2. `scripts/release-preflight.ps1 -NoScriptTests`: fix every `FAIL`, commit, run it again. Then
-     `scripts/known-components.ps1`: exit code 3 means new lines in `KnownComponents.txt`, commit them.
-  3. `scripts/build-release.ps1 -Sign` (add `-Priority BelowNormal` while the PC is in use; the timing tests still
-     measure at Normal). It runs both again (seconds), then the script tests, then builds. When it fails, mend that and
-     start it again: what passed is not run again.
-  4. `py -3 scripts/package-sources.py`.
-  5. `scripts/release-preflight.ps1 -Stage Test`, then `scripts/test-release.ps1 -Publish`.
-  6. Tag the tested commit `v<version>` and push it; create the GitHub release as a draft.
-  7. `scripts/release-preflight.ps1 -Stage Upload`, then `scripts/upload-release.ps1 -Tag v<version>`.
-  8. Check the draft, publish it on GitHub, submit the setup and the ZIP to Microsoft (below), merge to `main`.
+  2. `pwsh -NoProfile -File scripts\release.ps1`: preflight, known components (commit their new lines), script tests.
+  3. The same with `-Sign`: signed build, sources ZIP, release test (`-Priority BelowNormal` while the PC is in use; the
+     timing tests still measure at Normal). The switch is the word for one signature: a build made again needs it again.
+  4. Write the text of the GitHub release to `artifacts/release/<number>-release-body.md`, then `-Draft`: tag, draft,
+     files and manual, each file compared with the one here. A waived gate takes the switch of its script
+     (`-MatrixWaiver`, ...), in each run that needs it.
+  5. Check the draft, publish it on GitHub, submit the setup and the ZIP to Microsoft (below), merge to `main`. No script
+     does these.
+- The command has no check of its own; what passed is in `artifacts/release/release-state.json`, for one commit and with
+  the hash of each file. By hand the order is `release-preflight.ps1 -NoScriptTests`, `known-components.ps1` (exit code 3:
+  new lines to commit), `build-release.ps1 -Sign`, `package-sources.py`, `release-preflight.ps1 -Stage Test`,
+  `test-release.ps1 -Publish`, tag and draft, `release-preflight.ps1 -Stage Upload`, `upload-release.ps1 -Tag v<version>`.
+  The rest of this section is their reference.
 - `build-release.ps1` says how it ended in three ways, so a wrapper cannot lose it: the exit code (0 or 1, run it with
   `pwsh -File`), the last line (`RELEASE BUILD: PASS` or `RELEASE BUILD: FAIL (<step>)`), and
   `artifacts/release/build-status.json` (`result` is `RUNNING`, `PASS` or `FAIL`, with the step and the message). A
@@ -276,8 +283,8 @@ next to a page's title opens. `UI.manual` in `catalog.js` names the section of e
   - `upload-release.ps1 -Tag` refuses while a Retest queue row has "Blocks release" yes and its State is not done,
     closed or PASS. `-AcceptOpenBlockers "Q48, Q49"` accepts exactly those rows; any other open row still stops it.
     `-MatrixWaiver "<why>"` is recorded the same way, with the matrix failure it lifted.
-  - Their tests are `scripts/test-release-gates.ps1`, `test-known-components.ps1` and `test-native-suites.ps1`, part of
-    `scripts/test-scripts.ps1`. They build and upload nothing.
+  - Their tests are `scripts/test-release-gates.ps1`, `test-known-components.ps1`, `test-native-suites.ps1` and
+    `test-release-command.ps1`, part of `scripts/test-scripts.ps1`. They build and upload nothing.
 - A new version is set in `Directory.Build.props` (`VersionPrefix`), in `native/dcs-cpu-opt/Cargo.toml` and
   `Cargo.lock` (the same number: `scripts/build-dcs-cpu-opt.ps1` refuses a different one), in the first heading of
   `docs/RELEASE_NOTES.md` ("# 0.7.2 preview"), and in the pilots' texts: the version line, a "New in" section with

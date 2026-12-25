@@ -9,7 +9,7 @@
 # (Get-ScriptTestFiles). Before you add one: run the tests in a copy of the checkout without it.
 # $ScriptTestsOwnCopy: tests that name one, but of a small checkout they make themselves.
 $ScriptTestsUnread = @('src/DcsVr.Core/KnownComponents.txt', 'docs/RELEASE_NOTES.md', 'docs/USER_GUIDE.md', 'docs/screenshots/', 'src/DcsVr.App/', 'tests/DcsVr.Tests/')
-$ScriptTestsOwnCopy = @('scripts/test-known-components.ps1', 'scripts/test-script-tests-key.ps1')
+$ScriptTestsOwnCopy = @('scripts/test-known-components.ps1', 'scripts/test-release-command.ps1', 'scripts/test-script-tests-key.ps1')
 
 # The files that count, relative to $Root.
 function Get-ScriptTestFiles([string]$Root, [string[]]$Tests) {
