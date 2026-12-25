@@ -33,8 +33,8 @@ const AppKey kAppKeys[] = {
     {L"VrFx", L"GazeDofFoveaGuardDeg", false}, {L"VrFx", L"GazeDofPupilMm", false}, {L"VrFx", L"GVision", false},
     {L"VrFx", L"GVisionStrength", false}, {L"VrFx", L"GVisionUseGaze", false}, {L"VrFx", L"GVisionRedout", false},
     {L"VrFx", L"GVisionTolerance", false}, {L"VrFx", L"GVisionMode", false}, {L"General", L"PerceptionOnly", false},
-    {L"General", L"Diagnostics", false}, {L"General", L"Beeps", false}, {L"General", L"LowPowerPacer", true},
-    {L"General", L"LowPowerPacerTimeoutUs", true}, {L"General", L"SigScan", true},
+    {L"General", L"Diagnostics", false}, {L"General", L"Beeps", false},
+    {L"General", L"SigScan", true},
     {L"Timing", L"ShaderTimeCache", false}, {L"Timing", L"TaskQueueClock", false}, {L"Timing", L"CacheUs", false},
     {L"Hotkeys", L"Toggle", false}, {L"Hotkeys", L"DeveloperKeys", true}, {L"Scene", L"PartitionBoost", false},
     {L"Scene", L"CostWeights", false}, {L"Scene", L"CostWeightsSanity", true},
@@ -50,7 +50,7 @@ const AppKey kAppKeys[] = {
     {L"Model", L"BigModelPages", false}, {L"Model", L"BigPageBytes", true}, {L"Model", L"ShadowInstancing", false},
     {L"Model", L"ShadowBatching", false}, {L"Model", L"ShadowPlanAsync", false},
     {L"Model", L"ShadowTextureSkip", false}, {L"Model", L"GBufferBatching", true},
-    {L"Model", L"ParallelUpload", true}, {L"Model", L"DirectUpload", true}, {L"Model", L"ShadowRecorder", false},
+    {L"Model", L"ShadowRecorder", false},
     {L"Model", L"ShadowRecorderScope", true}, {L"Model", L"ShadowRecorderWaitUs", true},
     {L"Model", L"ShadowRecorderPriority", true}, {L"Model", L"ShadowRecorderSplit", true},
     {L"Model", L"ShadowRecorderInstancing", true}, {L"Model", L"ShadowRecorderHelpers", false},
@@ -59,7 +59,7 @@ const AppKey kAppKeys[] = {
     {L"Model", L"GBufferRecorderWaitUs", true}, {L"Model", L"GBufferRecorderIsland", true},
     {L"Model", L"GBufferRecorderRedo", true}, {L"Model", L"GBufferRecorderSwapAhead", true},
     {L"Model", L"GBufferRecorderCockpit", true}, {L"Model", L"GBufferRecorderByOrdinal", true},
-    {L"Model", L"SrvTailTrim", true}, {L"Model", L"PassFlush", true}, {L"Model", L"ShaderCacheDir", false},
+    {L"Model", L"SrvTailTrim", true}, {L"Model", L"ShaderCacheDir", false},
     {L"Texture", L"StreamDedupe", false},
     {L"Effects", L"SkipSameConstantBuffer", false}, {L"Effects", L"SkipSameConstantUpload", true},
     {L"Prefetch", L"Mode", false}, {L"Prefetch", L"WindowMs", true}, {L"Prefetch", L"TableBits", true},
@@ -97,15 +97,14 @@ const AppKey kAppKeys[] = {
     {L"Suite", L"BenchPartition", true}, {L"Suite", L"BenchIsolation", true}, {L"Suite", L"BenchThreads", true},
     {L"Suite", L"BenchTimerRes", true}, {L"Suite", L"BenchFilter", true}, {L"Suite", L"BenchShadow", true},
     {L"Suite", L"BenchAllocSlabs", true}, {L"Suite", L"BenchCostWeights", true}, {L"Suite", L"BenchCbUpload", true},
-    {L"Suite", L"BenchPacer", true}, {L"Suite", L"MotionSweep", true}, {L"Suite", L"BenchFrameHeap", true},
+    {L"Suite", L"MotionSweep", true}, {L"Suite", L"BenchFrameHeap", true},
     {L"Suite", L"MotionProfile", true}, {L"Suite", L"MotionTaxi", true}, {L"Suite", L"MotionCounters", true},
     {L"Suite", L"ShadowInstCompile", true}, {L"Suite", L"ShadowInstVerify", true},
     {L"Suite", L"BenchShadowInst", true}, {L"Suite", L"BenchBigPages", true}, {L"Suite", L"BenchShadowTex", true},
     {L"Suite", L"BenchTexTable", true}, {L"Suite", L"YawScan", true}, {L"Suite", L"HoldYawDeg", true},
     {L"Suite", L"GBufferInstCompile", true}, {L"Suite", L"GBufferInstVerify", true},
-    {L"Suite", L"BenchGBufferInst", true}, {L"Suite", L"BenchParallelUpload", true},
-    {L"Suite", L"BenchShadowPlanAsync", true}, {L"Suite", L"DirectUploadCount", true},
-    {L"Suite", L"DirectUploadVerify", true}, {L"Suite", L"BenchDirectUpload", true},
+    {L"Suite", L"BenchGBufferInst", true},
+    {L"Suite", L"BenchShadowPlanAsync", true},
     {L"Suite", L"SplitFilterVerify", true}, {L"Suite", L"ShadowRecVerify", true},
     {L"Suite", L"ShadowRecVerifySec", true}, {L"Suite", L"BenchShadowRecorder", true},
     {L"Suite", L"ShadowRecCount", true}, {L"Suite", L"GBufferRecVerify", true},
@@ -117,8 +116,8 @@ const AppKey kAppKeys[] = {
     {L"Suite", L"FrameStartGap", true}, {L"Suite", L"FrameStartGapSec", true}, {L"Suite", L"RunnableThreads", true},
     {L"Suite", L"RunnableThreadsSec", true}, {L"Suite", L"RunnableThreadsEvery", true},
     {L"Suite", L"VramCount", true}, {L"Suite", L"VramCountSec", true}, {L"Suite", L"VramCountCreates", true},
-    {L"Suite", L"GpuPassStats", true}, {L"Suite", L"ForwardRecCount", true}, {L"Suite", L"BenchPassFlush", true},
-    {L"Suite", L"BenchPassFlushMask", true}, {L"Suite", L"SrvTailTrimVerify", true},
+    {L"Suite", L"GpuPassStats", true}, {L"Suite", L"ForwardRecCount", true},
+    {L"Suite", L"SrvTailTrimVerify", true},
     {L"Suite", L"SrvTailTrimVerifySec", true}, {L"Suite", L"BenchSrvTailTrim", true},
     {L"Suite", L"BenchSplitFilter", true}, {L"Suite", L"CascadeCacheTiming", true},
     {L"Suite", L"ChainFastTiming", true}, {L"Suite", L"ChainFastVerify", true},
@@ -307,7 +306,7 @@ void RetiredKeysLogged() {
   // R115 I2/I3: every retired key switched on (7, a value not used above): each switch key logged once, the tuning
   // keys never; a second call logs nothing. 20 switch + 12 tuning keys (R115; [Suite] PeriphCensus live again for audit B6, 2026-11-11;
   // [Suite] GapAttrib / GapAttribCalEvery / GapAttribDump live again for the GPU map, G1 2026-12-07; [General] SigScan
-  // retired as a tuning key in S6).
+  // retired as a tuning key in S6; the 13 switches of the closed levers of our own, 2026-12-25).
   DeleteFileW(ini.c_str());
   int nSwitch = 0, nTuning = 0, readAll = 0;
   for (const RetiredKey& r : kRetiredKeys) {
@@ -323,7 +322,7 @@ void RetiredKeysLogged() {
   Check(none == 0 && written0 > 0 && read0 == written0 && first == 1 && again == 0,
         "R107 retired keys: the template's constant 0s are silent (each section once, every key read back); a "
         "non-zero retired key is logged once per session and ignored");
-  Check(tuningRead && tuning == 0 && readAll == kRetiredCount && nSwitch == 20 && nTuning == 13 &&
+  Check(tuningRead && tuning == 0 && readAll == kRetiredCount && nSwitch == 33 && nTuning == 13 &&
             allOn == nSwitch && allAgain == 0,
         "R115 retired keys: the dev ini's old tuning defaults (GpuDedupWarm=30 ... PeriphInstCoreShape=8) log "
         "nothing; every retired key switched on logs exactly the switch keys, once");
