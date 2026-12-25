@@ -16,8 +16,6 @@
 #include <d3d11_1.h>
 #include <d3d11_4.h>  // ID3D11Multithread
 
-#include "d3d11_submit.h"  // f7 [D3D] SubmitThread: IsBase (its private table's entries count as d3d11's)
-
 #pragma comment(lib, "d3d11.lib")
 
 extern "C" int DcsQv_ContextSlot(const char* name);
@@ -610,8 +608,7 @@ inline HMODULE ShadowingD3d11() {
   const HMODULE byName = GetModuleHandleW(L"d3d11.dll");
   return byName && byName != SystemD3d11() ? byName : nullptr;
 }
-// F1: d3d11's own entry: fixation_depth.h's InD3d11 once registered (it also counts the submit thread's private-table
-// stubs), else the system d3d11.dll's image.
+// F1: d3d11's own entry: fixation_depth.h's InD3d11 once registered, else the system d3d11.dll's image.
 inline bool (*g_inD3d11)(const void* p) = nullptr;
 inline bool InSystemD3d11Image(const void* p) {
   static uintptr_t lo = 0, hi = 0;
@@ -659,7 +656,7 @@ inline uintptr_t g_ownPage = 0;  // 4 KB
 inline bool OursOutside(const void* p) { return g_ownPage && reinterpret_cast<uintptr_t>(p) - g_ownPage < 4096; }
 // Two entries we hook are none of those d3d11 writes again (below): Flush, and SwapDeviceContextState itself. Those are one function in the table of every
 // immediate context, WARP or hardware, with d3d11's lock or without, so a device of our own has them. Asked there first: an entry that changes with the
-// lock is one of the others. Null: another slot, or not to be had; under the submit thread too, whose stubs stand for d3d11's entries (d3d11_submit.h).
+// lock is one of the others. Null: another slot, or not to be had.
 inline void* FixedEntry(int slot) {
   struct Fixed {
     int slot[2] = {DcsQv_ContextSlot("Flush"), DcsQv_ContextSlot("SwapDeviceContextState")};
@@ -686,7 +683,7 @@ inline void* FixedEntry(int slot) {
     }
   };
   static Fixed f;
-  if (slot < 0 || (slot != f.slot[0] && slot != f.slot[1]) || d3dsub::Installed()) return nullptr;
+  if (slot < 0 || (slot != f.slot[0] && slot != f.slot[1])) return nullptr;
   static const bool read = (f.Read(), true);
   return read && slot == f.slot[0] ? f.entry[0] : f.entry[1];
 }
@@ -1031,8 +1028,6 @@ void* ReferenceImpl() {
     return nullptr;
   const int slot = DcsQv_ContextSlot("PSSetShaderResources");
   void* impl = (*reinterpret_cast<void***>(ctx))[slot];
-  // f7 [D3D] SubmitThread: a context under the private table lists a stub; d3d11's own entry is in its in-object table
-  if (d3dsub::IsBase(impl) && d3dsub::g_obj) impl = d3dsub::g_obj[slot];
   ctx->Release();
   dev->Release();
   return impl;
@@ -1044,10 +1039,7 @@ bool LooksLikeContext(void* p, void* impl) {
     void** vt = *reinterpret_cast<void***>(p);
     if (!vt || reinterpret_cast<uintptr_t>(vt) & 7) return false;
     const int slot = DcsQv_ContextSlot("PSSetShaderResources");
-    if (vt[slot] == impl) return true;
-    // f7 [D3D] SubmitThread: the private table's stub stands for d3d11's entry (d3d11_submit.h IsBase)
-    // (Install forces d3d11's multithread protection on, which swaps in the protected entry set: compared by module, not by address)
-    return d3dsub::IsBase(vt[slot]) && d3dsub::Installed() && d3dsub::g_obj && (d3dsub::g_obj[slot] == impl || d3dsub::InD3d11(d3dsub::g_obj[slot]));
+    return vt[slot] == impl;
   } __except (EXCEPTION_EXECUTE_HANDLER) {
     return false;
   }

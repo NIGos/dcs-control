@@ -45,7 +45,7 @@
 // capture of the empty items (asub_grid.h H_TpUpdate, in at every pass with [D3D] EmptyItemSkip): ours goes over it. Anything
 // else in a slot: the window is refused ("taken"). The table is settled first, as every arm of this payload does. An entry
 // is given back only where it is still ours; a lost one is counted. d3d11 rewriting its own entries: KeepEntries. A hook of ours met outside a window forwards.
-// Submit thread, a timing session on the table, a D3D proxy: no window.
+// A timing session on the table, a D3D proxy: no window.
 // Included once from main.cpp inside its anonymous namespace, after terrain_items.h.
 #pragma once
 #include <emmintrin.h>
@@ -693,7 +693,7 @@ inline uint64_t HashBytes(const void* p, size_t n) {
   return h ? h : 1;
 }
 
-inline bool OwnEntry(const void* p) { return fixdepth::InD3d11(p) && !d3dsub::IsBase(p) && !d3ds::InPayload(p); }
+inline bool OwnEntry(const void* p) { return fixdepth::InD3d11(p) && !d3ds::InPayload(p); }
 // What ours goes over in entry k and forwards to: d3d11's own, or the empty items' upload capture, which sees the uploads as before.
 inline bool Chains(int k, const void* p) { return OwnEntry(p) || (k == kUpd && p && p == d3ds::g_upCaptureHook); }
 // The capture put back below ours where d3d11 has written its own entry over it: else ours, over d3d11's entry, would keep
@@ -1703,7 +1703,6 @@ double CallTicks() {
 std::string Install(ID3D11Device* dev = nullptr, bool hookPass = true) {
   if (g_on.load()) return "";
   if (g_fault.load()) return "off for this session after a fault";
-  if (d3dsub::g_installed.load()) return "[D3D] SubmitThread is on";
   for (int k = 0; k < kSlots; ++k)
     if ((g_slot[k] = DcsQv_ContextSlot(kSlotNames[k])) < 0) return "context slots unknown";
   if (!(g_floorTicks = TimerFloorTicks())) return kNoFloor;

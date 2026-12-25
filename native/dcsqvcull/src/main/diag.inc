@@ -339,9 +339,8 @@ void CullLog(const ccull::Acc& a, const char* what, double sec) {
   if (g_s.cullMode >= 2) Log("%s", ccull::LeverLine(a, what, g_s.cullMode, sec, g_tscHz).c_str());
   if (const std::string f = ccull::FocusLine(a, what, sec); !f.empty()) Log("%s", f.c_str());
 }
-// What the lever cannot run beside. SubmitThread, a D3D proxy, the command-list probe (GapAttrib, the VRS probe): Install refuses them.
+// What the lever cannot run beside. A D3D proxy, the command-list probe (GapAttrib, the VRS probe): Install refuses them.
 const char* CullRefused(const Config& c) {
-  if (c.submitThread) return "[D3D] SubmitThread is set";
   if (c.focusTwin) return "[Model] FocusTwin is set";
   if (c.rtmEmptySkip2) return "[RtMeasure] EmptySkip2 is set";
   if (c.gapDev) return "[GapDev] Enable is set";

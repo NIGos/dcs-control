@@ -10,8 +10,8 @@ uint64_t WorldFrames() {
 }
 void VbPinAtStart() {
   if (g_perceptionOnly.load() || g_engineOff.load()) return;
-  if (g_cfg.terrainTilesWatch) clipwatch::Tick(true, g_cfg.submitThread != 0, WorldFrames() == 0);
-  vbpin::AtStart(g_cfg.billboardPinAtCreation, WorldFrames(), g_cfg.submitThread != 0);
+  if (g_cfg.terrainTilesWatch) clipwatch::Tick(true, WorldFrames() == 0);
+  vbpin::AtStart(g_cfg.billboardPinAtCreation, WorldFrames());
 }
 
 // Worker start, after LoadConfig(true): [D3D] ChainFast's creation hook and the self tests' private device.
@@ -155,9 +155,8 @@ void TickEngineParts() {
   // out (stride 0) while every billboard VB is pinned and the packing (which rides on that hook) is not configured.
   // One fallback (a VB without a fast address) and the spread is back at the next tick, exactly as today.
   const bool pinBypass = vbpin::SpreadBypass(vbpin::CoversNow(), vbCfg, pkCfg);
-  clipwatch::Tick(g_cfg.terrainTilesWatch && !g_engineOff.load(), g_cfg.submitThread != 0, false);  // counts only; nothing installed at 0
-  vbpin::Tick(g_engineOff.load() ? 0 : g_cfg.billboardPinAtCreation, WorldFrames(), pinBypass,
-              g_cfg.submitThread != 0);
+  clipwatch::Tick(g_cfg.terrainTilesWatch && !g_engineOff.load(), false);  // counts only; nothing installed at 0
+  vbpin::Tick(g_engineOff.load() ? 0 : g_cfg.billboardPinAtCreation, WorldFrames(), pinBypass);
   // r10 vbpin gate: N4 judges with the pinned cost set while the billboard VBs are pinned, all but 1 in 100 (perf_mon.h TreesByLimitTick).
   perfmon::g_treesPinned.store(vbpin::CoversLimitNow(), std::memory_order_relaxed);
   perfmon::g_treesMissing = vbpin::MissingNow();  // for the waiting line (this thread reads it too: perfmon::Tick)
@@ -353,7 +352,6 @@ void OnPayloadThreadFault(const void* body) {
   ccull::g_want = false;                   // compute cull: the render thread lets go of it at its next frame
   spst::g_dead = true;                     // stereo terrain: a run under way ends itself
   tslots::g_want = 0;                      // terrain prefetch
-  d3dsub::Kill("the worker thread died");  // submission thread: closed at the render thread's next check
   eilever::WorkerDied();  // empty terrain items: every item is DCS's from the next call on
   asubg::g_disabled = true;  // addsubobjects grid (Faster object culling): DCS's own grid from the next dispatch on
   // F5: the levers the worker's tick turns off with a flag store (all off by default): W1 water skip, water merge,
@@ -432,10 +430,6 @@ DWORD WINAPI WorkerThread(void*) {
   perfmon::Start();  // R30 L3: the env line (DCS, CPU, OpenXR runtime and layers, streamers)
   g_dumpsLeft = g_cfg.dumpViews;
   const bool po = g_perceptionOnly.load();  // latched by LoadConfig(true)
-  // f7 [D3D] SubmitThread: its capture of DCS's first draw goes in before anything of this payload can hook the
-  // context's table (the private table must be under every table hook); retried each tick while dx11backend is absent.
-  const bool submitAtStart = g_cfg.submitThread != 0;  // read at start only (a live 1 -> 0 kills it for the session)
-  if (submitAtStart) d3dsubw::Arm(po, g_cfg.d3dMeter);
   if (!Install()) {  // the collect hook (observer only in PerceptionOnly: HookCollect)
     if (g_stop.load()) return 0;
     if (po) {
@@ -481,11 +475,6 @@ DWORD WINAPI WorkerThread(void*) {
     Sleep(50);
     eilever::Fast(g_tscHz);  // [D3D] EmptyItemSkip: its recordings and the steps around its checks do not wait for the second
     fixdepth::cmask::sym::TickHelmet();  // native switch follows the key poll, not the one-second ini reload
-    if (submitAtStart) {  // f7 [D3D] SubmitThread: capture retry, kill inputs, log
-      if (d3dsubw::g_state.load() == 0 && g_cfg.submitThread) d3dsubw::Arm(po, g_cfg.d3dMeter);
-      d3dsubw::Tick(g_cfg.submitThread != 0, g_engineOff.load(), g_cfg.submitThreadLogSec, g_tscHz, g_cfg.submitThreadPause != 0,
-                    g_cfg.mtLockBench != 0);
-    }
     // Small RT 2 (config.inc kSr2ClRelease): recorder lists still queued (a recorder turned off, its workers idle) are
     // released here at the latest; a pool worker's job end takes them first in flight. One relaxed load when empty.
     defrec::DrainRetired(defrec::kDrainTick);
