@@ -13,7 +13,7 @@ try {
   Copy-Item (Join-Path $PSScriptRoot 'fly-r12-smoke.ps1'), (Join-Path $PSScriptRoot 'candidate.ps1'), (Join-Path $PSScriptRoot 'mix.ps1') $live
   Copy-Item (Join-Path $from 'template.json') $live; Copy-Item (Join-Path $from 'block5\cum_heavy.json') (Join-Path $live 'block5')
   @{ commit = 'aaaa1111' } | ConvertTo-Json | Set-Content (Join-Path $pkg 'release-manifest.json'); Set-Content (Join-Path $pkg 'files\DcsVr.Cli.exe') 'x'
-  $text = 'compute cull: observer on|terrain prefetch: on=|terrain hold: on, measure only, same frame, six slots|payload lean: PayloadLean=|tree cull: observer on|terrain scope: on, measure only|own census: on, measure only'
+  $text = 'compute cull: observer on|terrain hold: on, measure only, same frame, six slots|payload lean: PayloadLean=|tree cull: observer on|terrain scope: on, measure only|own census: on, measure only'
   $pay = Join-Path $pkg 'files\components\dcsqvcull\DcsQvCullPayload.dll'; Set-Content $pay $text
   Copy-Item (Join-Path $PSScriptRoot 'fly-r12-lib.ps1') (Join-Path $live 'lib-real.ps1')
   # the library with the machine checks off and a planted round in place of the rig
@@ -50,7 +50,7 @@ function Invoke-Flight([string]$Item, [string]$Cli, [string]$Pl, [string]$Out, [
   Check ($most -eq 1 -and $on.Count -eq 0) 'never two at once, all off at the end' "$most $($on.Keys)"
   Check ($say -match 'under ten minutes' -and $say -notmatch 'WARN +under ten') 'five keys in under ten minutes' ($say -split "`n" -match 'ten minutes')
   $r = Invoke-Smoke "{'thold': lambda ls: ls[:-1]}"; Check ($r -eq '1 thold=FAULT tcull=WORKS ccull=WORKS scope=WORKS') 'a hook that stays' "$r $say"
-  $r = Invoke-Smoke '{}' @('-Keys', 'all'); Check ($r -eq '0 ccull=WORKS tprefetch=WORKS thold=WORKS plean=WORKS tcull=WORKS scope=WORKS') 'all six of the ramp' "$r $say"
+  $r = Invoke-Smoke '{}' @('-Keys', 'all'); Check ($r -eq '0 ccull=WORKS thold=WORKS plean=WORKS tcull=WORKS scope=WORKS') 'all five of the ramp' "$r $say"
   $r = Invoke-Smoke "{'own': lambda ls: ls[:1]}" @('-Part', 'census'); Check ($r -eq '1 own=DOES NOT READ') 'the census, refused by the payload' "$r $say"
   $r = Invoke-Smoke '{}' @('-Part', 'census'); Check ($r -eq '0 own=WORKS' -and $say -match 'OK +under ten') 'the census in under ten minutes' "$r $say"
   $r = Invoke-Smoke '{}' @('-Keys', 'own'); Check ($r -eq '1 ') 'the census does not fly on the ramp' "$r $say"

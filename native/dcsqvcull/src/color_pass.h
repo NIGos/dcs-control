@@ -58,22 +58,9 @@ inline UINT GlareWide(UINT W, UINT H) {
   const UINT m = W > H ? W : H, full = 4 * kGlareAlloc;
   return m <= full ? 1 : m <= 2 * full ? 2 : 4;
 }
-constexpr ULONGLONG kGlareUpsizeRetryMs = 5000;  // a failed switch from the half allocation: tried again after this
-// f7 vram-engine-2: [Color] GlareHalfAlloc=1 (default 0) makes the glare / low-pass textures at half this (level 0
-// 320 x 320: a periphery up to 1280 px; 21.5 -> 5.4 MB, -16.1 MB) with the shaders compiled for it (QV_GLARE_ALLOC).
-// Every coordinate the shaders compute from the allocation is a power-of-two multiple of the full one (uv x W / 2560
-// -> uv x W / 1280, the clamps 0.5 / 640 and 0.5 / 160 -> 0.5 / 320 and 0.5 / 80, the streak's / 320 -> / 160): the
-// same texel position in a texture of half the size, every footprint inside it while level 0 fits (w0 <= 320). Same
-// image by construction; the real-GPU byte compare is the test switch QV_GLARE_HW=1 (color_mode_test.h). A wider
-// periphery switches the objects to the full allocation once (Objects::UpsizeGlare, render thread), logged.
-// Read with the shaders' first compile (DCS start).
-constexpr UINT kGlareHalfAlloc = kGlareAlloc / 2;
-inline std::atomic<int> g_glareHalfKey{0};
 
 inline const char kPsHlsl[] = R"(
-#ifndef QV_GLARE_ALLOC
 #define QV_GLARE_ALLOC 640.0
-#endif
 struct VSO {
   noperspective float4 pos : SV_POSITION0;
   noperspective float4 projPos : TEXCOORD0;
@@ -480,11 +467,9 @@ void main() {
 //            energy-normalised.
 // Allocation: level 0 is 640 x 640 (a periphery up to 2560 px; a wider one: GlareWide), level 1 320, level 2 160; level l texel i covers
 // periphery pixels [i, i + 1) x 4 x 2^l, so a periphery uv maps to uv x W / 2560 in every level (QV_GLARE_ALLOC = the
-// level 0 allocation: 640, or 320 with [Color] GlareHalfAlloc: uv x W / 1280).
+// level 0 allocation).
 inline const char kGlareHlsl[] = R"(
-#ifndef QV_GLARE_ALLOC
 #define QV_GLARE_ALLOC 640.0
-#endif
 cbuffer cbQvColor : register(b0) {
   float qSrgb, qOwnCurve, qHueKeep, qChromaNorm;
   float qSlope, qToe, qShoulder, qWhiteClip;
@@ -710,9 +695,6 @@ struct Blobs {
   std::vector<uint8_t> ps, meterPeri, meterFocus, adapt;
   std::vector<uint8_t> glare[7];  // R50: down, half, blur, streak; the night low-pass; down at 8 and at 16 px a texel
   std::vector<uint8_t> psSym[3];  // R95: ps, psFx, psFxStock with QV_SYM (CompileSym; only while the export is wanted)
-  // f7 [Color] GlareHalfAlloc: the shaders that read the glare allocation, compiled for half of it (empty: key off)
-  UINT halfAlloc = 0;
-  std::vector<uint8_t> psHalf, psFxHalf, psFxStockHalf, streakHalf, psSymHalf[3];
 };
 // R51: the tone-map source with the VrFx block at its marker (compiled with VRFX=1).
 inline std::string PsFxSource() {
@@ -739,8 +721,7 @@ inline bool CompileOne(pD3DCompile compile, const char* src, const char* target,
   if (e) e->Release();
   return true;
 }
-// halfAlloc (f7 [Color] GlareHalfAlloc; tests pass other values): also the half-allocation variants (QV_GLARE_ALLOC).
-inline bool CompileAll(Blobs& b, std::string& err, UINT halfAlloc = 0) {
+inline bool CompileAll(Blobs& b, std::string& err) {
   wchar_t sys[MAX_PATH];
   GetSystemDirectoryW(sys, MAX_PATH);
   HMODULE m = LoadLibraryW((std::wstring(sys) + L"\\d3dcompiler_47.dll").c_str());
@@ -761,22 +742,6 @@ inline bool CompileAll(Blobs& b, std::string& err, UINT halfAlloc = 0) {
   const D3D_SHADER_MACRO fx[] = {{"VRFX", "1"}, {nullptr, nullptr}};
   const D3D_SHADER_MACRO fxStock[] = {{"VRFX", "1"}, {"QV_STOCK", "1"}, {nullptr, nullptr}};
   const std::string psFx = PsFxSource(), prep = vrfx::PrepSource();
-  b.halfAlloc = 0;
-  b.psHalf.clear(), b.psFxHalf.clear(), b.psFxStockHalf.clear(), b.streakHalf.clear();
-  if (halfAlloc) {
-    char a[32];
-    snprintf(a, sizeof(a), "%u.0", halfAlloc);
-    const D3D_SHADER_MACRO hp[] = {{"QV_GLARE_ALLOC", a}, {nullptr, nullptr}};
-    const D3D_SHADER_MACRO hk[] = {{"KERNEL", "3"}, {"QV_GLARE_ALLOC", a}, {nullptr, nullptr}};
-    const D3D_SHADER_MACRO hfx[] = {{"VRFX", "1"}, {"QV_GLARE_ALLOC", a}, {nullptr, nullptr}};
-    const D3D_SHADER_MACRO hfs[] = {{"VRFX", "1"}, {"QV_STOCK", "1"}, {"QV_GLARE_ALLOC", a}, {nullptr, nullptr}};
-    if (!CompileOne(compile, kPsHlsl, "ps_5_0", hp, b.psHalf, err) ||
-        !CompileOne(compile, kGlareHlsl, "cs_5_0", hk, b.streakHalf, err) ||
-        !CompileOne(compile, psFx.c_str(), "ps_5_0", hfx, b.psFxHalf, err) ||
-        !CompileOne(compile, psFx.c_str(), "ps_5_0", hfs, b.psFxStockHalf, err))
-      return false;
-    b.halfAlloc = halfAlloc;
-  }
   return CompileOne(compile, kPsHlsl, "ps_5_0", nullptr, b.ps, err) &&
          CompileOne(compile, kIdVsHlsl, "vs_5_0", nullptr, b.idVs, err) &&
          CompileOne(compile, kMeterHlsl, "cs_5_0", peri, b.meterPeri, err) &&
@@ -795,7 +760,7 @@ inline bool CompileAll(Blobs& b, std::string& err, UINT halfAlloc = 0) {
 }
 // R95: the symbology export's tone maps (QV_SYM: the second evaluation, the emission atlas UAV), [0] ps, [1] psFx,
 // [2] psFxStock; test: QV_SYM_TEST too (C's bytes to u2: the tests' check of the identity, never in DCS).
-inline bool CompileSym(Blobs& b, std::string& err, bool test = false, UINT halfAlloc = 0) {
+inline bool CompileSym(Blobs& b, std::string& err, bool test = false) {
   wchar_t sys[MAX_PATH];
   GetSystemDirectoryW(sys, MAX_PATH);
   HMODULE m = LoadLibraryW((std::wstring(sys) + L"\\d3dcompiler_47.dll").c_str());
@@ -810,20 +775,6 @@ inline bool CompileSym(Blobs& b, std::string& err, bool test = false, UINT halfA
   const D3D_SHADER_MACRO fxStock[] = {{"VRFX", "1"}, {"QV_STOCK", "1"}, {"QV_SYM", "1"}, {"QV_SYM_TEST", t},
                                       {nullptr, nullptr}};
   const std::string psFx = PsFxSource();
-  for (auto& h : b.psSymHalf) h.clear();
-  if (halfAlloc) {  // f7 [Color] GlareHalfAlloc
-    char a[32];
-    snprintf(a, sizeof(a), "%u.0", halfAlloc);
-    const D3D_SHADER_MACRO hb[] = {{"QV_SYM", "1"}, {"QV_SYM_TEST", t}, {"QV_GLARE_ALLOC", a}, {nullptr, nullptr}};
-    const D3D_SHADER_MACRO hf[] = {{"VRFX", "1"}, {"QV_SYM", "1"}, {"QV_SYM_TEST", t}, {"QV_GLARE_ALLOC", a},
-                                   {nullptr, nullptr}};
-    const D3D_SHADER_MACRO hs[] = {{"VRFX", "1"}, {"QV_STOCK", "1"}, {"QV_SYM", "1"}, {"QV_SYM_TEST", t},
-                                   {"QV_GLARE_ALLOC", a}, {nullptr, nullptr}};
-    if (!CompileOne(compile, kPsHlsl, "ps_5_0", hb, b.psSymHalf[0], err) ||
-        !CompileOne(compile, psFx.c_str(), "ps_5_0", hf, b.psSymHalf[1], err) ||
-        !CompileOne(compile, psFx.c_str(), "ps_5_0", hs, b.psSymHalf[2], err))
-      return false;
-  }
   return CompileOne(compile, kPsHlsl, "ps_5_0", base, b.psSym[0], err) &&
          CompileOne(compile, psFx.c_str(), "ps_5_0", fx, b.psSym[1], err) &&
          CompileOne(compile, psFx.c_str(), "ps_5_0", fxStock, b.psSym[2], err);
@@ -924,23 +875,7 @@ struct Objects {
   ID3D11SamplerState* linClamp = nullptr;
   ID3D11Buffer* viewCb[5] = {};     // PS b12: uint view 0..4
   ID3D11Buffer* dispCb[2][8] = {};  // CS b2: (eye, level, dir) at [e][level * 2 + dir]; [e][6] down / streak
-  // f7 [Color] GlareHalfAlloc: level 0's allocation (kGlareAlloc, or the half one); render thread writes it once
-  // (UpsizeGlare), the config thread reads it (Tick's QV_SYM shaders, the VRAM line).
-  std::atomic<UINT> glareAlloc{kGlareAlloc};
-  UINT LevelAlloc(int level) const { return glareAlloc.load(std::memory_order_relaxed) >> level; }
-  static UINT FullLevelAlloc(int level) { return kGlareAlloc >> level; }
-  // A failed switch to the full allocation (no VRAM) is tried again only after kGlareUpsizeRetryMs: every tone-map
-  // draw of every eye made and released the full set of textures before (render thread).
-  ULONGLONG upsizeRetryAt = 0;
-  // True when the switch may be tried now (render thread); a failure is noted with UpsizeFailed.
-  bool UpsizeDue(ULONGLONG nowMs) const { return nowMs >= upsizeRetryAt; }
-  void UpsizeFailed(ULONGLONG nowMs) { upsizeRetryAt = nowMs + kGlareUpsizeRetryMs; }
-  // With the half allocation: the full allocation's shaders, swapped in by UpsizeGlare.
-  ID3D11PixelShader* psFull = nullptr;
-  ID3D11PixelShader* psFxFull = nullptr;
-  ID3D11PixelShader* psFxStockFull = nullptr;
-  ID3D11ComputeShader* streakFull = nullptr;
-  ID3D11PixelShader* psSymFull[3] = {};  // made by Tick with psSym (under g_symMakeMutex)
+  static UINT LevelAlloc(int level) { return kGlareAlloc >> level; }
   double GlareMb() const {
     const int lvl[kTxPerEye] = {0, 0, 1, 1, 2};
     double mb = 0;
@@ -948,10 +883,8 @@ struct Objects {
     for (int l = 0; l < 3; ++l) mb += 1.0 * LevelAlloc(l) * LevelAlloc(l) * 8;
     return mb / 1e6;
   }
-  // The glare / low-pass textures at level 0 allocation a (zero-filled), into the arrays given.
-  bool MakeGlareTextures(ID3D11Device* d, UINT a, ID3D11Texture2D* t[2][kTxPerEye], ID3D11ShaderResourceView* ts[2][kTxPerEye],
-                         ID3D11UnorderedAccessView* tu[2][kTxPerEye], ID3D11Texture2D* m[3], ID3D11ShaderResourceView* ms[3],
-                         ID3D11UnorderedAccessView* mu[3]) {
+  // The glare / low-pass textures (zero-filled).
+  bool MakeGlareTextures() {
     auto mk = [&](UINT size, ID3D11Texture2D** tx, ID3D11ShaderResourceView** s, ID3D11UnorderedAccessView** u) {
       D3D11_TEXTURE2D_DESC td{};
       td.Width = td.Height = size, td.MipLevels = 1, td.ArraySize = 1, td.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
@@ -960,43 +893,37 @@ struct Objects {
       // zeros: a bilinear tap with weight 0 just outside the used part must never read a NaN
       const std::vector<uint8_t> zero(static_cast<size_t>(size) * size * 8, 0);
       D3D11_SUBRESOURCE_DATA zd{zero.data(), size * 8, 0};
-      return SUCCEEDED(d->CreateTexture2D(&td, &zd, tx)) && SUCCEEDED(d->CreateShaderResourceView(*tx, nullptr, s)) &&
-             SUCCEEDED(d->CreateUnorderedAccessView(*tx, nullptr, u));
+      return SUCCEEDED(dev->CreateTexture2D(&td, &zd, tx)) && SUCCEEDED(dev->CreateShaderResourceView(*tx, nullptr, s)) &&
+             SUCCEEDED(dev->CreateUnorderedAccessView(*tx, nullptr, u));
     };
     const int lvl[kTxPerEye] = {0, 0, 1, 1, 2};
     for (int e = 0; e < 2; ++e)
       for (int k = 0; k < kTxPerEye; ++k)
-        if (!mk(a >> lvl[k], &t[e][k], &ts[e][k], &tu[e][k])) return false;
+        if (!mk(LevelAlloc(lvl[k]), &tex[e][k], &texSrv[e][k], &texUav[e][k])) return false;
     for (int l = 0; l < 3; ++l)
-      if (!mk(a >> l, &m[l], &ms[l], &mu[l])) return false;
+      if (!mk(LevelAlloc(l), &tmp[l], &tmpSrv[l], &tmpUav[l])) return false;
     return true;
   }
-  // C3: the textures at the current allocation on the first glare / low-pass run (render thread, RunGlare); a
+  // C3: the textures on the first glare / low-pass run (render thread, RunGlare); a
   // failure is latched until the objects are made again (that eye's chain does not run: no glare).
   bool glareTexFailed = false;
   bool EnsureGlareTextures() {
     if (tex[0][0]) return true;
     if (glareTexFailed || !dev) return false;
-    if (MakeGlareTextures(dev, glareAlloc.load(std::memory_order_relaxed), tex, texSrv, texUav, tmp, tmpSrv, tmpUav))
-      return true;
-    ReleaseGlareTextures(tex, texSrv, texUav, tmp, tmpSrv, tmpUav);
+    if (MakeGlareTextures()) return true;
+    ReleaseGlareTextures();
     glareTexFailed = true;
     return false;
   }
-  static void ReleaseGlareTextures(ID3D11Texture2D* t[2][kTxPerEye], ID3D11ShaderResourceView* ts[2][kTxPerEye],
-                                   ID3D11UnorderedAccessView* tu[2][kTxPerEye], ID3D11Texture2D* m[3],
-                                   ID3D11ShaderResourceView* ms[3], ID3D11UnorderedAccessView* mu[3]) {
+  void ReleaseGlareTextures() {
     auto rel = [](auto*& p) {
       if (p) p->Release();
       p = nullptr;
     };
     for (int e = 0; e < 2; ++e)
-      for (int k = 0; k < kTxPerEye; ++k) rel(tu[e][k]), rel(ts[e][k]), rel(t[e][k]);
-    for (int l = 0; l < 3; ++l) rel(mu[l]), rel(ms[l]), rel(m[l]);
+      for (int k = 0; k < kTxPerEye; ++k) rel(texUav[e][k]), rel(texSrv[e][k]), rel(tex[e][k]);
+    for (int l = 0; l < 3; ++l) rel(tmpUav[l]), rel(tmpSrv[l]), rel(tmp[l]);
   }
-  // Render thread (RunGlare, inside its WithCs): a periphery wider than the half allocation: the textures at the full
-  // allocation and the full shaders in place of the half ones (the QV_SYM ones under g_symMakeMutex, see Tick).
-  bool UpsizeGlare();
   // R51 VrFx: the tone map with the effects, the DoF prep, the per-view constants; the prep targets are sized on the
   // render thread for the largest view seen (EnsureFxTargets).
   ID3D11PixelShader* psFx = nullptr;
@@ -1113,27 +1040,11 @@ struct Objects {
       for (auto& t : s.ts)
         if (FAILED(d->CreateQuery(&qd, &t))) return fail("queries");
     }
-    // R50 glare / night-vision objects: the shaders here; the textures (about 21 MB of VRAM at the full allocation,
-    // 5 MB at the half one) on first use of Glare or NightVisionBlur (EnsureGlareTextures, render thread)
+    // R50 glare / night-vision objects: the shaders here; the textures (about 21 MB of VRAM) on first use
+    // of Glare or NightVisionBlur (EnsureGlareTextures, render thread)
     for (int k = 0; k < 7; ++k)
       if (FAILED(d->CreateComputeShader(b.glare[k].data(), b.glare[k].size(), nullptr, &glare[k])))
         return fail("glare compute shaders");
-    // f7 [Color] GlareHalfAlloc (b.halfAlloc != 0): the half-allocation shaders in place, the full ones kept aside.
-    const bool half = b.halfAlloc && b.halfAlloc < kGlareAlloc && !b.psHalf.empty();
-    if (half) {
-      auto swapIn = [&](auto*& active, auto*& full, const std::vector<uint8_t>& hb, bool pixel) {
-        full = active, active = nullptr;
-        if (pixel)
-          return SUCCEEDED(d->CreatePixelShader(hb.data(), hb.size(), nullptr,
-                                                reinterpret_cast<ID3D11PixelShader**>(&active)));
-        return SUCCEEDED(d->CreateComputeShader(hb.data(), hb.size(), nullptr,
-                                                reinterpret_cast<ID3D11ComputeShader**>(&active)));
-      };
-      if (!swapIn(ps, psFull, b.psHalf, true) || !swapIn(psFx, psFxFull, b.psFxHalf, true) ||
-          !swapIn(psFxStock, psFxStockFull, b.psFxStockHalf, true) || !swapIn(glare[3], streakFull, b.streakHalf, false))
-        return fail("half-allocation glare shaders");
-    }
-    glareAlloc.store(half ? b.halfAlloc : kGlareAlloc, std::memory_order_relaxed);
     D3D11_SAMPLER_DESC sm{};
     sm.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
     sm.AddressU = sm.AddressV = sm.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
@@ -1176,9 +1087,6 @@ struct Objects {
       for (int k = 0; k < kTxPerEye; ++k) rel(texUav[e][k]), rel(texSrv[e][k]), rel(tex[e][k]);
     for (int l = 0; l < 3; ++l) rel(tmpUav[l]), rel(tmpSrv[l]), rel(tmp[l]);
     for (auto& g : glare) rel(g);
-    rel(psFull), rel(psFxFull), rel(psFxStockFull), rel(streakFull);  // f7
-    for (auto*& p : psSymFull) rel(p);
-    glareAlloc.store(kGlareAlloc, std::memory_order_relaxed);
     rel(linClamp);
     for (auto& v : viewCb) rel(v);
     for (auto& r : dispCb)
@@ -1278,45 +1186,7 @@ inline std::atomic<float> g_rbAdapted{0}, g_rbDcs{0}, g_rbTarget{0}, g_rbPeri{0}
 inline std::atomic<uint64_t> g_glareRuns[2] = {}, g_glareTooBig{0}, g_glareWide{0}, g_projCopied[4] = {}, g_projMissing[4] = {};
 inline std::atomic<float> g_rbProj[4][4] = {}, g_rbStamp[2] = {};
 inline std::atomic<int> g_glareDebug{0};
-// f7 [Color] GlareHalfAlloc: switches to the full allocation (a periphery wider than 1280 px) and failed switches.
-inline std::atomic<uint64_t> g_glareUpsizes{0}, g_glareUpsizeFailed{0};
 inline std::atomic<uint64_t> g_glareTexFailed{0};  // C3: the first-use textures could not be made
-// Tick's QV_SYM shaders (config thread, while g_symPsReady is 0) and UpsizeGlare's swap of them (render thread).
-inline std::mutex g_symMakeMutex;
-
-inline bool Objects::UpsizeGlare() {
-  if (!dev || !psFull || !psFxFull || !psFxStockFull || !streakFull) return false;
-  ID3D11Texture2D* t[2][kTxPerEye] = {};
-  ID3D11ShaderResourceView* ts[2][kTxPerEye] = {};
-  ID3D11UnorderedAccessView* tu[2][kTxPerEye] = {};
-  ID3D11Texture2D* m[3] = {};
-  ID3D11ShaderResourceView* ms[3] = {};
-  ID3D11UnorderedAccessView* mu[3] = {};
-  if (!MakeGlareTextures(dev, kGlareAlloc, t, ts, tu, m, ms, mu)) {
-    ReleaseGlareTextures(t, ts, tu, m, ms, mu);
-    return false;
-  }
-  ReleaseGlareTextures(tex, texSrv, texUav, tmp, tmpSrv, tmpUav);
-  memcpy(tex, t, sizeof(t)), memcpy(texSrv, ts, sizeof(ts)), memcpy(texUav, tu, sizeof(tu));
-  memcpy(tmp, m, sizeof(m)), memcpy(tmpSrv, ms, sizeof(ms)), memcpy(tmpUav, mu, sizeof(mu));
-  auto full = [](auto*& active, auto*& f) {
-    if (active) active->Release();
-    active = f, f = nullptr;
-  };
-  full(ps, psFull), full(psFx, psFxFull), full(psFxStock, psFxStockFull), full(glare[3], streakFull);
-  {
-    std::lock_guard<std::mutex> lock(g_symMakeMutex);
-    if (psSymFull[0])
-      for (int i = 0; i < 3; ++i) full(psSym[i], psSymFull[i]);
-    glareAlloc.store(kGlareAlloc, std::memory_order_relaxed);
-  }
-  g_glareUpsizes++;
-  if (g_log)
-    g_log("colour: a periphery wider than 1280 px: the glare textures at the full allocation (level 0 %u x %u, %.1f MB) "
-          "and the full shaders ([Color] GlareHalfAlloc saves nothing with this headset)",
-          kGlareAlloc, kGlareAlloc, GlareMb());
-  return true;
-}
 inline std::atomic<bool> g_rbFresh{false};
 inline std::atomic<float> g_rbFxLum{0};  // R51: DCS's adapted luminance copied at view 0 (pupil estimate)
 inline std::atomic<bool> g_rbWant{false};
@@ -1903,21 +1773,11 @@ inline void RunGlare(ID3D11DeviceContext* c, Objects* o, int e, UINT W, UINT H, 
                      ID3D11ShaderResourceView* lum, ID3D11Buffer* dcsB0) {
   const UINT wide = GlareWide(W, H), f0 = 4 * wide;
   const UINT w0 = (W + f0 - 1) / f0, h0 = (H + f0 - 1) / f0;
-  if ((w0 > o->LevelAlloc(0) || h0 > o->LevelAlloc(0)) && o->LevelAlloc(0) < kGlareAlloc && w0 <= kGlareAlloc &&
-      h0 <= kGlareAlloc) {
-    // f7: on a failure the half allocation is kept and this frame has no glare (as a periphery > 10240 px); the
-    // switch is tried again after kGlareUpsizeRetryMs, not at every draw.
-    const ULONGLONG now = GetTickCount64();
-    if (o->UpsizeDue(now) && !o->UpsizeGlare()) {
-      g_glareUpsizeFailed++;
-      o->UpsizeFailed(now);
-    }
-  }
   if (w0 > o->LevelAlloc(0) || h0 > o->LevelAlloc(0)) {
     g_glareTooBig++;
     return;
   }
-  // C3: the textures on first use (UpsizeGlare above may have made them at the full allocation already).
+  // C3: the textures on first use.
   if (!o->EnsureGlareTextures()) {
     if (g_glareTexFailed++ == 0 && g_log)
       g_log("colour: the glare / night-vision textures could not be made (%.1f MB); Glare and NightVisionBlur draw "
@@ -2835,7 +2695,7 @@ inline void Tick(const Cfg& cfg, bool sunValid, float sunY) {
   if (!g_blobsTried) {
     g_blobsTried = true;
     std::string err;
-    g_blobsOk = CompileAll(g_blobs, err, g_glareHalfKey.load() ? kGlareHalfAlloc : 0);
+    g_blobsOk = CompileAll(g_blobs, err);
     if (!g_blobsOk && g_log) g_log("colour: shaders not compiled (%s); colour modes off", err.c_str());
   }
   ID3D11Device* dev = g_devSeen.load();
@@ -2846,9 +2706,8 @@ inline void Tick(const Cfg& cfg, bool sunValid, float sunY) {
       g_obj.store(&g_objStore, std::memory_order_release);
       if (g_log)  // R97: its VRAM (made whenever the pass is wanted: a [Color] mode, VrFx, or the symbology export)
         g_log("colour: pass ready (pixel shader swap at each HMD view's ToneMappingPass draw); VRAM %.1f MB (the glare / "
-              "night-vision textures, level 0 %u x %u%s, made on first use of Glare / NightVisionBlur; GazeDof's targets come when it runs)",
-              g_objStore.GlareMb(), g_objStore.LevelAlloc(0), g_objStore.LevelAlloc(0),
-              g_objStore.LevelAlloc(0) < kGlareAlloc ? ": [Color] GlareHalfAlloc, a periphery up to 1280 px" : "");
+              "night-vision textures, level 0 %u x %u, made on first use of Glare / NightVisionBlur; GazeDof's targets come when it runs)",
+              g_objStore.GlareMb(), g_objStore.LevelAlloc(0), g_objStore.LevelAlloc(0));
     } else {
       g_blobsOk = false;
       if (g_log) g_log("colour: D3D objects not created (%s); colour modes off", err.c_str());
@@ -2863,29 +2722,18 @@ inline void Tick(const Cfg& cfg, bool sunValid, float sunY) {
       if (!symTried) {
         symTried = true;
         std::string err;
-        symOk = CompileSym(symBlobs, err, false, g_blobs.halfAlloc);  // f7: + the half-allocation variants
+        symOk = CompileSym(symBlobs, err);
         if (!symOk && g_log) g_log("colour: symbology tone-map shaders not compiled (%s); no symbology export", err.c_str());
       }
       if (symOk) {
         bool made = true;
-        // f7 [Color] GlareHalfAlloc: the variant of the objects' allocation, and the full one aside for UpsizeGlare
-        // (under its mutex: the render thread may switch the allocation meanwhile).
-        std::lock_guard<std::mutex> lock(g_symMakeMutex);
-        const bool half = so->LevelAlloc(0) < kGlareAlloc && !symBlobs.psSymHalf[0].empty();
-        for (int i = 0; i < 3 && made; ++i) {
-          const std::vector<uint8_t>& bl = half ? symBlobs.psSymHalf[i] : symBlobs.psSym[i];
-          made = SUCCEEDED(so->dev->CreatePixelShader(bl.data(), bl.size(), nullptr, &so->psSym[i]));
-          if (made && half)
-            made = SUCCEEDED(so->dev->CreatePixelShader(symBlobs.psSym[i].data(), symBlobs.psSym[i].size(), nullptr,
-                                                        &so->psSymFull[i]));
-        }
+        for (int i = 0; i < 3 && made; ++i)
+          made = SUCCEEDED(so->dev->CreatePixelShader(symBlobs.psSym[i].data(), symBlobs.psSym[i].size(), nullptr, &so->psSym[i]));
         if (made) {
           g_symPsReady.store(1, std::memory_order_release);
           if (g_log) g_log("colour: symbology tone maps ready (the second evaluation in each HMD view's tone-map draw)");
         } else {
           for (auto*& p : so->psSym)
-            if (p) p->Release(), p = nullptr;
-          for (auto*& p : so->psSymFull)
             if (p) p->Release(), p = nullptr;
           symOk = false;
           if (g_log) g_log("colour: symbology tone-map shaders not created; no symbology export");

@@ -16,7 +16,6 @@ ChainFast	AsubGpuGridLogSec	tuning of AsubGpuGrid (summary line period; default 
 ChainFast	AsubGpuGridTiming	measure only (Faster object culling A/B GPU timing and parent counts, dev ini)
 ChainFast	AsubGpuGridVerifySec	safety check of AsubGpuGrid (exactness check period; default 300 s ships, a FAIL turns the grid off; 0 only for a dev A/B)
 Color	ArmRepair	dev A/B of the tone-map arm repair (R47); default 3 is the shipped behaviour
-Color	GlareHalfAlloc	VRAM option (f7: glare textures at half the allocation, same image by construction; real-GPU byte compare QV_GLARE_HW=1 pending), default 0 ships until that compare
 Color	Timing	measure only (colour pass GPU timing, dev ini)
 Color	ToneProbeHdr	measure only (R41 tone probe, dev ini)
 Color	ToneProbeViews	measure only (R41 tone probe, dev ini)
@@ -34,7 +33,6 @@ D3D	TreeCullCheck	measure only (Cull hidden distant trees: every N-th frame one 
 D3D	TreeCullLogSec	measure only (TreeCull's line period; default 10)
 D3D	EmptyItemSkipMove	Leave out empty terrain items: metres around each recorded camera its proof holds for (25-2000; default 250 ships, notes/empty-items.md)
 D3D	EmptyItemSkipLogSec	measure only (EmptyItemSkip's line period; default 10)
-D3D	EmptyItemSkipLean	open: EmptyItemSkip with the same decisions for less render-thread time, not flown yet; developer ini, default 0
 D3D	EmptyItemSkipCascade	open: EmptyItemSkip for the cascades' items that lie outside the cascade's own box, not flown yet; developer ini, default 0
 D3D	EmptyItemSkipVert	open: EmptyItemSkip for the third class of terrain items (VertInstancer2), not flown yet; developer ini, default 0
 D3D	EmptyItemSkipAhead	tuning of EmptyItemSkipFlight (seconds of the way ahead; default 15 ships)
@@ -54,8 +52,6 @@ D3D	SmallExactBlock	measure only (small exact levers A/B block tag, dev ini)
 D3D	SmallExactLogSec	measure only (small exact levers A/B window line period; default 0 = no line)
 D3D	SmallExactOff	measure only (small exact levers A/B master: 1 holds them off; default 0 ships, dev ini)
 D3D	SmallRt2Timing	measure only (small RT 2 levers' rdtsc scope timers and their "small rt2:" line; default 0, dev ini)
-D3D	TerrainPrefetch	terrain item list read ahead with prefetch instructions, exact, live; default 0 until a paired flight; dev ini
-D3D	TerrainPrefetchAhead	TerrainPrefetch: items ahead; dev ini
 D3D	TerrainPrefetchSpanSec	measure only (terrain loop time per frame, hooks in for both sides of an A/B), dev ini
 D3D	TreesByLimitDwellSec	off by default until a live A/B (N4 trees by what limits, fable audit 2026-12-07; dev ini)
 D3D	TreesByLimitGpuMs	off by default until a live A/B (N4 trees by what limits, fable audit 2026-12-07; dev ini)
@@ -129,7 +125,6 @@ RtMeasure	*	measure only (rt-audit 2026-12-05 round) and the EmptySkip research 
 Shadows	CascadeCacheMarginPct	tuning of CascadeCache, default ships
 Shadows	CascadeCacheMask	tuning of CascadeCache, default ships
 Shadows	CascadeCacheMaxAge	tuning of CascadeCache, default ships
-Shadows	CascadeCacheNear	not exact, not flown, open defect (moving scenery casts old shadows); for measuring only, default 0 ships
 Shadows	CascadeCacheVerify	test only (CascadeCache verify), default 0
 Suite	BenchGBufferRecorderCockpit	measure only (suite / bench, dev ini)
 Suite	BenchPrefetchTableBits	measure only (suite / bench, dev ini)

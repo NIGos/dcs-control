@@ -66,7 +66,7 @@ int ChildWriters(int mode) {
 int ChildWorkerDead() {
   eskiplive::g_on = eskiplive::g_hookLive = eskiplive::g_v2 = true;
   ccull::g_want = true;
-  tslots::g_want = 1;
+  tslots::g_want = true;
   OnPayloadThreadFault(reinterpret_cast<const void*>(&WorkerThread));
   const struct {
     const char* name;
@@ -74,7 +74,7 @@ int ChildWorkerDead() {
   } levers[] = {
       {"EmptySkip", eskiplive::g_on.load() || eskiplive::g_hookLive.load() || eskiplive::g_v2.load()},
       {"ComputeCull", ccull::g_want.load()},
-      {"TerrainPrefetch", tslots::g_want.load() != 0},
+      {"TerrainPrefetchSpanSec", tslots::g_want.load()},
   };
   int left = 0;
   for (const auto& l : levers)
@@ -157,7 +157,7 @@ void Run() {
     Check(rc == 0, msg);
   }
   Check(RunChild(L"workerdead", kHangMs) == 0, "worker's death: every lever's own flag is off (empty skip, compute "
-                                               "cull, terrain prefetch)");
+                                               "cull, terrain loop timer)");
 }
 
 }  // namespace writerstest

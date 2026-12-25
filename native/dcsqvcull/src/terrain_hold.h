@@ -9,7 +9,7 @@
 //
 // Six vtable slots, each found by content and each holding exactly DCS's verified function, or nothing is installed: the terrain render
 // call and the two materials' item call (through their one shared hook, terrain_slots.h, as its observer), FX Apply, the renderer's draw
-// and indirect draw. [D3D] TerrainPrefetch and its timer must be off: frames with either are counted (prefetch=) and make the flight
+// and indirect draw. [D3D] TerrainPrefetchSpanSec must be off: frames with that timer are counted (prefetch=) and make the flight
 // INVALID. Besides them the payload's own frame boundary (diag_kit.h)
 // and its own streaming request hook (tex_bind.h), both there without this. The terrain zone check and the functions next
 // to the decoder are not read, hooked or called. No virtual function of DCS's is called, no address kept from an earlier call is

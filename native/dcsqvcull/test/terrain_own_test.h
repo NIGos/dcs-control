@@ -52,7 +52,7 @@ struct Rig {
     town::g_log.in.reserve(4096), g_take.reserve(4096);
     g_depthNow = &FakeDepth, g_exit = false, g_on = true;
     ptiming::g_topTid = GetCurrentThreadId(), dpass::g_rt = GetCurrentThreadId(), dpass::g_cur = dpass::kGBuffer;
-    tslots::g_want = 0, tslots::g_terrOrig = &Loop, tslots::g_matOrig[0] = &Draw, tslots::g_matOrig[1] = &Draw, tslots::g_obs = &kObserver;
+    tslots::g_want = false, tslots::g_terrOrig = &Loop, tslots::g_matOrig[0] = &Draw, tslots::g_matOrig[1] = &Draw, tslots::g_obs = &kObserver;
     g_dtor[0] = g_dtor[1] = [](void* p, uint32_t) -> void* { return ++g_passed, p; };
     g_load[0] = g_load[1] = g_unload[0] = g_unload[1] = [](void* p) -> uint64_t {
       if (g_during) g_during();
@@ -954,9 +954,9 @@ void Installed() {
   const std::string held = Install(3e9);
   const bool none = *s.own[0].slot == s.own[0].fn && !g_on.load();
   tslots::RemoveObserver(&other);
-  tslots::g_want = 1;
+  tslots::g_want = true;
   const std::string timer = Install(3e9);
-  tslots::g_want = 0;
+  tslots::g_want = false;
   auto put = [](void** p, void* v) {
     DWORD old;
     VirtualProtect(p, 8, PAGE_READWRITE, &old);
@@ -967,7 +967,7 @@ void Installed() {
   const std::string taken = Install(3e9);
   const bool clean = *s.own[0].slot == s.own[0].fn && !tslots::Installed();
   put(s.own[5].slot, s.own[5].fn);
-  Check(held == "the terrain item slots are watched by another" && none && timer == "[D3D] TerrainPrefetch or its timer is on" && !taken.empty() && clean,
+  Check(held == "the terrain item slots are watched by another" && none && timer == "the terrain item loops' timer ([D3D] TerrainPrefetchSpanSec) is on" && !taken.empty() && clean,
         "own census: refused whole beside another observer, beside the prefetch, and when one slot is another part's");
   k.on = true;
   g_t = TickState{};

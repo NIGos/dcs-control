@@ -1,5 +1,5 @@
-// [D3D] TerrainPrefetch (terrain_slots.h, terrain_ahead.h): what the read-ahead reads, and the one hook with several readers.
-// Every record, item and material lies on pages of its own, so a read DCS's loop would not make faults and is counted.
+// The one hook on DCS's terrain item slots (terrain_slots.h) with several readers: the item loops' timer and one observer.
+// Every record, item and material lies on pages of its own, so a read DCS's loop would not make faults.
 // QV_TSLOTS_ONLY=1: only these.
 #pragma once
 
@@ -87,12 +87,12 @@ void ArmOld(const slotres::Slot s[3]) {
   using namespace tslots;
   MatFn volatile hook = ItemHook<0>;
   const MatFn keep = g_matOrig[0];
-  g_matOrig[0] = &EmptyItem, g_cur.self = nullptr, g_callTid = GetCurrentThreadId();
+  g_matOrig[0] = &EmptyItem, g_callTid = GetCurrentThreadId();
   for (int i = 0; i < 20000; ++i) hook(nullptr, nullptr, nullptr, nullptr);
-  g_matOrig[0] = keep, g_callTid = 0, g_acc[0] = g_acc[1] = Acc{};
+  g_matOrig[0] = keep, g_callTid = 0, g_acc = Acc{};
   g_terrOrig = reinterpret_cast<TerrFn>(s[0].fn);
   g_matOrig[0] = reinterpret_cast<MatFn>(s[1].fn), g_matOrig[1] = reinterpret_cast<MatFn>(s[2].fn);
-  g_frame = ~0ull, g_depth = 0, g_cur = tahead::Cursor{};
+  g_frame = ~0ull, g_depth = 0;
 }
 std::atomic<int> g_stage{0};  // 1: the call is inside the hook, 2: the reinstall is done
 uint64_t g_asked = 0, g_made = 0;
@@ -116,14 +116,12 @@ Held HoldDuring(void (*arm)(const slotres::Slot*)) {
     t.join();
     ptiming::g_topTid = GetCurrentThreadId();
   };
-  auto clear = [&](uint32_t want) {
-    g_want = want, g_fault = false, g_acc[0] = g_acc[1] = Acc{}, g_frame = ~0ull, g_cur = tahead::Cursor{}, g_depth = 0;
-  };
+  auto clear = [&](bool want) { g_want = want, g_acc = Acc{}, g_frame = ~0ull, g_depth = 0; };
   {
     s[1].fn = s[2].fn = reinterpret_cast<void*>(&CountDraw);
     g_matOrig[0] = g_matOrig[1] = &CountDraw, g_asked = g_made = 0;
     Rig r;
-    r.Seal(), clear(WantOf(false, 16, true));
+    r.Seal(), clear(true);
     r.during = [](Rig& q) {
       do {
         ++g_asked, ItemHook<0>(nullptr, nullptr, q.ctx, q.self);
@@ -132,22 +130,22 @@ Held HoldDuring(void (*arm)(const slotres::Slot*)) {
     };
     hold(r);
     h.draws = g_asked > 1000 && g_made == g_asked;
-    h.counts = g_acc[0].items == g_asked && g_acc[0].calls == 1;
+    h.counts = g_acc.items == g_asked && g_acc.calls == 1;
     printf("     held call: %llu items, %llu drawn\n", static_cast<unsigned long long>(g_asked), static_cast<unsigned long long>(g_made));
   }
   {
     g_matOrig[0] = &Rig::Draw<0>, g_matOrig[1] = &Rig::Draw<1>;
     s[1].fn = reinterpret_cast<void*>(&Rig::Draw<0>), s[2].fn = reinterpret_cast<void*>(&Rig::Draw<1>);
     Rig r;
-    r.Group({r.Item(), r.Item(), r.Item()}), r.Seal(), clear(WantOf(true, 16, true));
+    r.Group({r.Item(), r.Item(), r.Item()}), r.Seal(), clear(true);
     r.during = [](Rig&) {
       g_stage = 1;
       while (g_stage.load() != 2) YieldProcessor();
     };
     hold(r);
-    h.place = g_acc[1].st.steps == 3 && !g_acc[1].st.lost && r.log.size() == 3 && g_depth == 0 && !g_callTid.load() && !g_inHook.load();
+    h.place = g_acc.items == 3 && r.log.size() == 3 && g_depth == 0 && !g_callTid.load() && !g_inHook.load();
   }
-  clear(0);
+  clear(false);
   return h;
 }
 
@@ -177,7 +175,7 @@ void ModuleGone() {
     for (int i = 0; i < 3; ++i) tslots::g_slots[i] = slotres::Slot{}, tslots::g_slots[i].slot = at + i, HookSlot(at + i, kHooks[i], &tslots::g_slots[i].fn);
   };
   void* const was[3] = {q[0], q[1], q[2]};
-  g_want = 0, g_obs = nullptr, put(q);
+  g_want = false, g_obs = nullptr, put(q);
   const bool in = Installed() && tslots::Held();
   Uninstall();
   Check(in && !Installed() && q[0] == was[0] && q[1] == was[1] && q[2] == was[2], "terrain slots: module loaded: every slot gets its function back");
@@ -239,7 +237,7 @@ void ItemsLeave() {
   auto held = [&](auto&& out) {  // the observer and the three slots in, a call held, `out` run, the call let go
     FakeDev d{vt};
     for (int i = 0; i < 3; ++i) page[i] = kHooks[i], tslots::g_slots[i] = slotres::Slot{}, tslots::g_slots[i].slot = page + i, tslots::g_slots[i].fn = &g_stage;
-    g_want = 0, g_obs = &titem::kObserver, titem::g_dev = reinterpret_cast<ID3D11Device*>(&d), titem::g_on = true;
+    g_want = false, g_obs = &titem::kObserver, titem::g_dev = reinterpret_cast<ID3D11Device*>(&d), titem::g_on = true;
     Rig r;
     r.Group({r.Item()}), r.Seal();
     r.during = [](Rig&) {
@@ -275,148 +273,101 @@ void ItemsLeave() {
 
 void Run() {
   using namespace tslots;
-  printf("terrain item slots (read-ahead, one hook):\n");
+  printf("terrain item slots (one hook):\n");
   const DWORD topTid = ptiming::g_topTid.load();
   const uint64_t frames = perfgov::g_frames.load();
   ptiming::g_topTid = GetCurrentThreadId();
   g_terrOrig = &Rig::Render, g_matOrig[0] = &Rig::Draw<0>, g_matOrig[1] = &Rig::Draw<1>;
-  auto start = [&](uint32_t want) {
-    g_want = want, g_fault = false, g_acc[0] = g_acc[1] = Acc{}, g_frame = ~0ull, g_cur = tahead::Cursor{};
-  };
+  auto start = [&](bool want) { g_want = want, g_acc = Acc{}, g_frame = ~0ull; };
   auto call = [&](Rig& r, DWORD = 0) { TerrHook(r.self, 0, r.ctx, 0); };
 
-  Check(!Config{}.terrainPrefetch && Config{}.terrainPrefetchSpanSec == 0 && Config{}.terrainPrefetchAhead == 16 && !Installed() && !g_want.load(),
-        "terrain slots: both keys 0 by default, nothing hooked");
-  Tick(false, 16, 0, 1e9);
+  Check(Config{}.terrainPrefetchSpanSec == 0 && !Installed() && !g_want.load(), "terrain slots: the key 0 by default, nothing hooked");
+  Tick(0, 1e9);
   Check(!Installed() && !g_want.load(), "terrain slots: keys 0: the worker's tick installs nothing");
 
-  bool clean = true, drew = true;
-  for (int ahead : {1, 2, 3, 8, 16, 32}) {
-    for (int n : {0, 1, 2, 5, 40}) {
-      Rig r;
-      std::vector<uint8_t*> v;
-      for (int i = 0; i < n; ++i) v.push_back(r.Item()), v.back()[0] = static_cast<uint8_t>(i & 1);
-      r.Group(v), r.Group({}), r.Group(v);
-      r.Seal();
-      start(WantOf(true, ahead, true));
-      call(r);
-      clean = clean && !g_fault.load() && g_acc[1].st.lost == 0 && g_acc[1].st.steps == static_cast<uint64_t>(2 * n) &&
-              g_acc[1].st.hinted == static_cast<uint64_t>(n ? 2 * (n - 1) : 0);
-      drew = drew && r.log.size() == static_cast<size_t>(2 * n) && g_acc[1].items == static_cast<uint64_t>(2 * n) && g_acc[1].calls == 1;
-      for (int i = 0; i < n; ++i) drew = drew && r.log[i] == v[i] && r.cls[i] == (i & 1);
-    }
+  bool drew = true;
+  for (int n : {0, 1, 2, 5, 40}) {
+    Rig r;
+    std::vector<uint8_t*> v;
+    for (int i = 0; i < n; ++i) v.push_back(r.Item()), v.back()[0] = static_cast<uint8_t>(i & 1);
+    r.Group(v), r.Group({}), r.Group(v);
+    r.Seal();
+    start(true);
+    call(r);
+    drew = drew && r.log.size() == static_cast<size_t>(2 * n) && g_acc.items == static_cast<uint64_t>(2 * n) && g_acc.calls == 1;
+    for (int i = 0; i < n; ++i) drew = drew && r.log[i] == v[i] && r.cls[i] == (i & 1);
   }
-  Check(clean, "terrain slots: empty list, one item, many: each later item asked for once, no read past a list's end or behind an item's material");
   Check(drew, "terrain slots: DCS's draws unchanged: same items, order and class");
   {
     Rig r;  // no group at all
-    r.Seal(), start(WantOf(true, 16, true)), call(r);
-    Check(!g_fault.load() && g_acc[1].calls == 1 && g_acc[1].items == 0, "terrain slots: a call without groups");
-  }
-  {
-    Rig r;
-    uint8_t *a = r.Item(), *b = r.Item(), *c = r.Item(), *d = r.Item(), *dead = r.End(0);
-    c[0] = 2;  // rejected by DCS after reading its material pointer
-    r.Group({nullptr, a, nullptr, nullptr, c, b}), r.Group({dead, dead}), r.Group({d, nullptr});
-    r.Seal(), r.Skips({1});
-    start(WantOf(true, 16, true)), call(r);
-    Check(!g_fault.load() && g_acc[1].st.lost == 0 && r.log == std::vector<void*>({a, b, d}) && g_acc[1].st.hinted == 2,
-          "terrain slots: null items passed over, a group DCS skips never read, a rejected item kept in step");
+    r.Seal(), start(true), call(r);
+    Check(g_acc.calls == 1 && g_acc.items == 0, "terrain slots: a call without groups");
   }
   {
     Rig r;
     uint8_t *a = r.Item(), *b = r.Item();
     r.Group({a, b}), r.Seal();
-    start(WantOf(true, 16, true)), r.nested = true, call(r);
-    Check(!g_fault.load() && g_acc[1].st.lost == 0 && r.log.size() == 4 && g_acc[1].calls == 1 && !g_cur.self && !g_callTid.load(),
-          "terrain slots: a render call inside another keeps both places; timed once");
+    start(true), r.nested = true, call(r);
+    Check(r.log.size() == 4 && g_acc.calls == 1 && !g_callTid.load(), "terrain slots: a render call inside another is timed once");
   }
-  {
-    Rig r;
-    uint8_t* a = r.Item();
-    r.Group({a, r.End(0), a}), r.Seal();  // DCS itself would fault on the second: only here to see the guard
-    start(WantOf(true, 4, true));
-    r.ctx[0] = 0, tahead::Begin(g_cur, r.self);
-    const bool ok = StepGuarded(g_cur, a, r.ctx, 4, g_acc[1].st);
-    tahead::Begin(g_cur, r.self), g_use = WantOf(true, 4, true), g_callTid = GetCurrentThreadId();
-    const bool ok2 = StepGuarded(g_cur, a, r.ctx, 1, g_acc[1].st);
-    ItemHook<0>(nullptr, reinterpret_cast<void*>(8), r.ctx, r.self);
-    g_callTid = 0;
-    Check(ok && ok2 && g_acc[1].st.lost + g_fault.load() >= 1, "terrain slots: an item not in the list ends the read-ahead of that call");
-    Rig q;
-    q.Group({q.Item()}), q.Seal();
-    uint8_t* bad = reinterpret_cast<uint8_t*>(64);
-    memcpy(q.self + 0x10, &bad, 8);
-    g_fault = false, tahead::Begin(g_cur, q.self), g_callTid = GetCurrentThreadId();
-    ItemHook<0>(nullptr, nullptr, q.ctx, q.self);
-    g_callTid = 0;
-    Check(g_fault.load() && !g_cur.self && q.log.size() == 1, "terrain slots: a failed read turns it off, DCS's draw is still made");
-  }
-  {  // both keys off, another thread, and the OFF side of an A/B
+  {  // the key off, and another thread
     Rig r;
     uint8_t *a = r.Item(), *b = r.Item();
     r.Group({a, b}), r.Seal();
-    start(0), call(r);
-    const bool none = r.log.size() == 2 && !g_acc[0].frames && !g_acc[1].frames && !g_acc[0].items;
-    start(WantOf(true, 16, true));
+    start(false), call(r);
+    const bool none = r.log.size() == 2 && !g_acc.frames && !g_acc.items;
+    start(true);
     ptiming::g_topTid = 1, call(r), ptiming::g_topTid = GetCurrentThreadId();
-    Check(none && r.log.size() == 4 && !g_acc[1].frames, "terrain slots: wanted by nobody, or on another thread: DCS's call and nothing else");
-    start(WantOf(false, 16, true)), call(r);
-    const bool off = g_acc[0].items == 2 && g_acc[0].calls == 1 && g_acc[0].ticks && !g_acc[0].st.steps && !g_acc[1].frames;
-    perfgov::g_frames.fetch_add(1);
-    g_want = WantOf(true, 16, true), call(r), call(r);
-    Check(off && g_acc[1].frames == 1 && g_acc[1].calls == 2 && g_acc[1].items == 4 && g_acc[1].st.steps == 4 && g_acc[0].items == 2,
-          "terrain slots: off side timed and counted the same way without a step; the sides never mix");
-    r.during = [](Rig&) { g_want = WantOf(false, 16, true); };  // the key changes inside a call
+    Check(none && r.log.size() == 4 && !g_acc.frames, "terrain slots: wanted by nobody, or on another thread: DCS's call and nothing else");
+    start(true), call(r), call(r);
+    const bool timed = g_acc.frames == 1 && g_acc.calls == 2 && g_acc.items == 4 && g_acc.ticks;
     perfgov::g_frames.fetch_add(1), call(r);
-    Check(g_acc[1].items == 6 && g_acc[1].st.steps == 6, "terrain slots: a changed key waits for the next frame");
+    Check(timed && g_acc.frames == 2 && g_acc.calls == 3 && g_acc.items == 6, "terrain slots: frames, calls and items counted and timed");
   }
   {
     Rig r;
     uint8_t *a = r.Item(), *b = r.Item();
     b[0] = 1, r.Group({a, b}), r.Seal();
     static const Observer o = {"test", &ObsRender, &ObsItem}, o2 = {"second", &ObsRender, &ObsItem};
-    start(WantOf(true, 16, true)), g_obs = &o, call(r);
+    start(true), g_obs = &o, call(r);
     const std::string second = SetObserver(&o2);
-    Check(g_renders == 1 && g_items == 102 && r.log.size() == 2 && g_acc[1].st.steps == 2, "terrain slots: an observer and the read-ahead on one hook, each item drawn once");
+    Check(g_renders == 1 && g_items == 102 && r.log.size() == 2 && g_acc.items == 2, "terrain slots: an observer and the timer on one hook, each item drawn once");
     Check(second == "the terrain item slots are watched by test" && g_obs.load() == &o, "terrain slots: a second observer is refused by name");
     Check(RemoveObserver(&o2) && g_obs.load() == &o && RemoveObserver(&o) && !g_obs.load(), "terrain slots: only its owner takes an observer out");
   }
   {
     const Held old = HoldDuring(&ArmOld), now = HoldDuring(&Arm);
-    Check(!old.draws && !old.counts && !old.place, "terrain slots: the planted fault is caught: draws lost, counts and place in the list gone");
+    Check(!old.draws && !old.counts && !old.place, "terrain slots: the planted fault is caught: draws and counts lost");
     Check(now.draws, "terrain slots: a call held inside the hook during a reinstall makes every draw");
-    Check(now.counts && now.place, "terrain slots: and keeps its counts, its place in the list and the call depth");
+    Check(now.counts && now.place, "terrain slots: and keeps its counts and the call depth");
     Rig r;
-    r.Group({r.Item()}), r.Seal(), start(WantOf(true, 16, true)), call(r);
+    r.Group({r.Item()}), r.Seal(), start(true), call(r);
     g_swapDone = true, g_reset = true, call(r);
-    const bool waits = g_reset.load() && g_acc[1].calls == 2;
+    const bool waits = g_reset.load() && g_acc.calls == 2;
     perfgov::g_frames.fetch_add(1), call(r);
-    Check(waits && !g_reset.load() && !g_swapDone.load() && g_acc[1].frames == 1 && g_acc[1].calls == 1,
+    Check(waits && !g_reset.load() && !g_swapDone.load() && g_acc.frames == 1 && g_acc.calls == 1,
           "terrain slots: keys on again: the render thread drops the old counts itself, at a frame's start");
   }
   ModuleGone();
   ItemsLeave();
-  g_want = WantOf(true, 16, true);
+  g_want = true;
   qvexit::g_exiting = true;
-  tslots::Quiesce(), tslots::Tick(true, 16, 5, 1e9);
+  tslots::Quiesce(), tslots::Tick(5, 1e9);
   const std::string closing = tslots::Install(), items = titem::Install(1e9);
-  tslots::Publish(5), titem::Publish();
+  tslots::Publish(true), titem::Publish();
   const bool late = !g_want.load() && !titem::g_on.load();
   qvexit::g_exiting = false;
   Check(late, "terrain slots: a key taken up just as DCS closes is put back at once");
-  Check(!g_want.load() && !Installed() && closing == "DCS is closing" && !items.empty(), "terrain slots: once DCS closes nothing is wanted, read ahead or hooked any more");
-  Acc a[2];
-  a[0].frames = 10, a[0].calls = 100, a[0].items = 82700, a[0].ticks = 40000000;
-  a[1] = a[0], a[1].ticks = 35000000, a[1].st.steps = 82700, a[1].st.hinted = 80000;
-  const auto l = FormatLines(a, 5, 16, 1e9, 2.5, nullptr, false);
-  Check(l.size() == 2 && l[0] == "terrain span: on=0 ahead=0 sec=5.0 frames=10 calls=10.00 items=8270.0 span_ms=4.0000 steps=0.0 asked=0.0 lost=0 hook_ns=2.50 observer=- fault=0" &&
-            l[1].find("on=1 ahead=16") != std::string::npos && l[1].find(" span_ms=3.5000 steps=8270.0 asked=8000.0 ") != std::string::npos,
+  Check(!g_want.load() && !Installed() && closing == "DCS is closing" && !items.empty(), "terrain slots: once DCS closes nothing is wanted or hooked any more");
+  Acc a;
+  const bool none = FormatLine(a, 5, 1e9, 2.5, nullptr).empty();
+  a.frames = 10, a.calls = 100, a.items = 82700, a.ticks = 40000000;
+  Check(none && FormatLine(a, 5, 1e9, 2.5, nullptr) == "terrain span: on=0 ahead=0 sec=5.0 frames=10 calls=10.00 items=8270.0 span_ms=4.0000 steps=0.0 asked=0.0 lost=0 hook_ns=2.50 observer=- fault=0",
         "terrain slots: lines, per frame");
   const double h = HookTicks() * 1e9 / (g_tscHz > 0 ? g_tscHz : 4.7e9);
   printf("     the item hook: %.2f ns a call\n", h);
   Check(h >= 0 && h < 1000 && g_matOrig[0] == &Rig::Draw<0>, "terrain slots: the hook's own price is measured and leaves nothing behind");
-  g_want = 0, g_fault = false, g_terrOrig = nullptr, g_matOrig[0] = g_matOrig[1] = nullptr, g_acc[0] = g_acc[1] = Acc{}, g_frame = ~0ull, g_use = 0;
+  g_want = false, g_terrOrig = nullptr, g_matOrig[0] = g_matOrig[1] = nullptr, g_acc = Acc{}, g_frame = ~0ull;
   ptiming::g_topTid = topTid, perfgov::g_frames = frames;
 }
 
