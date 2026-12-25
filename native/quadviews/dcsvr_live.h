@@ -177,7 +177,7 @@ inline std::string Word(std::string value) {
 
 // What the section rules compare against (layer.cpp ParseConfigurationStatement).
 struct Context {
-    std::string application;  // XrApplicationInfo's name ("DCS World")
+    std::string application;  // XrApplicationInfo's name ("DCS")
     std::string executable;   // "DCS.exe"
     std::string runtime;      // the runtime's name
     std::string system;       // the system's name

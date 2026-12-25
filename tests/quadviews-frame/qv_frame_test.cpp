@@ -4,7 +4,8 @@
 // And a scene of directions in space seen through each view layout of view_layouts.h, the head turning, the gaze moving
 // and the lenses drifting apart: every texel submitted must show the colour of its own direction, in both eyes, and
 // neither eye may get fewer pixels than its view asks for (patches 0049-0050). With Far depth, the right focus image a
-// little narrower than the left one: the warp must run on every frame that has depth (patch 0052).
+// little narrower than the left one: the warp must run on every frame that has depth (patch 0052). And with the focus
+// views' field of view handed back as DCS can: the next frame's, located while this one was drawn (patch 0054).
 // Usage: qv_frame_test <layer.dll> <empty folder>          every case, key 0 and key 1, each in a process of its own
 //        qv_frame_test <layer.dll> <folder> <case> <file>  one of them (settings.cfg in <folder>), its result to <file>
 #include "../quadviews-locate/pretend_runtime.h"
@@ -24,6 +25,16 @@ namespace {
     struct Size {
         uint32_t w, h;
     };
+    // The field of view the application hands back for the focus views in xrEndFrame. The pictures are drawn with the
+    // frame's own, except where it says so.
+    enum class Back {
+        Own,
+        Next,         // the next frame's, located before this one ends; the next frame draws with it
+        FirstOfTwo,   // the frame located twice, the gaze elsewhere the second time: drawn with and handed back the first
+        SecondOfTwo,  // or the second
+        Unknown,      // the frame ends with a display time that was never located
+        DrawnNext,    // the next frame's, and drawn with it (no DCS): it stands
+    };
     struct Case {
         const wchar_t* name;
         const char* settings;
@@ -33,6 +44,8 @@ namespace {
         const char* says;   // what the log says with the key on ("" nothing)
         bool scene = false; // the scene of directions: its layout is the name's part before the '+'
         bool tracked = false;
+        Back back = Back::Own;
+        const char* application = "DCS";
     };
 #define COMMON "smoothen_focus_view_edges=0.2\ndcsvr_sharpen_taper=1\n"
     constexpr uint64_t Texels(Size s) { return uint64_t(s.w) * s.h * 8; }
@@ -68,6 +81,11 @@ namespace {
                         {L##layout "+far", FAR_DEPTH, {}, {}, false, 0, "", true, true}
         THROUGH("a"), THROUGH("b"), THROUGH("b-right"), THROUGH("c"), THROUGH("c-heights"), THROUGH("d"), THROUGH("e"), THROUGH("f"),
         THROUGH("f-uneven"), THROUGH("g"),
+#define BACK(how, settings, back, ...) {L"a+tracked-" how, settings, {}, {}, false, 0, "", true, true, back, ##__VA_ARGS__}
+        BACK(L"next", STEADY, Back::Next), BACK(L"next-layers", LAYERS, Back::Next), BACK(L"next-far", FAR_DEPTH, Back::Next),
+        BACK(L"next-dcs-world", STEADY, Back::Next, "DCS World"), BACK(L"first-of-two", STEADY, Back::FirstOfTwo),
+        BACK(L"second-of-two", STEADY, Back::SecondOfTwo), BACK(L"unknown", STEADY, Back::Unknown),
+        BACK(L"other-application", STEADY, Back::DrawnNext, "Another"),
     };
     constexpr int Frames = 9;
     const Case* g_test = nullptr;
@@ -324,7 +342,7 @@ namespace {
             const std::wstring name(test->name);
             for (const auto& layout : layouts::All)
                 if (name.substr(0, name.find(L'+')) == layout.name) SetEyes(layout, 200);
-            farDepth = name.find(L"+far") != std::wstring::npos;
+            farDepth = test->settings == std::string(FAR_DEPTH);
             g_tracker = test->tracked;
             g_gazeValid = true;
         }
@@ -337,6 +355,7 @@ namespace {
         g_waitImage = WaitImage;
         g_releaseImage = ReleaseImage;
         g_endFrame = Submit;
+        g_application = test->application;
         const Layer layer = StartLayer(argv[1]);
         GET(xrGetSystem);
         GET(xrEnumerateViewConfigurationViews);
@@ -389,24 +408,52 @@ namespace {
             }
         };
         makeChains(false);
+        const float apart[2] = {g_eyes.inHead[0].position.x, g_eyes.inHead[1].position.x};
+        // The head turns 1.5 degrees a frame, the gaze goes the other way, the lenses drift apart by 1 mm.
+        const auto pose = [&](int f, float aside) {
+            const float turn = 0.0131f * float(f), look = -0.02f * float(f - 3) + aside;
+            g_head.orientation = Times({0.f, std::sin(turn), 0.f, std::cos(turn)}, {std::sin(turn / 2), 0.f, 0.f, std::cos(turn / 2)});
+            g_gaze.orientation = {0.f, std::sin(look), 0.f, std::cos(look)};
+            for (int e = 0; e < 2; e++) g_eyes.inHead[e].position.x = apart[e] + (e ? 1.f : -1.f) * 0.0000625f * float(f + 1);
+        };
+        const auto timeOf = [](int f) { return XrTime(1'000'000'000 + f * 11'000'000ll); };
+        struct Four {
+            XrView view[4];
+        };
+        const auto locateViews = [&](int f) {
+            XrViewLocateInfo locate{XR_TYPE_VIEW_LOCATE_INFO, nullptr, XR_VIEW_CONFIGURATION_TYPE_PRIMARY_QUAD_VARJO, timeOf(f), (XrSpace)3};
+            XrViewState state{XR_TYPE_VIEW_STATE};
+            Four four;
+            for (XrView& v : four.view) v = {XR_TYPE_VIEW};
+            uint32_t count = 0;
+            Need(xrLocateViews(session, &locate, &state, 4, &count, four.view) == XR_SUCCESS && count == 4, "four views located");
+            return four;
+        };
+        const auto focusApart = [](const Four& a, const Four& b) { return std::fabs(a.view[2].fov.angleLeft - b.view[2].fov.angleLeft); };
+        const bool ahead = test->back == Back::Next || test->back == Back::DrawnNext, twice = test->back == Back::FirstOfTwo || test->back == Back::SecondOfTwo;
+        Four next{};
         for (int f = 0; f < Frames; f++) {
             if (test->resize && (f == 3 || f == 6)) makeChains(f == 3);
             XrFrameState frameState{XR_TYPE_FRAME_STATE};
             Need(xrWaitFrame(session, nullptr, &frameState) == XR_SUCCESS && xrBeginFrame(session, nullptr) == XR_SUCCESS, "a frame begins");
-            const XrTime time = 1'000'000'000 + f * 11'000'000ll;
-            if (test->scene) {
-                // The head turns 1.5 degrees a frame, the gaze goes the other way, the lenses drift apart by 1 mm.
-                const float turn = 0.0131f * float(f), look = -0.02f * float(f - 3);
-                g_head.orientation = Times({0.f, std::sin(turn), 0.f, std::cos(turn)}, {std::sin(turn / 2), 0.f, 0.f, std::cos(turn / 2)});
-                g_gaze.orientation = {0.f, std::sin(look), 0.f, std::cos(look)};
-                for (int e = 0; e < 2; e++) g_eyes.inHead[e].position.x += (e ? 1.f : -1.f) * 0.0000625f;
+            if (test->scene) pose(f, 0);
+            Four own = ahead && f ? next : locateViews(f);
+            if (twice) {
+                // Elsewhere by more than the gaze filter holds still.
+                pose(f, 0.06f);
+                const Four second = locateViews(f);
+                Need(focusApart(own, second) > 0.02f, "the second time the focus is elsewhere");
+                if (test->back == Back::SecondOfTwo) own = second;
             }
-            XrViewLocateInfo locate{XR_TYPE_VIEW_LOCATE_INFO, nullptr, XR_VIEW_CONFIGURATION_TYPE_PRIMARY_QUAD_VARJO, time, (XrSpace)3};
-            XrViewState state{XR_TYPE_VIEW_STATE};
-            XrView located[4];
-            for (XrView& v : located) v = {XR_TYPE_VIEW};
-            uint32_t count = 0;
-            Need(xrLocateViews(session, &locate, &state, 4, &count, located) == XR_SUCCESS && count == 4, "four views located");
+            if (ahead) {
+                pose(f + 1, 0);
+                next = locateViews(f + 1);
+                Need(f == 0 || focusApart(own, next) > 0.01f, "the next frame's focus is elsewhere");
+            }
+            if (test->scene) pose(f, 0);
+            XrView (&located)[4] = own.view;
+            if (test->back == Back::DrawnNext)
+                for (int v = 2; v < 4; v++) located[v].fov = next.view[v].fov;
             XrCompositionLayerProjectionView submitted[4];
             for (int v = 0; v < 4; v++) {
                 uint32_t index = 0;
@@ -418,12 +465,12 @@ namespace {
                 const std::vector<uint8_t> picture = test->scene ? View(located[v], sizes[v]) : Picture(sizes[v], uint32_t(f * 4 + v));
                 g_context->UpdateSubresource(textures[index].texture, 0, nullptr, picture.data(), sizes[v].w * 4, 0);
                 Need(xrReleaseSwapchainImage(chains[v], nullptr) == XR_SUCCESS, "it is released");
-                submitted[v] = {XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW, nullptr, located[v].pose, located[v].fov,
+                submitted[v] = {XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW, nullptr, located[v].pose, (ahead && v > 1 ? next.view : located)[v].fov,
                                 {chains[v], {{0, 0}, {int32_t(sizes[v].w), int32_t(sizes[v].h)}}, 0}};
             }
             XrCompositionLayerProjection projection{XR_TYPE_COMPOSITION_LAYER_PROJECTION, nullptr, 0, (XrSpace)3, 4, submitted};
             const XrCompositionLayerBaseHeader* layers[] = {reinterpret_cast<const XrCompositionLayerBaseHeader*>(&projection)};
-            XrFrameEndInfo end{XR_TYPE_FRAME_END_INFO, nullptr, time, XR_ENVIRONMENT_BLEND_MODE_OPAQUE, 1, layers};
+            XrFrameEndInfo end{XR_TYPE_FRAME_END_INFO, nullptr, timeOf(f) + (test->back == Back::Unknown ? 3'000'000 : 0), XR_ENVIRONMENT_BLEND_MODE_OPAQUE, 1, layers};
             if (farDepth) PushDepth(argv[1], located, sizes, uint64_t(f) + 1);
             Need(xrEndFrame(session, &end) == XR_SUCCESS, "the frame is submitted");
             if (farDepth) warped += (reinterpret_cast<uint32_t (*)()>(GetProcAddress(GetModuleHandleW(argv[1]), "DcsVr_QuadViewsDisparityStatus"))() & 2) != 0;

@@ -26,7 +26,7 @@ if ($LASTEXITCODE -ne 0) { throw 'Quad Views dependencies failed.' }
 # sources, plus whole files of its own from native/quadviews (see below).
 $quadPatches = @(Get-ChildItem -LiteralPath (Join-Path $workspaceRoot 'patches/quadviews') -Filter '*.patch' -File -ErrorAction SilentlyContinue | Sort-Object Name)
 if ($quadPatches.Count -eq 0) { throw 'No Quad Views patches found in patches/quadviews: the build would ship Quad Views without DCS Control''s changes.' }
-$ownSources = @('dcsvr_gaze.h', 'dcsvr_headtrack.h', 'dcsvr_perception.h', 'dcsvr_temporal_cs.hlsl', 'dcsvr_depthwarp.h', 'dcsvr_depthwarp_cs.hlsl', 'dcsvr_coverage_cs.hlsl',
+$ownSources = @('dcsvr_gaze.h', 'dcsvr_focus_area.h', 'dcsvr_headtrack.h', 'dcsvr_perception.h', 'dcsvr_temporal_cs.hlsl', 'dcsvr_depthwarp.h', 'dcsvr_depthwarp_cs.hlsl', 'dcsvr_coverage_cs.hlsl',
     'dcsvr_depthwarp_ps.hlsli', 'dcsvr_depth_import.h', 'dcsvr_depth_export.h', 'dcsvr_live.h', 'dcsvr_twolayer_ps.hlsl',
     'dcsvr_threeviews.h', 'dcsvr_bandmatch.h', 'dcsvr_bandmatch_cs.hlsl', 'dcsvr_paths.h')
 # What the patched tree is made from: every patch (name and LF text) and every own source, as one hash.
@@ -237,15 +237,16 @@ function Invoke-QvTest([string]$Name, [string[]]$Arguments) {
 # depth built in, the composition with its constants at 0 (and a field bound that must not be read) against the shader
 # without Far depth, both as source and as the DLL's own bytecode.
 Invoke-QvTest 'qv_composition_test' @((Join-Path $quadRoot 'openxr-api-layer'), (Join-Path $quadRoot 'external/FidelityFX-CAS/ffx-cas'), (Join-Path $quadRoot 'obj/x64/Release/ProjectionPS.h'), $foveatedCompose)
-# The saccade lead and the fixation deadzone on simulated gaze (2X and 3X frame times, tracker noise, blinks).
+# The saccade lead and the fixation deadzone on simulated gaze (2X and 3X frame times, tracker noise, blinks); which
+# focus area a frame was drawn with and the log's line on it (patch 0054).
 # Live settings: the parser against Quad Views' section rules and file order, non-live keys never applied, no parse
 # while the files' stamps stay, the non-blocking hand-over and the thread-pool poll (C++17, as the layer).
 # The layer's own log and folders by their wide paths (patch 0040): the log opens and is written under Polish and
 # CJK LOCALAPPDATA folders, paths reach the log as UTF-8 without throwing (C++17, as the layer).
 # The built DLL before a pretend runtime (a WARP device, no loader): the focus views are filled with and without a valid
 # view pose (patch 0045); whole frames with one sharpened picture for both eyes and with one per eye, the submitted
-# images the same to the byte and the memory counted (patch 0046); Turbo with one thread and with two, no call held up and
-# every frame in the runtime's order (patch 0053).
+# images the same to the byte and the memory counted (patch 0046), and with another frame's focus area handed back, as DCS
+# can (patch 0054); Turbo with one thread and with two, no call held up and every frame in the runtime's order (patch 0053).
 $cpuOnly = @(@{ Name = 'qv_gaze_test' }, @{ Name = 'qv_live_test' }, @{ Name = 'qv_paths_test'; Arguments = @((Join-Path $qvTest 'paths')) },
     @{ Name = 'qv_locate_test'; Arguments = @($builtDll, (Join-Path $qvTest 'locate')) },
     @{ Name = 'qv_frame_test'; Arguments = @($builtDll, (Join-Path $qvTest 'frame')) },

@@ -122,7 +122,7 @@ public static partial class Diagnostics
         return new(bypassed ? "bypassed" : runtime is not null ? "ran" : "started", application, runtime, eye, logTime);
     }
 
-    /// <summary>"DCS World (DCS.exe)": the layer writes the executable's name in brackets after the application name.</summary>
+    /// <summary>"DCS (DCS.exe)": the layer writes the executable's name in brackets after the application name.</summary>
     internal static bool IsDcsApplication(string application)
     {
         var open = application.LastIndexOf('(');

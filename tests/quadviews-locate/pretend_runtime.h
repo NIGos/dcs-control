@@ -212,6 +212,7 @@ namespace {
         XrInstance instance = XR_NULL_HANDLE;
     };
     // The DLL loaded and its instance made, as the loader does it for DCS.
+    const char* g_application = "DCS";  // DCS's own name for itself
     Layer StartLayer(const wchar_t* dll) {
         Layer result;
         XrNegotiateApiLayerRequest& request = result.request;
@@ -238,7 +239,7 @@ namespace {
         layerInfo.nextInfo = &next;
         const char* extensions[] = {XR_VARJO_QUAD_VIEWS_EXTENSION_NAME, XR_KHR_D3D11_ENABLE_EXTENSION_NAME};
         XrInstanceCreateInfo create{XR_TYPE_INSTANCE_CREATE_INFO};
-        strcpy_s(create.applicationInfo.applicationName, "DCS World");
+        strcpy_s(create.applicationInfo.applicationName, g_application);
         create.applicationInfo.apiVersion = XR_MAKE_VERSION(1, 0, 0);
         create.enabledExtensionCount = 2;
         create.enabledExtensionNames = extensions;

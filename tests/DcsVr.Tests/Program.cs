@@ -3662,7 +3662,8 @@ Test("The pilot's own Quad Views with its Turbo mode on is turned off with frame
     foreach (var (text, runtime, expected) in new[] {
         (shipped, "Pimax OpenXR", true), (shipped, "VirtualDesktopXR", true), (shipped, "SteamVR/OpenXR", false),
         ("", "Pimax OpenXR", true), ("turbo_mode=0\r\n", "Pimax OpenXR", false), ("#turbo_mode=0\n", "Pimax OpenXR", true), ("turbo_mode=off\n", "Pimax OpenXR", true),
-        ("[exe:DCS]\nturbo_mode=0\n", "Pimax OpenXR", false), ("[exe:Other]\nturbo_mode=0\n", "Pimax OpenXR", true), ("[app:DCS World]\nturbo_mode= 0\n", "Pimax OpenXR", false),
+        ("[exe:DCS]\nturbo_mode=0\n", "Pimax OpenXR", false), ("[exe:Other]\nturbo_mode=0\n", "Pimax OpenXR", true), ("[app:DCS]\nturbo_mode= 0\n", "Pimax OpenXR", false),
+        ("[app:DCS World]\nturbo_mode=0\n", "Pimax OpenXR", true), // DCS calls itself "DCS": the layer skips this section
         ("turbo_mode=0\n[Varjo]\nturbo_mode=1\n", "Pimax OpenXR", false),
         // A headset's name: not known here, so it can only turn Turbo on.
         ("[Pimax Crystal]\nturbo_mode=0\n", "Pimax OpenXR", true), ("turbo_mode=0\n[Pimax Crystal]\nturbo_mode=1\n", "Pimax OpenXR", true) })

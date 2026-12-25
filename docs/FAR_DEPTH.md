@@ -143,8 +143,8 @@ must match exactly once (the build stops otherwise):
 `dcsvrFarDepthFrame`, once per display time (another projection layer of the same frame gets the same answer):
 
 1. The thread submitting frames becomes the render thread: pushes from any other thread are refused (code 6).
-2. Each eye's orientation (the pose DCS submitted) and focus frustum (Quad Views' FOV for that display time, the DCS
-   quirk's record, as the composition uses).
+2. Each eye's orientation (the pose DCS submitted) and focus frustum (Quad Views' FOV for that display time, as the
+   composition uses it: `dcsvrFocusDrawn`, 0054).
 3. `DepthImport::Validate` (each eye's focus aspect from its focus image, coverage required unless
    `allow_unmasked`) for an opaque layer outside the focus debug view; with valid depth, each eye's `JitterCentreEstimator` takes gProj with Quad
    Views' focus frustum as the reference.
