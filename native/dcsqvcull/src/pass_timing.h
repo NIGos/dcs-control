@@ -102,8 +102,8 @@ std::atomic<BoundaryFn> g_lateBoundary{nullptr};
 using UploadObserverFn = void (*)(ID3D11DeviceContext* c, ID3D11Resource* r, UINT sub, const D3D11_BOX* box,
                                   const void* src);
 std::atomic<UploadObserverFn> g_uploadObserver{nullptr};
-// Frame id of the last top-level execute: the per-frame boundary of the pass timeline, the chain census and the
-// per-eye live capture. Live DCS passes 0 as execute's frame argument (2026-11-11 s1_airfield: one frame id over
+// Frame id of the last top-level execute: the per-frame boundary of the pass timeline and the chain
+// census. Live DCS passes 0 as execute's frame argument (2026-11-11 s1_airfield: one frame id over
 // 66 s, so every per-frame figure was the window total), so the id is the quad-view frame counter (views.inc
 // g_quadFrame, incremented once per quad-view collect on the render thread, before the frame's first pass); the
 // argument only until that counter starts. Latched at each top-level execute, so a pass tree never spans two ids.
