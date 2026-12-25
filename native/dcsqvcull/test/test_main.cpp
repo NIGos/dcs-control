@@ -1049,6 +1049,7 @@ int main(int argc, char** argv) {
   if (getenv("QV_TCULL_ONLY")) {  // [D3D] TreeCull: the observer and the lever
     tculltest::Run();
     tculltest::RunLever();
+    tculltest::Small();
     PrintSummary();
     return g_fail ? 1 : 0;
   }
@@ -3082,7 +3083,8 @@ int main(int argc, char** argv) {
   }
   if (QvGroup("cbsharetest")) cbsharetest::Run();  // [Suite] CbShareCount: repeats in a frame, the upload timer, lines
   if (QvGroup("tculltest")) tculltest::Run();   // [D3D] TreeCull: the distant trees' compute cull, the observer
-  if (QvGroup("tculltest lever")) tculltest::RunLever();   // ... and the lever
+  if (QvGroup("tculltest lever")) tculltest::RunLever();   // ... the lever
+  if (QvGroup("tculltest small")) tculltest::Small();   // ... and its small batches (packed draws of the distant trees)
   if (QvGroup("alltest")) {
     subvar::NoWrap noWrap;  // as cculltest
     alltest::Run();         // every lever of a new 0.8 user at once: random scenes, random events, against DCS's plain drawing

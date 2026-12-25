@@ -50,7 +50,7 @@ const Cost kCosts[] = {
     {"r10xr", 21}, {"regress07test", 6}, {"r94", 210}, {"r95test", 162000}, {"r101test", 7900}, {"r64test", 0}, {"r144test", 45}, {"mktest", 0},
     {"bsgate", 0}, {"pctest", 330}, {"gatest", 0}, {"gaptest", 95}, {"estest", 2200}, {"vfixtest", 4500}, {"vbsptest", 610}, {"vbpintest", 4300},
     {"vbpinhw", 0}, {"eskiptest", 150}, {"eskiplivetest", 8}, {"sx2test", 1700}, {"bbpktest", 10000}, {"bbflattest", 1600}, {"eotest", 32000},
-    {"shcattest", 9}, {"rtmtest", 92}, {"invtest", 880}, {"suite", 7900}, {"tculltest lever", 199000}, {"tculltest", 199000}, {"eiskiptest", 19000},
+    {"shcattest", 9}, {"rtmtest", 92}, {"invtest", 880}, {"suite", 7900}, {"tculltest small", 200000}, {"tculltest lever", 182000}, {"tculltest", 17000}, {"eiskiptest", 19000},
     {"tholdtest", 12000}, {"towntest", 6300}, {"startest", 3600}, {"verttest", 3400}, {"scopetest", 2300}, {"trectest", 1600}, {"tslotstest", 1400},
     {"zerotiles", 1400}, {"cliptiles", 520}, {"trecq23", 440}, {"clipwatch", 120}, {"grtex", 13}, {"cbsharetest", 2}, {"tcentest", 2},
 };

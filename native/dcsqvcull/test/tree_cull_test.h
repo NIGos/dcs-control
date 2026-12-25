@@ -1574,7 +1574,6 @@ void RunLever() {
   Lever("WARP", false);
   Lever("WARP, eight vertices", false, nullptr, 1);
   Lever("WARP, speedtree4.1's two draws", false, nullptr, 2, true);
-  Small();
 }
 void RunLeverGpu() {
   estest::g_hardware = true;
