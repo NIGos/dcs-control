@@ -118,7 +118,7 @@ const NotParts kNotParts[] = {
      "govDwellSec govMinGainPct govTrialSec govRecheckSec govRevertBackoffSec govCadenceGpuPct govCadenceFreePct "
      "govCadenceRenderPct govCadenceReachPct"},
     {"measurement, test or log only: acts while a suite, benchmark, probe or dump runs (dev ini), or only logs",
-     "cubeOverlapLogSec statsIntervalSec dumpViews benchBlocks benchBlockSec benchSettleSec benchAutoStartSec benchThreadsB "
+     "cubeOverlapLogSec statsIntervalSec dumpViews benchBlocks benchBlockSec benchSettleSec benchAutoStartSec "
      "profileSeconds profileThreads profilePeriodMs profilePayload suiteProfile suiteSelfTest suiteBenchPartition suiteBenchIsolation "
      "suiteBenchTimerRes diagnostics suiteBenchAllocSlabs suiteBenchTexDedupe suiteBenchEngine "
      "motionSeconds suiteQuick suiteBenchTriPlain suiteBenchCbSkip suiteBenchMicro suiteBenchCostWeights suiteTerrain "
@@ -152,7 +152,7 @@ const NotParts kNotParts[] = {
      "suiteCheckBoundCacheVerify rtmLightDiag rtmEmptyIndirect rtmEmptyEvery rtmEmptyOracle rtmEmptyOracleEvery rtmEmptyOracleDump rtmEmptyItemsCount rtmEmptyItemsCountDir rtmEmptyItemsSkip rtmEmptyItemsSkipList rtmEmptyItemSkipSplit rtmEmptyItemSkipVertSplit rtmEmptyItemSkipLeanSplit rtmEmptyItemSkipCascadeSplit rtmTerrainRt "
      "rtmLogSec rtmBlock ownCensusOn ownCensusLogSec ownCensusBlock "
       "tcenOn tcenSec tcenEvery tcenBlock trecObserve trecReplay trecVerify trecVerifySec trecAlternate trecLogSec trecBlock tholdOn tholdWithSkip tholdSample tholdLogSec tholdBlock "
-     "suiteBenchFilter suiteBenchCull suiteBenchThreads suiteBenchTimer d3dMeter recorderDetail logCensus costTiming maskReplayCensus perfIntervalSec "
+     "suiteBenchFilter suiteBenchCull suiteBenchTimer d3dMeter recorderDetail logCensus costTiming maskReplayCensus perfIntervalSec "
      "reloadFrameTimes vramIntervalSec devTrimAfterFlySec devOffPartsTest waterFrustumLog logicWait "
      "frameBudget frameBudgetMaxUs treeCullLogSec treeCullCheck computeCullLogSec stereoTerrain stereoTerrainArm computeCullCheck"},
     {"perception / visual feature (Depth boost, far depth, Framegen exports, night tone): not an engine "
@@ -250,9 +250,9 @@ void Registration() {
   std::set<std::string> none;
   for (const EnginePart& p : kEngineParts)
     if (p.gate == kGateNone) none.insert(p.name);
-  Check(none == std::set<std::string>{"peripheral exclusion", "collect threads max",
+  Check(none == std::set<std::string>{"peripheral exclusion",
                                       "D3D state filter (old)", "fine timer resolution"},
-        "invariants: only the four research experiments ([Cull] Enabled, CollectThreadsMax, [D3D] "
+        "invariants: only the three research experiments ([Cull] Enabled, [D3D] "
         "Filter, FineTimerResolution) are outside the kill switch");
 }
 
@@ -536,7 +536,7 @@ const KeyVal kModuleOnlyOn[] = {
     {L"Effects", L"SkipSameConstantUpload", L"1"}, {L"General", L"LowPowerPacer", L"1"}, {L"D3D", L"FxApplySkip", L"2"},
     {L"Views", L"LampLight", L"1"}, {L"Views", L"FarGroundShade", L"1"}, {L"Views", L"SunGlare", L"1"},  // view_fix.h (default 0)
     {L"Views", L"ThreeViews", L"1"},       {L"Cull", L"Enabled", L"1"},
-    {L"Scene", L"CollectThreadsMax", L"8"}, {L"Scene", L"FineTimerResolution", L"1"},
+    {L"Scene", L"FineTimerResolution", L"1"},
     {L"D3D", L"Filter", L"1"},            {L"General", L"Diagnostics", L"0"},
     {L"D3D", L"BillboardPinAtCreation", L"1"}, {L"Water", L"MergeWaterSample", L"1"},  // F9 (module only, default 0)
     {L"RtMeasure", L"EmptySkip", L"1"}, {L"Dev", L"EmptySkipResearch", L"1"}, {L"RtMeasure", L"EmptySkip2", L"1"},  // audit I3

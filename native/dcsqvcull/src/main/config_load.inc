@@ -137,14 +137,12 @@ void LoadConfig(bool initial) {
   c.saccadeHoldFrames = GetPrivateProfileIntW(L"Cull", L"SaccadeHoldFrames", 6, ini.c_str());
   c.focusRatio = ReadDouble(L"Cull", L"FocusRatio", c.focusRatio, ini);
   c.apexTolerance = ReadDouble(L"Cull", L"ApexTolerance", c.apexTolerance, ini);
-  c.collectThreadsMax = GetPrivateProfileIntW(L"Scene", L"CollectThreadsMax", 0, ini.c_str());
   c.statsIntervalSec = GetPrivateProfileIntW(L"Log", L"StatsIntervalSec", 10, ini.c_str());
   c.dumpViews = GetPrivateProfileIntW(L"Log", L"DumpViews", 0, ini.c_str());
   c.benchBlocks = GetPrivateProfileIntW(L"Bench", L"Blocks", c.benchBlocks, ini.c_str());
   c.benchBlockSec = GetPrivateProfileIntW(L"Bench", L"BlockSec", c.benchBlockSec, ini.c_str());
   c.benchSettleSec = ReadDouble(L"Bench", L"SettleSec", c.benchSettleSec, ini);
   c.benchAutoStartSec = GetPrivateProfileIntW(L"Bench", L"AutoStartSec", 0, ini.c_str());
-  c.benchThreadsB = GetPrivateProfileIntW(L"Bench", L"ThreadsB", c.benchThreadsB, ini.c_str());
   c.suiteProfile = GetPrivateProfileIntW(L"Suite", L"Profile", 0, ini.c_str()) != 0;
   c.suiteSelfTest = GetPrivateProfileIntW(L"Suite", L"SelfTest", 0, ini.c_str()) != 0;
   c.suiteBenchPartition = GetPrivateProfileIntW(L"Suite", L"BenchPartition", 0, ini.c_str()) != 0;
@@ -697,7 +695,6 @@ void LoadConfig(bool initial) {
   c.fineTimer = GetPrivateProfileIntW(L"Scene", L"FineTimerResolution", 0, ini.c_str()) != 0;
   c.partitionBoost = GetPrivateProfileIntW(L"Scene", L"PartitionBoost", 0, ini.c_str()) != 0;
   c.suiteBenchCull = GetPrivateProfileIntW(L"Suite", L"BenchCull", 0, ini.c_str()) != 0;
-  c.suiteBenchThreads = GetPrivateProfileIntW(L"Suite", L"BenchThreads", 0, ini.c_str()) != 0;
   c.suiteBenchTimer = GetPrivateProfileIntW(L"Suite", L"BenchTimer", 0, ini.c_str()) != 0;
   c.d3dMeter = GetPrivateProfileIntW(L"D3D", L"Meter", 0, ini.c_str()) != 0;
   c.shaderTimeCache = GetPrivateProfileIntW(L"Timing", L"ShaderTimeCache", 1, ini.c_str()) != 0;
@@ -1055,9 +1052,9 @@ void ApplyLoadedConfig(const Config& c) {
   SetTimerResolution(c.fineTimer);
   g_d3dMode = c.d3dFilter ? 1 : 0;
   Log("config: enabled=%d debugHole=%d keepFraction=%.3f safetyNdc=%.3f saccadeDeg=%.2f "
-      "saccadeHold=%d focusRatio=%.2f apexTol=%.3f collectThreadsMax=%d",
+      "saccadeHold=%d focusRatio=%.2f apexTol=%.3f",
       c.enabled, c.debugHole, c.keepFraction, c.safetyNdc, c.saccadeDeg, c.saccadeHoldFrames,
-      c.focusRatio, c.apexTolerance, c.collectThreadsMax);
+      c.focusRatio, c.apexTolerance);
 }
 
 // R142 [Log] ReloadFrameTimes=1 (default 0, measure only): for each reload that changed a key, the frame intervals

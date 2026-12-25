@@ -208,7 +208,7 @@ void PassThroughAfterStop() {
   // worker's fault handler).
   LeftoverHooksPassThrough();
   // DCS's stock collect-thread limit goes back now, so the next payload records the stock value as DCS's default
-  // (not our boosted 8 or a CollectThreadsMax override).
+  // (not our boosted 8).
   const uint32_t def = g_defaultThreadsMax.load();
   if (void* scene = g_scene.load(); scene && g_sceneLayout.load() == 1 && def >= 1 && def <= 32)
     SehRestoreThreadsMax(scene, def);

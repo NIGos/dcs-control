@@ -79,16 +79,6 @@ void PerceptionGlobalsTick() {
   Log("perception: NGModel globals at NGModel+0x%x (the cockpit ipd's helmet and ownship matching)", a.globals);
 }
 
-void ApplyThreadsMax(void* scene) {
-  if (g_cfg.collectThreadsMax <= 0 || g_sceneLayout.load() != 1 || g_threadsApplied.exchange(true)) return;
-  auto* p = reinterpret_cast<uint32_t*>(static_cast<uint8_t*>(scene) + kSceneCollectThreadsMax);
-  uint32_t before = *p;
-  uint32_t v = static_cast<uint32_t>(g_cfg.collectThreadsMax);
-  if (v > 16) v = 16;
-  *p = v;
-  Log("scene: collect threads max %u -> %u", before, v);
-}
-
 // Returns false if an exception was raised; `patched` always reflects the
 // slots that were swapped so they can be restored.
 bool SehPrepare(uint32_t count, uint8_t* infos, Patch* patches, size_t maxPatches, int* pairs,
@@ -301,10 +291,9 @@ void __fastcall HookCollect(void* self, uint32_t count, uint8_t* infos, uint8_t*
     } else if (g_partitionBoost.load()) {
       if (*tmax < 8) *tmax = 8;
       if (flags < 7) flags = 7;
-    } else if (*tmax != g_defaultThreadsMax.load() && g_cfg.collectThreadsMax <= 0) {
+    } else if (*tmax != g_defaultThreadsMax.load()) {
       *tmax = g_defaultThreadsMax.load();
     }
-    ApplyThreadsMax(scene);
   }
 
   thread_local std::vector<ViewInfo> views;

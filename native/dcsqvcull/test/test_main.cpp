@@ -3076,7 +3076,6 @@ int main(int argc, char** argv) {
     g_cfg.suiteProfile = true;
     g_cfg.profileSeconds = 2;
     g_cfg.suiteBenchCull = false;
-    g_cfg.suiteBenchThreads = false;
     SuiteThread(nullptr);
     WIN32_FIND_DATAW fd;
     HANDLE h = FindFirstFileW(L"./report_*.txt", &fd);

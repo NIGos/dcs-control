@@ -85,7 +85,6 @@ std::atomic<uint32_t> g_defaultThreadsMax{0};
 // takes min(it, its last argument) (scenecheck::FindThreadsMaxUse, checked by
 // Install); -1 = it does not: nothing writes +0x40 or raises the argument.
 std::atomic<int> g_sceneLayout{0};
-std::atomic<bool> g_threadsApplied{false};
 
 struct ViewInfo {
   int index;

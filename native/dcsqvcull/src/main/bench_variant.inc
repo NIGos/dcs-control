@@ -166,11 +166,5 @@ void SetBenchVariant(bool on) {
       threadtune::Restore();
     return;
   }
-  static uint32_t defaultThreads = 0;
-  void* scene = g_scene.load();
-  if (!scene || g_sceneLayout.load() != 1) return;
-  auto* p = reinterpret_cast<volatile uint32_t*>(static_cast<uint8_t*>(scene) + kSceneCollectThreadsMax);
-  if (!defaultThreads) defaultThreads = *p;
-  *p = on ? static_cast<uint32_t>(std::min(16, std::max(1, g_cfg.benchThreadsB))) : defaultThreads;
 }
 

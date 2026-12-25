@@ -1138,10 +1138,6 @@ DWORD WINAPI SuiteThread(void*) {
     ok = RunBenchmark(4, false);
     Chime(1000, 60);
   }
-  if (ok && g_cfg.suiteBenchThreads && !g_benchAbort) {
-    Log("-- A/B: collect threads --");
-    ok = RunBenchmark(1, false);
-  }
   ok = ok && !g_benchAbort;
   Log("suite: no test is running any more, your own settings apply again");
   Log("==== suite %s ====", ok ? "finished" : "aborted");

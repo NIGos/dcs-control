@@ -443,7 +443,7 @@ void (*g_benchBlockEnd)(bool on, bool valid) = nullptr;
 // its compiles would otherwise run in the ON blocks only (the kill switch parks them), and read as the engine's cost.
 void (*g_benchHoldPrewarm)(bool hold) = nullptr;
 
-// Blocks until done. mode: 0 = exclusion OFF/ON, 1 = collect threads.
+// Blocks until done. mode: 0 = exclusion OFF/ON (1 was collect threads, removed).
 // Returns false if aborted.
 bool RunBenchmark(int mode, bool beeps) {
   g_benchActiveMode = mode;
@@ -490,10 +490,6 @@ bool RunBenchmark(int mode, bool beeps) {
         : mode == 35 ? "bench: mode g-buffer recorder cockpit part, OFF = recorder without cockpit items, ON = with them (measurement kit, R24 re-test)"
         : mode == 36 ? "bench: mode FX Apply repeat skip, OFF = stock Apply (hook out), ON = lean Apply on identical repeats"
                     : "bench: mode shadow instancing, OFF = one draw per caster, ON = one instanced draw per group");
-  }
-  if (mode == 1) {
-    g_enabled = restoreOn;  // exclusion stays as it was; the variant is the thread count
-    Log("bench: mode threads, OFF = DCS default, ON = %d collect threads", g_cfg.benchThreadsB);
   }
   Log("bench: start, %d blocks x %d s (settle %.1f s), alternating OFF/ON", blocks, blockMs / 1000,
       settleMs / 1000.0);
@@ -678,11 +674,10 @@ bool RunBenchmark(int mode, bool beeps) {
                                       : "the peripheral exclusion is OFF again, as before the test")
             : mode == 11 ? (g_engineOff.load() ? "the engine optimizations stay OFF, as before the test"
                                                : "the engine optimizations are ON again as configured")
-            : mode == 1 || mode == 4 || mode == 32 ? "the tested part is off again"  // tests only, no setting of their own
+            : mode == 4 || mode == 32 ? "the tested part is off again"  // tests only, no setting of their own
             : g_engineOff.load() ? "the tested part is back as it was, the engine optimizations OFF"
                                  : "the tested part is back as configured",
-            mode == 1   ? "collect threads (OFF = DCS default, ON = ThreadsB)"
-            : mode == 2 ? "shader time cache OFF/ON"
+            mode == 2   ? "shader time cache OFF/ON"
             : mode == 3 ? "culling partition 12 -> 16 tasks"
             : mode == 4 ? "render thread isolation"
             : mode == 5 ? "system timer resolution 0.5 ms"

@@ -25,14 +25,12 @@ struct Config {
   int saccadeHoldFrames = 6;     // frames without exclusion after a saccade
   double focusRatio = 0.80;      // focus half-angle must be below ratio * peripheral
   double apexTolerance = 0.02;   // metres between focus and peripheral eye position
-  int collectThreadsMax = 0;     // 0 = leave DCS default
   int statsIntervalSec = 10;     // [Log] StatsIntervalSec: the "stats:" line (10 since the overhead audit 2026-12-08, was 2)
   int dumpViews = 0;             // [Log] DumpViews: view dumps to the log, formatted on the render thread at the first 3D frame (~700 lines, 1-2 ms once; 0 since the overhead audit 2026-12-08, 1 before)
   int benchBlocks = 24;          // A/B benchmark: number of blocks (even)
   int benchBlockSec = 5;
   double benchSettleSec = 1.0;   // ignored time at the start of each block
   int benchAutoStartSec = 0;     // >0: start automatically this long after quad views appear
-  int benchThreadsB = 12;
   int profileSeconds = 20;
   int profileThreads = 24;
   int profilePeriodMs = 2;
@@ -458,7 +456,6 @@ struct Config {
   bool fineTimer = false;
   bool partitionBoost = false;
   bool suiteBenchCull = false;
-  bool suiteBenchThreads = false;
   bool suiteBenchTimer = false;
   bool d3dMeter = false;         // [D3D] Meter: count redundant D3D11 state calls (diagnostic)
   bool shaderTimeCache = true;   // cache dx11backend's per-draw ED_get_time
