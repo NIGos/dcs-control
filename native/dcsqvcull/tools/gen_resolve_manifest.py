@@ -207,14 +207,12 @@ XR_SLOTS = [("waitFrame", 33, 0x1E3FD0), ("beginFrame", 34, 0x1E2C1F), ("endFram
             ("locateViews", 36, 0x1E3B99), ("locateSpace", 18, 0x1E3AF5), ("createReferenceSpace", 15, 0x1E2EA0),
             ("acquireSwapchainImage", 27, 0x1E2AA0), ("waitSwapchainImage", 28, 0x1E404F)]
 VIS_GETTER, VIS_STATIC = 0x1F3A20, 0x2F6038  # the analysed build's instance getter and static (oracles)
-# Update-robust S2 (oracles of the analysed build): DCS's OpenXR class vtable (COL offset 0) and the wrappers GPU pass
-# timing (vt[10], xrEndFrame) and pass flush (vt[9], xrBeginFrame) hook; the view profile's pacer object (the static
-# loaded right before the render-side pacer wait is called, the wait's store of its time); the low-power pacer's loop
-# (its four PAUSEs). The old per-stamp tables of gpu_pass_timing.h / pass_flush.h / view_profile.h / pacer.h.
+# Update-robust S2 (oracles of the analysed build): DCS's OpenXR class vtable (COL offset 0) and the wrapper GPU pass
+# timing hooks (vt[10], xrEndFrame); the view profile's pacer object (the static loaded right before the render-side
+# pacer wait is called, the wait's store of its time).
 VIS_OPENXR_VT = 0x23F8C8
-VIS_OPENXR_SLOTS = [("beginFrame", 9, 0x150FC0), ("endFrame", 10, 0x151130)]
+VIS_OPENXR_SLOTS = [("endFrame", 10, 0x151130)]
 VIS_PACER_WAIT, VIS_PACER_CALL, VIS_PACER_STATIC, VIS_PACER_FIELD = 0xBABC0, 0x185F8F, 0x2EF508, 0x118
-VIS_PACER_SITE = 0xBA95E
 # dcs-cpu-opt's own Visualizer pacer patch (native/dcs-cpu-opt/src/lib.rs EXPECTED_VIS_SPIN_LOOP, VIS_PAUSE_OFFSET):
 # 6 bytes at +22 of that 38-byte loop inside the pacer wait, rewritten to `jmp stub; nop` in DCS's process.
 CPU_OPT_SPIN_LOOP = bytes.fromhex("40383b7421488b4d384885c97408488b01ff5010eb06f390f390f390f3908b4304903bf073da")
@@ -226,8 +224,8 @@ GC_SH_PARSE = 0x6C3A0     # enlight::Shadows::parseShadowMap: the impl layout, c
 GC_GB_VT, GC_GB_SLOT = 0xD8770, 19   # the G-buffer pass vtable and its execute slot (a thunk, no .pdata)
 GC_GB_THUNK, GC_GB_EXEC = 0x8B9E0, 0x88DE0
 GC_COLL_PUSH, GC_COLL_COPY, GC_COLL_DUMP = 0x56A60, 0x40A20, 0x50F10  # collection node + descriptor push / copy / dump
-DX_SB_VT, DX_SB_UPDATE = 0xB5980, 0x32290    # parallel upload: DX11StructuredBuffer vtable, update (slot 2)
-ETG_PLOD_SLOT, ETG_PLOD = 0x14F5B8, 0xA3700  # peripheral LOD scale: the slot and its target
+DX_SB_VT, DX_SB_UPDATE = 0xB5980, 0x32290    # DX11StructuredBuffer vtable, update (slot 2)
+ETG_IM2_VT = 0x14F4F8  # InstanceManager2's vtable (its dependency keeps the name of the first lever that read it)
 # The zone check (never patched, hooked, timed, cached, skipped or fed: forbid.h). Anchors: the decoder, the walk
 # entry, the visitor, the last function of the walk's range.
 ETG_HARD = [(0x6E050, 0x72F80), (0x61050, 0x613A3), (0x6EF35, 0x6EF36)]
@@ -561,10 +559,9 @@ def build(bin_dir):
                    base + [tramp[n] for n in ("waitFrame", "beginFrame", "endFrame", "locateViews", "locateSpace",
                                               "createReferenceSpace")]))
 
-    # ---- Visualizer (S2): the OpenXR class's wrappers, the pacer object, the pacer loop ------------------------
-    # GPU pass timing hooks OpenXR vt[10] (xrEndFrame wrapper), pass flush vt[9] (xrBeginFrame wrapper): the vtable by
-    # RTTI (the primary one, COL offset 0; a second COL at another offset is another vtable), each wrapper by the
-    # masked hash of the slot's target (timed: kWrite).
+    # ---- Visualizer (S2): the OpenXR class's xrEndFrame wrapper, the pacer object ------------------------------
+    # GPU pass timing hooks OpenXR vt[10] (xrEndFrame wrapper): the vtable by RTTI (the primary one, COL offset 0; a
+    # second COL at another offset is another vtable), the wrapper by the masked hash of the slot's target (timed: kWrite).
     name, col = vis.col(VIS_OPENXR_VT)
     if col != 0:
         sys.exit("OpenXR vtable: not the primary vtable")
@@ -578,7 +575,6 @@ def build(bin_dir):
         xslot[name_] = dep(id="vis.openXr." + name_, enum="VIS_openXr_" + name_, kind="FunctionBySlot", module=0,
                            parent=d_xvt, at=slot, sig=s, flags="kWrite", hint=rva)
     levers.append(("GpuPassTimingXr", "GPU pass timing xrEndFrame", [d_xvt, xslot["endFrame"]]))
-    levers.append(("PassFlushXr", "pass flush xrBeginFrame", [d_xvt, xslot["beginFrame"]]))
 
     # View profile: the render-side pacer wait stores its time (a double, ms) at S+FIELD; its caller passes S as
     # `mov rcx, [rip+static]; call wait`. S's static = that load's RIP target (writable data); FIELD = the wait's
@@ -630,26 +626,9 @@ def build(bin_dir):
                    useCount=len(field_uses), flags="0", hint=VIS_PACER_FIELD)
     levers.append(("ViewProfilePacer", "view profile pacer wait", [d_wait, d_caller, d_call, d_pstatic, d_pfield]))
 
-    # Low-power pacer: the Main-thread pacer loop's four PAUSEs become `call [slot]; nop`. The loop function by its
-    # head and masked hash with those 8 bytes masked (an earlier payload's patch keeps it verified; the install
-    # accepts there only the four PAUSEs or its own patch), the site by the exact bytes around it inside it.
-    lfn = next(b for b, e in vis.fns.items() if b <= VIS_PACER_SITE < e)
-    if vis.img[VIS_PACER_SITE:VIS_PACER_SITE + 8] != b"\xf3\x90" * 4:
-        sys.exit("pacer loop: no four PAUSEs at the site")
-    lp = sig_of(vis, "VIS_pacerLoop", lfn, [(VIS_PACER_SITE - lfn, 8, K_EXTRACT, 0)])
-    d_loop = dep(id="vis.pacer.loop", enum="VIS_pacerLoop", kind="FunctionByPattern", module=0,
-                 pattern=pat_text(head_pattern(vis, sigs[lp])), patOffset=0, sig=lp, flags="kWrite", hint=lfn)
-    sitep = list(vis.img[VIS_PACER_SITE - 9:VIS_PACER_SITE]) + [None] * 8 + list(vis.img[VIS_PACER_SITE + 8:VIS_PACER_SITE + 13])
-    if vis.count(sitep, lfn, vis.fns[lfn]) != [VIS_PACER_SITE - 9]:
-        sys.exit("pacer loop site: not unique inside its function")
-    d_site = dep(id="vis.pacer.loopSite", enum="VIS_pacerLoopSite", kind="CallSiteIn", module=0, parent=d_loop,
-                 pattern=pat_text(sitep), patOffset=9, callee=-1, calleeAt=0, flags="kWrite", minCount=1,
-                 hint=VIS_PACER_SITE)
-    levers.append(("LowPowerPacer", "low-power pacer", [d_loop, d_site]))
-
     graphics_core(gc, deps, dep, uses, levers, sigs)
 
-    # ---- dx11backend: parallel upload's DX11StructuredBuffer::update --------------------------------------
+    # ---- dx11backend: DX11StructuredBuffer::update ("ParallelUpload": the empty item guard reads its rows) ----
     name, col = dx.col(DX_SB_VT)
     d_dvt = dep(id="dx.structuredBuffer", enum="DX_structuredBufferVtbl", kind="VtableByRtti", module=2, rtti=name,
                 colOffset=col, vtLen=dx.vtable_len(DX_SB_VT), flags="0", hint=DX_SB_VT)
@@ -660,7 +639,7 @@ def build(bin_dir):
                 parent=d_dvt, at=2, sig=u, flags="kWrite", hint=DX_SB_UPDATE)
     levers.append(("ParallelUpload", "parallel upload", [d_dvt, d_upd]))
 
-    # ---- edterrainGraphics41: the zone anchors, then peripheral LOD's slot -------------------------------
+    # ---- edterrainGraphics41: the zone anchors, then InstanceManager2's vtable ----------------------------
     anchors = {}
     for name_, rva in ETG_ANCHORS:
         s = sig_of(etg, "ETG_" + name_, rva)
@@ -668,38 +647,24 @@ def build(bin_dir):
             sys.exit("anchor")
         anchors[name_] = dep(id="etg." + name_, enum="ETG_" + name_, kind="FunctionByHash", module=3, sig=s,
                              flags="kAnchor", hint=rva)
-    vt = ETG_PLOD_SLOT
-    while etg.col(vt) is None:
-        vt -= 8
-        if ETG_PLOD_SLOT - vt > 0x400:
-            sys.exit("peripheral LOD slot: no vtable start found")
-    name, col = etg.col(vt)
-    slot = (ETG_PLOD_SLOT - vt) // 8
-    if etg.ptr_rva(ETG_PLOD_SLOT) != ETG_PLOD:
-        sys.exit("peripheral LOD slot target moved")
+    name, col = etg.col(ETG_IM2_VT)
     d_evt = dep(id="etg.periphLod.vtable", enum="ETG_periphLodVtbl", kind="VtableByRtti", module=3, rtti=name,
-                colOffset=col, vtLen=etg.vtable_len(vt), flags="0", hint=vt)
-    s = sig_of(etg, "ETG_periphLod", ETG_PLOD)
-    d_plod = dep(id="etg.periphLod", enum="ETG_periphLod", kind="FunctionBySlot", module=3, parent=d_evt, at=slot,
-                 sig=s, flags="kWrite", hint=ETG_PLOD)
-    levers.append(("PeripheralLodScale", "peripheral LOD scale", [d_evt, d_plod]))
+                colOffset=col, vtLen=etg.vtable_len(ETG_IM2_VT), flags="0", hint=ETG_IM2_VT)
     forbid = dict(module=3, hard=ETG_HARD, anchors=[anchors[n] for n, _ in ETG_ANCHORS],
                   spanFrom=anchors["zoneWalk"], spanTo=anchors["zoneWalkLast"])
     build_s1(ims, dep, deps, uses, levers, sigs, d_evt)  # update-robust S1: NGModel and its model-hook levers
     build_s45(ims, dep, uses, levers, sigs, sig_of)
     build_w1b(ims, deps, dep, uses, levers, sigs, sig_of)  # wave 1 remainder: model allocator, task-queue clock, dx
     build_w2(ims, deps, dep, uses, levers, sigs, sig_of)  # wave 2: the levers left on reloc.h's stamp fast path
-    build_wm(ims, deps, dep, uses, levers, sigs, sig_of)  # F9 water merge + logic wait (robust/water-merge)
     build_s6(ims, deps, dep, uses, levers, sigs, sig_of)  # S6: Scene's structure layout, the overlay camera sites
-    build_s7a(ims, deps, dep, uses, levers, sigs, sig_of)  # S7a: task timing, join tail, direct upload
-    build_s7b(ims, deps, dep, uses, levers, sigs, sig_of)  # S7b: FX pass Apply levers, forward pass counters
+    build_s7a(ims, deps, dep, uses, levers, sigs, sig_of)  # S7a: task timing, the upload's rows
+    build_s7b(ims, deps, dep, uses, levers, sigs, sig_of)  # S7b: FX pass Apply counter, renderer reads
     build_s7c(ims, deps, dep, uses, levers, sigs, sig_of)  # S7c: terrain counters, empty skip, motion probes
     build_s7d(ims, deps, dep, uses, levers, sigs, sig_of)  # S7d: g-buffer batching build check, ModelDesc
     build_s7u(ims, deps, dep, uses, levers, sigs, sig_of)  # S7u: own terrain renderer census, events and binder classes
-    build_late_runs(ims, deps, dep, levers, sigs)  # late_runs.h: GlassMaterialMT's draw and its route
     build_vert_items(ims, deps, dep, levers, sig_of)  # vert_slot.h: MetaMaterial_VertInstancer2's item call
     zone_guard(etg, deps, sigs, forbid)
-    return ims, deps, uses, levers, sigs, forbid, n_all, slot
+    return ims, deps, uses, levers, sigs, forbid, n_all
 
 
 def zone_extents(etg, deps, sigs, forbid):
@@ -1887,167 +1852,6 @@ def build_w2(ims, deps_ref, dep, uses, levers, sigs, sig_of):
 
 
 # ---------------------------------------------------------------------------------------------------------------
-# F9 water sample merge and DCS's logic-wait read (robust/water-merge, 2026-12-10): water_merge.h's two levers, found by
-# content (until now locked to Visualizer 2.9.32.30490's PE stamp and FNV byte ranges).
-#   WaterMerge  TerrainParser's add (its switch table checked relative: kImageRelHash_VIS_wmParser), the sample add it
-#               calls exactly twice (detoured: its 21-byte prologue masked so an earlier payload's detour stays verified,
-#               the stock bytes a fact; the rest of its body exact, so DCS's merge rule the hook replicates and the sample /
-#               parameter / collection layout it compares are the analysed ones), both calls (callee checked; each passes
-#               the CollectionInfo in rsi as the 6th argument), and the terrain camera layout the hook reads (three plane
-#               blocks, kind, position, world matrix, plane count) learnt from the camera's builder (called by the parser)
-#               and its setup (called by the builder), the analysed value the only one allowed.
-#   LogicWait   the render-thread barrier and its sync static (ViewProfilePacer's dependencies, read only); the counters the
-#               read takes (+0x46c calls, +0x474 waits, +0x47c last, +0x488 mean) are hashed bytes of the barrier.
-# Every dependency is Visualizer's: nothing in edterrainGraphics41 (the zone check), and the generator refuses a dependency
-# overlapping a function of Visualizer's protection-decoder copies (VIS_PROTECT: read, never touched).
-# The installed build's places (2.9.33 = 2.9.32's; the generator's starting points, checked by shape):
-# ---------------------------------------------------------------------------------------------------------------
-VIS_WM_PARSER, VIS_WM_ADD, VIS_WM_PROLOGUE = 0x12CD80, 0xCB6E0, 21
-VIS_WM_CALLS = [0x12CFDA, 0x12D0E3]
-VIS_WM_CAM_BUILD, VIS_WM_CAM_BUILD_CALL = 0x1315A0, 0x12CE0B
-VIS_WM_CAM_SETUP, VIS_WM_CAM_SETUP_CALL = 0xCA640, 0x131626
-VIS_PROTECT = [0x973F0, 0x199EF0, 0x1A3740, 0x1A3F50, 0x1A4920, 0x1A77C0]
-VIS_PROTECT_RANGES = [(0x199EF0, 0x19ABD1)]
-# The layout the hook reads (water_merge.h kCamBlocks / kCamKind / kCamPos / kCamWorld, scene_layout.h kPlaneCount):
-# (id, enum, value, [(function, base registers (None: any but the stack), expected uses)]).
-X86R = capstone.x86
-VIS_WM_LAYOUT = [
-    ("vis.terrainCamera.block0", "VIS_wmCamBlock0", 0x1C8, [("setup", (X86R.X86_REG_R14,), 2), ("build", (X86R.X86_REG_RSI,), 1)]),
-    ("vis.terrainCamera.block1", "VIS_wmCamBlock1", 0x378, [("setup", (X86R.X86_REG_R14,), 1), ("build", (X86R.X86_REG_RSI,), 2)]),
-    ("vis.terrainCamera.block2", "VIS_wmCamBlock2", 0x528, [("setup", (X86R.X86_REG_R14,), 2), ("build", (X86R.X86_REG_RSI,), 1)]),
-    ("vis.terrainCamera.kind", "VIS_wmCamKind", 0x6D8, [("setup", (X86R.X86_REG_R14,), 2)]),
-    ("vis.terrainCamera.position", "VIS_wmCamPos", 0x1B8, [("setup", (X86R.X86_REG_R14,), 3), ("build", (X86R.X86_REG_RSI,), 1)]),
-    ("vis.terrainCamera.world", "VIS_wmCamWorld", 0x38, [("setup", (X86R.X86_REG_R14,), 3)]),
-    ("vis.clippingVolume.planeCount", "VIS_wmPlaneCount", 0x1A8, [("setup", None, 14), ("build", None, 2)]),
-]
-VIS_WM_COUNTERS = {0x46C: 2, 0x474: 2, 0x47C: 2, 0x488: 2}  # in the barrier (VIS_pacerWait): offset -> uses
-WM_FACTS = []
-
-
-def build_wm(ims, deps_ref, dep, uses, levers, sigs, sig_of):
-    vis = ims["Visualizer.dll"]
-    VISM = MODULES.index("Visualizer.dll")
-
-    def by_enum(enum):
-        hits = [i for i, d in enumerate(deps_ref) if d.get("enum") == enum]
-        if len(hits) != 1:
-            sys.exit("water merge: %s is %d dependencies" % (enum, len(hits)))
-        return hits[0]
-
-    def base_reg(a):
-        ins = next(vis.md.disasm(vis.img[a:a + 16], a))
-        return next(op.mem.base for op in ins.operands if op.type == X86R.X86_OP_MEM)
-
-    def layout_uses(fn, value, bases):
-        stack = (X86R.X86_REG_RSP, X86R.X86_REG_RBP)
-        return [a for a in find_uses(vis, fn, value)
-                if (base_reg(a) in bases if bases else base_reg(a) not in stack)]
-
-    # ---- TerrainParser's add: its .pdata extent ends in its switch's jump table (sig_switch); unique by its signature.
-    ps, prel = sig_switch(vis, VIS_WM_PARSER)
-    if not unique_by_sig(vis, ps):
-        sys.exit("TerrainParser add: its signature is not unique")
-    sigs["VIS_wmParser"] = ps
-    d_parser = dep(id="vis.terrainParser.add", enum="VIS_wmParser", kind="FunctionByHash", module=VISM, sig="VIS_wmParser",
-                   flags="0", hint=VIS_WM_PARSER)
-    WM_FACTS.append("// F9 water merge: TerrainParser add's switch table, relative to the function (ImageRelIs).")
-    WM_FACTS.append("inline constexpr uint64_t kImageRelHash_VIS_wmParser = 0x%016xull;" % prel)
-
-    # ---- the sample add: called exactly twice, from the parser, each passing the CollectionInfo (rsi) as the 6th argument.
-    pend = vis.fns[VIS_WM_PARSER]
-    callp = parse_pat("49 8B D4 E8 ?? ?? ?? ??")
-    hits = [h + 3 for h in vis.count(callp, VIS_WM_PARSER, pend) if vis.rel32(h + 3) == VIS_WM_ADD]
-    if hits != VIS_WM_CALLS:
-        sys.exit("TerrainParser add: calls of the sample add %s (analysed %s)" % ([hex(h) for h in hits],
-                                                                                 [hex(h) for h in VIS_WM_CALLS]))
-    everywhere = [a for cb, ce in vis.code for a in range(cb, ce - 4) if vis.img[a] in (0xE8, 0xE9) and vis.rel32(a) == VIS_WM_ADD]
-    if everywhere != VIS_WM_CALLS:
-        sys.exit("the sample add has other direct callers: %s" % [hex(a) for a in everywhere])
-    for c in VIS_WM_CALLS:
-        if vis.img.find(bytes.fromhex("4889742428"), c - 0x20, c) < 0:
-            sys.exit("TerrainParser add: the call at 0x%x does not store rsi as the 6th argument" % c)
-    if vis.fns.get(VIS_WM_ADD) is None:
-        sys.exit("the sample add has no .pdata root")
-    a = sig_of(vis, "VIS_wmAdd", VIS_WM_ADD, [(0, VIS_WM_PROLOGUE, K_EXTRACT, 0)])
-    if [m for m in vis.sig(VIS_WM_ADD)["masks"] if m[0] < VIS_WM_PROLOGUE]:
-        sys.exit("the sample add's prologue holds a relocation (not relocatable by the detour)")
-    d_add = dep(id="vis.terrainParser.sampleAdd", enum="VIS_wmAdd", kind="FunctionByCall", module=VISM, parent=d_parser,
-                at=VIS_WM_CALLS[0] - VIS_WM_PARSER, sig=a, flags="kWrite", hint=VIS_WM_ADD)
-    WM_FACTS.append("// F9 water merge: the sample add's stock prologue (the bytes its detour relocates; masked in its hash).")
-    WM_FACTS.append("inline constexpr uint8_t kWmAddPrologue[] = {%s};" %
-                    ", ".join("0x%02x" % b for b in vis.img[VIS_WM_ADD:VIS_WM_ADD + VIS_WM_PROLOGUE]))
-    d_calls = dep(id="vis.terrainParser.sampleAddCalls", enum="VIS_wmAddCalls", kind="CallSiteIn", module=VISM,
-                  parent=d_parser, pattern=pat_text(callp), patOffset=3, callee=d_add, calleeAt=3, flags="kMulti",
-                  minCount=len(VIS_WM_CALLS), hint=VIS_WM_CALLS[0])
-
-    # ---- the terrain camera's layout: its builder (the parser's call at +0x8b) and the setup the builder calls.
-    if vis.rel32(VIS_WM_CAM_BUILD_CALL) != VIS_WM_CAM_BUILD or vis.rel32(VIS_WM_CAM_SETUP_CALL) != VIS_WM_CAM_SETUP:
-        sys.exit("terrain camera: the parser -> builder -> setup calls moved")
-    fns = {"build": VIS_WM_CAM_BUILD, "setup": VIS_WM_CAM_SETUP}
-    found = {}
-    for id_, enum, value, spec in VIS_WM_LAYOUT:
-        for which, bases, want in spec:
-            at = layout_uses(fns[which], value, bases)
-            if len(at) != want:
-                sys.exit("%s: %d uses of +0x%x in the camera %s (analysed %d)" % (id_, len(at), value, which, want))
-            found[(enum, which)] = at
-    B = len(deps_ref)
-    b_uses = {e: [field_use(vis, B, VIS_WM_CAM_BUILD, x, v) for x in found.get((e, "build"), [])]
-              for _, e, v, _ in VIS_WM_LAYOUT}
-    bs = sig_with_fields(vis, sigs, "VIS_wmCamBuild", VIS_WM_CAM_BUILD,
-                         [(u["at"], u["width"]) for us in b_uses.values() for u in us])
-    d_build = dep(id="vis.terrainCamera.build", enum="VIS_wmCamBuild", kind="FunctionByCall", module=VISM, parent=d_parser,
-                  at=VIS_WM_CAM_BUILD_CALL - VIS_WM_PARSER, sig=bs, flags="0", hint=VIS_WM_CAM_BUILD)
-    assert d_build == B
-    S = len(deps_ref)
-    s_uses = {e: [field_use(vis, S, VIS_WM_CAM_SETUP, x, v) for x in found.get((e, "setup"), [])]
-              for _, e, v, _ in VIS_WM_LAYOUT}
-    ss = sig_with_fields(vis, sigs, "VIS_wmCamSetup", VIS_WM_CAM_SETUP,
-                         [(u["at"], u["width"]) for us in s_uses.values() for u in us])
-    d_setup = dep(id="vis.terrainCamera.setup", enum="VIS_wmCamSetup", kind="FunctionByCall", module=VISM, parent=d_build,
-                  at=VIS_WM_CAM_SETUP_CALL - VIS_WM_CAM_BUILD, sig=ss, flags="0", hint=VIS_WM_CAM_SETUP)
-    assert d_setup == S
-    layout = []
-    for id_, enum, value, _ in VIS_WM_LAYOUT:
-        us = s_uses[enum] + b_uses[enum]
-        first = len(uses)
-        uses.extend(us)
-        layout.append(dep(id=id_, enum=enum, kind="FieldFrom", module=VISM, useFirst=first, useCount=len(us), flags="0",
-                          hint=value, allowed=[value]))
-    wm = [d_parser, d_add, d_calls, d_build, d_setup] + layout
-    levers.append(("WaterMerge", "water merge", wm))
-
-    # ---- the logic wait: the barrier's counters are hashed bytes of it (not masked), the static is the pacer's.
-    lw = [by_enum("VIS_pacerWait"), by_enum("VIS_pacerWaitCaller"), by_enum("VIS_pacerWaitCall"), by_enum("VIS_pacerStatic")]
-    wait = deps_ref[lw[0]]["hint"]
-    wmasks = sigs[deps_ref[lw[0]]["sig"]]["masks"]
-    for off, want in VIS_WM_COUNTERS.items():
-        at = find_uses(vis, wait, off)
-        if len(at) != want:
-            sys.exit("logic wait: %d uses of +0x%x in the barrier (analysed %d)" % (len(at), off, want))
-        for x in at:
-            o = next(vis.md.disasm(vis.img[x:x + 16], x))
-            d = x + o.disp_offset - wait
-            if any(m[0] < d + 4 and d < m[0] + m[1] for m in wmasks):
-                sys.exit("logic wait: the barrier's +0x%x at 0x%x is masked (not pinned by its hash)" % (off, x))
-    levers.append(("LogicWait", "logic wait", lw))
-
-    # ---- nothing of either lever in (or overlapping) a function of Visualizer's protection-decoder copies.
-    zones = list(VIS_PROTECT_RANGES)
-    for p in VIS_PROTECT:
-        f = [(b, e) for b, e in vis.fns.items() if b <= p < e]
-        zones.extend(f or [(p, p + 1)])
-    for i in wm + lw:
-        d = deps_ref[i]
-        if d["kind"] in ("FieldFrom", "GlobalFrom"):
-            continue
-        b = d["hint"]
-        e = b + (sigs[d["sig"]]["len"] if d.get("sig") else 8)
-        if any(b < ze and zb < e for zb, ze in zones):
-            sys.exit("%s [0x%x, 0x%x) overlaps Visualizer's protection-decoder range" % (d["id"], b, e))
-
-
-# ---------------------------------------------------------------------------------------------------------------
 # Update-robust S6: the structure layouts and fixed addresses the census found unchecked.
 #   SceneLayout  Scene.dll's render::CollectionInfo (stride, shading model, clip volume, viewport tag, aux callback,
 #                the context block), render::ClippingVolume (plane set, plane masks, distance max, exclusion
@@ -2376,39 +2180,25 @@ def build_s6(ims, deps_ref, dep, uses, levers, sigs, sig_of):
 
 
 # ---------------------------------------------------------------------------------------------------------------
-# Update-robust S7a: the developer counters and the direct-upload lever that still used fixed RVAs.
+# Update-robust S7a: the task timing and the model buffers' upload, which still used fixed RVAs.
 #   TaskTiming       Scene.dll's culling task lambdas (_Func_impl_no_alloc<lambda_1 of collectSceneObjectsInFrustum2<N>>,
 #                    N = 0..6): each vtable by its RTTI name, its _Do_call (slot 2, timed: kWrite) by its masked hash;
 #                    the task's group pointer (self + 0x10) learnt from every _Do_call's [rbx + 0x10] loads.
-#   JoinTailCount    Scene.dll's culling chunk tasks (both _Func_impl vtables by RTTI, slot 2 = the `add rcx, 8; jmp`
-#                    thunk: exact first 5 bytes, its jmp reaches the chunk body, hashed), the launcher (the collect
-#                    export's call) and its inline chunk call (patched: kWrite); edCore's ed::ThreadPool (RTTI) and its
-#                    try-run-one (slot 8, hashed, timed); GraphicsCore's collectRenderablesAggregated (export, hashed)
-#                    and its wait loop's `call [rax + 8 * 8]; pause; pause` (its return address: the site + 3).
-#   DirectUploadCount / DirectUpload  NGModel's StructBufferManager slot 8 (the per-frame upload, hashed, hooked) with
-#                    the Page fields it reads (used, data, gpu buffer, stride) and the update slot it calls; dx11backend's
-#                    DX11StructuredBuffer Map (slot 3, hashed; usage, renderer, D3D buffer and the renderer's context
-#                    learnt), Unmap (slot 4, a leaf: exact bytes), update (slot 2, parallel upload's dependency); the
-#                    counters wrap DX11Renderer's draw entries through the renderer vtable (RTTI).
+#   DirectUploadCount  (its users: upload_resolve.h, for the empty item guard) NGModel's StructBufferManager slot 8 (the
+#                    per-frame upload, hashed) with the Page fields it reads (used, data, gpu buffer, stride) and the
+#                    update slot it calls; dx11backend's DX11StructuredBuffer Map (slot 3, hashed; usage, renderer, D3D
+#                    buffer and the renderer's context learnt); DX11Renderer's vtable (RTTI).
 # The installed build's places (2.9.33; Scene's are 2.9.30's too): starting points and test oracles only.
 # ---------------------------------------------------------------------------------------------------------------
 
-S7A_FACTS = []
 SC_TASK_VTS = [0x2AF68, 0x2B050, 0x2B118, 0x2B198, 0x2B2E8, 0x2B418, 0x2B488]  # collectSceneObjectsInFrustum2<0..6>
-SC_CHUNK_VTS, SC_CHUNK_THUNK, SC_CHUNK, SC_LAUNCHER, SC_INLINE = [0x2ACC0, 0x2B1D0], 0x1A4C0, 0x17400, 0x102E0, 0x10547
-ED_POOL_VT, ED_TRY_SLOT, ED_TRY = 0x19F3E8, 8, 0x4C190
-GC_AGG_EXPORT = ("?collectRenderablesAggregated@SceneAggregator@Graphics@@YAXIQEAUCollectionRequest@12@PEAVTaskQueue@ed@@_N"
-                 "PEAUCollectRenderablesResult@SceneStatistics@@@Z")
-GC_SPIN_SITE = 0xBDA38
 NG_SBM_VT, NG_UPLOAD_SLOT, NG_UPLOAD = 0x58650, 8, 0xBDB0
-DX_SB_MAP, DX_SB_UNMAP, DX_REND_VT = 0x321E0, 0x5270, 0xB2A60
+DX_SB_MAP = 0x321E0
 
 
 def build_s7a(ims, deps_ref, dep, uses, levers, sigs, sig_of):
-    sc, ed, gc, ng, dx = (ims[m] for m in ("Scene.dll", "edCore.dll", "GraphicsCore.dll", "NGModel.dll",
-                                            "dx11backend.dll"))
-    SCM, EDM, GCM, NGM, DXM = (MODULES.index(m) for m in ("Scene.dll", "edCore.dll", "GraphicsCore.dll", "NGModel.dll",
-                                                          "dx11backend.dll"))
+    sc, ng, dx = (ims[m] for m in ("Scene.dll", "NGModel.dll", "dx11backend.dll"))
+    SCM, NGM, DXM = (MODULES.index(m) for m in ("Scene.dll", "NGModel.dll", "dx11backend.dll"))
     by_enum = {d["enum"]: i for i, d in enumerate(deps_ref)}
 
     def vtable(im, module, enum, id_, rva):
@@ -2463,61 +2253,7 @@ def build_s7a(ims, deps_ref, dep, uses, levers, sigs, sig_of):
     tt += fields_of(SCM, [("SC_cullTaskGroup", "scene.cullTask.group", 0x10, group_uses)])
     levers.append(("TaskTiming", "task timing (culling tasks)", tt))
 
-    # ---- JoinTailCount -----------------------------------------------------------------------------------------
-    jt = []
-    for k, vt in enumerate(SC_CHUNK_VTS):
-        name, _ = sc.col(vt)
-        if "collectSceneObjectsRenderables" not in name or sc.ptr_rva(vt + 16) != SC_CHUNK_THUNK:
-            sys.exit("join tail: chunk task vtable 0x%x changed" % vt)
-        jt.append(vtable(sc, SCM, "SC_chunkTaskVtbl%d" % k, "scene.chunkTask%d.vtable" % k, vt))
-    if SC_CHUNK_THUNK in sc.fns or list(sc.img[SC_CHUNK_THUNK:SC_CHUNK_THUNK + 5]) != [0x48, 0x83, 0xC1, 0x08, 0xE9] \
-            or sc.rel32(SC_CHUNK_THUNK + 4) != SC_CHUNK:
-        sys.exit("join tail: the chunk thunk is not `add rcx, 8; jmp chunk`")
-    thunks = []
-    for k in range(2):
-        thunks.append(dep(id="scene.chunkTask%d.doCall" % k, enum="SC_chunkThunk%d" % k, kind="FunctionBySlot",
-                          module=SCM, parent=jt[k], at=2, sig=None, flags="0", hint=SC_CHUNK_THUNK))
-        fact_bytes("kLeaf_SC_chunkThunk%d" % k, [0x48, 0x83, 0xC1, 0x08, 0xE9])
-    jt += thunks
-    sig_of(sc, "SC_chunk", SC_CHUNK)
-    d_chunk = dep(id="scene.chunk", enum="SC_chunk", kind="FunctionByCall", module=SCM, parent=thunks[0], at=4,
-                  sig="SC_chunk", flags="kWrite", hint=SC_CHUNK)
-    collect = by_enum["SC_collectLayout"]
-    sig_of(sc, "SC_chunkLauncher", SC_LAUNCHER)
-    d_launch = dep(id="scene.chunkLauncher", enum="SC_chunkLauncher", kind="FunctionByCall", module=SCM,
-                   parent=collect, at=call_at(sc, deps_ref[collect]["hint"], SC_LAUNCHER), sig="SC_chunkLauncher",
-                   flags="0", hint=SC_LAUNCHER)
-    sitep = [0x48, 0x8D, 0x4D, None, 0xE8, None, None, None, None, 0x4C, 0x8D, 0x15]
-    if sc.count(sitep, SC_LAUNCHER, sc.fns[SC_LAUNCHER]) != [SC_INLINE - 4]:
-        sys.exit("join tail: the launcher's inline chunk call is not unique")
-    d_site = dep(id="scene.chunkLauncher.inlineCall", enum="SC_chunkInlineCall", kind="CallSiteIn", module=SCM,
-                 parent=d_launch, pattern=pat_text(sitep), patOffset=4, callee=d_chunk, calleeAt=4, flags="kWrite",
-                 minCount=1, hint=SC_INLINE)
-    jt += [d_chunk, d_launch, d_site]
-    d_pool = vtable(ed, EDM, "ED_threadPoolVtbl", "ed.threadPool.vtable", ED_POOL_VT)
-    if ed.ptr_rva(ED_POOL_VT + 8 * ED_TRY_SLOT) != ED_TRY:
-        sys.exit("join tail: ThreadPool slot 8 moved")
-    sig_of(ed, "ED_poolTryRun", ED_TRY)
-    d_try = dep(id="ed.threadPool.tryRunOne", enum="ED_poolTryRun", kind="FunctionBySlot", module=EDM, parent=d_pool,
-                at=ED_TRY_SLOT, sig="ED_poolTryRun", flags="kWrite", hint=ED_TRY)
-    agg = export_rva(gc, GC_AGG_EXPORT)
-    # the wait loop's slot displacement is learnt (masked from the hash, a Field of the call site)
-    sig_with_fields(gc, sigs, "GC_collectAggregated", agg, [(GC_SPIN_SITE + 16 - agg, 1)])
-    d_agg = dep(id="gc.collectRenderablesAggregated", enum="GC_collectAggregated", kind="FunctionByExport", module=GCM,
-                name=GC_AGG_EXPORT, sig="GC_collectAggregated", flags="0", hint=agg)
-    spinp = [0x49, 0x8B, 0x04, 0x24, 0x48, 0x8D, 0x15, None, None, None, None, 0x49, 0x8B, 0xCC, 0xFF, 0x50, None,
-             0xF3, 0x90, 0xF3, 0x90]
-    if gc.count(spinp, agg, gc.fns[agg]) != [GC_SPIN_SITE] or gc.img[GC_SPIN_SITE + 16] != 8 * ED_TRY_SLOT:
-        sys.exit("join tail: the collect wait loop's try-run call is not unique / not slot 8")
-    d_spin = dep(id="gc.collectRenderablesAggregated.tryRunCall", enum="GC_aggTryRunCall", kind="CallSiteIn",
-                 module=GCM, parent=d_agg, pattern=pat_text(spinp), patOffset=14, callee=-1, calleeAt=0, flags="0",
-                 minCount=1, hint=GC_SPIN_SITE + 14)  # the `call [rax + disp8]`: its return address is +3
-    spin_f = fields_of(GCM, [("GC_aggTryRunSlot", "gc.collectRenderablesAggregated.tryRunSlot", 8 * ED_TRY_SLOT,
-                              [dict(parent=d_spin, at=2, width=1, tail=0, addend=0, modrmAt=-1, mod=1)])])
-    jt += [d_pool, d_try, d_agg, d_spin] + spin_f
-    levers.append(("JoinTailCount", "join tail counter", jt))
-
-    # ---- DirectUploadCount / DirectUpload ----------------------------------------------------------------------
+    # ---- DirectUploadCount -------------------------------------------------------------------------------------
     d_sbm = by_enum["NG_sbmVtbl"]
     if ng.ptr_rva(NG_SBM_VT + 8 * NG_UPLOAD_SLOT) != NG_UPLOAD:
         sys.exit("direct upload: StructBufferManager slot 8 moved")
@@ -2535,8 +2271,8 @@ def build_s7a(ims, deps_ref, dep, uses, levers, sigs, sig_of):
                            ("NG_uploadPageStride", "ng.upload.page.stride", 0x30, u[(0xBEC2,)]),
                            ("NG_uploadUpdateSlot", "ng.upload.updateSlot", 0x10, u[(0xBEBF,)])])
     d_sbvt = by_enum["DX_structuredBufferVtbl"]
-    if dx.ptr_rva(DX_SB_VT + 24) != DX_SB_MAP or dx.ptr_rva(DX_SB_VT + 32) != DX_SB_UNMAP:
-        sys.exit("direct upload: DX11StructuredBuffer Map / Unmap moved")
+    if dx.ptr_rva(DX_SB_VT + 24) != DX_SB_MAP:
+        sys.exit("direct upload: DX11StructuredBuffer Map moved")
     d_map, map_uses = hashed(dx, DXM, "DX_sbMap", "dx.structuredBuffer.map", "FunctionBySlot", DX_SB_MAP,
                              [(0x321E4, 0x44, "disp"), (0x32226, 0x10, "disp"), (0x3222D, 0x20, "disp"),
                               (0x32239, 0x30, "disp")], "0", parent=d_sbvt, at=3)
@@ -2544,63 +2280,24 @@ def build_s7a(ims, deps_ref, dep, uses, levers, sigs, sig_of):
                             ("DX_sbRenderer", "dx.structuredBuffer.renderer", 0x10, [map_uses[1]]),
                             ("DX_sbD3dBuffer", "dx.structuredBuffer.d3dBuffer", 0x20, [map_uses[2]]),
                             ("DX_rendererContext", "dx.renderer.immediateContext", 0x30, [map_uses[3]])])
-    if DX_SB_UNMAP in dx.fns:
-        sys.exit("direct upload: Unmap has a .pdata extent now: hash it")
-    fact_bytes("kLeaf_DX_sbUnmap", leaf_bytes(dx, DX_SB_UNMAP))
-    d_unmap = dep(id="dx.structuredBuffer.unmap", enum="DX_sbUnmap", kind="FunctionBySlot", module=DXM, parent=d_sbvt,
-                  at=4, sig=None, flags="0", hint=DX_SB_UNMAP)
-    count = [d_sbm, d_up] + up_f + [d_sbvt, d_map] + map_f + [by_enum["DX_rendererVtbl"]]
-    levers.append(("DirectUploadCount", "direct upload counters", count))
-    levers.append(("DirectUpload", "direct upload", count + [d_unmap, by_enum["DX_structuredBufferUpdate"]]))
+    levers.append(("DirectUploadCount", "direct upload counters",
+                   [d_sbm, d_up] + up_f + [d_sbvt, d_map] + map_f + [by_enum["DX_rendererVtbl"]]))
 
 
 # ---------------------------------------------------------------------------------------------------------------
-# Update-robust S7b: the FX pass Apply levers and the forward pass counters, off their fixed RVAs.
+# Update-robust S7b: the FX pass Apply counter and the renderer reads, off their fixed RVAs.
 #   FxApplyCount  [Suite] FxApplyCount (fx_apply_count.h): SPassBlock vt[13] Apply (hooked: its slot), the
 #                 ApplyPassBlock it calls, ApplyRenderStateBlock and ApplyShaderBlock. Every layout offset the
 #                 counter reads is an instruction byte of these functions: their masked hashes pin them.
-#   FxApplySkip   [D3D] FxApplySkip (fx_skip.h): the above plus the pass / state-block record evaluators, the
-#                 renderer getter, the CS UAV setter and the call-table -> type map (leaves without .pdata: their own
-#                 masked signatures, checked by the lever), setShaderResources and its two call sites, the split
-#                 filter's three state call sites, and DX11Renderer::drawIndirect (vt[37]) with its
-#                 `call [rax+0x68]` (the Apply it makes: the return address tags drawIndirect's Applies).
-#   ForwardPass   [Suite] ForwardRecCount / ForwardSplit (fwd_rec_count.h, fwd_split.h): the SimplePassData pass
-#                 vtable by RTTI, its slot-19 thunk (a call site: data / resource offsets learnt) and the execute
-#                 body by hash (node, node index, item vectors, the two toggle bytes learnt).
-#   ForwardRenderer  fwd_rec_count.h's renderer reads: DX11Renderer vt[54] / vt[40] (the frame-buffer and viewport
-#                 getters, leaves: exact bytes) and drawIndirect's reads of +0xd4 / +0x2120.
+#   ForwardRenderer  gb_batch.h's and gb_rec_count.h's renderer reads: DX11Renderer vt[54] / vt[40] (the frame-buffer
+#                 and viewport getters, leaves: exact bytes) and drawIndirect's reads of +0xd4 / +0x2120.
 # The installed build's places (2.9.33 = 2.9.32's code): starting points and test oracles only.
 # ---------------------------------------------------------------------------------------------------------------
 
 DX_FX_APPLY_SLOT, DX_FX_APPLY = 13, 0x65850
-DX_FX_PASS_RECS, DX_FX_RSB, DX_FX_STATE_RECS = 0x67E10, 0x68240, 0x67CC0
-DX_FX_GETTER, DX_FX_UAV, DX_FX_TYPE = 0x15DA0, 0x1A590, 0x5E210
-DX_DI_SLOT, DX_DI, DX_DI_CALL = 37, 0x14D30, 0x14F8C
+DX_FX_RSB = 0x68240
+DX_DI_SLOT, DX_DI = 37, 0x14D30
 DX_FB_SLOT, DX_VP_SLOT = 54, 40
-GC_SP_VT, GC_SP_SLOT, GC_SP_THUNK, GC_SP_EXEC = 0xD9FC0, 19, 0xA9EC0, 0xA95B0
-S7B_FACTS = []
-
-
-def leaf_sig(im, sigs, name, rva, end):
-    """A leaf without .pdata: its bytes [rva, end) with every RIP displacement masked (the lever compares them: the
-    resolver only takes it as a call target)."""
-    if rva in im.fns:
-        sys.exit("0x%x has a .pdata extent now: hash it" % rva)
-    masks, last = [], rva
-    for ins in im.md.disasm(im.img[rva:end], rva):
-        last = ins.address + ins.size
-        rip = rip_disp(ins)
-        if rip:
-            masks.append((ins.address + rip[0] - rva, 4, K_RIP, rip[1]))
-        elif ins.group(capstone.CS_GRP_BRANCH_RELATIVE) and not rva <= ins.operands[0].imm < end:
-            sys.exit("leaf 0x%x branches out" % rva)
-    if last != end:
-        sys.exit("leaf 0x%x: decode ends at 0x%x, not 0x%x" % (rva, last, end))
-    buf = bytearray(im.img[rva:end])
-    for at, ln, _, _ in masks:
-        buf[at:at + ln] = b"\0" * ln
-    sigs[name] = {"rva": rva, "len": end - rva, "hash": fnv(buf), "masks": masks}
-    return name
 
 
 def leaf_through(im, rva):
@@ -2621,8 +2318,8 @@ def leaf_through(im, rva):
 
 
 def build_s7b(ims, deps_ref, dep, uses, levers, sigs, sig_of):
-    dx, gc = ims["dx11backend.dll"], ims["GraphicsCore.dll"]
-    DXM, GCM = MODULES.index("dx11backend.dll"), MODULES.index("GraphicsCore.dll")
+    dx = ims["dx11backend.dll"]
+    DXM = MODULES.index("dx11backend.dll")
 
     def by_enum(enum):
         hits = [i for i, d in enumerate(deps_ref) if d.get("enum") == enum]
@@ -2652,40 +2349,16 @@ def build_s7b(ims, deps_ref, dep, uses, levers, sigs, sig_of):
                   at=DX_FX_APPLY_SLOT, sig=sig_of(dx, "DX_fxApply", DX_FX_APPLY), flags="kWrite", hint=DX_FX_APPLY)
     d_apb = by_enum("DX_applyPassBlock")
     d_asb = by_enum("DX_applyShaderBlock")
-    apb, asb = deps_ref[d_apb]["hint"], deps_ref[d_asb]["hint"]
-    # Apply's only call reaches the verified ApplyPassBlock; ApplyPassBlock's calls reach the verified ApplyShaderBlock.
+    apb = deps_ref[d_apb]["hint"]
+    # Apply's only call reaches the verified ApplyPassBlock.
     d_apply_apb = by_call("DX_fxApplyApb", "dx.fx.sPassBlock.apply.applyPassBlock", d_apply, "DX_applyPassBlock",
                           call_at(dx, DX_FX_APPLY, apb), apb)
-    asb_calls = [ins.address - apb for ins in insns(dx, apb) if ins.bytes[0] == 0xE8 and dx.rel32(ins.address) == asb]
-    if len(asb_calls) != 8:
-        sys.exit("ApplyPassBlock: %d calls of ApplyShaderBlock (8 analysed)" % len(asb_calls))
-    d_apb_asb = by_call("DX_fxApbAsb", "dx.fx.applyPassBlock.applyShaderBlock", d_apb, "DX_applyShaderBlock",
-                        asb_calls[0], asb)
-    d_precs = by_call("DX_fxPassRecords", "dx.fx.passRecords", d_apb, sig_of(dx, "DX_fxPassRecords", DX_FX_PASS_RECS),
-                      call_at(dx, apb, DX_FX_PASS_RECS), DX_FX_PASS_RECS)
     rsb_calls = [ins.address - apb for ins in insns(dx, apb) if ins.bytes[0] == 0xE8 and dx.rel32(ins.address) == DX_FX_RSB]
     if len(rsb_calls) != 3:
         sys.exit("ApplyPassBlock: %d calls of ApplyRenderStateBlock (3 analysed)" % len(rsb_calls))
     d_rsb = by_call("DX_fxRenderStateBlock", "dx.fx.applyRenderStateBlock", d_apb, sig_of(dx, "DX_fxRenderStateBlock",
                     DX_FX_RSB), rsb_calls[0], DX_FX_RSB)
-    d_srecs = by_call("DX_fxStateRecords", "dx.fx.stateBlockRecords", d_rsb, sig_of(dx, "DX_fxStateRecords",
-                      DX_FX_STATE_RECS), call_at(dx, DX_FX_RSB, DX_FX_STATE_RECS), DX_FX_STATE_RECS)
-    # The leaves: the renderer getter (both blocks call it), the CS UAV setter, the call table -> type map.
-    gl = leaf_sig(dx, sigs, "DX_fxRendererGet", DX_FX_GETTER, DX_FX_GETTER + 11)
-    d_get = by_call("DX_fxRendererGet", "dx.fx.rendererGetter", d_apb, None, call_at(dx, apb, DX_FX_GETTER),
-                    DX_FX_GETTER)
-    d_get2 = by_call("DX_fxRendererGet2", "dx.fx.applyShaderBlock.rendererGetter", d_asb, None,
-                     call_at(dx, asb, DX_FX_GETTER), DX_FX_GETTER)
-    uav_calls = [ins.address - asb for ins in insns(dx, asb) if ins.bytes[0] == 0xE8 and dx.rel32(ins.address) == DX_FX_UAV]
-    type_calls = [ins.address - asb for ins in insns(dx, asb) if ins.bytes[0] == 0xE8 and dx.rel32(ins.address) == DX_FX_TYPE]
-    if len(uav_calls) != 2 or len(type_calls) != 2:
-        sys.exit("ApplyShaderBlock: %d UAV setter / %d type map calls (2 / 2 analysed)" % (len(uav_calls), len(type_calls)))
-    leaf_sig(dx, sigs, "DX_fxUavSetter", DX_FX_UAV, DX_FX_UAV + 0x31)
-    d_uav = by_call("DX_fxUavSetter", "dx.fx.csUavSetter", d_asb, None, uav_calls[0], DX_FX_UAV)
-    leaf_sig(dx, sigs, "DX_fxTypeMap", DX_FX_TYPE, DX_FX_TYPE + 0x73)
-    d_type = by_call("DX_fxTypeMap", "dx.fx.callTableType", d_asb, None, type_calls[0], DX_FX_TYPE)
-    # drawIndirect (DX11Renderer vt[37]): its Apply call `call [rax+0x68]` (the return address tags the Applies it
-    # makes) and its reads of the renderer's +0xd4 (passed to Apply) and +0x2120 (fwd_rec_count.h reads both).
+    # drawIndirect (DX11Renderer vt[37]): its reads of the renderer's +0xd4 (passed to Apply) and +0x2120.
     d_rvt = by_enum("DX_rendererVtbl")
     if dx.ptr_rva(deps_ref[d_rvt]["hint"] + 8 * DX_DI_SLOT) != DX_DI:
         sys.exit("DX11Renderer vt[37] is not drawIndirect")
@@ -2694,7 +2367,7 @@ def build_s7b(ims, deps_ref, dep, uses, levers, sigs, sig_of):
     u_2120 = [field_use(dx, D, DX_DI, a, 0x2120) for a in find_uses(dx, DX_DI, 0x2120)]
     if len(u_d4) != 1 or len(u_2120) != 5:
         sys.exit("drawIndirect: %d / %d uses of +0xd4 / +0x2120 (1 / 5 analysed)" % (len(u_d4), len(u_2120)))
-    s, rel = sig_switch(dx, DX_DI)  # its extent ends in a jump table (image-relative entries: K_IMAGE_REL)
+    s, _ = sig_switch(dx, DX_DI)  # its extent ends in a jump table (image-relative entries: K_IMAGE_REL)
     buf = bytearray(dx.img[DX_DI:DX_DI + s["len"]])
     for u in u_d4 + u_2120:
         if any(a < u["at"] + u["width"] and u["at"] < a + l for a, l, _, _ in s["masks"]):
@@ -2706,29 +2379,14 @@ def build_s7b(ims, deps_ref, dep, uses, levers, sigs, sig_of):
     s["hash"] = fnv(buf)
     sigs["DX_drawIndirect"] = s
     s = "DX_drawIndirect"
-    S7B_FACTS.append("inline constexpr uint64_t kImageRelHash_DX_drawIndirect = 0x%016xull;  // its switch table, "
-                     "relative" % rel)
     d_di = dep(id="dx.renderer.drawIndirect", enum="DX_drawIndirect", kind="FunctionBySlot", module=DXM, parent=d_rvt,
                at=DX_DI_SLOT, sig=s, flags="0", hint=DX_DI)
     assert d_di == D
-    cp = [0xFF, 0x50, 0x68]
-    if dx.count(cp, DX_DI, dx.fns[DX_DI]) != [DX_DI_CALL]:
-        sys.exit("drawIndirect: `call [rax+0x68]` not once")
-    d_dicall = dep(id="dx.renderer.drawIndirect.applyCall", enum="DX_drawIndirectApply", kind="CallSiteIn",
-                   module=DXM, parent=d_di, pattern=pat_text(cp), patOffset=0, callee=-1, calleeAt=0, flags="0",
-                   minCount=1, hint=DX_DI_CALL)
     d_rflags = field(DXM, "DX_rendererFlags", "dx.renderer.flags", u_d4, 0xD4)
     d_rdbg = field(DXM, "DX_rendererDbg", "dx.renderer.field2120", u_2120, 0x2120)
-    count_deps = [d_pvt, d_apply, d_apply_apb, d_apb, d_rsb, d_asb]
-    levers.append(("FxApplyCount", "FX pass Apply counter", count_deps))
-    levers.append(("FxApplySkip", "FX pass lean Apply",
-                   count_deps + [d_apb_asb, d_precs, d_srecs, d_get, d_get2, d_uav, d_type, by_enum("DX_setShaderResources"),
-                                 by_enum("DX_srvSites"), by_enum("DX_sf_blend"), by_enum("DX_sf_depth"),
-                                 by_enum("DX_sf_raster"), d_rvt, d_di, d_dicall]))
-    S7B_FACTS.append("// S7b: the leaves FxApplySkip's lever compares itself (no .pdata): kSig_DX_fxRendererGet, "
-                     "kSig_DX_fxUavSetter, kSig_DX_fxTypeMap.")
+    levers.append(("FxApplyCount", "FX pass Apply counter", [d_pvt, d_apply, d_apply_apb, d_apb, d_rsb, d_asb]))
 
-    # ---- dx11backend: the renderer getters fwd_rec_count.h calls (vt[54] frame buffer, vt[40] viewport) ----
+    # ---- dx11backend: the renderer getters gb_batch.h calls (vt[54] frame buffer, vt[40] viewport) ---------
     rvt = deps_ref[d_rvt]["hint"]
     getters = []
     for slot_, enum, id_ in ((DX_FB_SLOT, "DX_rendererFbGetter", "dx.renderer.frameBufferGetter"),
@@ -2740,48 +2398,6 @@ def build_s7b(ims, deps_ref, dep, uses, levers, sigs, sig_of):
         getters.append(dep(id=id_, enum=enum, kind="FunctionBySlot", module=DXM, parent=d_rvt, at=slot_, sig=None,
                            flags="0", hint=t))
     levers.append(("ForwardRenderer", "forward counter renderer reads", [d_rvt] + getters + [d_di, d_rflags, d_rdbg]))
-
-    # ---- GraphicsCore: the SimplePassData pass (vtable, slot-19 thunk, execute body) -----------------------
-    name, col = gc.col(GC_SP_VT)
-    vlen = gc.vtable_len(GC_SP_VT)
-    if not name.startswith(".?AV?$TBaseRenderingPassWithData@USimplePassData@") or vlen <= GC_SP_SLOT or \
-            gc.ptr_rva(GC_SP_VT + 8 * GC_SP_SLOT) != GC_SP_THUNK:
-        sys.exit("SimplePassData pass: vtable / slot 19 is not the analysed thunk")
-    d_spvt = dep(id="gc.simplePass.vtable", enum="GC_simplePassVtbl", kind="VtableByRtti", module=GCM, rtti=name,
-                 colOffset=col, vtLen=vlen, flags="0", hint=GC_SP_VT)
-    E = len(deps_ref)
-    u_node = [field_use(gc, E, GC_SP_EXEC, 0xA960F, 0x20)]
-    u_idx = [field_use(gc, E, GC_SP_EXEC, 0xA9618, 0x38)]
-    u_vec = [field_use(gc, E, GC_SP_EXEC, a, 0x438) for a in find_uses(gc, GC_SP_EXEC, 0x438)]
-    u_t0 = [field_use(gc, E, GC_SP_EXEC, a, 0x5AC) for a in find_uses(gc, GC_SP_EXEC, 0x5AC)]
-    u_t1 = [field_use(gc, E, GC_SP_EXEC, a, 0x5AD) for a in find_uses(gc, GC_SP_EXEC, 0x5AD)]
-    if len(u_vec) != 1 or len(u_t0) != 2 or len(u_t1) != 2:
-        sys.exit("SimplePassData execute: %d / %d / %d uses of +0x438 / +0x5ac / +0x5ad (1 / 2 / 2 analysed)" %
-                 (len(u_vec), len(u_t0), len(u_t1)))
-    ex = sig_with_fields(gc, sigs, "GC_simplePassExec", GC_SP_EXEC,
-                         [(u["at"], u["width"]) for u in u_node + u_idx + u_vec + u_t0 + u_t1])
-    if not unique_by_sig(gc, sigs[ex]):
-        sys.exit("SimplePassData execute: its signature is not unique")
-    d_spexec = dep(id="gc.simplePass.execute", enum="GC_simplePassExec", kind="FunctionByHash", module=GCM, sig=ex,
-                   flags="0", hint=GC_SP_EXEC)
-    assert d_spexec == E
-    tp = [0x4C, 0x8B, 0xC2, 0x48, 0x8D, 0x51, None, 0x48, 0x83, 0xC1, None, 0xE9, None, None, None, None]
-    hits = [h for h in gc.count(tp) if gc.rel32(h + 11) == GC_SP_EXEC]
-    if hits != [GC_SP_THUNK]:
-        sys.exit("thunks reaching the SimplePassData execute body: %s" % [hex(h) for h in hits])
-    d_spthunk = dep(id="gc.simplePass.thunk", enum="GC_simplePassThunk", kind="CallSiteIn", module=GCM, parent=-1,
-                    pattern=pat_text(tp), patOffset=0, callee=d_spexec, calleeAt=11, flags="kMulti", minCount=1,
-                    hint=GC_SP_THUNK)
-    u_res = [field_use(gc, d_spthunk, GC_SP_THUNK, GC_SP_THUNK + 3, 0x48)]
-    u_data = [field_use(gc, d_spthunk, GC_SP_THUNK, GC_SP_THUNK + 7, 0x70, "imm")]
-    sp_fields = [field(GCM, "GC_spResOffset", "gc.simplePass.resOffset", u_res, 0x48),
-                 field(GCM, "GC_spDataOffset", "gc.simplePass.dataOffset", u_data, 0x70),
-                 field(GCM, "GC_spNodeOffset", "gc.simplePass.nodeOffset", u_node, 0x20),
-                 field(GCM, "GC_spNodeIndex", "gc.simplePass.nodeIndex", u_idx, 0x38),
-                 field(GCM, "GC_spVectors", "gc.simplePass.vectors", u_vec, 0x438),
-                 field(GCM, "GC_spWireframe", "gc.simplePass.wireframe", u_t0, 0x5AC),
-                 field(GCM, "GC_spFlipWinding", "gc.simplePass.flipWinding", u_t1, 0x5AD)]
-    levers.append(("ForwardPass", "SimplePassData pass (forward counters)", [d_spvt, d_spexec, d_spthunk] + sp_fields))
 
 
 # ---------------------------------------------------------------------------------------------------------------
@@ -3145,33 +2761,6 @@ def build_s7d(ims, deps_ref, dep, uses, levers, sigs, sig_of):
     levers.append(("GBufferBatch", "g-buffer batching", ng_deps + dx_deps + md_deps))
 
 
-# late_runs.h ([D3D] LateDrawRuns): everything an item of the transparent passes runs between two FX Applies, by content:
-# both materials' draw (vt[4]), their default routes, the submit both end in and the two callees of the head.
-NG_GLASS_DRAW, NG_GLASS_ROUTE = 0x13330, 0x12D60  # 2.9.33: starting points and test oracles only
-
-
-def build_late_runs(ims, deps_ref, dep, levers, sigs):
-    ng = ims["NGModel.dll"]
-    NGM = MODULES.index("NGModel.dll")
-    have = {d["enum"]: i for i, d in enumerate(deps_ref)}
-    if ng.ptr_rva(deps_ref[have["NG_glassVtbl"]]["hint"] + 4 * 8) != NG_GLASS_DRAW:
-        sys.exit("GlassMaterialMT vt[4] moved")
-    submit = deps_ref[have["NG_submit"]]["hint"]
-    if not any(i.bytes[0] in (0xE8, 0xE9) and i.size == 5 and ng.rel32(i.address) == submit
-               for i in insns(ng, NG_GLASS_ROUTE)):
-        sys.exit("the glass route does not end in the submit")
-    sigs["NG_glassDraw"] = sig_ext(ng, NG_GLASS_DRAW)  # its pass switch's table is masked: only passes past it are taken
-    sigs["NG_glassRoute"] = sig_ext(ng, NG_GLASS_ROUTE)
-    d_draw = dep(id="ng.glassMaterialMT.draw", enum="NG_glassDraw", kind="FunctionBySlot", module=NGM,
-                 parent=have["NG_glassVtbl"], at=4, sig="NG_glassDraw", flags="0",
-                 hint=NG_GLASS_DRAW)
-    d_route = dep(id="ng.glassMaterialMT.drawRoute", enum="NG_glassRoute", kind="FunctionByCall", module=NGM,
-                  parent=d_draw, at=call_at(ng, NG_GLASS_DRAW, NG_GLASS_ROUTE),
-                  sig="NG_glassRoute", flags="0", hint=NG_GLASS_ROUTE)
-    levers.append(("LateRuns", "late draw runs (NGModel)",
-                   [have[e] for e in ("NG_matVtbl", "NG_draw", "NG_route", "NG_submit", "NG_srVtbl", "NG_srRender",
-                                      "NG_gbbEvalAnim", "NG_gbbTexLoop", "NG_glassVtbl")] + [d_draw, d_route]))
-
 # vert_slot.h ([Diag] VertItems): MetaMaterial_VertInstancer2 vt[8], the item call of DCS's third class of terrain items
 # (hooked), and the two getters of InstanceManager2 it asks: vt[31], is a level loaded, and vt[36], where its draw's
 # arguments are (called as DCS calls them). 2.9.33 = 2.9.34's code: starting points and test oracles only.
@@ -3219,7 +2808,7 @@ def export_iat(im, dll, name):
     sys.exit("import %s!%s not found" % (dll, name))
 
 
-def emit(ims, deps, uses, levers, sigs, forbid, n_all, plod_slot):
+def emit(ims, deps, uses, levers, sigs, forbid, n_all):
     L = []
     w = L.append
     w("// Generated by tools/gen_resolve_manifest.py from the installed DCS binaries; do not edit by hand.")
@@ -3343,7 +2932,6 @@ def emit(ims, deps, uses, levers, sigs, forbid, n_all, plod_slot):
     w("")
     w("// Facts of the build the manifest was generated from (tests compare the resolution with them).")
     w("constexpr int kAllTrampolinesOnAnalysedBuild = %d;" % n_all)
-    w("constexpr int kPeriphLodSlot = %d;" % plod_slot)
     for name, ctype, value in FACTS:
         w("constexpr %s %s = %s;" % (ctype, name, value))
     for line in S45_FACTS:
@@ -3351,12 +2939,6 @@ def emit(ims, deps, uses, levers, sigs, forbid, n_all, plod_slot):
     for line in W1B_FACTS:
         w(line)
     for line in W2_FACTS:
-        w(line)
-    for line in WM_FACTS:
-        w(line)
-    for line in S7A_FACTS:
-        w(line)
-    for line in S7B_FACTS:
         w(line)
     for line in S7C_FACTS:
         w(line)

@@ -10,7 +10,7 @@
 namespace diagtest {
 
 // A fake pass object: vtable pointer (its [-1] points at zeros: no RTTI), the inline name's length at +8, the name at
-// +0x10 (pass constructor layout, periph_lod.h).
+// +0x10 (pass constructor layout, pass_kind.h).
 struct FakePass {
   void** vt;
   uint64_t len;

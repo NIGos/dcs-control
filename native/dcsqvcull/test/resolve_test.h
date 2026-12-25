@@ -13,7 +13,7 @@
 //   M7 a stale / forged cache            -> re-scan, the refusal stands; M8 a corrupt cache -> ignored, re-written
 //   W  the write ledger: only a grant's range can be written; anything else is a violation
 // Oracles: the RVAs the per-stamp tables held for 2.9.32 / 2.9.33 (frame_start.h kVisBuilds, kTramp, cockpit_mask.h
-// kXeTrampRva, cockpit_time.h kLvTrampRva, cascade_cache.h, par_upload.h, periph_lod.h).
+// kXeTrampRva, cockpit_time.h kLvTrampRva, cascade_cache.h).
 // Included from test_main.cpp.
 #pragma once
 
@@ -387,9 +387,9 @@ void WriteLevers() {
       {L"dx11backend.dll", rg::kdx11backend, rg::kLeverParallelUpload, rg::DX_structuredBufferVtbl,
        rg::DX_structuredBufferUpdate, {rg::kdx11backend, 0xb5980}, {rg::kdx11backend, 0x32290},
         &rg::kSig_DX_structuredBufferUpdate, "parallel upload"},
-      {L"edterrainGraphics41.dll", rg::kedterrainGraphics41, rg::kLeverPeripheralLodScale, rg::ETG_periphLodVtbl,
-       rg::ETG_periphLod, {rg::kedterrainGraphics41, 0x14f4f8}, {rg::kedterrainGraphics41, 0xa3700},
-        &rg::kSig_ETG_periphLod, "peripheral LOD scale"},
+      {L"edterrainGraphics41.dll", rg::kedterrainGraphics41, rg::kLeverImCount, rg::ETG_periphLodVtbl,
+       rg::ETG_im2Marking, {rg::kedterrainGraphics41, 0x14f4f8}, {rg::kedterrainGraphics41, 0x9fbf0},
+        &rg::kSig_ETG_im2Marking, "instance-manager counter"},
   };
   for (const Case& c : cases) {
     char what[256];
@@ -471,12 +471,12 @@ void Forbidden() {
     const resolve::ModuleRun& run = e.ResolveModule(rg::kedterrainGraphics41, img.p, false);
     std::string why;
     const bool zoneTarget = !resolve::payload::AllowedIn(run, 0x6ef35, &why) && !resolve::payload::AllowedIn(run, 0x61100, nullptr);
-    const bool lodTarget = resolve::payload::AllowedIn(run, 0xa3700, nullptr);
+    const bool outsideTarget = resolve::payload::AllowedIn(run, 0x9fbf0, nullptr);
     Check(run.forbid.defined && !run.forbid.all && e.Dep(rg::kDepCount).state == resolve::State::Forbidden &&
               !Ready(e, rg::kLeverCount) && LineHas(e, rg::kLeverCount, "forbidden") &&
-              Ready(e, rg::kLeverPeripheralLodScale) && zoneTarget && lodTarget,
+              Ready(e, rg::kLeverImCount) && zoneTarget && outsideTarget,
           "resolve M6: a write dependency inside the zone check is forbidden (lever refused), a hook / timing target "
-          "there is refused (TargetAllowed), the peripheral LOD function outside it stays allowed");
+          "there is refused (TargetAllowed), a hooked function outside it stays allowed");
     bool hard = true;
     for (const resolve::Zone& z : rg::kEtgHard) hard = hard && run.forbid.Overlaps(z.begin, z.end);
     Check(hard, "resolve M6: the hard zone ranges are always part of the forbidden set");
@@ -486,12 +486,12 @@ void Forbidden() {
     img.p[0x61050 + Unmasked(rg::kSig_ETG_zoneDecoder, 0x20)] ^= 0x01;
     resolve::Engine e(m);
     const resolve::ModuleRun& run = e.ResolveModule(rg::kedterrainGraphics41, img.p, false);
-    Check(run.forbid.all && !Ready(e, rg::kLeverPeripheralLodScale) &&
-              e.Dep(rg::ETG_periphLod).state == resolve::State::Forbidden &&
-              !resolve::payload::AllowedIn(run, 0xa3700, nullptr),
+    Check(run.forbid.all && !Ready(e, rg::kLeverImCount) &&
+              e.Dep(rg::ETG_im2Marking).state == resolve::State::Forbidden &&
+              !resolve::payload::AllowedIn(run, 0x9fbf0, nullptr),
           "resolve M6: a zone anchor changed: the zone is not located, every write and every target in the module "
-          "refused (peripheral LOD scale off)");
-    printf("     %s\n", e.Lever(rg::kLeverPeripheralLodScale).line.c_str());
+          "refused (instance-manager counter off)");
+    printf("     %s\n", e.Lever(rg::kLeverImCount).line.c_str());
   }
 }
 
@@ -507,7 +507,7 @@ void ForbiddenCount() {
   for (int k = 0; k < 3; ++k) {  // as installed, the walk changed, one more copy
     Image img;
     if (!img.Load(L"edterrainGraphics41.dll", 0x20000)) return Check(false, "resolve: edterrainGraphics41.dll mapped");
-    const uint32_t real = Here(walk), lod = Here(rg::ETG_periphLod);
+    const uint32_t real = Here(walk), outside = Here(rg::ETG_im2Marking);
     const IMAGE_DATA_DIRECTORY dir = img.Nt()->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXCEPTION];
     auto* rf = reinterpret_cast<IMAGE_RUNTIME_FUNCTION_ENTRY*>(img.p + dir.VirtualAddress);
     const size_t n = dir.Size / sizeof(*rf);
@@ -537,7 +537,7 @@ void ForbiddenCount() {
     for (uint16_t i = 0; i < rg::kManifest.depCount; ++i)
       if (rg::kDeps[i].module == rg::kedterrainGraphics41 && (rg::kDeps[i].flags & resolve::kWrite))
         write[k] = write[k] || e.Dep(i).state == resolve::State::Verified;
-    target[k] = resolve::payload::AllowedIn(run, lod, nullptr);
+    target[k] = resolve::payload::AllowedIn(run, outside, nullptr);
   }
   char what[300];
   snprintf(what, sizeof(what),
@@ -627,7 +627,7 @@ void Cache() {
       const resolve::ModuleRun ra = a.ResolveModule(rg::kedterrainGraphics41, etg.p);
       const resolve::ModuleRun rb = b.ResolveModule(rg::kedterrainGraphics41, etg.p);
       ok = rb.fromCache && !rb.forbid.all && b.Dep(rg::ETG_zoneWalk).sites.size() == 13 &&
-           Ready(b, rg::kLeverPeripheralLodScale);
+           Ready(b, rg::kLeverImCount);
       resolve::cache::File f;
       if (resolve::cache::Read(ra.key, rg::kVersion, f))
         for (auto& d : f.deps)
@@ -946,7 +946,7 @@ void NearTwins() {
   snprintf(what, sizeof(what),
            "resolve M9: %d near twins planted (every function found by pattern or signature, every address in it changed, "
            "with and without a changed code byte): none taken for the function", twins);
-  Check(twins == wanted && wanted >= 60 && !wrong, what);
+  Check(twins == wanted && wanted >= 50 && !wrong, what);
 }
 
 // M10: the constants whose contents the signature holds (pe.h, Const). Each one moved elsewhere in the image: the same
