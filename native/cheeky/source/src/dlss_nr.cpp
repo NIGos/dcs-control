@@ -4,6 +4,7 @@
 #include "dlss_nr_lifetime.hpp"
 #include "eye_calibration_d3d12.hpp"
 #include "dlss_nr.hpp"
+#include "dcs_feature_reuse.hpp"
 #include "nr_codec_shader.hpp"
 #include "dcs_nr_exposure.hpp"
 #include "d3d_shaders.hpp"
@@ -192,11 +193,78 @@ struct ViewState {
     std::deque<GpuResources> gpu_resources;
     std::uint64_t gpu_use_sequence{};
     std::uint32_t dcs_failed_run{}; // DCS Control: consecutive failed evaluations (dcs_nr_failure_latch.hpp)
+    bool dcs_park{}; // DCS Control (F): released in a DcsReuseFeatures=1 idle release: its feature is parked
 };
 
 std::mutex nr_mutex;
 RuntimeState runtime;
 std::deque<ViewState> views;
+
+// DCS Control (F): DLSS-NR features parked across DCS mission loads (dcs_feature_reuse.hpp); guarded by nr_mutex.
+struct DcsNrParked { NgxParameters* parameters{}; NgxHandle* handle{}; };
+cheeky::dcsvr::DcsFeaturePool<FeatureKey, DcsNrParked> dcs_nr_pool;
+
+void dcs_nr_release_parked(const DcsNrParked& parked, const char* const reason) noexcept {
+    const double before = dcs_process_vram_mb();
+    if (parked.handle != nullptr && runtime.release_feature != nullptr) static_cast<void>(runtime.release_feature(parked.handle));
+    if (parked.parameters != nullptr && runtime.destroy_parameters != nullptr)
+        static_cast<void>(runtime.destroy_parameters(parked.parameters));
+    const double after = dcs_process_vram_mb();
+    trace_event("FEATURE_REUSE released kind=NR handle=%p reason=%s parked_left=%u vram_before_mb=%.1f vram_after_mb=%.1f "
+        "delta_mb=%+.1f", static_cast<void*>(parked.handle), reason, static_cast<unsigned>(dcs_nr_pool.size()), before,
+        after, after - before);
+}
+
+void dcs_nr_release_parked(const std::vector<DcsNrParked>& list, const char* const reason) noexcept {
+    for (const auto& parked : list) dcs_nr_release_parked(parked, reason);
+}
+
+// A retired view whose recordings are complete: its active feature goes to the pool (the caller releases the rest).
+void dcs_nr_park(ViewState& view) noexcept {
+    if (!view.dcs_park || view.handle == nullptr || view.parameters == nullptr || !view.has_key || view.feature_failed ||
+        runtime.device == nullptr) return;
+    std::vector<DcsNrParked> evicted;
+    if (!dcs_nr_pool.park(view.key, runtime.device, {view.parameters, view.handle}, GetTickCount64(), evicted)) return;
+    trace_event("FEATURE_REUSE parked kind=NR view=%llu handle=%p input=%ux%u order=%u preset=%u parked=%u",
+        static_cast<unsigned long long>(view.view_id), static_cast<void*>(view.handle), view.key.input_width,
+        view.key.input_height, static_cast<unsigned>(view.key.order), view.key.preset,
+        static_cast<unsigned>(dcs_nr_pool.size()));
+    view.handle = nullptr;
+    view.parameters = nullptr;
+    view.has_key = false;
+    dcs_nr_release_parked(evicted, "capacity");
+}
+
+// A view with no feature yet: takes a parked one with this key (true), or releases one parked feature that matches
+// nothing before the create (false).
+bool dcs_nr_adopt(ViewState& view, const FeatureKey& key, const Settings& settings) noexcept {
+    cheeky::dcsvr::dcs_reuse_arm(GetTickCount64());
+    if (dcs_nr_pool.size() == 0U) return false;
+    if (!settings.dcs_reuse_features) {
+        std::vector<DcsNrParked> all;
+        dcs_nr_pool.take_all(nullptr, all);
+        dcs_nr_release_parked(all, "key-off");
+        return false;
+    }
+    DcsNrParked parked{};
+    std::uint64_t parked_ms{};
+    if (dcs_nr_pool.adopt(key, runtime.device, parked, parked_ms)) {
+        view.parameters = parked.parameters;
+        view.handle = parked.handle;
+        view.key = key;
+        view.has_key = true;
+        view.feature_failed = false;
+        view.was_enabled = false; // no history: this first evaluation resets it, as a new feature's
+        view.settings_signature = 0U;
+        trace_event("FEATURE_REUSE adopted kind=NR view=%llu handle=%p input=%ux%u parked_s=%.1f parked_left=%u "
+            "(no create; this first evaluation resets the history)", static_cast<unsigned long long>(view.view_id),
+            static_cast<void*>(parked.handle), key.input_width, key.input_height,
+            static_cast<double>(GetTickCount64() - parked_ms) / 1000.0, static_cast<unsigned>(dcs_nr_pool.size()));
+        return true;
+    }
+    if (dcs_nr_pool.take_oldest(runtime.device, parked)) dcs_nr_release_parked(parked, "mismatch");
+    return false;
+}
 std::weak_ptr<cheeky::dcsvr::DcsNrExposure> dcs_nr_exposure_shared;  // DCS Control: under nr_mutex
 void dcs_attach_nr_exposure(ID3D12Device* device, GpuResources& gpu) noexcept;
 
@@ -259,6 +327,7 @@ void collect_retired_views() noexcept {
     for (auto it = views.begin(); it != views.end();) {
         const bool complete = view_complete(*it);
         if (it->retired && complete) {
+            dcs_nr_park(*it); // DCS Control (F)
             release_feature(*it);
             for (auto& gpu : it->gpu_resources) release_gpu(gpu);
             it = views.erase(it);
@@ -450,6 +519,8 @@ void evict_retired_features(ViewState& view) noexcept {
         view.settings_signature = 0U;
         return true;
     }
+    // DCS Control (F): a view with no feature yet takes a parked one with this key (dcs_feature_reuse.hpp).
+    if (view.handle == nullptr && view.parameters == nullptr && dcs_nr_adopt(view, key, settings)) return true;
     if (view.handle != nullptr || view.parameters != nullptr) {
         // Retain a bounded set of replaced features. This both avoids releasing
         // work still in flight and makes common on/off foveation sizes reusable.
@@ -1688,18 +1759,43 @@ void release_dlss_nr_view(const DlssViewId view_id) noexcept {
     std::lock_guard execution_lock(calibration12_execution_mutex());
     release_dlss_nr_inputs(view_id);
     std::lock_guard lock(nr_mutex);
-    for (auto& view : views) if (view.view_id == view_id) view.retired = true;
+    for (auto& view : views) if (view.view_id == view_id) {
+        view.retired = true;
+        view.dcs_park = cheeky::dcsvr::dcs_reuse_parking_scope; // DCS Control (F)
+    }
     collect_retired_views();
 }
 void release_dlss_nr_resources() noexcept {
     std::lock_guard execution_lock(calibration12_execution_mutex());
     release_dlss_nr_inputs();
     std::lock_guard lock(nr_mutex);
-    for (auto& view : views) view.retired = true;
+    for (auto& view : views) { view.retired = true; view.dcs_park = false; } // DCS Control (F): nothing parks here
     collect_retired_views();
+    {   // DCS Control (F): parked features go with the runtime.
+        std::vector<DcsNrParked> all;
+        dcs_nr_pool.take_all(nullptr, all);
+        dcs_nr_release_parked(all, "teardown");
+    }
     // Keep runtime callbacks alive while submitted or recorded work owns features.
     if (views.empty()) { release(runtime.device); runtime = {}; }
     diagnostics = {};
+}
+
+// DCS Control (F): parked DLSS-NR features released before the transport's device goes, and when unclaimed.
+void dcs_release_parked_nr() noexcept {
+    std::lock_guard execution_lock(calibration12_execution_mutex());
+    std::lock_guard lock(nr_mutex);
+    std::vector<DcsNrParked> all;
+    dcs_nr_pool.take_all(nullptr, all);
+    dcs_nr_release_parked(all, "teardown");
+}
+void dcs_expire_parked_nr() noexcept {
+    if (dcs_nr_pool.size() == 0U) return;
+    std::lock_guard execution_lock(calibration12_execution_mutex());
+    std::lock_guard lock(nr_mutex);
+    std::vector<DcsNrParked> expired;
+    dcs_nr_pool.expire(GetTickCount64(), expired);
+    dcs_nr_release_parked(expired, "unclaimed");
 }
 
 // DCS Control (Q_LOAD3D_BURST #1): the DLSS-NR runtime on the transport's private device before the first NR frame;

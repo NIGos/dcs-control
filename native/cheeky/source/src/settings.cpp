@@ -72,6 +72,7 @@ std::atomic<std::uint32_t> nr_color_strength_bits{0x3F800000U};
 std::atomic<std::uint32_t> nr_depth_convention{};
 std::atomic<std::uint32_t> nr_brightness_match{};  // DCS Control
 std::atomic<bool> dcs_transport_worker{};  // DCS Control (A1)
+std::atomic<bool> dcs_reuse_features{};  // DCS Control (F)
 std::atomic<bool> nr_game_exposure{true};  // DCS Control
 std::atomic<std::uint32_t> nr_motion_scale_x_bits{0x3F800000U};
 std::atomic<std::uint32_t> nr_motion_scale_y_bits{0x3F800000U};
@@ -222,6 +223,7 @@ Settings configured_settings() noexcept {
         nr_depth_convention.load(std::memory_order_acquire);
     settings.nr_brightness_match = nr_brightness_match.load(std::memory_order_acquire);
     settings.dcs_transport_worker = dcs_transport_worker.load(std::memory_order_acquire);
+    settings.dcs_reuse_features = dcs_reuse_features.load(std::memory_order_acquire);
     settings.nr_game_exposure = nr_game_exposure.load(std::memory_order_acquire);
     settings.nr_motion_scale_x_multiplier = load_float(nr_motion_scale_x_bits);
     settings.nr_motion_scale_y_multiplier = load_float(nr_motion_scale_y_bits);
@@ -388,6 +390,7 @@ void update_settings(const Settings& settings) noexcept {
     );
     nr_brightness_match.store((std::min)(settings.nr_brightness_match, 2U), std::memory_order_release);
     dcs_transport_worker.store(settings.dcs_transport_worker, std::memory_order_release);
+    dcs_reuse_features.store(settings.dcs_reuse_features, std::memory_order_release);
     nr_game_exposure.store(settings.nr_game_exposure, std::memory_order_release);
     store_float(
         nr_motion_scale_x_bits,

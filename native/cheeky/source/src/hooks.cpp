@@ -1,6 +1,7 @@
 #include "vulkan_observer.hpp"
 #include "dcs_log_roll.hpp"
 #include "dcs_quad_focus_env.hpp"
+#include "dcs_key_handover.hpp"
 #include "dcs_nr_failure_latch.hpp"
 #include "ngx_frame_contract.hpp"
 #include "exposure_diagnostics.hpp"
@@ -30,6 +31,7 @@
 #include "runtime.hpp"
 #include "settings.hpp"
 #include "dcs_hold_upscale.hpp"
+#include "dcs_feature_reuse.hpp"
 
 #include <Windows.h>
 #include <winver.h>
@@ -4125,6 +4127,27 @@ NgxResult hook_core_create_d3d11(
     return result;
 }
 
+cheeky::dcsvr::DcsKeyHandover dcs_key_handover; // DCS Control
+
+// DCS Control: the game's own DLSS draws this frame; see dcs_key_handover.hpp.
+struct DcsKeyHandoverScope {
+    NgxParameters* bag{};
+    unsigned saved{};
+    DcsKeyHandoverScope(const NgxHandle* const handle, const NgxParameters* const parameters) noexcept {
+        const auto taken = dcs_key_handover.game_frame(handle);
+        if (!taken.from_transport) return;
+        const auto view = static_cast<DlssViewId>(reinterpret_cast<std::uintptr_t>(handle));
+        skip_dlss_nr_history(view);
+        skip_d3d12_history(view);
+        skip_d3d12_history(peripheral_dlaa_view_id(view));
+        if (taken.reset_game && parameters != nullptr && ngx_succeeded(parameters->Get("Reset", &saved))) {
+            bag = const_cast<NgxParameters*>(parameters);
+            bag->Set("Reset", 1U);
+        }
+    }
+    ~DcsKeyHandoverScope() { if (bag != nullptr) bag->Set("Reset", saved); }
+};
+
 NgxResult evaluate_d3d11_impl(const D3D11RuntimeCallbacks& runtime,
     ID3D11DeviceContext* const context,
     const NgxHandle* const handle,
@@ -4180,6 +4203,7 @@ NgxResult evaluate_d3d11_impl(const D3D11RuntimeCallbacks& runtime,
         !(settings.nr_enabled && settings.d3d11_use_d3d12_transport)) {
         // DCS VR Control: DLSS 5 off in flight keeps a deferred focus view on the private D3D12 SR.
         if (NgxResult kept{}; dcs_deferred_keep_transport(runtime, context, handle, parameters, settings, kept)) return kept;
+        DcsKeyHandoverScope dcs_handover{handle, parameters}; // DCS Control
         diagnostic_note_state(DiagnosticApi::d3d11, DiagnosticState::disabled);
         diagnostic_note_d3d11_execution_path(
             D3D11ExecutionPath::disabled_passthrough
@@ -4209,12 +4233,15 @@ NgxResult evaluate_d3d11_impl(const D3D11RuntimeCallbacks& runtime,
         };
         // NR-only after upscaling: the transport runs the game's own DX11 DLSS
         // on its handle and adds only DLSS-NR on D3D12.
-        auto native_sr = [&]() noexcept { return original(context, handle, parameters, callback); };
+        bool dcs_game_drew{};
+        auto native_sr = [&]() noexcept { dcs_game_drew = true; return original(context, handle, parameters, callback); };
         const auto native = make_d3d11_native_evaluate(native_sr);
         if (evaluate_d3d11_via_d3d12(
                 context, handle, parameters, settings,
                 current_transport_ngx(runtime), transport_result, &native)) {
             dcs_deferred_transport_ok(handle); // DCS VR Control: ends a run of transport failures.
+            if (!settings.enabled && !cheeky::dcsvr::dcs_quad_focus_env())
+                dcs_key_handover.transport_frame(handle, dcs_game_drew); // DCS Control
             release_d3d11_peripheral_dlaa_view(handle);
             diagnostic_note_d3d11_execution_path(
                 D3D11ExecutionPath::dx12_transport
@@ -4364,6 +4391,7 @@ NgxResult evaluate_d3d11_c_impl(const D3D11RuntimeCallbacks& runtime,
         !(settings.nr_enabled && settings.d3d11_use_d3d12_transport)) {
         // DCS VR Control: DLSS 5 off in flight keeps a deferred focus view on the private D3D12 SR.
         if (NgxResult kept{}; dcs_deferred_keep_transport(runtime, context, handle, parameters, settings, kept)) return kept;
+        DcsKeyHandoverScope dcs_handover{handle, parameters}; // DCS Control
         diagnostic_note_state(DiagnosticApi::d3d11, DiagnosticState::disabled);
         diagnostic_note_d3d11_execution_path(
             D3D11ExecutionPath::disabled_passthrough
@@ -4393,12 +4421,15 @@ NgxResult evaluate_d3d11_c_impl(const D3D11RuntimeCallbacks& runtime,
         };
         // NR-only after upscaling: the transport runs the game's own DX11 DLSS
         // on its handle and adds only DLSS-NR on D3D12.
-        auto native_sr = [&]() noexcept { return original(context, handle, parameters, callback); };
+        bool dcs_game_drew{};
+        auto native_sr = [&]() noexcept { dcs_game_drew = true; return original(context, handle, parameters, callback); };
         const auto native = make_d3d11_native_evaluate(native_sr);
         if (evaluate_d3d11_via_d3d12(
                 context, handle, parameters, settings,
                 current_transport_ngx(runtime), transport_result, &native)) {
             dcs_deferred_transport_ok(handle); // DCS VR Control: ends a run of transport failures.
+            if (!settings.enabled && !cheeky::dcsvr::dcs_quad_focus_env())
+                dcs_key_handover.transport_frame(handle, dcs_game_drew); // DCS Control
             release_d3d11_peripheral_dlaa_view(handle);
             diagnostic_note_d3d11_execution_path(
                 D3D11ExecutionPath::dx12_transport

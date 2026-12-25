@@ -935,6 +935,10 @@ void load_settings_from_reshade() noexcept {
         settings.dcs_transport_worker
     ));
     static_cast<void>(reshade::get_config_value(
+        nullptr, config_section, "DcsReuseFeatures",
+        settings.dcs_reuse_features
+    ));
+    static_cast<void>(reshade::get_config_value(
         nullptr, config_section, "NrGameExposure",
         settings.nr_game_exposure
     ));
@@ -1118,6 +1122,13 @@ void save_settings_to_reshade(const Settings& settings) noexcept {
         reshade::set_config_value(
             nullptr, config_section, "DcsTransportWorker",
             settings.dcs_transport_worker
+        );
+    // DCS Control (F): as DcsTransportWorker, written at its default only when the ini already has it.
+    if (bool stored{}; settings.dcs_reuse_features || reshade::get_config_value(
+            nullptr, config_section, "DcsReuseFeatures", stored))
+        reshade::set_config_value(
+            nullptr, config_section, "DcsReuseFeatures",
+            settings.dcs_reuse_features
         );
     if (bool stored{}; !settings.nr_game_exposure || reshade::get_config_value(
             nullptr, config_section, "NrGameExposure", stored))

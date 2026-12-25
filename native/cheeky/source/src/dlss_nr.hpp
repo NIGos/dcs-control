@@ -115,6 +115,9 @@ void collect_dlss_nr_submissions() noexcept;
 void draw_dlss_nr_border(const DlssNrFrame& frame, const Settings& settings) noexcept;
 
 void release_dlss_nr_view(DlssViewId view_id) noexcept;
+// DCS Control (F): parked DLSS-NR features (dcs_feature_reuse.hpp): all released / the unclaimed ones released.
+void dcs_release_parked_nr() noexcept;
+void dcs_expire_parked_nr() noexcept;
 void skip_dlss_nr_history(DlssViewId view_id) noexcept;
 void release_dlss_nr_resources() noexcept;
 void reset_dlss_nr() noexcept;

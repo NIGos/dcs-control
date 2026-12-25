@@ -410,6 +410,8 @@ void release_device(TransportDevice& device) noexcept {
         release_textures(view.textures);
     }
     device.views.clear();
+    // DCS Control (F): parked private features of this device go before its NGX shutdown.
+    if (device.device12 != nullptr) { dcs_release_parked_d3d12(device.device12); dcs_release_parked_nr(); }
     if (device.ngx_initialized && device.shutdown != nullptr &&
         device.device12 != nullptr) {
         // DCS Control (audit 2026-12-08): a status of its own second, null r8 and r9 (NgxD3D12Shutdown1Fn). Round 7
@@ -1650,6 +1652,16 @@ bool evaluate_d3d11_via_d3d12(
             }
         }
     } nr_attempt{settings, view_id};
+    // DCS Control: whichever way this frame ends without a submitted private SR evaluation, the next one resets.
+    struct SrHistoryGuard {
+        DlssViewId view_id;
+        bool evaluated{};
+        ~SrHistoryGuard() {
+            if (evaluated) return;
+            skip_d3d12_history(view_id);
+            skip_d3d12_history(peripheral_dlaa_view_id(view_id));
+        }
+    } sr_history{view_id};
     // DCS VR Control: SR only (the caller holds NR off and has reset its history).
     if (settings.dcs_nr_suppressed) nr_attempt.attempted = true;
     auto transport_settings = settings;
@@ -2453,6 +2465,7 @@ bool evaluate_d3d11_via_d3d12(
         release(context4);
         return reject_transport(D3D11TransportStatus::synchronization_failed);
     }
+    sr_history.evaluated = true;
     if (!ngx_succeeded(result)) {
         slot.dlss_timing_pending = measure_dlss;
         release(context4);

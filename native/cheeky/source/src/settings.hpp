@@ -122,6 +122,8 @@ struct Settings {
     bool nr_game_exposure{true};
     // DCS Control (A1): the transport's private D3D12 work on a worker thread instead of the game's render thread.
     bool dcs_transport_worker{};
+    // DCS Control (F): private DLSS features of a finished mission's views are reused by the next load's views.
+    bool dcs_reuse_features{};
     // DCS VR Control (transient, never persisted): the D3D11 transport runs SR only and skips the NR pass.
     bool dcs_nr_suppressed{};
 };

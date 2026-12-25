@@ -98,6 +98,53 @@ void run11() {
     }
     release_crop_motion11();
 }
+// DCS Control: a source the game still has bound for writing is read all the same, and its bindings come back.
+void run_bound11() {
+    ComPtr<ID3D11Device> device;
+    ComPtr<ID3D11DeviceContext> context;
+    check(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0,
+        D3D11_SDK_VERSION, &device, nullptr, &context));
+    D3D11_TEXTURE2D_DESC desc{};
+    desc.Width = width; desc.Height = height; desc.ArraySize = desc.MipLevels = desc.SampleDesc.Count = 1;
+    desc.Format = DXGI_FORMAT_R32G32_FLOAT;
+    desc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET | D3D11_BIND_UNORDERED_ACCESS;
+    const auto data = source_data();
+    const D3D11_SUBRESOURCE_DATA initial{data.data(), width * sizeof(Vector), 0};
+    ComPtr<ID3D11Texture2D> source;
+    check(device->CreateTexture2D(&desc, &initial, &source));
+    ComPtr<ID3D11RenderTargetView> target; check(device->CreateRenderTargetView(source.Get(), nullptr, &target));
+    ComPtr<ID3D11UnorderedAccessView> uav; check(device->CreateUnorderedAccessView(source.Get(), nullptr, &uav));
+    for (const int slot : {-1, 0, 3}) { // render target, compute UAV 0 (the pass's own slot) and 3
+        if (slot < 0) context->OMSetRenderTargets(1, target.GetAddressOf(), nullptr);
+        else context->CSSetUnorderedAccessViews(static_cast<UINT>(slot), 1, uav.GetAddressOf(), nullptr);
+        auto pass = create_crop_motion11(context.Get(), source.Get(), base_x, base_y,
+            crop_width, crop_height, CropMotionOffset{-4, -8}, crop_width, crop_height);
+        require(bool(pass), "DX11 vector pass creation failed");
+        if (slot < 0) {
+            ComPtr<ID3D11RenderTargetView> bound;
+            context->OMGetRenderTargets(1, &bound, nullptr);
+            require(bound == target, "The game's render target is not bound any more");
+            context->OMSetRenderTargets(0, nullptr, nullptr);
+        } else {
+            ComPtr<ID3D11UnorderedAccessView> bound;
+            context->CSGetUnorderedAccessViews(static_cast<UINT>(slot), 1, &bound);
+            require(bound == uav, "The game's compute UAV is not bound any more");
+            ID3D11UnorderedAccessView* none{};
+            context->CSSetUnorderedAccessViews(static_cast<UINT>(slot), 1, &none, nullptr);
+        }
+        auto staging_desc = desc;
+        staging_desc.Width = crop_width; staging_desc.Height = crop_height;
+        staging_desc.BindFlags = 0; staging_desc.Usage = D3D11_USAGE_STAGING; staging_desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        ComPtr<ID3D11Texture2D> staging;
+        check(device->CreateTexture2D(&staging_desc, nullptr, &staging));
+        context->CopyResource(staging.Get(), crop_motion_resource(pass));
+        D3D11_MAPPED_SUBRESOURCE mapped{};
+        check(context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped));
+        verify(mapped.pData, mapped.RowPitch, crop_width, crop_height, CropMotionOffset{-4, -8});
+        context->Unmap(staging.Get(), 0);
+    }
+    release_crop_motion11();
+}
 ComPtr<ID3D12Resource> buffer(ID3D12Device* device, UINT64 bytes, D3D12_HEAP_TYPE type) {
     D3D12_HEAP_PROPERTIES heap{}; heap.Type = type;
     D3D12_RESOURCE_DESC desc{}; desc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
@@ -289,6 +336,51 @@ void run_depth_crop12() {
     release_crop_motion12();
     std::cout<<"RR depth-stencil crop passed: raw depth, moving offsets, bounds, reuse"<<(debug ? " (debug layer enabled)" : "")<<'\n';
 }
+// DCS Control: more finished sources than the pool holds, then the one in use still gets its pass back each frame.
+void run_reuse12() {
+    ComPtr<IDXGIFactory4> factory; check(CreateDXGIFactory1(IID_PPV_ARGS(&factory)));
+    ComPtr<IDXGIAdapter> adapter; check(factory->EnumWarpAdapter(IID_PPV_ARGS(&adapter)));
+    ComPtr<ID3D12Device> device; check(D3D12CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&device)));
+    ComPtr<ID3D12CommandQueue> queue;
+    D3D12_COMMAND_QUEUE_DESC q{}; check(device->CreateCommandQueue(&q, IID_PPV_ARGS(&queue)));
+    ComPtr<ID3D12Fence> fence; check(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence)));
+    UINT64 value{};
+    const auto frame = [&](ID3D12Resource* source) {
+        ComPtr<ID3D12CommandAllocator> allocator;
+        check(device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&allocator)));
+        ComPtr<ID3D12GraphicsCommandList> list;
+        check(device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, allocator.Get(), nullptr, IID_PPV_ARGS(&list)));
+        ComPtr<ID3D12Resource> output = prepare_crop_motion12(list.Get(), source, base_x, base_y, crop_width, crop_height,
+            CropMotionOffset{1, 1}, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, crop_width, crop_height);
+        require(output != nullptr, "DX12 vector pass creation failed");
+        check(list->Close());
+        ID3D12CommandList* lists[]{list.Get()}; queue->ExecuteCommandLists(1, lists);
+        crop_motion12_submitted(queue.Get(), 1, lists); collect_crop_motion12();
+        check(queue->Signal(fence.Get(), ++value)); check(fence->SetEventOnCompletion(value, nullptr));
+        collect_crop_motion12();
+        return output;
+    };
+    std::vector<ComPtr<ID3D12Resource>> outputs; // held: an address never comes back for another texture
+    unsigned made{};
+    for (unsigned index = 0; index < 21U; ++index) {
+        D3D12_RESOURCE_DESC desc{}; desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+        desc.Width = width; desc.Height = height; desc.DepthOrArraySize = desc.MipLevels = 1;
+        desc.SampleDesc.Count = 1; desc.Format = DXGI_FORMAT_R32G32_FLOAT;
+        D3D12_HEAP_PROPERTIES heap{}; heap.Type = D3D12_HEAP_TYPE_DEFAULT;
+        ComPtr<ID3D12Resource> source;
+        check(device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc,
+            D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, nullptr, IID_PPV_ARGS(&source)));
+        for (unsigned repeat = 0; repeat < (index == 20U ? 10U : 1U); ++repeat) {
+            auto output = frame(source.Get());
+            bool known{};
+            for (const auto& earlier : outputs) known |= earlier == output;
+            if (!known) { outputs.push_back(output); if (index == 20U) ++made; }
+        }
+    }
+    release_crop_motion12();
+    std::cout << "DX12 motion pass: 10 frames of the 21st source made " << made << " pass(es)\n";
+    require(made == 1U, "The source in use rebuilds its DX12 motion pass every frame");
+}
 } // namespace
 int run_motion_resample_tests() {
     try {
@@ -301,7 +393,7 @@ int run_motion_resample_tests() {
         cheeky::foveated_dlss::CropMotionOffset offset{};
         require(cheeky::foveated_dlss::crop_motion_offset(previous, current, false, -2, 0.5F, offset) &&
             offset.x == -4 && offset.y == -8, "output-grid crop correction must use output-pixel units");
-        run_depth_crop12(); run11(); run12();
+        run_depth_crop12(); run11(); run_bound11(); run12(); run_reuse12();
         std::cout << "DX11/DX12 motion resampling passed: scales, boundaries, gaze offsets, invalid vectors\n";
         return 0;
     } catch (const std::exception& e) { std::cerr << e.what() << '\n'; return 1; }

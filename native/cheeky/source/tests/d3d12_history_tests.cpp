@@ -14,6 +14,7 @@ namespace cheeky::foveated_dlss {
 // This fixture links the production SR backend. Independent NR/periphery
 // inference is covered by the existing runtime fixtures.
 void release_dlss_nr_view(DlssViewId) noexcept {}
+void dcs_expire_parked_nr() noexcept {} // DCS Control (F)
 void release_peripheral_dlaa_resources() noexcept {}
 }
 

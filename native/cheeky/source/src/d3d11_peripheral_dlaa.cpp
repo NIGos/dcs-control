@@ -4,6 +4,8 @@
 #include "diagnostics.hpp"
 #include "peripheral_dlaa.hpp"
 #include "d3d11_write_bindings.hpp"
+#include "dcs_create_retry.hpp"
+#include "runtime.hpp"
 
 #include "d3d_shaders.hpp"
 
@@ -222,6 +224,7 @@ struct ViewState {
     D3D11PeripheralEvaluateFeatureFn evaluate_feature{};
     D3D11PeripheralReleaseFeatureFn release_feature{};
     NgxHandle* private_handle{};
+    cheeky::dcsvr::DcsCreateRetry create_retry{}; // DCS Control: another size or preset is another state
 
     ID3D11Texture2D* color{};
     ID3D11Texture2D* depth{};
@@ -1110,6 +1113,7 @@ void configure_dlaa_parameters(
     const ParameterState& original
 ) noexcept {
     if (state.private_handle != nullptr) return true;
+    if (state.create_retry.waits(GetTickCount64())) return false; // DCS Control
     configure_dlaa_parameters(
         parameters,
         state,
@@ -1132,7 +1136,13 @@ void configure_dlaa_parameters(
         &created
     );
     restore_parameters(parameters, original);
-    if (!ngx_succeeded(result) || created == nullptr) return false;
+    if (!ngx_succeeded(result) || created == nullptr) {
+        if (state.create_retry.failed(GetTickCount64(), result)) // DCS Control
+            trace_event("Periphery DLAA: private D3D11 feature not created view=%p size=%ux%u result=0x%08X; tried again "
+                "after a wait", static_cast<const void*>(state.game_handle), state.working_width, state.working_height, result);
+        return false;
+    }
+    state.create_retry = {};
     state.private_handle = created;
     state.force_reset = true;
     return true;

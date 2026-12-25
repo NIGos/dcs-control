@@ -5,6 +5,7 @@
 #include "gaze_foveation.hpp"
 #include "crop_motion.hpp"
 #include "d3d11_write_bindings.hpp"
+#include "dcs_create_retry.hpp"
 
 #include <array>
 #include <cstddef>
@@ -91,6 +92,8 @@ struct FeatureState {
     bool has_last_crop{};
     CropGeometry history_crop{};
     bool has_history_crop{};
+    cheeky::dcsvr::DcsCreateRetry create_retry{}; // DCS Control: of failed_key's create
+    PrivateFeatureKey failed_key{};
 };
 
 std::mutex resources_mutex;
@@ -489,6 +492,9 @@ void restore_create_parameters(
             return private_handle != nullptr;
         }
 
+        // DCS Control
+        if (same_private_key(state->failed_key, key) && state->create_retry.waits(GetTickCount64())) return false;
+
         // Detach the old private handle while holding the state lock, but never
         // call NGX while holding it. Public NGX can enter the hooked core NGX
         // exports internally; holding features_mutex across that call would
@@ -537,6 +543,18 @@ void restore_create_parameters(
     restore_create_parameters(mutable_parameters, saved);
 
     if (!ngx_succeeded(result) || created == nullptr) {
+        bool fresh{}; // DCS Control
+        {
+            std::lock_guard lock(features_mutex);
+            if (auto* const state = find_feature_state_locked(game_handle)) {
+                if (!same_private_key(state->failed_key, key)) state->create_retry = {};
+                state->failed_key = key;
+                fresh = state->create_retry.failed(GetTickCount64(), result);
+            }
+        }
+        if (fresh) trace_event("Foveated SR: private D3D11 feature not created view=%p input=%ux%u output=%ux%u "
+            "result=0x%08X; tried again after a wait", static_cast<const void*>(game_handle), crop.input_width,
+            crop.input_height, crop.output_width, crop.output_height, result);
         return false;
     }
 
@@ -548,6 +566,7 @@ void restore_create_parameters(
             state->private_handle = created;
             state->private_key = key;
             state->has_private_key = true;
+            state->create_retry = {}; // DCS Control
             private_handle = created;
             keep_created = true;
         }

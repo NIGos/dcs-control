@@ -663,6 +663,8 @@ int dcs_deferred_scenario{};
 #include "dcs_live_reload_host_tests.inc"
 #include "dcs_transport_exposure_tests.inc"
 #include "dcs_transport_worker_tests.inc"
+#include "dcs_feature_reuse_tests.inc"
+#include "dcs_layer_fix_tests.inc"
 
 int main(int argc, char** argv) {
     // The scenarios change DCSVR_QUAD_FOCUS inside this process: read it on every call (dcs_quad_focus_env.hpp).
@@ -699,6 +701,26 @@ int main(int argc, char** argv) {
             else if (arg == "--transport-dcs-deferred-prewarm") { transport = dx11 = dcs_deferred_mode = true; dcs_deferred_scenario = 5; }
             else if (arg == "--transport-dcs-deferred-uneven") { transport = dx11 = dcs_deferred_mode = true; dcs_deferred_scenario = 8; }
             else if (arg == "--transport-dcs-exposure-focus") transport = dx11 = dcs_exposure_mode = dcs_exposure_focus = true;
+            else if (arg.starts_with("--transport-dcs-layer-")) { // DCS Control: dcs_layer_fix_tests.inc
+                transport = dx11 = dcs_deferred_mode = true;
+                dcs_layer_fix_scenario = argv[i] + 22;
+                SetEnvironmentVariableW(L"DCSVR_TRANSPORT_WORKER_WARM_FRAMES", L"0");
+                SetEnvironmentVariableW(L"DCSVR_TRANSPORT_WORKER_WARM_MS", L"0");
+                if (arg.ends_with("held-reset-worker")) SetEnvironmentVariableW(L"DCSVR_TRANSPORT_WORKER_TEST_QUEUE_FAIL_AT", L"8");
+            }
+            else if (arg.starts_with("--transport-dcs-reuse")) { // DCS Control (F): dcs_feature_reuse_tests.inc
+                transport = dx11 = dcs_deferred_mode = true; dcs_deferred_scenario = 7;
+                const auto mode = arg.substr(21);
+                dcs_reuse_scenario = mode.empty() ? 0 : mode == "-mismatch" ? 1 : mode == "-unclaimed" ? 2 : mode == "-key-off" ? 3
+                    : mode == "-worker" ? 4 : mode == "-off" ? 5 : mode == "-exit" ? 6 : mode == "-exit-worker" ? 7
+                    : mode == "-exit-off" ? 8 : mode == "-exit-off-worker" ? 9 : mode == "-superseded" ? 10
+                    : mode == "-superseded-worker" ? 11 : -1;
+                SetEnvironmentVariableW(L"DCSVR_REUSE_UNCLAIMED_MS", L"1500");
+                // Start-up stall: the worker scenarios keep the transport worker's first-frame rule (no warm-up).
+                SetEnvironmentVariableW(L"DCSVR_TRANSPORT_WORKER_WARM_FRAMES", L"0");
+                SetEnvironmentVariableW(L"DCSVR_TRANSPORT_WORKER_WARM_MS", L"0");
+                require(dcs_reuse_scenario >= 0, "Known feature reuse fixture");
+            }
             else if (arg.starts_with("--transport-dcs-worker")) { // DCS Control (A1): dcs_transport_worker_tests.inc
                 transport = dx11 = dcs_deferred_mode = true; dcs_deferred_scenario = 6;
                 const auto mode = arg.substr(22);
@@ -947,6 +969,27 @@ int main(int argc, char** argv) {
             }
             require(hooked, "OTA hooks ready before transport evaluation");
             require(contains(snapshot(get), "Cached runtime loaded; use not observed"), "Loading alone does not claim override active");
+        }
+        if (dcs_layer_fix_scenario) { // DCS Control: dcs_layer_fix_tests.inc
+            verify_dcs_layer_fix(command, attachment, device11.Get(), context11.Get(), fake_ngx,
+                directory / "CheekyFoveatedDLSS-Standalone.log", bin);
+            detach(attachment);
+            printf("PASS: DCS layer fix: %s\n", dcs_layer_fix_scenario);
+            return 0;
+        }
+        if (dcs_reuse_scenario >= 0) { // DCS Control (F): dcs_feature_reuse_tests.inc
+            verify_dcs_feature_reuse(command, get, attachment, device11.Get(), context11.Get(), fake_ngx,
+                directory / "CheekyFoveatedDLSS-Standalone.log", bin, dcs_reuse_scenario);
+            detach(attachment);
+            puts(dcs_reuse_scenario == 0 ? "PASS: DCS feature reuse: the next load's views take the parked SR and DLSS-NR features, no create, history reset, same output"
+                : dcs_reuse_scenario == 1 ? "PASS: DCS feature reuse: a different key releases the parked features before the new creates"
+                : dcs_reuse_scenario == 2 ? "PASS: DCS feature reuse: features nobody claims are released after the window"
+                : dcs_reuse_scenario == 3 ? "PASS: DCS feature reuse: key off releases the parked features at the next view"
+                : dcs_reuse_scenario == 4 ? "PASS: DCS feature reuse with the transport worker: parked after the drain, adopted, same output"
+                : dcs_reuse_scenario >= 10 ? "PASS: DCS restart: the new view's first evaluation gives back the finished mission's private features"
+                : dcs_reuse_scenario >= 6 ? "PASS: DCS exit: the core's NGX D3D11 Shutdown1 gets DCS's status pointer, last frame completes, clean detach"
+                : "PASS: DCS feature reuse off: features released and created as before");
+            return 0;
         }
         if (dcs_worker_scenario >= 0) { // DCS Control (A1): dcs_transport_worker_tests.inc
             verify_dcs_transport_worker(command, get, attachment, device11.Get(), context11.Get(), fake_ngx,

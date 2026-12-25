@@ -13,6 +13,8 @@
 #include "runtime.hpp"
 #include "dlss_nr_lifetime.hpp"
 #include "eye_calibration_d3d12.hpp"
+#include "dcs_feature_reuse.hpp"
+#include "dcs_create_retry.hpp"
 
 #include <d3dcompiler.h>
 
@@ -41,6 +43,7 @@ struct CanonicalFeatureKey {
     std::uint32_t create_flags{};
     std::array<std::uint32_t, 6U> presets{};
     std::array<std::uint32_t, 3U> rr_modes{};
+    bool operator==(const CanonicalFeatureKey&) const = default; // DCS Control (F): the same test as same_key
 };
 
 struct CanonicalViewState {
@@ -52,6 +55,9 @@ struct CanonicalViewState {
     std::uint64_t evaluations{}, resets{}, motion_corrections{};
     bool has_key{};
     bool has_crop{};
+    const void* dcs_device{}; // DCS Control (F): the private feature's device (identity only)
+    cheeky::dcsvr::DcsCreateRetry create_retry{}; // DCS Control: of failed_key's create
+    CanonicalFeatureKey failed_key{};
 };
 
 std::mutex canonical_views_mutex;
@@ -1604,6 +1610,93 @@ void finish_d3d12_streamline(
     );
 }
 
+// DCS Control (F): private SR features parked across DCS mission loads (dcs_feature_reuse.hpp). The pool is guarded
+// by canonical_views_mutex; releases happen under it, as the key-change release in evaluate_d3d12_backend does.
+struct DcsSrParked { NgxHandle* handle{}; D3D12ReleaseFeatureFn release{}; };
+static cheeky::dcsvr::DcsFeaturePool<CanonicalFeatureKey, DcsSrParked> dcs_sr_pool;
+
+static void dcs_sr_release_parked(const DcsSrParked& parked, const char* const reason) noexcept {
+    const double before = dcs_process_vram_mb();
+    if (parked.handle != nullptr && parked.release != nullptr) static_cast<void>(parked.release(parked.handle));
+    const double after = dcs_process_vram_mb();
+    trace_event("FEATURE_REUSE released kind=SR handle=%p reason=%s parked_left=%u vram_before_mb=%.1f vram_after_mb=%.1f "
+        "delta_mb=%+.1f", static_cast<void*>(parked.handle), reason, static_cast<unsigned>(dcs_sr_pool.size()), before,
+        after, after - before);
+}
+
+static void dcs_sr_release_parked(const std::vector<DcsSrParked>& list, const char* const reason) noexcept {
+    for (const auto& parked : list) dcs_sr_release_parked(parked, reason);
+}
+
+// Under canonical_views_mutex, from release_d3d12_view: true when the view's feature was parked (not to be released).
+static bool dcs_sr_park(const CanonicalViewState& view) noexcept {
+    if (!cheeky::dcsvr::dcs_reuse_parking_scope || view.private_handle == nullptr || view.release_feature == nullptr ||
+        !view.has_key || view.dcs_device == nullptr) return false;
+    std::vector<DcsSrParked> evicted;
+    if (!dcs_sr_pool.park(view.key, view.dcs_device, {view.private_handle, view.release_feature}, GetTickCount64(), evicted))
+        return false;
+    trace_event("FEATURE_REUSE parked kind=SR view=%llu handle=%p feature=%u input=%ux%u output=%ux%u quality=%u "
+        "flags=0x%08X parked=%u", static_cast<unsigned long long>(view.view_id), static_cast<void*>(view.private_handle),
+        view.key.feature, view.key.input_width, view.key.input_height, view.key.output_width, view.key.output_height,
+        view.key.perf_quality, view.key.create_flags, static_cast<unsigned>(dcs_sr_pool.size()));
+    dcs_sr_release_parked(evicted, "capacity");
+    return true;
+}
+
+// Under canonical_views_mutex, for a view about to create its private feature: takes a parked one with this key
+// (true), or releases one parked feature of this device that matches nothing before the create (false).
+static bool dcs_sr_adopt(CanonicalViewState& view, const CanonicalFeatureKey& key,
+    ID3D12GraphicsCommandList* const command_list) noexcept {
+    ID3D12Device* device{};
+    if (FAILED(command_list->GetDevice(IID_PPV_ARGS(&device))) || device == nullptr) return false;
+    view.dcs_device = device;
+    device->Release();
+    cheeky::dcsvr::dcs_reuse_arm(GetTickCount64());
+    if (dcs_sr_pool.size() == 0U) return false;
+    if (!current_settings().dcs_reuse_features) {
+        std::vector<DcsSrParked> all;
+        dcs_sr_pool.take_all(nullptr, all);
+        dcs_sr_release_parked(all, "key-off");
+        return false;
+    }
+    DcsSrParked parked{};
+    std::uint64_t parked_ms{};
+    if (dcs_sr_pool.adopt(key, view.dcs_device, parked, parked_ms)) {
+        view.private_handle = parked.handle;
+        view.release_feature = parked.release;
+        view.key = key;
+        view.has_key = true;
+        trace_event("FEATURE_REUSE adopted kind=SR view=%llu handle=%p feature=%u input=%ux%u output=%ux%u parked_s=%.1f "
+            "parked_left=%u (no create; this first evaluation resets the history)",
+            static_cast<unsigned long long>(view.view_id), static_cast<void*>(parked.handle), key.feature,
+            key.input_width, key.input_height, key.output_width, key.output_height,
+            static_cast<double>(GetTickCount64() - parked_ms) / 1000.0, static_cast<unsigned>(dcs_sr_pool.size()));
+        return true;
+    }
+    if (dcs_sr_pool.take_oldest(view.dcs_device, parked)) dcs_sr_release_parked(parked, "mismatch");
+    return false;
+}
+
+// After an evaluation, outside canonical_views_mutex: parked features nobody claimed (both kinds).
+static void dcs_reuse_expire() noexcept {
+    if (dcs_sr_pool.size() != 0U) {
+        std::vector<DcsSrParked> expired;
+        {
+            std::lock_guard lock(canonical_views_mutex);
+            dcs_sr_pool.expire(GetTickCount64(), expired);
+        }
+        dcs_sr_release_parked(expired, "unclaimed");
+    }
+    dcs_expire_parked_nr();
+}
+
+void dcs_release_parked_d3d12(const void* const device) noexcept {
+    std::vector<DcsSrParked> all;
+    std::lock_guard lock(canonical_views_mutex);
+    dcs_sr_pool.take_all(device, all);
+    dcs_sr_release_parked(all, "teardown");
+}
+
 // DCS Control (A1 review H2): true when evaluate_d3d12_backend would reuse this view's private feature (no create).
 bool dcs_d3d12_feature_ready(const DlssFrameContract& contract, const CropGeometry& crop,
     const NgxParameters* const parameters) noexcept {
@@ -1701,7 +1794,11 @@ NgxResult evaluate_d3d12_backend(
             view->private_handle = nullptr;
         }
 
-        if (view->private_handle == nullptr) {
+        // DCS Control (F): a parked feature with this key instead of a create (dcs_feature_reuse.hpp).
+        if (view->private_handle == nullptr) static_cast<void>(dcs_sr_adopt(*view, key, command_list));
+        if (view->private_handle == nullptr && view->failed_key == key && view->create_retry.waits(GetTickCount64())) {
+            result = view->create_retry.result; // DCS Control
+        } else if (view->private_handle == nullptr) {
             NgxHandle* created{};
             const double dcs_vram_before = dcs_process_vram_mb();
             result = callbacks.create_feature(
@@ -1730,6 +1827,13 @@ NgxResult evaluate_d3d12_backend(
                 created
             );
             if (ngx_succeeded(result) && created != nullptr) {
+                if (view->dcs_device == nullptr) {  // DCS Control (F): set by dcs_sr_adopt; here if it bailed early
+                    ID3D12Device* dcs_device{};
+                    if (SUCCEEDED(command_list->GetDevice(IID_PPV_ARGS(&dcs_device))) && dcs_device) {
+                        view->dcs_device = dcs_device;
+                        dcs_device->Release();
+                    }
+                }
                 view->private_handle = created;
                 view->key = key;
                 view->has_key = true;
@@ -1737,6 +1841,10 @@ NgxResult evaluate_d3d12_backend(
             } else if (ngx_succeeded(result)) {
                 result = 0xBAD00005U;
             }
+            // DCS Control: every try is logged above.
+            if (view->private_handle != nullptr || !(view->failed_key == key)) view->create_retry = {};
+            view->failed_key = key;
+            if (view->private_handle == nullptr) static_cast<void>(view->create_retry.failed(GetTickCount64(), result));
         }
 
         if (view->private_handle != nullptr) {
@@ -1852,6 +1960,7 @@ NgxResult evaluate_d3d12_backend(
     }
 
     restore_parameters(parameters, saved);
+    dcs_reuse_expire(); // DCS Control (F)
     return result;
 }
 
@@ -1865,6 +1974,7 @@ void release_d3d12_view(const DlssViewId view_id) noexcept {
             if (iterator->view_id != view_id) continue;
             handle = iterator->private_handle;
             release = iterator->release_feature;
+            if (dcs_sr_park(*iterator)) handle = nullptr; // DCS Control (F): kept for the next load's view
             canonical_views.erase(iterator);
             break;
         }
@@ -1881,6 +1991,7 @@ void collect_d3d12_resources() noexcept {
 }
 
 void release_d3d12_resources() noexcept {
+    dcs_release_parked_d3d12(nullptr); // DCS Control (F)
     release_crop_motion12();
     for (;;) {
         DlssViewId view_id{};

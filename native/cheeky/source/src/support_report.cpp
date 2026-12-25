@@ -138,6 +138,7 @@ std::string settings_text(const Settings& s) {
     out << "nr_depth_convention=" << s.nr_depth_convention << '\n';
     out << "nr_brightness_match=" << s.nr_brightness_match << '\n';
     out << "dcs_transport_worker=" << s.dcs_transport_worker << '\n';
+    out << "dcs_reuse_features=" << s.dcs_reuse_features << '\n';
     out << "nr_game_exposure=" << s.nr_game_exposure << '\n';
     out << "nr_motion_scale_x_multiplier=" << s.nr_motion_scale_x_multiplier << '\n';
     out << "nr_motion_scale_y_multiplier=" << s.nr_motion_scale_y_multiplier << '\n';

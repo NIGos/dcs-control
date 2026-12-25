@@ -1,4 +1,5 @@
 #include "crop_motion.hpp"
+#include "d3d11_write_bindings.hpp"
 #include "d3d_shaders.hpp"
 #include "runtime.hpp"
 #include <d3dcompiler.h>
@@ -115,6 +116,9 @@ std::shared_ptr<CropMotion11> create_crop_motion11(ID3D11DeviceContext* context,
     } else {
         context->UpdateSubresource(pass->constants.Get(), 0, nullptr, &data, 0, 0);
     }
+    // DCS Control: D3D11 binds NULL for an SRV whose resource is still bound for writing. The pass's own save and restore
+    // below run inside this scope.
+    D3D11WriteBindingsScope write_bindings{context};
     ComPtr<ID3D11ComputeShader> old_shader;
     ComPtr<ID3D11ShaderResourceView> old_srv;
     ComPtr<ID3D11UnorderedAccessView> old_uav;
@@ -421,7 +425,8 @@ void collect_crop_motion12() noexcept {
         }
         if (!pass->fence || pass->fence->GetCompletedValue() < 1) { ++it; continue; }
         pass->list.Reset(); pass->fence.Reset(); pass->queue.Reset();
-        if (available12.size() < 16) available12.push_back(pass);
+        if (available12.size() >= 16) available12.pop_front(); // DCS Control: the newest stay, not the first 16 ever
+        available12.push_back(pass);
         it = pending12.erase(it);
     }
 }

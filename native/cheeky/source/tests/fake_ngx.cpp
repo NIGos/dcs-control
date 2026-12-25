@@ -39,6 +39,7 @@ bool copy_sr_color{}, remove_device_next{}; // DCS Control (A1)
 std::atomic<bool> in_d3d12_evaluation{}; std::atomic<unsigned> slow_evaluation_ms{}, shutdowns{}; // DCS Control (A1)
 void (*observe_shutdown)(){};
 bool require_feature_path{};
+bool fail_creates{}; std::atomic<unsigned> create_attempts{}; // DCS Control
 bool fail_initialization{}, fail_allocation{};
 std::atomic<unsigned> initializations{};
 unsigned fail_next{};
@@ -94,6 +95,8 @@ EXPORT void CheekyFakeRemoveDeviceOnNextEvaluation(bool enabled) { remove_device
 EXPORT void CheekyFakeRequireFeaturePath(bool enabled) { require_feature_path = enabled; }
 EXPORT void CheekyFakeFailInitialization(bool fail) { fail_initialization = fail; }
 EXPORT void CheekyFakeFailAllocation(bool fail) { fail_allocation = fail; }
+EXPORT void CheekyFakeFailCreates(bool fail) { fail_creates = fail; }
+EXPORT unsigned CheekyFakeCreateAttempts() { return create_attempts.load(); }
 EXPORT unsigned CheekyFakeInitializations() { return initializations.load(); }
 EXPORT void CheekyFakeFailNextEvaluations(unsigned count) { fail_next = count; }
 // A separately loaded copy acts as the core runtime and deliberately wraps the
@@ -173,6 +176,8 @@ EXPORT NgxResult NVSDK_NGX_D3D12_Shutdown1(ID3D12Device*, void* a2, void* a3, vo
 EXPORT NgxResult NVSDK_NGX_D3D11_Init(unsigned long long, const wchar_t*, ID3D11Device*, const void*, unsigned) { return 1U; }
 EXPORT NgxResult NVSDK_NGX_D3D12_Init(unsigned long long, const wchar_t*, ID3D12Device*, const void*, unsigned) { return 1U; }
 EXPORT NgxResult NVSDK_NGX_D3D11_CreateFeature(ID3D11DeviceContext* context, unsigned feature, NgxParameters* params, NgxHandle** out) {
+    ++create_attempts;
+    if (fail_creates) return 0xBAD00009U;
     NgxHandle* lower{};
     if (forward_create11) {
         const auto result = forward_create11(context, feature, params, &lower);
@@ -181,6 +186,8 @@ EXPORT NgxResult NVSDK_NGX_D3D11_CreateFeature(ID3D11DeviceContext* context, uns
     *out=reinterpret_cast<NgxHandle*>(new Feature{++creates, *static_cast<MockNgxParameters*>(params), lower}); return 1U;
 }
 EXPORT NgxResult NVSDK_NGX_D3D12_CreateFeature(ID3D12GraphicsCommandList* list, unsigned feature, NgxParameters* params, NgxHandle** out) {
+    ++create_attempts;
+    if (fail_creates) return 0xBAD00009U;
     NgxHandle* lower{};
     if (forward_create) {
         const auto result = forward_create(list, feature, params, &lower);

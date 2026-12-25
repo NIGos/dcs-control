@@ -55,6 +55,8 @@ void release_d3d12_view(DlssViewId view_id) noexcept;
 [[nodiscard]] bool dcs_d3d12_feature_ready(const DlssFrameContract& contract, const CropGeometry& crop,
     const NgxParameters* parameters) noexcept;
 void skip_d3d12_history(DlssViewId view_id) noexcept;
+// DCS Control (F): releases the parked private SR features of a device (nullptr: all), before its NGX shutdown.
+void dcs_release_parked_d3d12(const void* device) noexcept;
 
 [[nodiscard]] bool composite_d3d11_crop(
     ID3D11DeviceContext* context,
