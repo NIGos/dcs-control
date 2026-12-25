@@ -96,6 +96,7 @@ $RecordedComponentFiles = @(
     @{ Name = 'cheeky-focus/dxgi.dll'; Path = 'artifacts/native/cheeky/bin/Release/standalone-loader/dxgi.dll' }
     @{ Name = 'cheeky-focus/CheekyFoveatedDLSS/CheekyFoveatedDLSSHost.dll'; Path = 'artifacts/native/cheeky/bin/Release/CheekyFoveatedDLSS/CheekyFoveatedDLSSHost.dll' }
     @{ Name = 'cheeky-focus/CheekyFoveatedDLSS/CheekyFoveatedDLSSRuntime.dll'; Path = 'artifacts/native/cheeky/bin/Release/CheekyFoveatedDLSS/CheekyFoveatedDLSSRuntime.dll' }
+    @{ Name = 'cheeky/CheekyFoveatedDLSS/CheekyFoveatedDLSSRuntime.dll'; Path = 'artifacts/native/cheeky/bin/Release/stereo/CheekyFoveatedDLSSRuntime.dll' }
     @{ Name = 'dcsqvcull/DcsQvCull.lua'; Path = 'native/dcsqvcull/lua/DcsQvCull.lua' }
     @{ Name = 'dcsqvcull/DcsQvCull.dll'; Path = 'artifacts/native/dcsqvcull/DcsQvCull.dll'; Sources = @('native/dcsqvcull/src/loader.cpp', 'native/dcsqvcull/CMakeLists.txt') }
     @{ Name = 'dcsqvcull/DcsQvCullPayload.dll'; Path = 'artifacts/native/dcsqvcull/DcsQvCullPayload.dll'; Sources = @('native/dcsqvcull/src', 'native/dcsqvcull/CMakeLists.txt', 'native/binaural/src', 'native/binaural/include', 'native/binaural/data') }

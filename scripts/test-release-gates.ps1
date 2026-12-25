@@ -287,7 +287,7 @@ Intro text | not a table.
     Remove-Item -LiteralPath $dll
     Save-BuildStamp 'ofxr' -Retries 'none' 3>$null
     Check 'stamp: a DLL missing at stamp time is not vouched for' (Throws { Assert-BuildStampCurrent 'ofxr' -RequireOutputHashes } 'rebuild needed')
-    Check 'stamp: the real Cheeky inputs line is unchanged' ((Get-Content -LiteralPath (Join-Path $PSScriptRoot 'build-stamp.ps1') -Raw).Contains("cheeky    = @('scripts/build-upstream.ps1', 'scripts/patch-cheeky.py', 'patches/cheeky')"))
+    Check 'stamp: the real Cheeky inputs line is unchanged' ((Get-Content -LiteralPath (Join-Path $PSScriptRoot 'build-stamp.ps1') -Raw).Contains("cheeky    = @('scripts/build-upstream.ps1', 'scripts/patch-cheeky.py', 'scripts/cheeky-stereo-runtime.py', 'patches/cheeky')"))
 
     # ---- OFXR: the retry list the stamp gets ----------------------------------------------------------------------------
     $ofxrAst = [Management.Automation.Language.Parser]::ParseFile((Join-Path $PSScriptRoot 'build-ofxr-djules75.ps1'), [ref]$null, [ref]$null)
@@ -306,7 +306,7 @@ Intro text | not a table.
     # ---- build-release.ps1: the gates are wired, each with its recorded override ---------------------------------------
     $release = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'build-release.ps1') -Raw
     Check 'build-release: stamps need DLL hashes with -Sign' ($release.Contains('Assert-BuildStampCurrent $component -AllowLocalOnly:$LocalOnly -RequireOutputHashes:$Sign'))
-    Check 'build-release: every stamped DLL is copied through Copy-StampedOutput' (([regex]::Matches($release, 'Copy-StampedOutput ''(cheeky|ofxr|quadviews|dcsqvcull)''')).Count -eq 6)
+    Check 'build-release: every stamped DLL is copied through Copy-StampedOutput' (([regex]::Matches($release, 'Copy-StampedOutput ''(cheeky|ofxr|quadviews|dcsqvcull)''')).Count -eq 7)
     Check 'build-release: retries refused with -Sign unless -AcceptOfxrRetries, which is recorded' ($release.Contains("New-ReleaseWaiver 'ofxr-retries' `$AcceptOfxrRetries") -and $release.Contains('elseif ($Sign) { throw "$retryWhy'))
     Check 'build-release: skips refused with -Sign unless -AcceptDcsSkips, which is recorded' ($release.Contains("New-ReleaseWaiver 'dcs-skips' `$AcceptDcsSkips") -and $release.Contains('elseif ($Sign) { throw "$skipWhy'))
     Check 'build-release: the waivers go into the build record' ($release.Contains('waivers = @($releaseWaivers)'))

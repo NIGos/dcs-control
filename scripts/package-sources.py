@@ -11,6 +11,7 @@ whatever was built last, on any branch). Only tracked files of this repository a
 """
 import argparse
 import hashlib
+import io
 import json
 from pathlib import Path
 import subprocess
@@ -75,6 +76,14 @@ with zipfile.ZipFile(destination, 'w', zipfile.ZIP_DEFLATED, compresslevel=6) as
     revisions['manager'] = git(root, 'rev-parse', 'HEAD').strip() + (' (with uncommitted changes)' if dirty else '')
     for name in ['ofxr', 'ofxr-djules75', 'cheeky', 'quadviews', 'sboys']:
         repository(root / 'external' / name, 'upstream/' + name)
+    # The host and runtime of the profiles without Quad Views are built from the pinned source as it is; the runtime's one
+    # corrected shader is made by manager/scripts/cheeky-stereo-runtime.py.
+    pinned = subprocess.run(['git', '-C', str(root / 'external/cheeky'), 'archive', '--format=zip', 'HEAD'], check=True, capture_output=True).stdout
+    with zipfile.ZipFile(io.BytesIO(pinned)) as tree:
+        for entry in tree.infolist():
+            if not entry.is_dir() and Path(entry.filename).suffix.lower() not in {'.exe', '.dll', '.lib', '.pdb'}:
+                archive.writestr('upstream/cheeky-0.5.4/' + entry.filename, tree.read(entry))
+    revisions['upstream/cheeky-0.5.4'] = revisions['upstream/cheeky']
     # OFXR's build dependency is a separate checkout, not an upstream gitlink.
     repository(root / 'external/ofxr/external/FidelityFX-SDK-v1.1.4', 'upstream/ofxr/external/FidelityFX-SDK-v1.1.4')
     archive.writestr('UPSTREAM_REVISIONS.json', json.dumps(revisions, indent=2))

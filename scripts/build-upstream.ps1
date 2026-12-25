@@ -23,6 +23,12 @@ if ($Component -eq 'ofxr-core') { $nativeOptions += @('-DXRFG_BUILD_LAYER=OFF','
 if ($LASTEXITCODE -ne 0) { throw 'Native CMake configuration failed.' }
 & $nativeWrapper cmake --build $nativeBuild --parallel (Get-BuildJobs)
 if ($LASTEXITCODE -ne 0) { throw 'Native build failed.' }
+if ($Component -eq 'cheeky') {
+    # The runtime of the profiles without Quad Views: the pinned release's own, one shader corrected. In the build folder,
+    # so its test (DcsStereoRuntimeTests) and the tests' fingerprint see it.
+    Invoke-Python (Join-Path $PSScriptRoot 'cheeky-stereo-runtime.py')
+    if ($LASTEXITCODE -ne 0) { throw 'The runtime of the profiles without Quad Views was not made.' }
+}
 $testOptions = @('--test-dir',$nativeBuild,'--output-on-failure','--parallel','2')
 # These upstream tests show windows and exercise input capture. The user has
 # explicitly requested verification without desktop interaction.

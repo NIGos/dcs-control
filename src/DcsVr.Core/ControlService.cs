@@ -283,8 +283,8 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
             {
                 if (!profile.UsesQuadFocus)
                 {
-                    // Upstream Cheeky 0.5.4's host and runtime, unmodified, extracted at build time from the pinned archive (without
-                    // version.dll), and DCS Control's build of its dxgi.dll loader (GitHub #80).
+                    // Upstream Cheeky 0.5.4's host, extracted at build time from the pinned archive, its runtime with one shader
+                    // corrected (scripts/cheeky-stereo-runtime.py), and DCS Control's build of its dxgi.dll loader (GitHub #80).
                     cheeky = Path.Combine(DistributionRoot, "components/cheeky");
                     foreach (var filename in new[] { "dxgi.dll", "CheekyFoveatedDLSS/CheekyFoveatedDLSSHost.dll", "CheekyFoveatedDLSS/CheekyFoveatedDLSSRuntime.dll" })
                     {

@@ -658,6 +658,9 @@ Test("Leftovers: files identical to Cheeky's public release are ours only with p
     Require(Leftovers.IsUpstreamEntry("cheeky-focus/dxgi.dll", Leftovers.UpstreamLoaderSha256) && Leftovers.IsUpstreamEntry("cheeky/dxgi.dll", Leftovers.UpstreamLoaderSha256.ToUpperInvariant())
         && !Leftovers.IsUpstreamEntry("cheeky-focus/dxgi.dll", new string('a', 64)) && !Leftovers.IsUpstreamEntry("cheeky/dxgi.dll", new string('b', 64))
         && Leftovers.IsUpstreamEntry("cheeky/CheekyFoveatedDLSS/CheekyFoveatedDLSSHost.dll", new string('c', 64)), "A built loader is DCS Control's own; the archive's loader and host stay upstream");
+    // The stereo route's runtime carries DCS Control's decode shader; the one shipped up to 0.8.1 was the archive's.
+    Require(Leftovers.UpstreamHashes.Contains(Leftovers.UpstreamRuntimeSha256) && Leftovers.IsUpstreamEntry("cheeky/CheekyFoveatedDLSS/CheekyFoveatedDLSSRuntime.dll", Leftovers.UpstreamRuntimeSha256)
+        && !Leftovers.IsUpstreamEntry("cheeky/CheekyFoveatedDLSS/CheekyFoveatedDLSSRuntime.dll", new string('d', 64)), "The corrected runtime is DCS Control's own; the archive's stays upstream");
 });
 string MarkRuntime() { Make("mark/runtime.dll", "Never load this fixture"); return Make("mark/runtime.json", "{\"runtime\":{\"library_path\":\"runtime.dll\"}}"); }
 Test("A Cheeky profile writes DCS Control's mark next to Cheeky's runtime, and Back to stock DCS removes it", () =>
@@ -876,7 +879,7 @@ Test("Release scripts: a local-only package is refused with -Sign and never sign
         Require(text.Contains("= Get-OfxrPatchSetHash") && text.Contains("= Get-OfxrPatchMarkerPath ") && !text.Contains("ComputeHash") && !text.Contains("dcs-control-patches"), name + " uses the shared functions and has no hash of its own");
     }
     // Cheeky's build stamp covers scripts/build-upstream.ps1: a line changed there asks for a Cheeky rebuild before a release.
-    Require(stamp.Contains("cheeky    = @('scripts/build-upstream.ps1', 'scripts/patch-cheeky.py', 'patches/cheeky')"), "the inputs of Cheeky's stamp, as scripts/python.ps1 describes them");
+    Require(stamp.Contains("cheeky    = @('scripts/build-upstream.ps1', 'scripts/patch-cheeky.py', 'scripts/cheeky-stereo-runtime.py', 'patches/cheeky')"), "the inputs of Cheeky's stamp, as scripts/python.ps1 describes them");
 });
 Test("Release scripts: a signed release is uploaded only after test-release.ps1 -Publish passed for exactly those files", () =>
 {

@@ -1655,6 +1655,9 @@ if(MSVC)
 endif()
 add_test(NAME DcsNrCodecTests COMMAND CheekyDcsNrCodecTests)
 set_tests_properties(DcsNrCodecTests PROPERTIES TIMEOUT 300)
+# The runtime of the profiles without Quad Views (scripts/cheeky-stereo-runtime.py, made by scripts/build-upstream.ps1).
+add_test(NAME DcsStereoRuntimeTests COMMAND CheekyDcsNrCodecTests --stereo)
+set_tests_properties(DcsStereoRuntimeTests PROPERTIES TIMEOUT 120 SKIP_RETURN_CODE 77)
 ''')
 
 # Review round 2026-10-19 (DCS Control).

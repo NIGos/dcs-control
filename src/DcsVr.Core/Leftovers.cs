@@ -25,8 +25,8 @@ public static class Leftovers
     /// ones a release adds to KnownComponents.txt (scripts/build-release.ps1 holds the same list). Everything else is
     /// installed under DCS Control's profile folder, where this list is never consulted.</summary>
     public static IReadOnlyList<string> RecordedComponentFolders { get; } = ["cheeky/", "cheeky-focus/", "dcsqvcull/"];
-    /// <summary>The shipped hashes that are byte-identical to Cheeky's public release: the components/cheeky files and
-    /// cheeky-focus's loaders (dxgi.dll, the old version.dll) come straight from the pinned archive.</summary>
+    /// <summary>The shipped hashes that are byte-identical to Cheeky's public release: components/cheeky's host, its
+    /// runtime up to 0.8.1 and cheeky-focus's loaders (dxgi.dll, the old version.dll) come straight from the pinned archive.</summary>
     public static IReadOnlySet<string> UpstreamHashes => Known.Upstream;
     /// <summary>The file DCS Control writes next to Cheeky's runtime in bin\CheekyFoveatedDLSS (Cheeky rewrites its own INI,
     /// so a mark there would not last): proof that the upstream-identical files beside it are DCS Control's.</summary>
@@ -52,11 +52,15 @@ public static class Leftovers
     /// <summary>The dxgi.dll of Cheeky's public 0.5.4 archive, DCS Control's DLSS 5 loader up to 0.7.8. Later loaders are
     /// DCS Control's own build of it (GitHub #80): bytes no Cheeky release has, so not upstream.</summary>
     public const string UpstreamLoaderSha256 = "d9401877c6609106bd0d121eed5c29ecc5261e2c99378b1321ee16ad19ad3b0c";
+    /// <summary>The runtime of the same archive, components/cheeky's up to 0.8.1. Later ones carry DCS Control's DLSS 5
+    /// decode shader (scripts/cheeky-stereo-runtime.py): not upstream.</summary>
+    public const string UpstreamRuntimeSha256 = "69ce2e5d79a143580e089502cf776d4ac433923b10afcc2556eb027fd05d864e";
     /// <summary>A line of KnownComponents.txt whose bytes are also in Cheeky's public release.</summary>
     public static bool IsUpstreamEntry(string component, string sha256) => IsUpstreamComponent(component)
-        && (!component.EndsWith("/dxgi.dll", StringComparison.OrdinalIgnoreCase) || sha256.Equals(UpstreamLoaderSha256, StringComparison.OrdinalIgnoreCase));
-    /// <summary>A components/ path whose file is Cheeky's own release binary, shipped unmodified (for dxgi.dll only the
-    /// archive's own, <see cref="UpstreamLoaderSha256"/>).</summary>
+        && (!component.EndsWith("/dxgi.dll", StringComparison.OrdinalIgnoreCase) || sha256.Equals(UpstreamLoaderSha256, StringComparison.OrdinalIgnoreCase))
+        && (!component.EndsWith("/CheekyFoveatedDLSSRuntime.dll", StringComparison.OrdinalIgnoreCase) || sha256.Equals(UpstreamRuntimeSha256, StringComparison.OrdinalIgnoreCase));
+    /// <summary>A components/ path whose file is Cheeky's own release binary, shipped unmodified (for dxgi.dll and the
+    /// runtime only the archive's own, <see cref="UpstreamLoaderSha256"/> and <see cref="UpstreamRuntimeSha256"/>).</summary>
     public static bool IsUpstreamComponent(string component) =>
         component.StartsWith("cheeky/", StringComparison.OrdinalIgnoreCase)
         || component.Equals("cheeky-focus/dxgi.dll", StringComparison.OrdinalIgnoreCase) || component.Equals("cheeky-focus/version.dll", StringComparison.OrdinalIgnoreCase);

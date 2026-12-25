@@ -18,6 +18,9 @@
 //    wrote before; on, the model gets the same picture by day, at dusk and at night, the decode gives the scene back in
 //    its own units with the value the encode used, and the brightness match works at every exposure; the value glides,
 //    snaps on a cut, keeps the last one over a missing or unusable texture, and is the same for every view of a frame.
+// --stereo [dll]: only the decode shader inside the Cheeky runtime of the profiles without Quad Views
+//    (scripts/cheeky-stereo-runtime.py; default stereo/ beside this program, exit code 77 when it is not there): the
+//    same picture as the shipped decode, on lights above paper white too.
 // --match runs only 4, --colour only 5 (after the bytecode check). --sampled also measures the rejected alternative: the decode's proxy/neural reads as one filtered fetch each
 // (SampleLevel through a linear clamp sampler). It prints its error against the loads and the decode's GPU time,
 // and asserts nothing.
@@ -1437,6 +1440,87 @@ int run_exposure_tests(Gpu& gpu) {
 }
 
 // The build embeds d3d_shaders.hpp; it must be the current codec source compiled (patch-cheeky.py regenerates it).
+// ---- The runtime of the profiles without Quad Views: Cheeky's release file with DCS Control's decode shader in it.
+std::vector<std::uint8_t> stereo_decode(const std::wstring& path) {
+    std::vector<std::uint8_t> file;
+    if (FILE* stream{}; _wfopen_s(&stream, path.c_str(), L"rb") == 0 && stream) {
+        std::uint8_t block[65536];
+        for (std::size_t read; (read = std::fread(block, 1U, sizeof(block), stream)) != 0U;) file.insert(file.end(), block, block + read);
+        std::fclose(stream);
+    }
+    if (file.empty()) return {};
+    constexpr char mark[] = "Modified by DCS Control: colours above paper white";
+    std::vector<std::uint8_t> found;
+    int count{};
+    for (std::size_t at = 0; at + 32U < file.size(); ++at) {
+        if (std::memcmp(file.data() + at, "DXBC", 4U) != 0) continue;
+        std::uint32_t size{};
+        std::memcpy(&size, file.data() + at + 24U, sizeof(size));
+        if (size < 32U || size > file.size() - at) continue;
+        const auto begin = file.begin() + static_cast<std::ptrdiff_t>(at), end = begin + size;
+        if (std::search(begin, end, mark, mark + sizeof(mark) - 1U) == end) continue;
+        found.assign(begin, end);
+        ++count;
+    }
+    require(count == 1, "The stereo runtime holds the corrected decode shader once");
+    return found;
+}
+int run_stereo_tests(Gpu& gpu, const std::vector<std::uint8_t>& code) {
+    std::printf("The decode in the runtime of the profiles without Quad Views, on %s%s\n", gpu.name.c_str(), gpu.hardware ? "" : " (WARP)");
+    int failures{};
+    ComPtr<ID3D12PipelineState> decode;
+    D3D12_COMPUTE_PIPELINE_STATE_DESC pipeline{};
+    pipeline.pRootSignature = gpu.root.Get();
+    pipeline.CS = {code.data(), code.size()};
+    check(gpu.device->CreateComputePipelineState(&pipeline, IID_PPV_ARGS(&decode)), "Stereo decode pipeline");
+    char text[320]{};
+    for (const bool hdr : {true, false})
+        for (const std::uint32_t proxy_size : {256U, 192U, 128U}) {
+            const float paper = hdr ? 2.5F : 1.0F;
+            const auto image = bright_scene(256U, 61U);
+            const auto proxy = encode_proxy(image, proxy_size);
+            auto f = match_frame(gpu, 256U, proxy_size);
+            upload(gpu, f.original.Get(), to_texels(image, paper));
+            upload(gpu, f.proxy_texture.Get(), to_texels(proxy, 1.0F));
+            const auto run_with = [&](ID3D12PipelineState* state, float feather) {
+                auto constants = match_constants(f, hdr, 0U, 0U);
+                constants.foveation_feather = feather;
+                if (feather == 0.0F) constants.foveation_roundness = 0.0F;  // the whole region at full weight
+                record(gpu, f.binding, state, constants, f.region, f.region);
+                gpu.submit_and_wait();
+                return readback(gpu, f.decoded.Get());
+            };
+            const auto worst = [&](const std::vector<float>& decoded) {
+                double result{};
+                for (std::size_t i = 0; i < image.texels.size(); ++i) {
+                    const double value = image.texels[i] * paper;
+                    result = std::max(result, std::fabs(decoded[i / 3U * 4U + i % 3U] - value) / std::max(value, 0.01));
+                }
+                return result;
+            };
+            if (hdr) {
+                upload(gpu, f.neural.Get(), to_texels(proxy, 1.0F));
+                const double now = worst(run_with(decode.Get(), 0.0F)), before = worst(run_with(gpu.decode_luminance.Get(), 0.0F));
+                std::snprintf(text, sizeof(text), "unchanged model, working %u of 256: worst channel off by %.5f (0.5.4's formula: %.3f)",
+                    proxy_size, now, before);
+                const bool ok = now <= 1.0 / 1024.0 && before > 0.3;
+                std::printf("  %s %s\n", ok ? "pass" : "FAIL", text);
+                if (!ok) ++failures;
+            }
+            upload(gpu, f.neural.Get(), to_texels(cast_model(proxy), 1.0F));
+            for (const float feather : {0.0F, 0.45F}) {
+                const auto difference = compare(run_with(gpu.pipelines[0][1].Get(), feather), run_with(decode.Get(), feather));
+                std::snprintf(text, sizeof(text), "%s, colour cast, working %u of 256, edge fade %.2f: %zu values differ from the Quad "
+                    "Views build's decode, at most %.2f fp16 ULP", hdr ? "HDR" : "SDR", proxy_size, feather, difference.differing,
+                    difference.max_ulps);
+                const bool ok = difference.max_ulps <= 1.0;
+                std::printf("  %s %s\n", ok ? "pass" : "FAIL", text);
+                if (!ok) ++failures;
+            }
+        }
+    return failures;
+}
+
 void check_embedded_bytecode() {
     using namespace cheeky::foveated_dlss;
     const auto decode = compile(Variant::shipped, "DecodeMain");
@@ -1465,8 +1549,23 @@ int main(int argc, char** argv) {
         const bool match_only = argc > 1 && std::strcmp(argv[1], "--match") == 0;
         const bool colour_only = argc > 1 && std::strcmp(argv[1], "--colour") == 0;  // only the HDR colour tests
         const bool exposure_only = argc > 1 && std::strcmp(argv[1], "--exposure") == 0;  // only the game's exposure
+        const bool stereo_only = argc > 1 && std::strcmp(argv[1], "--stereo") == 0;
+        std::vector<std::uint8_t> stereo_code;
+        if (stereo_only) {
+            wchar_t program[32768]{};
+            GetModuleFileNameW(nullptr, program, 32768U);
+            std::wstring path(program);
+            path = path.substr(0U, path.find_last_of(L"\\/")) + L"\\stereo\\CheekyFoveatedDLSSRuntime.dll";
+            if (argc > 2) path.assign(argv[2], argv[2] + std::strlen(argv[2]));
+            stereo_code = stereo_decode(path);
+            if (stereo_code.empty()) {
+                std::puts("SKIP: no stereo runtime here (scripts/cheeky-stereo-runtime.py makes it)");
+                return 77;
+            }
+        }
         const auto run_all = [&](Gpu& gpu) {
             int count{};
+            if (stereo_only) return run_stereo_tests(gpu, stereo_code);
             if (!match_only && !colour_only && !exposure_only) count += run_adapter(gpu, sampled);
             if (!colour_only && !exposure_only) count += run_match_tests(gpu);
             if (!match_only && !exposure_only) count += run_colour_tests(gpu);
@@ -1496,6 +1595,10 @@ int main(int argc, char** argv) {
         if (failures) {
             std::fprintf(stderr, "FAIL: %d codec cases (four-load lerp, decode before the match, brightness match, HDR colour, the game's exposure)\n", failures);
             return 1;
+        }
+        if (stereo_only) {
+            std::puts("PASS: the runtime of the profiles without Quad Views decodes as the Quad Views build does");
+            return 0;
         }
         std::puts("PASS: NR codec bytecode current, encode and decode bit-identical to upstream's four-load lerp and, with "
             "the brightness match off, to the decode before it; brightness match within 0.5 %, bounded, stable; colours above "
