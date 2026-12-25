@@ -5,7 +5,17 @@ namespace DcsVr.Core;
 
 /// <summary>One value the detector proposes, with where it came from so the user can judge it before accepting.</summary>
 public sealed record DetectedSetting(string Field, string Label, string Value, string Source);
-public sealed record ActiveRouteState(RuntimeKind? Route, string Summary, TrackingKind Tracking);
+/// <param name="SteamVrHeadset">The route is the one of <see cref="VrProfile.SteamVrHeadset"/>.</param>
+/// <param name="MetaLink">The route is the one of <see cref="VrProfile.MetaLink"/>.</param>
+public sealed record ActiveRouteState(RuntimeKind? Route, string Summary, TrackingKind Tracking, bool SteamVrHeadset = false, bool MetaLink = false)
+{
+    /// <summary>The route as the page's headset menu knows it (app.js HEADSETS).</summary>
+    public string? Id => SteamVrHeadset ? "SteamVr" : MetaLink ? "MetaLink" : Route?.ToString();
+    /// <summary>What runs is the headset software of <paramref name="profile"/>'s route.</summary>
+    public bool Runs(VrProfile profile) => Route == profile.Runtime && SteamVrHeadset == profile.OnSteamVrHeadset && MetaLink == profile.OnMetaLink;
+    /// <summary>Another route's headset software runs. Meta's service always runs once it is installed: it contradicts nothing.</summary>
+    public bool Contradicts(VrProfile profile) => Route is not null && !MetaLink && !Runs(profile);
+}
 public sealed record SetupDetectionResult(VrProfile Profile, IReadOnlyList<DetectedSetting> Detected, IReadOnlyList<string> Notes, ActiveRouteState Active);
 
 /// <summary>Where detection reads from. Tests point these at fixtures; nothing here is ever written.</summary>
@@ -76,25 +86,35 @@ public static class SetupDetection
                 return new(RuntimeKind.SboysSteamVr, "SteamVR is running the headset through Sboys (" + hmd + ").", tracking);
             if (hmd.StartsWith("aapvr.", StringComparison.OrdinalIgnoreCase) || hmd.StartsWith("pimax", StringComparison.OrdinalIgnoreCase))
                 return new(null, "SteamVR is running the headset through Pimax's SteamVR driver (" + hmd + ").", tracking);
-            // Index, Vive, Reverb, Quest Link through SteamVR...: no route of its own (the VR pages are made for Pimax,
-            // Sboys and Quest 3 VD), so the user is told what to pick instead of being left on the Pimax route.
-            return new(null, "SteamVR is running a headset through " + hmd.Split('.')[0] + ". " + OtherHeadsetAdvice, tracking);
+            if (hmd.StartsWith("null.", StringComparison.OrdinalIgnoreCase)) return new(null, "SteamVR is running without a headset.", TrackingKind.Unknown);
+            // Another headset's own SteamVR driver (lighthouse: Index, Vive, Beyond; PlayStation VR2, Oasis, Steam Link...).
+            return new(RuntimeKind.SboysSteamVr, "SteamVR is running a headset through " + hmd.Split('.')[0] + ".", tracking, SteamVrHeadset: true);
         }
         if (sources.ProcessRunning("pi_server"))
             return new(null, "Pimax Play is running and SteamVR is not. Choose Pimax headset, or start SteamVR for Pimax through SteamVR.", TrackingKind.Unknown);
-        // Nothing of the three routes runs. Another headset's runtime being the active one (Varjo, Meta, Windows Mixed
-        // Reality) may be that headset's or a leftover beside a Pimax whose Pimax Play is closed: both are said.
-        const string none = "No running headset software was detected. Start Pimax Play, SteamVR (with the Sboys driver) or Virtual Desktop (VDXR), then press Read settings from this PC again.";
         var activeRuntime = sources.ActiveOpenXrRuntime();
+        // Meta's Link software: its service always runs once installed, so only with its runtime as the active one. With
+        // Virtual Desktop's streamer running as well, either may be meant.
+        if (WindowsInventory.IsMetaRuntime(activeRuntime) && sources.ProcessRunning("OVRServer_x64"))
+            return sources.ProcessRunning("VirtualDesktop.Streamer")
+                ? new(null, "Virtual Desktop and Meta Horizon Link are both running. Under Headset, choose the one you fly with.", TrackingKind.Unknown)
+                : new(RuntimeKind.VirtualDesktop, "Meta Horizon Link is running and its OpenXR runtime is active.", TrackingKind.Unknown, MetaLink: true);
+        // Nothing of the routes runs. Another headset's runtime being the active one (Varjo, Meta, Windows Mixed
+        // Reality) may be that headset's or a leftover beside a Pimax whose Pimax Play is closed: both are said.
+        const string none = "No running headset software was detected. Start Pimax Play, SteamVR, Virtual Desktop (VDXR) or Meta Horizon Link, then press Read settings from this PC again.";
+        if (WindowsInventory.IsMetaRuntime(activeRuntime))
+            return new(null, none + " Your OpenXR runtime is Meta's: if you fly with a Quest over Link, choose " + HeadsetRoute.MetaLinkName + " under Headset.", TrackingKind.Unknown);
         if (OpenXrRuntimeNames.Other(activeRuntime) is { } other && !WindowsInventory.IsVirtualDesktopRuntime(activeRuntime))
-            return new(null, none + " Your OpenXR runtime is " + other + ": if that is your headset, choose Optimizations only under Headset. Engine Optimizations and CPU Boost work with it, while the VR pages are made for Pimax headsets and Quest 3 or Quest Pro on Virtual Desktop.", TrackingKind.Unknown);
+            return new(null, none + " Your OpenXR runtime is " + other + ". " + OtherHeadsetAdvice, TrackingKind.Unknown);
         return new(null, none, TrackingKind.Unknown);
     }
 
-    /// <summary>What a headset without a route of its own (Index, Varjo, Reverb, Quest on Link...) should pick.</summary>
-    public const string OtherHeadsetAdvice = "With this headset, choose Optimizations only under Headset: Engine Optimizations and CPU Boost work with it, while the VR pages are made for Pimax headsets and Quest 3 or Quest Pro on Virtual Desktop.";
+    /// <summary>What a headset on a runtime without a route (Varjo's own, Windows Mixed Reality...) should pick.</summary>
+    public const string OtherHeadsetAdvice = "If that is your headset, choose Optimizations only under Headset: Engine Optimizations and CPU Boost work with it. The VR pages need Pimax Play, SteamVR, Virtual Desktop or Meta Horizon Link.";
 
     /// <summary>The route as the interface names it.</summary>
+    public static string RouteName(VrProfile profile) => profile.OnSteamVrHeadset ? HeadsetRoute.SteamVrHeadsetName : profile.OnMetaLink ? HeadsetRoute.MetaLinkName
+        : profile.QuestPro ? "Meta Quest Pro" : RouteName(profile.Runtime);
     public static string RouteName(RuntimeKind route) => route switch
     {
         RuntimeKind.SboysSteamVr => "Pimax through SteamVR",
@@ -111,12 +131,18 @@ public static class SetupDetection
         void Set(string field, string label, string value, string source) => detected.Add(new(field, label, value, source));
 
         var active = DetectActiveRoute(sources);
-        if (active.Route is { } route)
+        // The headsets of the two newest routes flew with Optimizations only until now: that choice is not taken from their
+        // pilots, only named as one they can change.
+        if (current.Desktop && (active.SteamVrHeadset || active.MetaLink))
+            notes.Add(active.Summary + " Optimizations only stays selected. For Quad Views, frame generation and DLSS 5, choose " + (active.MetaLink ? HeadsetRoute.MetaLinkName : HeadsetRoute.SteamVrHeadsetName) + " under Headset.");
+        else if (active.Route is { } route)
         {
             // A running Pimax or SteamVR route is what this PC flies with: it replaces Optimizations only, whose VR settings
             // were kept in the profile and come back with it.
-            profile = profile with { Desktop = false, Runtime = route, QuestPro = profile.QuestPro && route == RuntimeKind.VirtualDesktop, RuntimeManifestPath = route == profile.Runtime ? profile.RuntimeManifestPath : null };
-            Set("runtime", "Headset", (profile.QuestPro ? "Meta Quest Pro" : RouteName(route)) +(current.Desktop ? " (instead of Optimizations only)" : ""), active.Summary);
+            var same = route == profile.Runtime && active.MetaLink == profile.OnMetaLink;
+            profile = profile with { Desktop = false, Runtime = route, SteamVrHeadset = active.SteamVrHeadset, MetaLink = active.MetaLink,
+                QuestPro = profile.QuestPro && route == RuntimeKind.VirtualDesktop && !active.MetaLink, RuntimeManifestPath = same ? profile.RuntimeManifestPath : null };
+            Set("runtime", "Headset", RouteName(profile) +(current.Desktop ? " (instead of Optimizations only)" : ""), active.Summary);
         }
         else
         {
@@ -133,7 +159,23 @@ public static class SetupDetection
 
         if (profile.QuadViews != QuadProvider.None)
         {
-            if (profile.Runtime == RuntimeKind.VirtualDesktop)
+            // Another SteamVR headset or Link: a fixed focus to start with, on a profile that comes from another headset.
+            // Whether the headset's gaze reaches SteamVR or Meta's runtime is not known here: the pilot chooses it.
+            if (profile.OnSteamVrHeadset || profile.OnMetaLink)
+            {
+                var here = profile.OnSteamVrHeadset ? current.OnSteamVrHeadset : current.OnMetaLink;
+                if (!here)
+                {
+                    profile = profile.OnSteamVrHeadset ? HeadsetRoute.WithSteamVrHeadsetFocus(profile) : HeadsetRoute.WithMetaLinkFocus(profile);
+                    Set("foveaSource", "Focus area source", "Set here (starting values: focus " + Format(profile.FoveaWidth) + " × " + Format(profile.FoveaHeight)
+                        + ", periphery " + Format(profile.PeripheralScale) + ")", RouteName(profile));
+                    Set("gaze", "Focus movement", "Fixed", RouteName(profile));
+                    notes.Add(profile.OnMetaLink ? "Quest Pro only: with eye tracking over Link turned on, choose Eye tracked under Focus movement."
+                        : "If your headset has eye tracking that reaches SteamVR, choose Eye tracked under Focus movement.");
+                }
+                else profile = profile with { FoveaSource = FoveaSource.Profile };
+            }
+            else if (profile.Runtime == RuntimeKind.VirtualDesktop)
             {
                 // The Quest 3 starting values only when the route changes to VD: a VD profile keeps the focus tuned in the
                 // headset (detecting again must not reset it); it is only held to a fixed focus.
@@ -179,7 +221,7 @@ public static class SetupDetection
         {
             var snapped = profile.QuestPro ? HeadsetRoute.NearestQuestProRefreshHz(profile.HeadsetRefreshHz) : HeadsetRoute.NearestQuest3RefreshHz(profile.HeadsetRefreshHz);
             profile = profile with { HeadsetRefreshHz = snapped };
-            Set("headsetRefreshHz", "Headset refresh rate", snapped.ToString("0.#", CultureInfo.InvariantCulture) + " Hz", profile.QuestPro ? "The nearest Quest Pro rate (confirm it matches the rate set in Virtual Desktop)" : "Quest 3 VD route: the nearest Quest 3 rate (confirm it matches the rate set in Virtual Desktop)");
+            Set("headsetRefreshHz", "Headset refresh rate", snapped.ToString("0.#", CultureInfo.InvariantCulture) + " Hz", profile.OnMetaLink ? "The nearest rate Link offers (confirm it matches the rate set in Meta Horizon Link)" : profile.QuestPro ? "The nearest Quest Pro rate (confirm it matches the rate set in Virtual Desktop)" : "Quest 3 VD route: the nearest Quest 3 rate (confirm it matches the rate set in Virtual Desktop)");
         }
 
         if (profile.Runtime == RuntimeKind.SboysSteamVr && ReadSteamVrRefresh(sources.SteamVrSettings) is { } refresh)
@@ -188,7 +230,7 @@ public static class SetupDetection
             Set("headsetRefreshHz", "Headset refresh rate", refresh.ToString("0.#", CultureInfo.InvariantCulture) + " Hz", "SteamVR preferred refresh rate (confirm it matches the headset)");
         }
 
-        if (profile.Runtime != RuntimeKind.VirtualDesktop && profile.QuadViews == QuadProvider.QuadViewsFoveated && string.IsNullOrWhiteSpace(profile.QuadViewsLayerDirectory) && PimaxFovea.Read(sources.PimaxPlaySettings) is { Unreadable: true } preset)
+        if (profile.OnPimaxHeadset && profile.QuadViews == QuadProvider.QuadViewsFoveated && string.IsNullOrWhiteSpace(profile.QuadViewsLayerDirectory) && PimaxFovea.Read(sources.PimaxPlaySettings) is { Unreadable: true } preset)
         {
             // Quad View Off or an unknown level: no Pimax values to read, the profile keeps its own focus values.
             Set("foveaSource", "Focus area source", "Pimax Quad View " + preset.PresetName + ": this profile's own values", sources.PimaxPlaySettings);
@@ -196,7 +238,7 @@ public static class SetupDetection
         }
         // A profile whose focus area is set here keeps it on the same route: Pimax Play's values are named, not copied over
         // the pilot's own (audit 2026-12-13); accepting the detected profile would otherwise replace them unseen.
-        else if (current.FoveaSource == FoveaSource.Profile && current.Runtime == profile.Runtime && profile.Runtime != RuntimeKind.VirtualDesktop
+        else if (current.FoveaSource == FoveaSource.Profile && current.Runtime == profile.Runtime && profile.OnPimaxHeadset && !current.OnSteamVrHeadset
             && profile.QuadViews == QuadProvider.QuadViewsFoveated && string.IsNullOrWhiteSpace(profile.QuadViewsLayerDirectory) && PimaxFovea.Read(sources.PimaxPlaySettings) is { } kept)
         {
             profile = profile with { FoveaSource = FoveaSource.Profile, FoveaWidth = current.FoveaWidth, FoveaHeight = current.FoveaHeight,
@@ -204,7 +246,7 @@ public static class SetupDetection
             Set("foveaSource", "Focus area source", "Set here (kept: focus " + Format(profile.FoveaWidth) + " × " + Format(profile.FoveaHeight) + ")", sources.PimaxPlaySettings);
             notes.Add("Pimax Play is set to Quad View " + kept.PresetName + ". This profile keeps the focus area set here; to follow Pimax Play, choose it as the focus area source under Quad Views.");
         }
-        else if (profile.Runtime != RuntimeKind.VirtualDesktop && profile.QuadViews == QuadProvider.QuadViewsFoveated && string.IsNullOrWhiteSpace(profile.QuadViewsLayerDirectory) && PimaxFovea.Read(sources.PimaxPlaySettings) is { } quad)
+        else if (profile.OnPimaxHeadset && profile.QuadViews == QuadProvider.QuadViewsFoveated && string.IsNullOrWhiteSpace(profile.QuadViewsLayerDirectory) && PimaxFovea.Read(sources.PimaxPlaySettings) is { } quad)
         {
             // The focus area follows Pimax Play (read again at every launch); the converted values are also stored so
             // the profile keeps them if the source is later switched to "This profile".

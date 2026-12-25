@@ -19,9 +19,13 @@ public static class ProfileValidation
     ], StringComparer.OrdinalIgnoreCase);
 
     /// <summary>The route's own streaming processes, protected like <see cref="BoostProtectedProcesses"/> on that route:
-    /// on Quest 3 VD, Virtual Desktop's streamer (it encodes the image) and its service.</summary>
+    /// on Quest 3 VD, Virtual Desktop's streamer (it encodes the image) and its service; over Link, Meta's; on another
+    /// SteamVR headset, SteamVR's.</summary>
     public static IReadOnlyList<string> RouteProtectedProcesses(VrProfile profile) =>
-        profile.Runtime == RuntimeKind.VirtualDesktop && !profile.Desktop ? ["VirtualDesktop.Streamer", "VirtualDesktop.Service"] : [];
+        profile.Desktop ? []
+        : profile.OnMetaLink ? ["OVRServer_x64", "OVRServiceLauncher", "OVRRedir"]
+        : profile.OnSteamVrHeadset ? ["vrserver", "vrcompositor", "vrmonitor"]
+        : profile.Runtime == RuntimeKind.VirtualDesktop ? ["VirtualDesktop.Streamer", "VirtualDesktop.Service"] : [];
 
     /// <summary>Settles feature combinations that cannot run, exactly like the interface's checklist (resolveFeatures in
     /// ui/app.js): Foveated Super Resolution is for stereo only, so Quad Views turns it off (with Quad Views it would redo
@@ -36,9 +40,11 @@ public static class ProfileValidation
             profile = profile with { QuadViews = QuadProvider.QuadViewsFoveated };
         // Virtual Desktop has no Pimax Play: its route always uses the profile's own focus values, and on a Quest 3 (no eye
         // tracking) a fixed focus. A Quest Pro keeps the focus movement chosen.
-        if (profile.QuestPro && profile.Runtime != RuntimeKind.VirtualDesktop) profile = profile with { QuestPro = false };
+        if (profile.SteamVrHeadset && !profile.OnSteamVrHeadset) profile = profile with { SteamVrHeadset = false };
+        if (profile.MetaLink && !profile.OnMetaLink) profile = profile with { MetaLink = false };
+        if (profile.QuestPro && (profile.Runtime != RuntimeKind.VirtualDesktop || profile.MetaLink)) profile = profile with { QuestPro = false };
         if (profile.HeadsetWithoutGaze && profile.Gaze != GazeMode.Fixed) profile = profile with { Gaze = GazeMode.Fixed };
-        if (profile.Runtime == RuntimeKind.VirtualDesktop && profile.FoveaSource != FoveaSource.Profile) profile = profile with { FoveaSource = FoveaSource.Profile };
+        if (!profile.OnPimaxHeadset && profile.FoveaSource != FoveaSource.Profile) profile = profile with { FoveaSource = FoveaSource.Profile };
         return profile with { QuadFocusAdapter = profile.UsesCheeky && profile.QuadViews == QuadProvider.QuadViewsFoveated };
     }
 
@@ -136,7 +142,8 @@ public static class ProfileValidation
         // Quest 3 in Virtual Desktop runs at 72, 80, 90 or 120 Hz; a higher value (e.g. 144 from another headset) would
         // set DCS's frame limit above what the headset can show.
         if (profile.Runtime == RuntimeKind.VirtualDesktop && !profile.Desktop && !QuestRefreshHz(profile).Contains(profile.HeadsetRefreshHz))
-            Error("vd-refresh", (profile.QuestPro ? "Quest Pro runs at 72, 80 or 90 Hz." : "Quest 3 runs at 72, 80, 90 or 120 Hz.") + " Pick the rate set in Virtual Desktop.");
+            Error("vd-refresh", profile.OnMetaLink ? "Link runs at 72, 80, 90 or 120 Hz. Pick the rate set in Meta Horizon Link."
+                : (profile.QuestPro ? "Quest Pro runs at 72, 80 or 90 Hz." : "Quest 3 runs at 72, 80, 90 or 120 Hz.") + " Pick the rate set in Virtual Desktop.");
         if (profile.UsesCheeky && profile.QuadViews != QuadProvider.None && !profile.UsesQuadFocus)
             Error("quad-cheeky", "DLSS 5 with Quad Views needs the bundled Quad Views. Choose Bundled under Quad Views.");
         if (profile.UsesQuadFocus && !string.IsNullOrWhiteSpace(profile.QuadViewsLayerDirectory))
@@ -167,7 +174,7 @@ public static class ProfileValidation
                     // Wildcards are matched exactly as at run time, so "D*" or "s*" is refused like "DCS" or "steam".
                     var hit = BoostProtectedProcesses.FirstOrDefault(p => BoostPlanner.MatchesProcessName(name, p));
                     if (hit is null && RouteProtectedProcesses(profile).FirstOrDefault(p => BoostPlanner.MatchesProcessName(name, p)) is { } stream)
-                        Error("boost-vd-stream", $"{feature} cannot {label} '{name}': {stream} streams the image to the Quest. Remove it from {list}.");
+                        Error("boost-vd-stream", $"{feature} cannot {label} '{name}': {stream} {(profile.OnSteamVrHeadset ? "shows the image in the headset" : "streams the image to the Quest")}. Remove it from {list}.");
                     else if (hit is not null)
                         Error("boost-launcher", (string.Equals(hit, name, StringComparison.OrdinalIgnoreCase)
                             ? $"{feature} cannot {label} {name}: it "
@@ -501,8 +508,10 @@ public static class ProfileValidation
             else if (!IsSavedGamesOptions(inventory.OptionsPath))
                 issues.Add(new("options-location", IssueSeverity.Warning, @"The selected options.lua is not the one DCS reads. Select options.lua in Saved Games\DCS\Config."));
             if (profile.Runtime == RuntimeKind.SboysSteamVr && !profile.Desktop && inventory.SteamVrRuntime is null && profile.RuntimeManifestPath is null)
-                Error("steamvr-not-found", "SteamVR was not found on this PC, and Pimax through SteamVR needs it. Install SteamVR and start it once.");
-            if (profile.Runtime == RuntimeKind.VirtualDesktop && !profile.Desktop && inventory.VirtualDesktopRuntime is null && profile.RuntimeManifestPath is null)
+                Error("steamvr-not-found", "SteamVR was not found on this PC, and " + (profile.OnSteamVrHeadset ? "this headset" : "Pimax through SteamVR") + " needs it. Install SteamVR and start it once.");
+            if (profile.OnMetaLink && !profile.Desktop && inventory.MetaRuntime is null && profile.RuntimeManifestPath is null)
+                Error("meta-link-not-found", "Meta's OpenXR runtime was not found. Install Meta Horizon Link and connect the headset once.");
+            else if (profile.Runtime == RuntimeKind.VirtualDesktop && !profile.OnMetaLink && !profile.Desktop && inventory.VirtualDesktopRuntime is null && profile.RuntimeManifestPath is null)
                 Error("vd-not-found", "Virtual Desktop's OpenXR runtime (VDXR) was not found. Install the Virtual Desktop Streamer.");
             // The DLSS presets and improvements change DCS's own DLSS (DLAA included): without it they do nothing (DCS Control
             // does not change DCS's Upscaling or Anti-aliasing for them).

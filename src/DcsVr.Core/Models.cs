@@ -3,7 +3,9 @@ using System.Text.Json.Serialization;
 
 namespace DcsVr.Core;
 
-/// <summary>The headset route. VirtualDesktop is a Quest (or other standalone headset) streamed by Virtual Desktop
+/// <summary>The headset route. Two more routes are a mark on one of these, so that the file of every other profile stays
+/// as it was: <see cref="VrProfile.SteamVrHeadset"/> on SboysSteamVr and <see cref="VrProfile.MetaLink"/> on
+/// VirtualDesktop. VirtualDesktop is a Quest (or other standalone headset) streamed by Virtual Desktop
 /// through its own OpenXR runtime, VDXR; no eye tracking, so the Quad Views focus is fixed.</summary>
 public enum RuntimeKind { Pimax, SboysSteamVr, VirtualDesktop }
 public enum QuadProvider { None, PimaxNative, QuadViewsFoveated }
@@ -283,8 +285,21 @@ public sealed record VrProfile
     /// OpenXR when Virtual Desktop forwards the tracking data). Off: a Quest 3, held to a fixed focus. Not tried in the
     /// headset yet. Only with <see cref="RuntimeKind.VirtualDesktop"/>; cleared on the other routes.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] public bool QuestPro { get; init; }
+    /// <summary>A headset with a SteamVR driver of its own (Bigscreen Beyond, Index, Vive, PlayStation VR2, a Reverb G2 with
+    /// the Oasis driver), not a Pimax through the Sboys driver: no Sboys or Pimax software is asked for or read. Only with
+    /// <see cref="RuntimeKind.SboysSteamVr"/>, whose OpenXR runtime it shares; cleared on the other routes. Not flown yet.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] public bool SteamVrHeadset { get; init; }
+    /// <summary>A Meta headset through Meta's own Link software (Link cable, Air Link, a Rift S) and its OpenXR runtime,
+    /// without Virtual Desktop. Only with <see cref="RuntimeKind.VirtualDesktop"/>; cleared on the other routes. Not flown yet.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] public bool MetaLink { get; init; }
+    /// <summary>The SteamVR route of <see cref="SteamVrHeadset"/>.</summary>
+    [JsonIgnore] public bool OnSteamVrHeadset => Runtime == RuntimeKind.SboysSteamVr && SteamVrHeadset;
+    /// <summary>The Link route of <see cref="MetaLink"/>.</summary>
+    [JsonIgnore] public bool OnMetaLink => Runtime == RuntimeKind.VirtualDesktop && MetaLink;
+    /// <summary>A Pimax headset, whichever way: Pimax's software runs, and its settings and logs say something about the flight.</summary>
+    [JsonIgnore] public bool OnPimaxHeadset => Runtime != RuntimeKind.VirtualDesktop && !OnSteamVrHeadset;
     /// <summary>The route's headset has no eye tracking at all: a Quest 3 through Virtual Desktop.</summary>
-    [JsonIgnore] public bool HeadsetWithoutGaze => Runtime == RuntimeKind.VirtualDesktop && !QuestPro;
+    [JsonIgnore] public bool HeadsetWithoutGaze => Runtime == RuntimeKind.VirtualDesktop && !QuestPro && !OnMetaLink;
     /// <summary>Foveated Super Resolution (Cheeky's own foveated DLSS SR), for stereo without Quad Views only. With Quad Views
     /// it would make Cheeky redo DCS's DLSS of the focus views privately instead of building DLSS 5 on it, so it is ignored
     /// there (<see cref="UsesFoveatedDlss"/>) and cleared by <see cref="ProfileValidation.ResolveFeatures"/>.</summary>
@@ -341,7 +356,7 @@ public sealed record VrProfile
     [WrittenWhenChanged] public double QuadHeadPitchGain { get; init; } = .15;
     [WrittenWhenChanged] public double QuadHeadYawDeadzone { get; init; } = 5;
     [WrittenWhenChanged] public double QuadHeadPitchDeadzone { get; init; } = 5;
-    [JsonIgnore] public bool SupportsHeadFocus => HeadsetWithoutGaze && !Desktop && UsesBundledQuadViews && Gaze == GazeMode.Fixed;
+    [JsonIgnore] public bool SupportsHeadFocus => (HeadsetWithoutGaze || OnSteamVrHeadset || OnMetaLink) && !Desktop && UsesBundledQuadViews && Gaze == GazeMode.Fixed;
     [JsonIgnore] public bool UsesHeadFocus => SupportsHeadFocus && QuadHeadFocus;
 
     /// <summary>How far from the focus area's centre, left or right, the image is still fully the focus view's, in the units
@@ -1177,8 +1192,9 @@ public sealed record VrProfile
     /// Quad Views, or with a fixed Quad Views focus ([PupilShift] QuadViewsFixedFocus=1), on the Pimax runtime or the
     /// Sboys route (SteamVR with the Sboys driver offers XR_EXT_eye_gaze_interaction too, DeploymentPlanner), whose
     /// standard OpenXR eye gaze it reads (docs/PUPIL_SHIFT.md, harness scenarios xr_gaze and qv_fixed_xr_gaze). Without
-    /// a gaze from it the eyes stay at rest. Not flown yet. Depth boost keeps needing eye-tracked Quad Views.</summary>
-    [JsonIgnore] public bool UsesLayerOwnGaze => !Desktop && (Runtime is RuntimeKind.Pimax or RuntimeKind.SboysSteamVr) && (QuadViews == QuadProvider.None || Gaze == GazeMode.Fixed);
+    /// a gaze from it the eyes stay at rest. Not flown yet. Depth boost keeps needing eye-tracked Quad Views.
+    /// On another SteamVR headset only with an eye-tracked focus chosen: that is where its pilot says it tracks the eyes.</summary>
+    [JsonIgnore] public bool UsesLayerOwnGaze => !Desktop && (Runtime is RuntimeKind.Pimax or RuntimeKind.SboysSteamVr) && (!OnSteamVrHeadset || Gaze == GazeMode.EyeTracked) && (QuadViews == QuadProvider.None || Gaze == GazeMode.Fixed);
     /// <summary>A VR flight in which the pupil shift layer has a gaze: eye-tracked Quad Views, or its own.</summary>
     [JsonIgnore] public bool UsesLayerGaze => UsesEyeTrackedVr || UsesLayerOwnGaze;
     /// <summary>Gaze DoF runs: it needs the gaze, which the pupil shift layer publishes for the module (with Depth boost,
@@ -1197,7 +1213,7 @@ public sealed record VrProfile
     /// <summary>The boost helper is started with DCS: for CPU Boost, Free VRAM before flight or the monitor mode.</summary>
     public bool UsesBoostHelper => CpuBoost || FreeVram || UsesLowerMonitor || UsesTobiiPause;
     /// <summary>The desktop Tobii pause is for a Pimax next to a desktop tracker, never with <see cref="Desktop"/>.</summary>
-    public bool UsesTobiiPause => PauseTobiiDesktop && !Desktop && Runtime != RuntimeKind.VirtualDesktop;
+    public bool UsesTobiiPause => PauseTobiiDesktop && !Desktop && OnPimaxHeadset;
     /// <summary>The monitor mode and the small DCS window are for the desktop mirror of a VR flight, never with
     /// <see cref="Desktop"/>, where they would shrink the game itself.</summary>
     public bool UsesLowerMonitor => LowerMonitor && !Desktop;
@@ -1275,6 +1291,8 @@ public sealed record InventorySnapshot
     public string? SteamVrRuntime { get; init; }
     /// <summary>Virtual Desktop's OpenXR runtime manifest (VDXR, virtualdesktop-openxr.json); null when not installed.</summary>
     public string? VirtualDesktopRuntime { get; init; }
+    /// <summary>Meta's own OpenXR runtime manifest (the Link software, oculus_openxr_64.json); null when not installed.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? MetaRuntime { get; init; }
     public string? PimaxVersion { get; init; }
     /// <summary>The active OpenXR runtime's name when it is neither Pimax's nor SteamVR's (Varjo, Meta, Virtual Desktop,
     /// Windows Mixed Reality…); null for those two or when none is registered.</summary>

@@ -52,10 +52,10 @@ public static class Readiness
             Add("layer-folder", CheckState.Warning, "OpenXR layers", service.LayerFolder.Note!);
         checks.AddRange(DxgiChecks(profile, service.ForeignDxgi(profile, inventory), service.GraphicsAddon(inventory)));
         var running = profile.Desktop ? new ActiveRouteState(null, "", default) : ActiveRouteProvider();
-        if (running.Route is { } activeRoute && activeRoute != profile.Runtime)
-            Add("route-mismatch", CheckState.Error, "Headset route", running.Summary + " This profile uses " + HeadsetRoute.Describe(profile.Runtime) + ". Change the headset in the top bar, or close the other headset software.");
-        else if (running.Route is not null) Add("route-mismatch", CheckState.Pass, "Headset route", running.Summary);
-        else if (profile.Runtime == RuntimeKind.VirtualDesktop && !profile.Desktop)
+        if (running.Contradicts(profile))
+            Add("route-mismatch", running.SteamVrHeadset || profile.OnSteamVrHeadset || profile.OnMetaLink ? CheckState.Warning : CheckState.Error, "Headset route", running.Summary + " This profile uses " + HeadsetRoute.Describe(profile) + ". Change the headset in the top bar, or close the other headset software.");
+        else if (running.Runs(profile)) Add("route-mismatch", CheckState.Pass, "Headset route", running.Summary);
+        else if (profile.Runtime == RuntimeKind.VirtualDesktop && !profile.OnMetaLink && !profile.Desktop)
             Add("virtual-desktop", CheckState.Warning, "Virtual Desktop", "Virtual Desktop is not streaming through VDXR. Connect the Quest, and set OpenXR Runtime to VDXR in the Streamer app.", "virtualdesktop");
         if (inventory.DcsExecutable?.Contains(@"\steamapps\", StringComparison.OrdinalIgnoreCase) == true)
             Add("steam-relaunch", CheckState.Manual, "Steam edition launch", "Keep Steam running and start DCS with Launch DCS in this app. DCS then starts with this profile instead of restarting through Steam without it.");
@@ -117,14 +117,14 @@ public static class Readiness
         var manifest = HeadsetRoute.Manifest(profile, inventory);
         if (!profile.Desktop) try
         {
-            using var json = JsonDocument.Parse(File.ReadAllText(manifest ?? throw new InvalidDataException(HeadsetRoute.RuntimeMissing(profile.Runtime))));
+            using var json = JsonDocument.Parse(File.ReadAllText(manifest ?? throw new InvalidDataException(HeadsetRoute.RuntimeMissing(profile))));
             var relative = json.RootElement.GetProperty("runtime").GetProperty("library_path").GetString();
             var dll = Path.GetFullPath(relative ?? throw new InvalidDataException("Runtime library path is empty."), Path.GetDirectoryName(manifest)!);
             if (!NativeBinary.IsX64(dll)) throw new InvalidDataException("The selected runtime library is missing or is not x64: " + dll);
             Add("runtime", CheckState.Pass, "Selected OpenXR runtime", manifest! + " → " + dll);
         }
         catch (Exception e) when (e is IOException or InvalidDataException or UnauthorizedAccessException or JsonException or KeyNotFoundException or ArgumentException or InvalidOperationException)
-        { Add("runtime", CheckState.Error, "Selected OpenXR runtime", e.Message, HeadsetRoute.RuntimeGuide(profile.Runtime)); }
+        { Add("runtime", CheckState.Error, "Selected OpenXR runtime", e.Message, HeadsetRoute.RuntimeGuide(profile)); }
         var missingVc = new[] { "vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll" }.Where(n => !NativeBinary.IsX64(Path.Combine(Environment.SystemDirectory, n))).ToArray();
         var vcFile = Path.Combine(Environment.SystemDirectory, "vcruntime140.dll");
         // The numeric parts: older runtimes report "14.29.30139.0 built by: vcwrkspc" as FileVersion.
@@ -138,7 +138,7 @@ public static class Readiness
                 "NVIDIA optical-flow driver", "NVIDIA Optical Flow frame generation needs NVIDIA's optical-flow driver, part of the NVIDIA graphics driver for RTX cards. Update the NVIDIA driver, or choose FidelityFX under Frame generation: it runs on any graphics card.", "nvidia");
         // Frame generation and DLSS 5 on a card with 16 GB or less (VramAdvice): said plainly, with the lighter choice.
         if (VramAdvice.Check(profile, GpuInfo.DcsAdapter) is { } vram) checks.Add(vram);
-        if (profile.Runtime == RuntimeKind.SboysSteamVr && !profile.Desktop)
+        if (profile.Runtime == RuntimeKind.SboysSteamVr && !profile.SteamVrHeadset && !profile.Desktop)
         {
             var driver = inventory.Drivers.FirstOrDefault(d => d.Name.Contains("customheadset", StringComparison.OrdinalIgnoreCase));
             Add("sboys-registration", driver is { LibraryExists: true, Blocked: false } ? CheckState.Pass : CheckState.Error,
@@ -163,12 +163,20 @@ public static class Readiness
         }
         if (profile.Desktop)
             Add("desktop", CheckState.Manual, "Optimizations only", "DCS runs as you set it up, on the monitor or with another headset, with your own VR settings and headset software. DCS Control adds only Engine Optimizations, CPU Boost and the flight helpers you turned on.");
+        else if (profile.OnMetaLink)
+            Add("headset", CheckState.Manual, "Headset and tracking", "Start Link in the headset (cable or Air Link), and set its refresh rate and resolution in Meta Horizon Link. Turn off Asynchronous Spacewarp in Meta's Oculus Debug Tool: it halves the frame rate.", HeadsetRoute.HeadsetGuide(profile));
+        else if (profile.OnSteamVrHeadset)
+            Add("headset", CheckState.Manual, "Headset and tracking", "Start SteamVR and check that it shows your headset as ready. Set the refresh rate and resolution there, and turn off Motion Smoothing: it halves the frame rate.", HeadsetRoute.HeadsetGuide(profile));
         else if (profile.Runtime == RuntimeKind.VirtualDesktop)
         Add("headset", CheckState.Manual, "Headset and tracking", "Connect the Quest in Virtual Desktop and check its refresh rate and resolution there. Keep Synchronous Spacewarp off: it halves the frame rate.", HeadsetRoute.HeadsetGuide(profile.Runtime));
         else
         Add("headset", CheckState.Manual, "Headset and tracking", "Connect your headset. Before launching DCS, check the image, eye distance, tracking and resolution in Pimax Play (or SteamVR).", HeadsetRoute.HeadsetGuide(profile.Runtime));
         if (profile.Gaze == GazeMode.EyeTracked && profile.QuadViews != QuadProvider.None)
-            if (profile.Runtime == RuntimeKind.VirtualDesktop)
+            if (profile.OnMetaLink)
+                Add("gaze-live", CheckState.Manual, "Eye tracking calibration", "Only a Quest Pro sends eye tracking over Link, with a developer account: in Meta Horizon Link, turn on Developer runtime features and Eye tracking over Link. Then check in the headset that the focus area follows your eyes. Without it, the focus area stays in the center.", "eyetracking");
+            else if (profile.OnSteamVrHeadset)
+                Add("gaze-live", CheckState.Manual, "Eye tracking calibration", "Turn on and calibrate eye tracking in your headset's software, and turn it on in SteamVR. Then check in the headset that the focus area follows your eyes. If the headset sends SteamVR no eye tracking, the focus area stays in the center.", "eyetracking");
+            else if (profile.Runtime == RuntimeKind.VirtualDesktop)
             Add("gaze-live", CheckState.Manual, "Eye tracking calibration", "On the Quest Pro, turn on and calibrate eye tracking. In Virtual Desktop's Streaming tab, turn on Forward tracking data to PC. Then check in the headset that the focus area follows your eyes.", "virtualdesktop");
             else
             Add("gaze-live", CheckState.Manual, "Eye tracking calibration", "Turn on and calibrate eye tracking in " + (profile.Runtime == RuntimeKind.SboysSteamVr ? "the headset's software" : "Pimax Play") + ". Then check in the headset that the focus area follows your eyes.", "gaze");

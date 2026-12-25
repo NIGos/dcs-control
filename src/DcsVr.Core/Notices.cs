@@ -11,7 +11,7 @@ namespace DcsVr.Core;
 public sealed record VersionRange(string? Min, string? Max);
 
 /// <summary>Who a notice is for. Every filter that is set must match; one left out matches everything.</summary>
-/// <param name="Routes">Headset routes: "pimax", "steamvr", "virtualdesktop" or "desktop" (2D).</param>
+/// <param name="Routes">Headset routes: "pimax", "steamvr" (any headset on it), "virtualdesktop", "metalink" or "desktop" (2D).</param>
 /// <param name="Features">Parts of the applied profile (<see cref="Notices.FeatureKeys"/>): the notice shows when any of them runs.</param>
 public sealed record NoticeFilters(VersionRange? App = null, VersionRange? Dcs = null, IReadOnlyList<string>? Routes = null, IReadOnlyList<string>? Features = null);
 
@@ -371,7 +371,7 @@ public sealed partial class Notices
     // ---- The pilot's side --------------------------------------------------------------------------------------------
 
     /// <summary>The route a notice can filter on, for the applied profile.</summary>
-    public static string RouteKey(VrProfile profile) => profile.Desktop ? "desktop" : HeadsetRoute.RuntimeGuide(profile.Runtime);
+    public static string RouteKey(VrProfile profile) => profile.Desktop ? "desktop" : HeadsetRoute.RuntimeGuide(profile);
 
     /// <summary>The <see cref="FeatureKeys"/> that run with <paramref name="applied"/> (as launched).</summary>
     public static IReadOnlyList<string> Features(VrProfile applied)

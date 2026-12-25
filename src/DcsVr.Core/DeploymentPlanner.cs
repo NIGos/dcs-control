@@ -368,7 +368,7 @@ public sealed class DeploymentPlanner(ComponentLocations components)
         // registration for this process and load the same library explicitly, last, next to the runtime.
         // The pilot's own Quad Views in the chain takes its gaze from the same bridge, so it goes below it too, on any route;
         // a bridge that cannot be turned off for one process then stays where Windows loads it.
-        if ((GazeBridge.Required(profile) || ownQuadViews is not null) && GazeBridge.Find(inventory) is { } gaze
+        if ((GazeBridge.Uses(profile) || ownQuadViews is not null) && GazeBridge.Find(inventory) is { } gaze
             && (GazeBridge.Required(profile) || GazeBridge.DisableVariable(File.ReadAllText(gaze.ManifestPath)) is not null))
         {
             var gazeText = File.ReadAllText(gaze.ManifestPath);
@@ -540,7 +540,7 @@ public sealed class DeploymentPlanner(ComponentLocations components)
     {
         var names = new List<string>();
         var own = OwnQuadViewsInChain(profile, inventory, perceptionLayerPresent) is not null;
-        if ((GazeBridge.Required(profile) || own) && GazeBridge.Find(inventory) is { Name: { } gaze } bridge)
+        if ((GazeBridge.Uses(profile) || own) && GazeBridge.Find(inventory) is { Name: { } gaze } bridge)
         {
             try { if (GazeBridge.DisableVariable(File.ReadAllText(bridge.ManifestPath)) is not null) names.Add(gaze); }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException) { }
@@ -653,8 +653,13 @@ public sealed class DeploymentPlanner(ComponentLocations components)
 /// <summary>Locates an enabled implicit eye-gaze bridge (OpenXR-Eye-Trackers) for the SteamVR/Sboys route.</summary>
 public static class GazeBridge
 {
-    public static bool Required(VrProfile profile) =>
+    /// <summary>An installed bridge has its place in this profile's chain: SteamVR's runtime, an eye-tracked focus and a layer that reads it.</summary>
+    public static bool Uses(VrProfile profile) =>
         profile.Runtime == RuntimeKind.SboysSteamVr && profile.Gaze == GazeMode.EyeTracked && (profile.QuadViews != QuadProvider.None || profile.UsesCheeky);
+
+    /// <summary>The route may need the bridge (an older Sboys driver). Another SteamVR headset gives SteamVR its gaze through
+    /// its own driver, or has none: a bridge is used when there is one, never asked for.</summary>
+    public static bool Required(VrProfile profile) => Uses(profile) && !profile.OnSteamVrHeadset;
 
     public static bool IsGazeLayer(LayerFact layer) => layer.Name is { } name && IsGazeLayerName(name);
 
@@ -689,7 +694,7 @@ public static class GazeBridge
     /// <summary>Implicit layers the profile controls. Any other enabled implicit layer loads above the profile layers.</summary>
     public static bool IsManaged(LayerFact layer, VrProfile profile) =>
         layer.Name is "XR_APILAYER_MBUCCHIA_quad_views_foveated" or "XR_APILAYER_CHEEKY_foveated_dlss" or "XR_APILAYER_XRFrameBridge_diagnostic"
-        || (Required(profile) && IsGazeLayer(layer));
+        || (Uses(profile) && IsGazeLayer(layer));
 }
 
 /// <summary>Ultraleap's hand tracking layer, registered in Windows: with the bundled Quad Views it is loaded below it.</summary>

@@ -2800,6 +2800,13 @@ Test("Last flight: dcs.log session, Pimax frames, OFXR modes and frame time, DLS
     Require(LastFlight.ParseEyeTracking([Q(start.AddSeconds(5), "Quad-Views-Foveated layer (v1.1.3) is active"), Q(start.AddSeconds(6), "Eye tracking is not supported"),
         Q(start.AddSeconds(90), "Quad-Views-Foveated layer (v1.1.3) is active"), Q(start.AddSeconds(91), "Eye tracking is supported")], start, start.AddMinutes(6)) is { Supported: true }, "the last start counts");
     Require(LastFlight.ParseEyeTracking([Q(start.AddDays(-1), "Eye tracking is not supported"), "garbage"], start, start.AddMinutes(6)) is null, "an older flight's line is not this one");
+    // SteamVR says "supported" for every headset. A minute without a gaze and no gaze line at all: none came. A headset put
+    // down for a minute after a gaze, another Quad Views build and a widening that is off say nothing.
+    string[] quad = [Q(start.AddSeconds(5), "Quad-Views-Foveated layer (v1.1.3) is active"), Q(start.AddSeconds(6), "  Found option 'dcsvr_saccade_widening=1'"), Q(start.AddSeconds(6), "Eye tracking is supported")];
+    var noData = Q(start.AddSeconds(75), "No data received from the eye tracker in 60 seconds! Image quality may be degraded."); var stats = Q(start.AddSeconds(40), "DCSVR gaze: 4320 eye-frames, 41 saccades, widened 228 (5.3%)");
+    Require(LastFlight.ParseEyeTracking([.. quad, noData], start, start.AddMinutes(6)) is { Supported: true, NoGaze: true }, "no gaze ever came");
+    foreach (var lines in new[] { quad, [.. quad, stats, noData], [quad[0], quad[2], noData], [quad[0], quad[1].Replace("=1'", "=0'"), quad[2], noData] })
+        Require(LastFlight.ParseEyeTracking(lines, start, start.AddMinutes(6)) is { Supported: true, NoGaze: false }, "a gaze, or no evidence against it");
     // Read: every source found on disk, matched to the session by time and the DCS PID.
     var flight = Path.Combine(root, "last-flight");
     var dcsLog = Make("last-flight/Saved Games/DCS/Logs/dcs.log", "=== Log opened UTC 2026-10-05 17:37:28\n2026-10-05 17:37:30.358 INFO    APP (Main): Command line: \"DCS.exe\"\n2026-10-05 17:43:12.892 INFO    VISUALIZER (31660): render thread has stopped\n=== Log closed.\n");
@@ -4352,6 +4359,8 @@ Test("Configured vs ran: the applied profile against the logs of the last DCS st
     // and nothing of the other game's block is read into it. A log of another game only is no DCS start.
     var afterOther = Diagnostics.ParseQuadViewsLog(["Application: DCS World (DCS.exe)", "Using OpenXR runtime: PimaxXR 1.2.3", "Eye tracking is supported",
         "Application: Other Sim (OtherSim.exe)", "Using OpenXR runtime: SteamVR/OpenXR", "Eye tracking is not supported", "XR_APILAYER_MBUCCHIA_quad_views_foveated layer will be bypassed"]);
+    var noGaze = Diagnostics.ParseQuadViewsLog(["Application: DCS World (DCS.exe)", "Using OpenXR runtime: SteamVR/OpenXR 2.19.1", "  Found option 'dcsvr_saccade_widening=1'", "Eye tracking is supported", "No data received from the eye tracker in 60 seconds!"]);
+    Require(noGaze is { State: "ran", EyeTracking: true, NoGaze: true } && ran is { NoGaze: false }, "eye tracking on offer, but no gaze came");
     var otherOnly = Diagnostics.ParseQuadViewsLog(["Application: Other Sim (OtherSim.exe)", "Using OpenXR runtime: SteamVR/OpenXR"]);
     Require(afterOther is { State: "ran", Application: "DCS World (DCS.exe)", Runtime: "PimaxXR 1.2.3", EyeTracking: true } && otherOnly is { State: "other-app", Application: "Other Sim (OtherSim.exe)", Runtime: null }, afterOther + " / " + otherOnly);
     var otherRow = Diagnostics.ConfiguredVsRan(new VrProfile { QuadViews = QuadProvider.QuadViewsFoveated }, null, null, null, otherOnly, null).Single(r => r.Part == "Quad Views");
@@ -8556,12 +8565,13 @@ Test("Setup detection never infers the Pimax route from Pimax Play alone", () =>
     Require(SetupDetection.DetectActiveRoute(none).Route is null);
     var steamVrWithoutLine = none with { ProcessRunning = name => name is "vrserver" or "pi_server" };
     Require(SetupDetection.DetectActiveRoute(steamVrWithoutLine).Route is null);
-    // A headset without a route of its own is told to pick Optimizations only: through SteamVR (Index), or with
-    // another runtime active and nothing of the three routes running (Varjo). VDXR active without its Streamer is not "another".
+    // Another headset on SteamVR (Index) has the SteamVR headset route; one whose own runtime is active with nothing of the
+    // routes running (Varjo) is told to pick Optimizations only. VDXR active without its Streamer is not "another".
     var index = none with { SteamVrServerLog = Make("route-other/vrserver.txt", "Wed Nov 19 2026 20:00:00.000 [Info] - Active HMD set to lighthouse.LHR-12345678\n"), ProcessRunning = name => name == "vrserver" };
-    Require(SetupDetection.DetectActiveRoute(index) is { Route: null } i1 && i1.Summary.Contains("lighthouse") && i1.Summary.Contains("Optimizations only"), "SteamVR with an Index");
+    Require(SetupDetection.DetectActiveRoute(index) is { Route: RuntimeKind.SboysSteamVr, SteamVrHeadset: true, Id: "SteamVr" } i1 && i1.Summary.Contains("lighthouse") && !i1.Summary.Contains("Optimizations only"), "SteamVR with an Index");
+    Require(SetupDetection.DetectActiveRoute(index with { SteamVrServerLog = Make("route-null/vrserver.txt", "[Info] - Active HMD set to null.Null Serial Number\n") }).Route is null, "SteamVR without a headset");
     var varjo = none with { ProcessRunning = _ => false, ActiveOpenXrRuntime = () => @"C:\Program Files\Varjo\varjo-openxr\VarjoOpenXR.json" };
-    Require(SetupDetection.DetectActiveRoute(varjo) is { Route: null } v1 && v1.Summary.StartsWith("No running headset software was detected.", StringComparison.Ordinal) && v1.Summary.Contains("Your OpenXR runtime is Varjo:") && v1.Summary.Contains("Optimizations only"), "Varjo active");
+    Require(SetupDetection.DetectActiveRoute(varjo) is { Route: null } v1 && v1.Summary.StartsWith("No running headset software was detected.", StringComparison.Ordinal) && v1.Summary.Contains("Your OpenXR runtime is Varjo.") && v1.Summary.Contains("Optimizations only"), "Varjo active");
     Require(!SetupDetection.DetectActiveRoute(varjo with { ActiveOpenXrRuntime = () => @"C:\VD\virtualdesktop-openxr.json" }).Summary.Contains("Optimizations only"), "VDXR without its Streamer");
     Require(!SetupDetection.DetectActiveRoute(varjo with { ActiveOpenXrRuntime = () => @"C:\Program Files\Pimax\Runtime\PiOpenXR_64.json" }).Summary.Contains("Optimizations only"), "Pimax's runtime is not another");
     var idle = none with { ProcessRunning = _ => false, ActiveOpenXrRuntime = () => null };
@@ -8666,6 +8676,102 @@ Test("Virtual Desktop route: readiness checks and Detect my setup", () =>
     var tuned = detected with { FoveaWidth = .62, FoveaHeight = .8, PeripheralScale = .35, HeadsetRefreshHz = 90 };
     var again = SetupDetection.Detect(tuned, new InventorySnapshot { VirtualDesktopRuntime = Vdxr }, sources).Profile;
     Require(again is { FoveaWidth: .62, FoveaHeight: .8, PeripheralScale: .35, HeadsetRefreshHz: 90, Gaze: GazeMode.Fixed }, "a tuned VD focus survives Detect: " + again.FoveaWidth + " x " + again.FoveaHeight);
+});
+const string MetaRuntime = @"C:\Program Files\Oculus\Support\oculus-runtime\oculus_openxr_64.json", SteamVrRuntime = @"C:\Program Files (x86)\Steam\steamapps\common\SteamVR\steamxr_win64.json";
+Test("SteamVR headset and Meta Link: a fixed focus to start with, nothing of Pimax, and marks that stay on their route", () =>
+{
+    var steam = HeadsetRoute.WithSteamVrHeadsetFocus(new VrProfile { Runtime = RuntimeKind.SboysSteamVr, QuadViews = QuadProvider.QuadViewsFoveated });
+    var link = HeadsetRoute.WithMetaLinkFocus(new VrProfile { Runtime = RuntimeKind.VirtualDesktop, QuadViews = QuadProvider.QuadViewsFoveated, HeadsetRefreshHz = 90 });
+    foreach (var (route, name) in new[] { (steam, "SteamVR headset"), (link, "Meta Link") })
+    {
+        Require(route is { Gaze: GazeMode.Fixed, FoveaSource: FoveaSource.Profile, FoveaWidth: .55, FoveaHeight: .75, PeripheralScale: .40 }, name + ": starting focus");
+        Require(ProfileValidation.ResolveFeatures(route) == route && !ProfileValidation.Validate(route).Any(i => i.Severity == IssueSeverity.Error), name + ": settled and valid");
+        Require(ProfileValidation.ResolveFeatures(route with { FoveaSource = FoveaSource.PimaxPlay }).FoveaSource == FoveaSource.Profile && !PimaxFovea.UsesPimaxPlay(route with { FoveaSource = FoveaSource.PimaxPlay }), name + ": Pimax Play is not read");
+        Require(!(route with { PauseTobiiDesktop = true }).UsesTobiiPause, name + ": the desktop Tobii pause is Pimax's");
+        Require(ProfileValidation.ResolveFeatures(route with { Gaze = GazeMode.EyeTracked }).Gaze == GazeMode.EyeTracked, name + ": Eye tracked can be chosen");
+        Require((route with { QuadHeadFocus = true }).UsesHeadFocus && !(route with { QuadHeadFocus = true, Gaze = GazeMode.EyeTracked }).UsesHeadFocus, name + ": the fixed focus can follow the head");
+        Require(!route.UsesPupilShift && !(route with { PupilShift = true }).UsesPupilShift && (route with { PupilShift = true, Gaze = GazeMode.EyeTracked }).UsesPupilShift, name + ": pupil shift with eye tracking only");
+        Require(ProfileValidation.ResolveFeatures(route with { QuadViews = QuadProvider.PimaxNative }).QuadViews == QuadProvider.QuadViewsFoveated, name + ": no Pimax native Quad Views");
+        Require(ProfileValidation.ResolveFeatures(route with { NeuralRendering = true }) is { NeuralRendering: true, QuadFocusAdapter: true }, name + ": DLSS 5 stays");
+        // Its own streaming or compositor processes are not to be ended by CPU Boost.
+        Require(ProfileValidation.RouteProtectedProcesses(route).Count == 3 && ProfileValidation.RouteProtectedProcesses(route with { Desktop = true }).Count == 0, name + ": protected processes");
+    }
+    // The marks go with their route.
+    Require(ProfileValidation.ResolveFeatures(steam with { Runtime = RuntimeKind.Pimax }) is { SteamVrHeadset: false } && ProfileValidation.ResolveFeatures(link with { Runtime = RuntimeKind.Pimax }) is { MetaLink: false }
+        && ProfileValidation.ResolveFeatures(link with { QuestPro = true }) is { QuestPro: false, MetaLink: true }, "a mark off its route is cleared");
+    // Saved only when on: the file of every other route is the one it was, which 0.8.1 reads.
+    foreach (var other in new[] { new VrProfile(), new VrProfile { Runtime = RuntimeKind.SboysSteamVr }, HeadsetRoute.WithQuest3Focus(new VrProfile { Runtime = RuntimeKind.VirtualDesktop }), HeadsetRoute.WithQuestProFocus(new VrProfile { Runtime = RuntimeKind.VirtualDesktop }) })
+        Require(!JsonData.Serialize(other).Contains("steamVrHeadset", StringComparison.OrdinalIgnoreCase) && !JsonData.Serialize(other).Contains("metaLink", StringComparison.OrdinalIgnoreCase), "no mark in another route's file");
+    Require(JsonData.Deserialize<VrProfile>(JsonData.Serialize(steam)) == steam && JsonData.Deserialize<VrProfile>(JsonData.Serialize(link)) == link, "both routes are read back");
+    // Each has its own runtime, and says which one is missing.
+    var all = new InventorySnapshot { PimaxRuntime = @"C:\pimax.json", SteamVrRuntime = SteamVrRuntime, VirtualDesktopRuntime = Vdxr, MetaRuntime = MetaRuntime };
+    Require(HeadsetRoute.Manifest(steam, all) == SteamVrRuntime && HeadsetRoute.Manifest(link, all) == MetaRuntime && HeadsetRoute.Manifest(link with { MetaLink = false }, all) == Vdxr, "DCS is pointed at the route's runtime");
+    Require(ProfileValidation.Validate(link, all with { MetaRuntime = null }).Any(i => i.Code == "meta-link-not-found" && i.Severity == IssueSeverity.Error) && !ProfileValidation.Validate(link, all with { VirtualDesktopRuntime = null }).Any(i => i.Code is "meta-link-not-found" or "vd-not-found"), "Meta's runtime missing");
+    Require(ProfileValidation.Validate(steam, all with { SteamVrRuntime = null }).Single(i => i.Code == "steamvr-not-found") is { Severity: IssueSeverity.Error } missing && !missing.Message.Contains("Pimax"), "SteamVR missing");
+    Require(WindowsInventory.IsMetaRuntime(MetaRuntime) && !WindowsInventory.IsMetaRuntime(@"C:\x\oculus_openxr_32.json") && !WindowsInventory.IsMetaRuntime(null) && !WindowsInventory.IsMetaRuntime(Vdxr), "Meta's runtime by its file name");
+    // Link offers the Quest rates; a SteamVR headset any.
+    Require(ProfileValidation.Validate(link with { HeadsetRefreshHz = 144 }).Single(i => i.Code == "vd-refresh").Message.Contains("Meta Horizon Link") && !ProfileValidation.Validate(steam with { HeadsetRefreshHz = 75 }).Any(i => i.Code == "vd-refresh"), "refresh rates");
+    // Frame generation: each names its own software and reprojection.
+    ReadinessCheck Smoothing(VrProfile p) => FramePacing.Checks(p with { FrameGen = FrameGeneration.Nvidia }, new InventorySnapshot()).Single(c => c.Id == "runtime-reprojection");
+    Require(Smoothing(steam).Detail.Contains("Motion Smoothing") && !Smoothing(steam).Detail.Contains("Pimax") && Smoothing(link).Detail.Contains("Asynchronous Spacewarp") && !Smoothing(link).Detail.Contains("Virtual Desktop"), "reprojection by name");
+    // The hand-over that follows the compositor is asked of OFXR on a SteamVR headset with frame generation only.
+    bool Follows(VrProfile p) => ConfigurationWriters.Ofxr(p with { FrameGen = FrameGeneration.Nvidia }).Contains("\ncompositor_pacing=1");
+    Require(Follows(steam) && !ConfigurationWriters.Ofxr(steam).Contains("compositor_pacing") && !Follows(link) && !Follows(steam with { SteamVrHeadset = false }) && !Follows(new VrProfile()), "compositor pacing");
+    Require(Notices.RouteKey(steam) == "steamvr" && Notices.RouteKey(link) == "metalink", "notices");
+});
+Test("SteamVR headset and Meta Link: Checks and Read settings from this PC", () =>
+{
+    var previous = Readiness.ActiveRouteProvider;
+    var steam = HeadsetRoute.WithSteamVrHeadsetFocus(new VrProfile { Runtime = RuntimeKind.SboysSteamVr, QuadViews = QuadProvider.QuadViewsFoveated });
+    var link = HeadsetRoute.WithMetaLinkFocus(new VrProfile { Runtime = RuntimeKind.VirtualDesktop, QuadViews = QuadProvider.QuadViewsFoveated, HeadsetRefreshHz = 90 });
+    var quest = HeadsetRoute.WithQuest3Focus(new VrProfile { Runtime = RuntimeKind.VirtualDesktop, QuadViews = QuadProvider.QuadViewsFoveated, HeadsetRefreshHz = 90 });
+    var pc = new InventorySnapshot { SteamVrRuntime = SteamVrRuntime, VirtualDesktopRuntime = Vdxr, MetaRuntime = MetaRuntime };
+    var none = new DetectionSources { SteamVrServerLog = Path.Combine(root, "missing.txt"), PimaxPlaySettings = Path.Combine(root, "missing.json"), NeuralRuntimeFolders = [], ProcessRunning = _ => false, ActiveOpenXrRuntime = () => null };
+    var index = none with { SteamVrServerLog = Make("route-index/vrserver.txt", "[Info] - Active HMD set to lighthouse.LHR-12345678\n"), ProcessRunning = name => name == "vrserver", ActiveOpenXrRuntime = () => SteamVrRuntime };
+    var meta = none with { ProcessRunning = name => name == "OVRServer_x64", ActiveOpenXrRuntime = () => MetaRuntime };
+    var step = 0;
+    IReadOnlyList<ReadinessCheck> Checks(VrProfile profile, ActiveRouteState running)
+    {
+        Readiness.ActiveRouteProvider = () => running;
+        return Readiness.Check(profile, pc, new ControlService(root, Path.Combine(root, "new-routes/state" + step++))).Checks;
+    }
+    try
+    {
+        var onSteam = SetupDetection.DetectActiveRoute(index); var onLink = SetupDetection.DetectActiveRoute(meta);
+        Require(onLink is { Route: RuntimeKind.VirtualDesktop, MetaLink: true, Id: "MetaLink" }, "Link: Meta's runtime active and its service running");
+        Require(SetupDetection.DetectActiveRoute(meta with { ActiveOpenXrRuntime = () => Vdxr }).Route is null && SetupDetection.DetectActiveRoute(meta with { ProcessRunning = _ => false }) is { Route: null } idle && idle.Summary.Contains("Meta Quest (Link)"), "Link needs both");
+        Require(SetupDetection.DetectActiveRoute(meta with { ProcessRunning = name => name is "OVRServer_x64" or "VirtualDesktop.Streamer" }) is { Route: null } both && both.Summary.Contains("both running"), "Virtual Desktop and Link running: the pilot chooses");
+        // A SteamVR headset: no Sboys driver, no Pimax advice.
+        var own = Checks(steam, onSteam);
+        Require(own.Single(c => c.Id == "route-mismatch").State == CheckState.Pass && own.All(c => !c.Id.StartsWith("sboys", StringComparison.Ordinal)), "the route matches, and nothing of Sboys is asked for");
+        Require(own.Single(c => c.Id == "headset") is { Guide: "steamvr" } h && !h.Detail.Contains("Pimax"), "headset check");
+        Require(Checks(steam with { Gaze = GazeMode.EyeTracked }, onSteam) is var eyes && eyes.Single(c => c.Id == "gaze-live") is { State: CheckState.Manual, Guide: "eyetracking" } && eyes.All(c => c.State != CheckState.Error || !c.Detail.Contains("bridge")), "eye tracked: no bridge is required");
+        Require(Checks(steam, new(RuntimeKind.SboysSteamVr, "SteamVR is running the headset through Sboys.", TrackingKind.Slam)).Single(c => c.Id == "route-mismatch").State == CheckState.Warning, "another driver: a warning");
+        Require(Checks(new VrProfile { Runtime = RuntimeKind.SboysSteamVr }, onSteam).Single(c => c.Id == "route-mismatch").State == CheckState.Warning, "and the other way round");
+        // Link: Meta's service alone never contradicts another headset.
+        var linked = Checks(link, onLink);
+        Require(linked.Single(c => c.Id == "route-mismatch").State == CheckState.Pass && linked.All(c => c.Id != "virtual-desktop") && linked.Single(c => c.Id == "headset") is { Guide: "metalink" }, "Link's own checks");
+        Require(Checks(link, new(null, "Nothing runs.", default)).All(c => c.Id is not ("virtual-desktop" or "route-mismatch")), "Link not started yet");
+        Require(Checks(new VrProfile(), onLink).All(c => c.Id != "route-mismatch"), "a Pimax profile beside Meta's service");
+        Require(Checks(quest, onLink).Single(c => c.Id == "virtual-desktop").State == CheckState.Warning, "Virtual Desktop is still asked for");
+    }
+    finally { Readiness.ActiveRouteProvider = previous; }
+    // Read settings from this PC: the route's own starting values once, then what the pilot chose stays.
+    var pimax = new VrProfile { QuadViews = QuadProvider.QuadViewsFoveated, HeadsetRefreshHz = 144 };
+    var toSteam = SetupDetection.Detect(pimax, pc, index).Profile; var toLink = SetupDetection.Detect(pimax, pc, meta).Profile;
+    Require(toSteam.OnSteamVrHeadset && toSteam == HeadsetRoute.WithSteamVrHeadsetFocus(toSteam) && toSteam.HeadsetRefreshHz == 144, "Pimax to a SteamVR headset");
+    Require(toLink.OnMetaLink && toLink == HeadsetRoute.WithMetaLinkFocus(toLink) && toLink.HeadsetRefreshHz == 120, "Pimax to Link");
+    var tuned = toSteam with { FoveaWidth = .6, Gaze = GazeMode.EyeTracked };
+    Require(SetupDetection.Detect(tuned, pc, index).Profile is { FoveaWidth: .6, Gaze: GazeMode.EyeTracked, SteamVrHeadset: true }, "a tuned focus survives");
+    Require(SetupDetection.Detect(toLink with { FoveaHeight = .8 }, pc, meta).Profile is { FoveaHeight: .8, MetaLink: true }, "also over Link");
+    var pro = HeadsetRoute.WithQuestProFocus(quest);
+    Require(SetupDetection.Detect(pro, pc, meta).Profile is { MetaLink: true, QuestPro: false, Gaze: GazeMode.Fixed }, "Virtual Desktop to Link");
+    // Optimizations only is what these headsets were told to choose until now: it stays, and the note names the route.
+    foreach (var (sources, name) in new[] { (index, HeadsetRoute.SteamVrHeadsetName), (meta, HeadsetRoute.MetaLinkName) })
+    {
+        var kept = SetupDetection.Detect(pimax with { Desktop = true }, pc, sources);
+        Require(kept.Profile is { Desktop: true, Runtime: RuntimeKind.Pimax, SteamVrHeadset: false, MetaLink: false } && kept.Notes.Any(n => n.Contains("Optimizations only stays selected") && n.Contains(name)), "Optimizations only stays: " + name);
+    }
 });
 Test("Cheeky package never extracts the version.dll fallback loader", () =>
 {
@@ -10360,7 +10466,7 @@ Test("Every key the app writes is read by its component (scripts/written-keys.tx
     {
         vr with { Runtime = RuntimeKind.VirtualDesktop, QuestPro = false, Gaze = GazeMode.Fixed },
         new VrProfile(), vr, vr with { Gaze = GazeMode.Fixed }, vr with { QuadViews = QuadProvider.None }, vr with { FrameGen = FrameGeneration.FidelityFx },
-        vr with { EngineOptimizations = false }, vr with { PupilShift = false, DepthBoost = false, GazeDof = false, GVisionUseGaze = false }, vr with { Runtime = RuntimeKind.SboysSteamVr },
+        vr with { EngineOptimizations = false }, vr with { PupilShift = false, DepthBoost = false, GazeDof = false, GVisionUseGaze = false }, vr with { Runtime = RuntimeKind.SboysSteamVr }, vr with { Runtime = RuntimeKind.SboysSteamVr, SteamVrHeadset = false }, vr with { Runtime = RuntimeKind.VirtualDesktop, MetaLink = false },
         vr with { FrameGenHudSymbology = false, FrameGenHelmetSymbologyOff = false },  // GitHub #64: the helmet's symbology alone (SymbologyHelmetOnly)
         // The keys written only for a non-default value that is not a switch (all switches on leaves them out).
         vr with { EngineDevMode = false, PanelGamut = 1, PeripheryDlssPreset = PeripheryDlssPreset.K, EngineShaderCachePrewarm = false, EngineShaderCompileWorkers = 2, EngineFastShaderPaths = false, BinauralExcludeContexts = "1", DepthBoostMinAglM = 150, NeuralModel = NeuralModel.Original },
@@ -11794,6 +11900,9 @@ Test("UI rules match C#: app.js's <uses-rules> give VrProfile.Uses* and ResolveF
         new() { Runtime = RuntimeKind.SboysSteamVr, QuadViews = QuadProvider.None, PupilShift = true }, new() { Runtime = RuntimeKind.SboysSteamVr, QuadViews = QuadProvider.QuadViewsFoveated, Gaze = GazeMode.Fixed, GazeDof = true },
         new() { Runtime = RuntimeKind.SboysSteamVr, QuadViews = QuadProvider.QuadViewsFoveated, FrameGen = FrameGeneration.Nvidia, FrameGenFoveated = true },
         new() { Runtime = RuntimeKind.VirtualDesktop, QuadViews = QuadProvider.None, PupilShift = true },
+        // A SteamVR headset and Link: fixed and eye tracked, with and without Quad Views, and each mark on another route.
+        .. new Func<VrProfile, VrProfile>[] { HeadsetRoute.WithSteamVrHeadsetFocus, HeadsetRoute.WithMetaLinkFocus }.SelectMany(with => new[] { RuntimeKind.SboysSteamVr, RuntimeKind.VirtualDesktop, RuntimeKind.Pimax }.SelectMany(kind => new[] { GazeMode.Fixed, GazeMode.EyeTracked }.SelectMany(gaze => new[] { QuadProvider.None, QuadProvider.QuadViewsFoveated, QuadProvider.PimaxNative }.Select(quad =>
+            with(new VrProfile { FrameGen = FrameGeneration.Nvidia, FrameGenFoveated = true, NeuralRendering = true, PeripheryStability = true }) with { Runtime = kind, Gaze = gaze, QuadViews = quad, QuadHeadFocus = true, PupilShift = true, GazeDof = true, DepthBoost = true })))),
         // The focus that follows the head: a Quest 3 with a fixed focus.
         new() { Runtime = RuntimeKind.VirtualDesktop, QuadViews = QuadProvider.QuadViewsFoveated, Gaze = GazeMode.Fixed, QuadHeadFocus = true }, new() { Runtime = RuntimeKind.VirtualDesktop, QuadViews = QuadProvider.QuadViewsFoveated, Gaze = GazeMode.Fixed, QuadHeadFocus = true, QuestPro = true }, new() { Runtime = RuntimeKind.VirtualDesktop, QuadViews = QuadProvider.QuadViewsFoveated, Gaze = GazeMode.Fixed, QuadHeadFocus = true, Desktop = true },
     ];
@@ -11827,7 +11936,7 @@ Test("UI rules match C#: app.js's <uses-rules> give VrProfile.Uses* and ResolveF
           offsetFromStored:PIMAX.offsetFromStored((v * 2 - 101) / 200), storedFromOffset:PIMAX.storedFromOffset(v * 2 - 101)}))`, {});
         // The constants the page keeps next to the rules: Quest 3 focus and refresh rates, Cheeky's floor, the focus fields' bounds.
         const constants = vm.runInNewContext(regions.join('\n') + `
-        ;({quest3Focus:QUEST3_FOCUS, quest3Refresh:QUEST3_REFRESH, questProFocus:QUESTPRO_FOCUS, questProRefresh:QUESTPRO_REFRESH, cheekyMin:CHEEKY_MIN, ranges:FOCUS_RANGES, nearest:Array.from({length:121}, (_, i) => [40 + i, questRefresh(40 + i)]),
+        ;({quest3Focus:QUEST3_FOCUS, quest3Refresh:QUEST3_REFRESH, questProFocus:QUESTPRO_FOCUS, questProRefresh:QUESTPRO_REFRESH, routeFocus:ROUTE_FOCUS, cheekyMin:CHEEKY_MIN, ranges:FOCUS_RANGES, nearest:Array.from({length:121}, (_, i) => [40 + i, questRefresh(40 + i)]),
           // The rules other tests run in Node (the Engine page's Home line, Quad Views off, low-power pacing) are in the regions, so they evaluate here too.
           kinds:[typeof amdCpu, typeof lowPowerPacerEditable, typeof engineSummary, typeof quadOffSummary, typeof engineRuns, typeof ENGINE_PARTS, typeof GPU_SAVINGS]})`, {});
         process.stdout.write(JSON.stringify({result, pimax, constants}));
@@ -11923,6 +12032,14 @@ Test("UI rules match C#: app.js's <uses-rules> give VrProfile.Uses* and ResolveF
     var pro = JsonData.ProfileNode(HeadsetRoute.WithQuestProFocus(new VrProfile()));
     foreach (var item in constants.GetProperty("questProFocus").EnumerateObject())
         if (!(item.Value.ValueKind == System.Text.Json.JsonValueKind.String ? item.Value.GetString() == pro[item.Name]?.ToString() : pro[item.Name] is { } n && Math.Abs(item.Value.GetDouble() - (double)n) < 1e-9)) mismatches.Add($"QUESTPRO_FOCUS.{item.Name}: UI={item.Value.GetRawText()} C#={pro[item.Name]}");
+    // Link and a SteamVR headset start from the values C# gives them (HeadsetRoute.WithMetaLinkFocus, WithSteamVrHeadsetFocus).
+    foreach (var (id, first) in new[] { ("MetaLink", HeadsetRoute.WithMetaLinkFocus(new VrProfile())), ("SteamVr", HeadsetRoute.WithSteamVrHeadsetFocus(new VrProfile())) })
+    {
+        var given = JsonData.ProfileNode(first);
+        foreach (var item in constants.GetProperty("routeFocus").GetProperty(id).EnumerateObject())
+            if (!(item.Value.ValueKind == System.Text.Json.JsonValueKind.String ? item.Value.GetString() == given[item.Name]?.ToString() : given[item.Name] is { } n && Math.Abs(item.Value.GetDouble() - (double)n) < 1e-9)) mismatches.Add($"ROUTE_FOCUS.{id}.{item.Name}: UI={item.Value.GetRawText()} C#={given[item.Name]}");
+        if (constants.GetProperty("routeFocus").GetProperty(id).EnumerateObject().Count() != 7) mismatches.Add("ROUTE_FOCUS." + id + " misses a value");
+    }
     if (!constants.GetProperty("questProRefresh").EnumerateArray().Select(x => x.GetDouble()).SequenceEqual(ProfileValidation.QuestProRefreshHz)) mismatches.Add("QUESTPRO_REFRESH differs from ProfileValidation.QuestProRefreshHz");
     if (!uiRates.SequenceEqual(ProfileValidation.Quest3RefreshHz)) mismatches.Add($"QUEST3_REFRESH: UI={string.Join(",", uiRates)} C#={string.Join(",", ProfileValidation.Quest3RefreshHz)}");
     foreach (var pair in constants.GetProperty("nearest").EnumerateArray())

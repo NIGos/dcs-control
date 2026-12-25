@@ -18,7 +18,7 @@ public sealed record AppIdentity(string Version, string? Commit, string? Manifes
 /// <param name="State">"ran" (it used the runtime), "bypassed" (the layer stepped aside: DCS did not ask for quad views
 /// with D3D11), "started" (loaded, nothing more logged), "other-app" (the log's instances are another program's, named
 /// in Application) or "no-log".</param>
-public sealed record QuadViewsRun(string State, string? Application, string? Runtime, bool? EyeTracking, DateTime? LogTime);
+public sealed record QuadViewsRun(string State, string? Application, string? Runtime, bool? EyeTracking, DateTime? LogTime, bool NoGaze = false);
 
 /// <summary>Whether the last DCS session was started with Launch DCS (app.log's "DCS launch:" line).</summary>
 /// <param name="State">"launch-dcs", "other" (DCS started without Launch DCS shortly before), "no-session".</param>
@@ -111,15 +111,16 @@ public static partial class Diagnostics
         var end = instances.FirstOrDefault(i => i > start, lines.Count);
         var block = lines.Skip(Math.Max(0, start)).Take(end - Math.Max(0, start)).ToList();
         string? application = start >= 0 ? App(lines[start]) : null;
-        string? runtime = null; bool? eye = null; bool bypassed = false;
+        string? runtime = null; bool? eye = null; bool bypassed = false; var gaze = new LastFlight.GazeEvidence();
         foreach (var line in block)
         {
             if (line.Contains("layer will be bypassed", StringComparison.Ordinal)) bypassed = true;
             if (line.IndexOf("Using OpenXR runtime: ", StringComparison.Ordinal) is var r and >= 0) runtime = line[(r + 22)..].Trim();
             if (line.Contains("Eye tracking is supported", StringComparison.Ordinal)) eye = true;
             else if (line.Contains("Eye tracking is not supported", StringComparison.Ordinal)) eye = false;
+            gaze.Add(line);
         }
-        return new(bypassed ? "bypassed" : runtime is not null ? "ran" : "started", application, runtime, eye, logTime);
+        return new(bypassed ? "bypassed" : runtime is not null ? "ran" : "started", application, runtime, eye, logTime, eye == true && gaze.NeverCame);
     }
 
     /// <summary>"DCS (DCS.exe)": the layer writes the executable's name in brackets after the application name.</summary>
@@ -274,7 +275,7 @@ public static partial class Diagnostics
         };
         var quadRan = quadViews?.State switch
         {
-            "ran" => "ran" + (quadViews.Runtime is { } rt ? " on " + rt : "") + (quadViews.EyeTracking is { } et ? et ? ", eye tracking supported" : ", eye tracking NOT supported" : ""),
+            "ran" => "ran" + (quadViews.Runtime is { } rt ? " on " + rt : "") + (quadViews.EyeTracking is { } et ? et ? quadViews.NoGaze ? ", eye tracking supported, but NO gaze arrived" : ", eye tracking supported" : ", eye tracking NOT supported" : ""),
             "bypassed" => "bypassed (\"layer will be bypassed\": DCS did not ask for quad views with D3D11)",
             "started" => "loaded, no runtime line",
             "other-app" => "no DCS start in Quad-Views-Foveated.log (last written for " + quadViews.Application + ")",
@@ -286,10 +287,10 @@ public static partial class Diagnostics
             && quadViews?.LogTime is { } written && launch?.SessionStart is { } session && written >= session.LocalDateTime.AddMinutes(-1))
             quadRan = "your own Quad Views: " + quadRan;
         AddVr("Quad Views", quadWanted, quadRan, p?.QuadViews == QuadProvider.QuadViewsFoveated && quadViews?.State is "bypassed" or "no-log" or "other-app"
-            || p?.QuadViews == QuadProvider.QuadViewsFoveated && p.Gaze == GazeMode.EyeTracked && quadViews?.EyeTracking == false,
+            || p?.QuadViews == QuadProvider.QuadViewsFoveated && p.Gaze == GazeMode.EyeTracked && (quadViews?.EyeTracking == false || quadViews?.NoGaze == true),
             (quadRan.StartsWith("your own", StringComparison.Ordinal) ? "Your own Quad Views: " : "") + quadViews?.State switch
             {
-                "ran" => "Ran" + (quadViews.Runtime is { } runtime ? " on " + runtime : "") + (quadViews.EyeTracking is { } eyes ? eyes ? ", eye tracking available" : ", no eye tracking" : ""),
+                "ran" => "Ran" + (quadViews.Runtime is { } runtime ? " on " + runtime : "") + (quadViews.EyeTracking is { } eyes ? quadViews.NoGaze ? ", no gaze from the headset" : eyes ? ", eye tracking available" : ", no eye tracking" : ""),
                 "bypassed" => "Not used: DCS did not ask for Quad Views",
                 "started" => "Loaded, nothing more recorded",
                 "other-app" => "No DCS start recorded (last used by " + quadViews.Application + ")",

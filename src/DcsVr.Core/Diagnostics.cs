@@ -20,7 +20,7 @@ public sealed record DiagnosticEntry(string Name, string Source, long Bytes, boo
 
 /// <summary>Where the diagnostic package reads from. Null members are skipped.</summary>
 public sealed record DiagnosticSources(string? StateRoot, string? ManagedProfile, string? OptionsPath, string? DcsExecutable, RuntimeKind Runtime,
-    string? LocalAppData = null, string? RoamingAppData = null, string? SteamVrSettings = null, string? ProgramData = null);
+    string? LocalAppData = null, string? RoamingAppData = null, string? SteamVrSettings = null, string? ProgramData = null, bool SteamVrHeadset = false);
 
 /// <summary>The Diagnostics page: DLSS 5 focus diagnosis and the diagnostic package (a ZIP of the logs and settings
 /// needed to understand a problem, with the Windows user and PC names removed).</summary>
@@ -369,8 +369,9 @@ public static partial class Diagnostics
                     foreach (var name in new[] { "vrserver.txt", "vrcompositor.txt", "vrclient_DCS.txt" }) File_("steamvr/logs/" + name, Path.Combine(steam, "logs", name), kind: "headset");
             }
             // Pimax's logs, except on the Quest 3 VD route: there they come from other sessions (a Pimax used another day)
-            // and would mislead. Virtual Desktop's own logs are not collected: their location is not known here.
-            if (sources.Runtime != RuntimeKind.VirtualDesktop)
+            // and would mislead; nor with another headset on SteamVR. Virtual Desktop's own logs are not collected (their
+            // location is not known here), nor Meta's (they name the pilot's account).
+            if (sources.Runtime != RuntimeKind.VirtualDesktop && !sources.SteamVrHeadset)
             {
                 Folder("pimax/runtime", Path.Combine(local, "Pimax", "runtime"), "pvr_srv_log_*", 1, kind: "headset");
                 File_("pimax/runtime/pvr_client_DCS_log.txt", Path.Combine(local, "Pimax", "runtime", "pvr_client_DCS_log.txt"), kind: "headset");
