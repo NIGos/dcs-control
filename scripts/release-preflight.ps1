@@ -96,7 +96,7 @@ Check 'docs' {
 }
 
 # The tracking docs (2026-12-13, COVERAGE gap 3): tools/check_levers_doc.py exits 1 on a hard failure (a lever key
-# missing from LEVERS.md, an open row without a Retest queue entry, a stale patch range, ...). Its warnings stay
+# missing from LEVERS.md, an open row without a Retest queue entry, ...). Its warnings stay
 # warnings here; its FAIL lines are printed.
 Check 'leversdoc' {
     $checker = Join-Path $root 'tools/check_levers_doc.py'
