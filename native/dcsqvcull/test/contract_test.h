@@ -707,8 +707,8 @@ void StopRace() {
 
 void Sources() {
   const std::string vi = invtest::ReadText(invtest::SrcDir() + L"main\\views.inc");
-  const std::string fd = invtest::ReadText(invtest::SrcDir() + L"fixation_depth.h");
-  const std::string cm = invtest::ReadText(invtest::SrcDir() + L"cockpit_mask.h");
+  const std::string fd = invtest::ReadSource("fixation_depth.h");
+  const std::string cm = invtest::ReadSource("cockpit_mask.h");
   const std::string ct = invtest::ReadText(invtest::SrcDir() + L"cockpit_time.h");
   const std::string dk = invtest::ReadText(invtest::SrcDir() + L"diag_kit.h");
   const std::string cl = invtest::ReadText(invtest::SrcDir() + L"main\\config_load.inc");

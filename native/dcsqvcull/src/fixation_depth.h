@@ -942,8 +942,30 @@ struct FaultWord {
   }
 };
 FaultWord g_fault;
-// R69: the first fault of this load, for the log (fault latched line): the SEH site (its source line), the
-// exception code and the faulting address as module + offset (Tick resolves the module).
+// R69: the first fault of this load, for the log (fault latched line): the SEH site, the exception code and the
+// faulting address as module + offset (Tick resolves the module). A site's number is its line in this file when the sites
+// were named, and stays: __LINE__ would change the payload's bytes with every line above it. The log names the site too.
+enum FaultSite : int {
+  kFaultJob = 1381,         // the worker's summary (ProcessJobSeh)
+  kFaultToggle = 2319,      // our entries put back after a table toggle (AfterToggleSeh)
+  kFaultRepair = 2394,      // ... and the table made normal again (RepairNormal, TpAfter)
+  kFaultDrawPre = 7241,     // before a draw of DCS's (DrawPreSeh)
+  kFaultDrawPost = 7249,    // after it (DrawPostSeh)
+  kFaultPreOverlay = 7855,  // Far depth's pre-overlay copy (FarPreOverlaySeh)
+  kFaultBoundary = 8661,    // a pass boundary (OnBoundaryGuarded)
+};
+inline const char* FaultSiteName(int site) {
+  switch (site) {
+    case kFaultJob: return "the worker's summary";
+    case kFaultToggle: return "after a table toggle";
+    case kFaultRepair: return "the table repair";
+    case kFaultDrawPre: return "before a draw";
+    case kFaultDrawPost: return "after a draw";
+    case kFaultPreOverlay: return "the pre-overlay copy";
+    case kFaultBoundary: return "a pass boundary";
+  }
+  return "unnamed";
+}
 std::atomic<int> g_faultSite{0};
 std::atomic<uint32_t> g_faultCode{0};
 std::atomic<uintptr_t> g_faultAddr{0};
@@ -1377,7 +1399,7 @@ void ProcessJob(const Job& j) {
 void ProcessJobSeh(const Job& j) {
   __try {
     ProcessJob(j);
-  } __except (FaultNote(GetExceptionInformation(), __LINE__)) {
+  } __except (FaultNote(GetExceptionInformation(), kFaultJob)) {
     g_fault = true;
   }
 }
@@ -2304,7 +2326,7 @@ unsigned HelmetTraceArm(bool repair) {
 void AfterToggleSeh(bool sure, int point = -1) {
   __try {
     AfterToggle(sure, point);
-  } __except (FaultNote(GetExceptionInformation(), __LINE__)) {
+  } __except (FaultNote(GetExceptionInformation(), kFaultToggle)) {
     g_fault = true;
   }
 }
@@ -2379,7 +2401,7 @@ void TpAfter(ID3D11DeviceContext* c, int k) {
     } else {
       __try {
         RepairNormal(k);
-      } __except (FaultNote(GetExceptionInformation(), __LINE__)) {
+      } __except (FaultNote(GetExceptionInformation(), kFaultRepair)) {
         g_fault = true;
       }
     }
@@ -6828,7 +6850,7 @@ void DrawPost(int act) {
 int DrawPreSeh(int kind, UINT count, UINT inst) {
   __try {
     return DrawPre(kind, count, inst);
-  } __except (FaultNote(GetExceptionInformation(), __LINE__)) {
+  } __except (FaultNote(GetExceptionInformation(), kFaultDrawPre)) {
     g_fault = true;
     return 0;
   }
@@ -6836,7 +6858,7 @@ int DrawPreSeh(int kind, UINT count, UINT inst) {
 void DrawPostSeh(int act) {
   __try {
     DrawPost(act);
-  } __except (FaultNote(GetExceptionInformation(), __LINE__)) {
+  } __except (FaultNote(GetExceptionInformation(), kFaultDrawPost)) {
     g_fault = true;
   }
 }
@@ -7442,7 +7464,7 @@ void HdrWatchFrame() {
 void FarPreOverlaySeh(ID3D11RenderTargetView* rtv, const D3D11_VIEWPORT& vp) {
   __try {
     FarPreOverlay(rtv, vp);
-  } __except (FaultNote(GetExceptionInformation(), __LINE__)) {
+  } __except (FaultNote(GetExceptionInformation(), kFaultPreOverlay)) {
     g_fault = true;
   }
 }
@@ -8198,7 +8220,7 @@ void OnBoundaryGuarded(void* pass, bool begin, int depth, bool faulted) {
       CockpitIpdBoundary(pass, begin, plod::KindRaw(pass));
     else
       OnBoundaryBody(pass, begin, depth);
-  } __except (FaultNote(GetExceptionInformation(), __LINE__)) {
+  } __except (FaultNote(GetExceptionInformation(), kFaultBoundary)) {
     g_fault = true;
   }
 }
@@ -8473,7 +8495,7 @@ void ReleaseAfterUninstall(bool keepExports) {
 // The latched fault, once per install.
 void LogFaultOnce() {
   if (!g_fault.load() || g_faultLogged) return;
-  // R69: where (site = the SEH line in fixation_depth.h; the address as module + offset).
+  // R69: where (the site by number and name; the address as module + offset).
   const uintptr_t at = g_faultAddr.load();
   HMODULE mod = nullptr;
   wchar_t name[MAX_PATH] = L"?";
@@ -8485,9 +8507,9 @@ void LogFaultOnce() {
       wcsncpy_s(name, sl ? sl + 1 : full, _TRUNCATE);
     }
   }
-  Log("fixation depth: fault latched (SEH at fixation_depth.h line %d, code 0x%08x, address %ls+0x%llx); "
+  Log("fixation depth: fault latched (SEH at site %d, %s; code 0x%08x, address %ls+0x%llx); "
       "publishing stopped until the payload reloads",
-      g_faultSite.load(), g_faultCode.load(), name,
+      g_faultSite.load(), FaultSiteName(g_faultSite.load()), g_faultCode.load(), name,
       static_cast<unsigned long long>(mod ? at - reinterpret_cast<uintptr_t>(mod) : at));
   g_faultLogged = true;
 }
