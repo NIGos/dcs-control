@@ -37,6 +37,15 @@ function Get-D3D12Fix([string]$Commit, [string]$Repo, [string]$Fix = $D3D12FixCo
 function Get-PackageCommit([string]$Cli) {
   try { [string](Get-Content -LiteralPath (Join-Path (Split-Path (Split-Path $Cli)) 'release-manifest.json') -Raw -ErrorAction Stop | ConvertFrom-Json).commit } catch { '' }
 }
+# 2026-12-16: the app tells DCS's module the headset's rate at launch (DCSVR_HEADSET_HZ), so an uncapped frame rate near 45 or 72 is not taken for a held one. The rig
+# starts DCS itself: it sets the variable for a package that contains 2eac44ce, with the pilot's 90 Hz. Any other package, and one git cannot place, flies without it.
+# Returns what the launch environment gets ('' = nothing) and the reason, for run.json.
+$HeadsetHzCommit = '2eac44ce2868b11e76b3f59d7b54a58e0736f548'
+function Get-HeadsetHz([string]$Commit, [string]$Repo, [string]$Own = '', [string]$Since = $HeadsetHzCommit) {
+  if ($Own) { return [pscustomobject]@{ set = ''; value = $Own; why = 'from the launch file' } }
+  $f = Get-D3D12Fix $Commit $Repo $Since
+  [pscustomobject]@{ set = $(if ($f.fix -eq 'with') { '90' } else { '' }); value = $(if ($f.fix -eq 'with') { '90' } else { '' }); why = $(if ($f.fix -eq 'with') { "the package contains $($Since.Substring(0, 8))" } elseif ($f.fix -eq 'without') { "the package does not contain $($Since.Substring(0, 8))" } else { "unknown package: $($f.why)" }) }
+}
 # What goes into run.json, and why the start must end ('' = it flies on).
 function Get-D3D12Verdict($Core, [scriptblock]$FixOf) {
   if (-not $Core) { return [pscustomobject]@{ record = [ordered]@{ base = $null; outside = $null; note = 'no line in a Cheeky log of this start' }; end = '' } }

@@ -38,6 +38,7 @@ function Stop-OnEvents([string]$When) {   # $true: stop. The look moves on only 
   try { $e = @(Get-BadEvents $script:since $TestEvents | Where-Object { $_ }) } catch { L "=== r12l queue STOPPED ${When}: the event log cannot be read ($($_.Exception.Message))"; return $true }
   foreach ($x in $e) { L "    $x" }
   if ($e.Count) { L "=== r12l queue STOPPED ${When}: $($e.Count) new driver event(s) or blue screen(s). Look first, then -Acknowledge and -From"; return $true }
+  $x = Get-PowerCut $script:since $TestEvents; if ($x) { L "    $x" }
   Set-EventLook $Live $now; $script:since = $now; $false
 }
 $script:since = Get-Date

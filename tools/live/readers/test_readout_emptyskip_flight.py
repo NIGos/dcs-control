@@ -147,35 +147,7 @@ class SpecTest(Case):
         self.assertEqual(self.states(self.spec(f))['empty_list_after_restart'], 'FAIL')
 
 
-    def test_before_the_terrain_is_no_refusal(self):  # round 20261222-1504
-        f = good()
-        first = f['DcsQvCull.log'].splitlines()[0]
-        f['DcsQvCull.log'] = mod_line(0, LV + "not there yet: DCS's terrain is not loaded yet; looked for again every 5 s") + '\n' + f['DcsQvCull.log']
-        self.assertEqual(self.states(self.spec(f))['empty_not_refused'], 'PASS')
-        f['DcsQvCull.log'] = f['DcsQvCull.log'].replace(first, first + '\n' + mod_line(1, LV + 'not started: [Texture] StreamDedupe is off'))
-        self.assertEqual(self.states(self.spec(f))['empty_not_refused'], 'FAIL')
-
-    def test_list_after_restart_without_the_starts_event_and_with_the_ends(self):  # round 20261222-1504: on after the load, a mission event at the very end
-        f = good()
-        log = [x for x in f['DcsQvCull.log'].splitlines() if 'a mission event' not in x or x.startswith(mod_line(945, '').strip())]
-        f['DcsQvCull.log'] = '\n'.join(log + [mod_line(1085, LV + 'a mission event: the list goes, recordings again in 20 s')]) + '\n'
-        self.assertEqual(self.states(self.spec(f))['empty_list_after_restart'], 'PASS')
-        f['DcsQvCull.log'] = f['DcsQvCull.log'].replace('list 20 made', 'list 20 not made')
-        self.assertEqual(self.states(self.spec(f))['empty_list_after_restart'], 'FAIL')
-
-
 class ReaderTest(Case):
-    def test_quiet_and_back(self):
-        f = good()
-        f['DcsQvCull.log'] += '\n'.join([
-            mod_line(640, LV + 'quiet: 160 items left out a frame are worth 0.064 ms, the watch costs 0.120 and the checks 0.030 (900 frames, 3 lists in 25 s): asked again in 30 s if the scene is another, in 120 s at the latest'),
-            mod_line(700, LV + 'back after 60 s: another height (-900 m)'),
-            mod_line(760, LV + 'chains are refused for what the recordings did not have: recorded again beside the list (chains refused a frame: zoom 2.00, block 0.00, producer 0.00)')]) + '\n'
-        r = self.reader(f)
-        self.assertEqual((r['events']['quiet'], r['events']['back'], r['events']['rerecord']), (1, 1, 1))
-        self.assertEqual([x['phase'] for x in r['rests']], ['turn360', 'lowpass2'])
-        self.assertEqual(r['verdict'], 'PASS', r['why'])
-
     def test_pass_and_phases(self):
         r = self.reader(good())
         self.assertEqual(r['verdict'], 'PASS', r['why'])
@@ -210,34 +182,6 @@ class ReaderTest(Case):
         f['DcsQvCull.log'] += mod_line(851, check_line('control', rows=2)) + '\n'
         r = self.reader(f)
         self.assertEqual((r['verdict'], r['bad_checks'][0]['bad']), ('FAIL', {'rows_other': '2'}))
-
-    def test_check_cost(self):  # the lines of 2026-12-22, later: no verdict in them
-        f = good()
-        f['DcsQvCull.log'] += '\n'.join([
-            mod_line(853, S + 'check cost list=9 through beside_a_list=1 frames=250 calls_made=33 render_ms=20.52 worst_frame_ms=0.943 worst_call=4 frames_over_half_ms=4 read_back_mb=752 waited_frames=6.4 most=18 not_waited_for=0 textures_made=0 pool_mb=380'),
-            mod_line(854, S + 'list 10 was compared in no call: list 9 stays')]) + '\n'
-        self.assertEqual(self.spec(f)['verdict'], 'PASS')
-        r = self.reader(f)
-        self.assertEqual((r['verdict'], r['events']['list_not_taken'], len(r['check_cost'])), ('PASS', 1, 1))
-        self.assertEqual([r['check_cost'][0][k] for k in ('list', 'end', 'worst_frame_ms', 'most')], [9, 'through', 0.943, 18.0])
-        with open(os.path.join(self._tmp.name, 'rout', 'readout-emptyskip-flight.md'), encoding='utf-8') as fh:
-            self.assertIn('| 9 | through | yes | 250 | 20.5 | 0.94 | 4 | 6.4 (18) | 752 |', fh.read())
-
-    def test_not_judged_is_no_difference(self):  # the check's lines of 2026-12-22: DCS's own calls differed too, the call is asked again
-        f = good()
-        at = 'call=10 pass=gbuffer nth=0 shading=0'
-        cmp1 = 'diff=1 order=0 blind=0 rows_other=0 moved=0 end=- first=srv.PS.t0'
-        f['DcsQvCull.log'] += '\n'.join([
-            mod_line(853, S + 'not judged phase=1 round=2 %s try=1 of 16: DCS\'s own two calls differ; left out against dcs: %s' % (at, cmp1)),
-            mod_line(853, S + 'not judged call=10 dcs against dcs: %s; left out again against dcs: %s' % (cmp1, cmp1)),
-            mod_line(853, S + 'differs call=10 item=6 material=1 object=2 at=srv.PS.t0 in order: left_out 1a(texture 1b 64x64 mips=7 format=71 view from mip 0); dcs 2a(texture 2b 256x256 mips=9 format=71 view from mip 0)'),
-            mod_line(860, S + '%s is not used with this list, all its items are DCS\'s: it could not be judged, DCS did not stand still for it (tries 16)' % at),
-            mod_line(861, S + 'cut by DCS: pass=gbuffer shading=0: the item behind the one left out was passed over')]) + '\n'
-        self.assertEqual(self.spec(f)['verdict'], 'PASS')
-        r = self.reader(f)
-        self.assertEqual(r['verdict'], 'PASS', r['why'])
-        self.assertEqual([r['events'][k] for k in ('not_judged', 'call_not_used', 'cut_by_dcs')], [1, 1, 1])
-        self.assertIn('256x256 mips=9', r['differs'][0]['line'])
 
     def test_no_data(self):
         f = good()

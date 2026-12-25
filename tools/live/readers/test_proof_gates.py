@@ -3,7 +3,6 @@ never read PASS / GO / CLEAN. Synthetic starts in the real line formats; no flig
   py -3 -I test_proof_gates.py"""
 import contextlib, datetime as dt, io, json, os, re, subprocess, sys, tempfile
 
-os.environ['DCSC_DCS_VERSION'] = '2.9.33.31054'  # the fixtures are of 2.9.33 (readout_verify2933 wants 2.9.34 by default since 2026-12-17)
 os.environ['DCSC_EXIT_SYSTEM'] = '0'      # exitrule: no machine-wide CrashDumps / WER reads in the synthetic tests
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -167,6 +166,38 @@ failing(sk(vram=drift(), handles=40)[1], 'handles_flat', 'soak: 40 handles/min')
 failing(sk()[1], 'vram_flat', 'soak: no vram lines')
 failing(sk(vram=drift(), cut=400)[1], 'perf', 'soak: leg 3 stops at 400 s')
 failing(sk(vram=drift(), evals=0)[1], 'worker', 'soak: worker off')
+
+
+def tex(wipe_at=(), full=0, fault=0, live=3000):
+    """The two recorders' 10 s lines over the three legs (ADDITION 2026-12-16)."""
+    out = []
+    for x in range(T0 + 10, T0 + 2930, 10):
+        w = sum(x >= T0 + a for a in wipe_at)
+        out += [(x + 0.1, f'  shadow recorder 10 s texture table: 34 entries live, 0.0 built/frame, 0.1 rebuilt/frame, 9 maintenances deferred (lock busy), 0 table full; render-target mip replays 1.93/frame; built as: usable 28, class 0, 0x678 0, mip-set 0, swap due 0, fault 0'),
+                (x + 0.1, f'  gbuffer recorder 10 s texture table: {live} entries live, 1 built/frame, 1 rebuilt/frame, {x - T0} evicted, {w} wipes, {full} table full, 5 maintenances deferred (lock busy); built as: usable 1023, class 0, 0x678 0, mip-set 0, swap due 0, fault {fault}')]
+    return out
+
+
+def sk_tex(lines, **kw):
+    run = proc(legs(SK, SK_MK, SK_AT, 930, vram=drift(), **kw))
+    p = os.path.join(run, 'rig', SK, 'DcsQvCull.log')
+    with open(p, encoding='utf-8') as fh:
+        old = fh.read().splitlines()
+    d = os.path.dirname(p); log(d, 'extra.log', lines)
+    with open(os.path.join(d, 'extra.log'), encoding='utf-8') as fh:
+        old += fh.read().splitlines()
+    os.remove(os.path.join(d, 'extra.log'))
+    write(d, 'DcsQvCull.log', '\n'.join(sorted(old)) + '\n')
+    v, j = verdict(soak, run, 'soak')
+    with open(os.path.join(run, 'readout-soak.md'), encoding='utf-8') as fh:
+        return v, j['rows']['texture tables'], fh.read()
+
+
+check(j['rows']['texture tables'][0] == 'NO DATA', 'soak: no table lines -> NO DATA, the verdict as before', j['rows']['texture tables'])
+v, r, md = sk_tex(tex())
+check(v == 'SOAK PASS' and r[0] == 'REPORT' and r[1].count('most live 3000 G-buffer / 34 shadow of 8192') == 3 and r[1].count('wipes 0, in mid-leg 0, table full 0, faults 0') == 3 and 'No frame time of this flight proves a gain' in md, 'soak: the tables are reported per leg', (v, r))
+v, r, md = sk_tex(tex(wipe_at=(1010, 1500), full=2, fault=1, live=6100))
+check(v == 'SOAK PASS' and 'leg 2: most live 6100' in r[1] and 'wipes 2, in mid-leg 1 (' in r[1] and r[1].count('in mid-leg 0') == 2 and 'faults 100' in r[1], 'soak: a wipe in mid-leg is named, the one at the restart apart, nothing is judged', (v, r))
 v, j = verdict(soak, legs(SK, SK_MK, SK_AT, 930, vram=drift()), 'soak')
 check(v.startswith('NOT RESOLVED'), 'soak: no proc file -> NOT RESOLVED', v)
 

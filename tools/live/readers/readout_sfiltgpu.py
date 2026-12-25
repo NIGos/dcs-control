@@ -44,6 +44,10 @@ PerfIntervalSec 2, StatsIntervalSec 10. Forced GPU-limited by resolution only: t
 (quadFocusScale, written as focus_multiplier) raised from the pilot's 1.125 by a pre-registered ladder: rung 1 = 1.50,
 rung 2 = 1.75, rung 3 = 1.75 with peripheralScale 0.30 (pilot 0.19). Every start begins at rung 1; a start INVALID only by
 "not GPU-limited" moves the next start of the same arm one rung up (no other change); the rung is in the arm's profile.
+CORRECTION 2026-12-16: those two profile keys do nothing while the focus area comes from Pimax Play (the pilot's profile). All 11
+starts of 12-12 and 12-14, whatever their rung, ran at the pilot's own resolution (Quad Views log: focus 1952x1928, density
+1.200; periphery 1074x1060, 0.198). The gate and the verdicts are measured and stand, for that resolution only. Since this date
+the rungs are written into the run's Quad Views settings (focus_multiplier, peripheral_multiplier).
 
 THE REGIME GATE (each of sgv, sgf, sgs; the A/A "aa 1" / "aa 2" 2 x 45 s is flown at F, the shipped state and the lighter
 GPU load of the two sgv states): over the A/A perf lines (SETTLE_S dropped) the module's per-second verdict counts give

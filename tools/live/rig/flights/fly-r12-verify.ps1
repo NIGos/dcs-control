@@ -112,7 +112,7 @@ $arm2 = [pscustomobject][ordered]@{ name = 'vsound'; options = @($false); missio
 $arm2 | Add-Member -NotePropertyName estSeconds -NotePropertyValue ([int](5 + 15 + $w2 + 90 + 20)) -Force
 $s = Get-Content -LiteralPath (Join-Path $Live 'template.json') -Raw | ConvertFrom-Json
 $s.name = $Item; $s.mission = $Ramp
-$s.measures = 'r12 VERIFY (fly-r12-verify.ps1; + vsound arm: CPU Opt sound=on(by=content); r12 rows: resolver, S6 SceneLayout / OverlayCpu, prefilter cache ini, Cheeky transport worker) on DCS 2.9.33.31054: dcs.log version / mission / FLY lines; DcsQvCull.log OpenXR hooks (frame start, cockpit mask), no "not an analysed build" / "not this build''s analysed RVA", cascade cache, G-buffer recorder, shadow batching, gbuffer inst, shadow texture skip with texture sets read, ed_sound 0x6b127b3f audio hooks, reloc resolved; CPU Opt terrain / route by content, terr_calls > 0; a clean exit. readout_verify2933.py: PASS only when every required row is PASS.'
+$s.measures = 'r12 VERIFY (fly-r12-verify.ps1; + vsound arm: CPU Opt sound=on(by=content); r12 rows: resolver, S6 SceneLayout / OverlayCpu, prefilter cache ini, Cheeky transport worker) on DCS 2.9.34.31370: dcs.log version / mission / FLY lines; DcsQvCull.log OpenXR hooks (frame start, cockpit mask), no "not an analysed build" / "not this build''s analysed RVA", cascade cache, G-buffer recorder, shadow batching, gbuffer inst, shadow texture skip with texture sets read, ed_sound 0x6b127b3f audio hooks, reloc resolved; CPU Opt terrain / route by content, terr_calls > 0; a clean exit. readout_verify2933.py: PASS only when every required row is PASS.'
 $s.cannotJudge = 'Any performance number; pass flush''s OpenXR hook (pilot PassFlush=0, not exercised); the cockpit / HUD image.'
 $po = $s.profileOverrides
 foreach ($n in 'frameGen', 'neuralRendering') { $po.PSObject.Properties.Remove($n) }      # the pilot's own FG / DLSS
@@ -185,7 +185,7 @@ if ((Test-Path -LiteralPath $Repo) -and $mc) {
 # ---- DCS, the reader, the rig ------------------------------------------------------------------------------------------
 $dl = Join-Path ([Environment]::GetFolderPath('UserProfile')) 'Saved Games\DCS\Logs\dcs.log'
 $ver = $(if (Test-Path -LiteralPath $dl) { (Select-String -LiteralPath $dl -Pattern 'APP \(Main\): DCS/(\S+)' | Select-Object -First 1 | ForEach-Object { $_.Matches[0].Groups[1].Value }) })
-Row 'DCS of the last start' $(if ($ver -eq '2.9.33.31054') { 'OK' } elseif ($ver) { 'WARN' } else { 'INFO' }) $(if ($ver) { "dcs.log: DCS/$ver (the read-out wants 2.9.33.31054)" } else { 'no dcs.log version line' })
+Row 'DCS of the last start' $(if ($ver -eq '2.9.34.31370') { 'OK' } elseif ($ver) { 'WARN' } else { 'INFO' }) $(if ($ver) { "dcs.log: DCS/$ver (the read-out wants 2.9.34.31370)" } else { 'no dcs.log version line' })
 $tools = [ordered]@{
   'rig go-fgdiag.ps1' = Join-Path $FgDiag 'go-fgdiag.ps1'
   'rig runner' = Join-Path $FgDiag 'tools\run-scenario-fgdiag.ps1'
@@ -291,6 +291,6 @@ $rr = $LASTEXITCODE
 $vj = Join-Path $round.FullName "readout-$Item.json"
 $verdict = $(if (Test-Path -LiteralPath $vj) { [string](Get-Content -LiteralPath $vj -Raw | ConvertFrom-Json).verdict } else { 'NO READ-OUT' })
 . (Join-Path $Live 'candidate.ps1')
-Write-Last (Join-Path $Live "$Item\last-$Item.json") $Item $round.FullName $verdict $Trial $payDst; $dn = Get-StartNote $round.FullName; if ($dn) { Write-Host $dn }
+Write-Last (Join-Path $Live "$Item\last-$Item.json") $Item $round.FullName $verdict $Trial $payDst; $dn = Get-StartNote $round.FullName; if ($dn) { Write-Host $dn }; $gn = Get-GpuNote $round.FullName; if ($gn) { Write-Host $gn }
 Write-Host "VERDICT $Item`: $verdict"
 exit $(if ($rc) { $rc } else { $rr })

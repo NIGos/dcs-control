@@ -209,7 +209,7 @@ function Wait-Idle([string]$What) {
 }
 function Test-Events([string]$When) {   # '' or why to stop
   $now = Get-Date; try { $e = @((Get-BadEvents $script:since $TestEvents) | Where-Object { $_ }) } catch { return "${When}: the event log cannot be read ($($_.Exception.Message))" }
-  if ($e.Count) { return "${When}: a new driver event or blue screen ($($e -join '; '))" }; $script:since = $now; ''
+  if ($e.Count) { return "${When}: a new driver event or blue screen ($($e -join '; '))" }; $x = Get-PowerCut $script:since $TestEvents; if ($x) { Say "    $x" }; $script:since = $now; ''
 }
 function Test-Done([string]$Name) { @($rows | Where-Object { $_.part -eq $Name -and $_.done }).Count -gt 0 }
 # The gates of the release parts, as in fly-r12k-queue.ps1; the research gates are the queue's.
@@ -267,7 +267,7 @@ function Invoke-Part($Part, [int]$Try) {
   # stand-stills of DCS that the flight went on after (run-scenario-fgdiag.ps1): named, the reader's own checks judge them
   $hit = @($rounds | ForEach-Object { Get-ChildItem -LiteralPath (Join-Path $_.FullName 'rig') -Recurse -Filter 'run.json' -File -ErrorAction SilentlyContinue } | ForEach-Object { try { (Read-Text $_.FullName | ConvertFrom-Json).hitches } catch { } } | Where-Object { $_ })
   if ($hit.Count) { $r.verdict += "; DCS stood still $($hit.Count) time(s): $(($hit | ForEach-Object { $_.longest }) -join '; ')" }
-  $sn = $(if ($rounds.Count) { Get-StallNote @($rounds.FullName) } else { '' }); if ($sn) { $r.verdict += "; $sn" }; $dn = $(if ($rounds.Count) { Get-StartNote @($rounds.FullName) } else { '' }); if ($dn) { $r.verdict += "; $dn" }   # a report only
+  $sn = $(if ($rounds.Count) { Get-StallNote @($rounds.FullName) } else { '' }); if ($sn) { $r.verdict += "; $sn" }; $dn = $(if ($rounds.Count) { Get-StartNote @($rounds.FullName) } else { '' }); if ($dn) { $r.verdict += "; $dn" }; $gn = $(if ($rounds.Count) { Get-GpuNote @($rounds.FullName) } else { '' }); if ($gn) { $r.verdict += "; $gn" }   # a report only
   # a rig that died in its round left the PC as the flight had it
   foreach ($q in $rounds) { $q1 = Read-Text (Join-Path $q.FullName 'steps-agent.log')
     if ($q1 -match 'quiet: no build or test' -and $q1 -notmatch 'FINISH DONE' -and (Test-Held)) { $x.back = $false

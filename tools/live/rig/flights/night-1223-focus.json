@@ -1,0 +1,27 @@
+{
+ "how": "2026-12-23, written before the flight. rule net: the user's rule, readout_levers.py; defaults shipped: what a user of 0.8 has, fly-r12-levers.ps1. The compute cull on the two focus views as well (ComputeCullFocus 1, its own floor of 2 M triangles a view) against the compute cull as it ships (periphery only): ComputeCull is 2 on both sides, with 220 MB on both sides, so the memory is no difference. F-16C at 450 m under clouds, where the GPU is the limit. The frame interval decides: all own costs are in it. It engages when 'compute cull focus window' shows focus_replaced_draws above 0 in the on blocks; without that there is no verdict (artifacts/research-2026-12-22/M/TONIGHT-M.md). 2026-12-23, reserve form: 5 cycles = 10 pairs. Interval pairs of this scene scattered by sd 0.085 ms in one flight (20261223-0706) and 0.41 in another (20261223-0243). At most 0.15 ms is expected: with the first 10 pairs prove more than 0.05 ms, with the second only more than 0.24, and about 46 pairs (70 min) would be needed; then it stays OPEN and is not flown again in this form.",
+ "rule": "net",
+ "defaults": "shipped",
+ "levers": [
+  {
+   "name": "ccullfocus",
+   "scene": "glass",
+   "off": {
+    "D3D/ComputeCullFocus": "0"
+   },
+   "on": {
+    "D3D/ComputeCullFocus": "1"
+   },
+   "minutes": 7.6,
+   "warmSec": 10,
+   "judge": "interval",
+   "start": {
+    "D3D/ComputeCull": "2",
+    "D3D/ComputeCullMB": "220",
+    "D3D/ComputeCullLogSec": "2",
+    "D3D/BillboardVbSpreadTiming": "1",
+    "D3D/BillboardVbSpreadLogSec": "2"
+   }
+  }
+ ]
+}
