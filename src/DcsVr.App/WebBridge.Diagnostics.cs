@@ -1,10 +1,12 @@
+using System.Diagnostics;
 using System.IO;
 using System.Text.Json;
 using DcsVr.Core;
+using Microsoft.Win32;
 
 namespace DcsVr.App;
 
-// What the logs of the last DCS start say.
+// What the logs of the last DCS start say, the diagnostic package and the report.
 internal sealed partial class WebBridge
 {
     private (string Key, DateTime At, object Reply)? _flightCache;
@@ -95,4 +97,42 @@ internal sealed partial class WebBridge
         options is not null && Path.GetDirectoryName(Path.GetDirectoryName(Path.GetFullPath(options))) is { } profileRoot
             ? Path.Combine(profileRoot, "Logs", "dcs.log")
             : Path.Combine(SystemPaths.SavedGames(), "DCS", "Logs", "dcs.log");
+    /// <summary>The diagnostic package, a ZIP of the logs, the settings and a report, saved where the pilot chooses.</summary>
+    private async Task SaveDiagnosticPackage()
+    {
+        EnsureInteractive();
+        var packageDialog = new SaveFileDialog { Filter = "Diagnostic package|*.zip", FileName = $"dcs-control-diagnostics-{DateTime.Now:yyyyMMdd-HHmm}.zip" };
+        if (packageDialog.ShowDialog(owner) != true) return;
+        await Capture(hashFiles: true); _readiness = await Task.Run(() => Readiness.Check(_profile, CurrentInventory, service));
+        var packageApplied = await Task.Run(service.ReadAppliedProfile);
+        var packageDcs = packageApplied?.Executable ?? _dcs ?? CurrentInventory.DcsExecutable;
+        var packageOptions = packageApplied?.OptionsPath ?? _options ?? CurrentInventory.OptionsPath;
+        var packageSources = new DiagnosticSources(service.StateRoot, packageApplied?.Folder,
+            packageOptions, packageDcs, _profile.Runtime, SteamVrSettings: HeadsetRefresh.SteamVrSettings, SteamVrHeadset: _profile.OnSteamVrHeadset);
+        var packageFocus = await Task.Run(() => Diagnostics.DiagnoseDlssFocus(packageDcs is null ? null : Path.GetDirectoryName(packageDcs)));
+        var packageRefresh = await Task.Run(() => HeadsetRefresh.Detect(_profile.Runtime));
+        var packageHeadset = await Task.Run(() => HeadsetRuntime.Read(CurrentInventory.PimaxVersion, CurrentInventory.ActiveRuntime, HeadsetRefresh.PimaxRuntimeFolder, service.StateRoot, _profile.Runtime, _profile.OnSteamVrHeadset));
+        // Which build this is (version, commit, its release record, its files checked as app-verify does) and
+        // what the applied profile asks for against what the logs say ran.
+        var packageBuild = await Task.Run(() => Diagnostics.ReadAppIdentity(offline ? null : AppRoot));
+        var packageRan = await Task.Run(ConfiguredVsRanNow);
+        var packageIssues = await Task.Run(() => ProfileValidation.Validate(_profile, CurrentInventory));  // reads the runtime file (identity check)
+        var packageReport = JsonData.Serialize(new { schemaVersion = 1, version = ProductInfo.Version, created = DateTimeOffset.Now, summary = packageHeadset.Line, headsetRuntime = packageHeadset, dcsRunning = DcsRunning(),
+            draft = _profile, applied = packageApplied?.Profile, inventory = CurrentInventory, issues = packageIssues, readiness = _readiness,
+            lastFlight = await Task.Run(() => { try { return LastFlight.Read(FlightSourcesNow()); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return null; } }),
+            dlssFocus = packageFocus, headsetRefresh = packageRefresh, originals = service.Originals.Status(), leftovers = Leftovers(), packages = PackageCatalog.All,
+            build = packageBuild, configuredVsRan = packageRan });
+        var packageOfxr = await Task.Run(OfxrSessionNow);
+        var packaged = await Task.Run(() => Diagnostics.CreatePackage(packageSources, packageReport, packageDialog.FileName, packageHeadset, Diagnostics.FormatRanTable(packageRan), packageOfxr));
+        _status = Diagnostics.PackageStatus(Path.GetFileName(packageDialog.FileName), packaged.Count, new FileInfo(packageDialog.FileName).Length);
+        using (var process = FlightPriority.App.Start(new ProcessStartInfo("explorer.exe") { ArgumentList = { "/select,", packageDialog.FileName }, UseShellExecute = false })) { }
+    }
+    /// <summary>A fresh diagnostic and readiness report as one JSON file, saved where the pilot chooses.</summary>
+    private async Task ExportReport()
+    {
+        EnsureInteractive(); var export = new SaveFileDialog { Filter = "Diagnostic report|*.json", FileName = "dcs-control-report.json" };
+        if (export.ShowDialog(owner) == true) { await Capture(hashFiles: true); _readiness = await Task.Run(() => Readiness.Check(_profile, CurrentInventory, service));
+            Diagnostics.WriteReport(export.FileName, JsonData.Serialize(new { schemaVersion = 1, version = ProductInfo.Version, inventory = CurrentInventory, profile = _profile, readiness = _readiness,
+                packages = PackageCatalog.All, originals = service.Originals.Status(), leftovers = Leftovers() }), service.StateRoot, Diagnostics.SavedGamesFromOptions(CurrentInventory.OptionsPath)); _status = "Fresh diagnostic and readiness report exported."; }
+    }
 }

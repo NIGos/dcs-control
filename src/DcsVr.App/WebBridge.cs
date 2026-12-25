@@ -138,28 +138,8 @@ internal sealed partial class WebBridge(ControlService service, Window? owner = 
                 // Another profile's Engine facts (the guided setup's preview): the same rule as the draft's, nothing kept.
                 try { return Reply(id, EngineView(JsonData.Deserialize<VrProfile>(data.GetProperty("profile").GetRawText()))); }
                 catch (Exception e) when (e is JsonException or InvalidDataException or KeyNotFoundException or InvalidOperationException) { return Reply(id, new { }); }
-            case "changed":
-                // Every edit: the checks and the dxgi.dll question follow the draft as it is now (the page shows them
-                // without a full refresh). A draft that cannot be read yet (a value being typed) only drops the plan.
-                // The DCS-status poll asks again with the same draft (keep): Review files and the checks stay.
-                if (!(data.ValueKind == JsonValueKind.Object && data.TryGetProperty("keep", out var keep) && keep.ValueKind == JsonValueKind.True)) Invalidate();
-                if (data.ValueKind != JsonValueKind.Object || !data.TryGetProperty("profile", out _)) return Reply(id, new { invalidated = true });
-                try { ReadDraft(data); }
-                catch (Exception e) when (e is JsonException or InvalidDataException or KeyNotFoundException or InvalidOperationException) { return Reply(id, new { invalidated = true }); }
-                // Off the UI thread: the checks read the applied record (its lock) and the dxgi.dll check hashes files.
-                var draftNow = _profile; await RereadDcsSettings();
-                var (issues, foreignDxgi, headsetRefresh, ownQuadViews, addOns) = await Task.Run(() => (Issues(), service.ForeignDxgi(draftNow, CurrentInventory), HeadsetRefresh.Detect(draftNow.Runtime), OwnQuadViewsView(draftNow), OtherLayers.AddOns(draftNow, CurrentInventory)));
-                return Reply(id, new { invalidated = true, issues, foreignDxgi, headsetRefresh, ownQuadViews, addOns, engine = EngineView(draftNow), dcsSettings = _inventory.DcsSettings });
-            case "detect":
-                EnsureInteractive();
-                // Proposes a profile from the running headset route and existing tool settings. Nothing is applied
-                // until the user accepts it and previews.
-                await Capture();
-                var detection = await Task.Run(() => SetupDetection.Detect(_profile, CurrentInventory, new DetectionSources { SavedRuntimes = service.SavedRuntime }));
-                _activeRoute = (DateTime.UtcNow, detection.Active);
-                var detectedRefresh = await Task.Run(() => HeadsetRefresh.Detect(detection.Profile.Runtime));
-                return Reply(id, new { profile = JsonData.ProfileNode(detection.Profile), detected = detection.Detected, notes = detection.Notes, active = detection.Active.Summary,
-                    activeRoute = new { route = detection.Active.Id, summary = detection.Active.Summary }, headsetRefresh = detectedRefresh });
+            case "changed": return await Changed(id, data);
+            case "detect": return await Detect(id);
             case "refresh": Invalidate(); await Capture(); _status = "PC rescanned."; break;
             case "inventoryHashes":
                 // The PC page's file list was opened: its files are hashed now, and at every later scan.
@@ -171,16 +151,7 @@ internal sealed partial class WebBridge(ControlService service, Window? owner = 
                 // Read-only: Pimax Play's Quad View values as they are on disk now.
                 await RefreshEyeResolution();
                 return Reply(id, new { pimax = PimaxView() });
-            case "checkReadiness":
-                Invalidate(); await Capture();
-                _readiness = await Task.Run(() => Readiness.Check(_profile, CurrentInventory, service));
-                if (FoveaFact(_profile) is { } fact)
-                    _readiness = _readiness with { Checks = [.. _readiness.Checks, new("pimax-fovea", fact.Severity == IssueSeverity.Warning ? CheckState.Warning : CheckState.Pass, "Focus area from Pimax Play", fact.Message)] };
-                _status = _readiness.CanPrepare ? "Automatic checks done. Confirm the items under Check yourself." : "Setup needs attention. Resolve the listed blockers, then check again.";
-                // The wizard reads this report; afterwards (finally, even on an error) the page's draft, paths and scan come
-                // back, and the Checks page does not show a check made with the candidate.
-                if (guidedSetup) return Reply(id, new { readiness = _readiness });
-                _report = JsonData.Serialize(_readiness); break;
+            case "checkReadiness": return await CheckReadiness(id, guidedSetup);
             case "openGuide":
                 EnsureInteractive(); var guide = data.GetProperty("guide").GetString();
                 var url = guide switch {
@@ -221,34 +192,7 @@ internal sealed partial class WebBridge(ControlService service, Window? owner = 
                 var ranRows = (await Task.Run(ConfiguredVsRanNow)).Select(r => r.Shown()).ToList();
                 var ranOfxr = await Task.Run(OfxrSessionNow);
                 return Reply(id, new { rows = ranRows, text = $"DCS Control {ProductInfo.VersionAndCommit}: set and ran at the last DCS start (!! = check)\n" + Diagnostics.FormatRanTable(ranRows, "Set", "Last DCS start") + "\n" + ranOfxr });
-            case "diagnosticPackage":
-                EnsureInteractive();
-                var packageDialog = new SaveFileDialog { Filter = "Diagnostic package|*.zip", FileName = $"dcs-control-diagnostics-{DateTime.Now:yyyyMMdd-HHmm}.zip" };
-                if (packageDialog.ShowDialog(owner) != true) break;
-                await Capture(hashFiles: true); _readiness = await Task.Run(() => Readiness.Check(_profile, CurrentInventory, service));
-                var packageApplied = await Task.Run(service.ReadAppliedProfile);
-                var packageDcs = packageApplied?.Executable ?? _dcs ?? CurrentInventory.DcsExecutable;
-                var packageOptions = packageApplied?.OptionsPath ?? _options ?? CurrentInventory.OptionsPath;
-                var packageSources = new DiagnosticSources(service.StateRoot, packageApplied?.Folder,
-                    packageOptions, packageDcs, _profile.Runtime, SteamVrSettings: HeadsetRefresh.SteamVrSettings, SteamVrHeadset: _profile.OnSteamVrHeadset);
-                var packageFocus = await Task.Run(() => Diagnostics.DiagnoseDlssFocus(packageDcs is null ? null : Path.GetDirectoryName(packageDcs)));
-                var packageRefresh = await Task.Run(() => HeadsetRefresh.Detect(_profile.Runtime));
-                var packageHeadset = await Task.Run(() => HeadsetRuntime.Read(CurrentInventory.PimaxVersion, CurrentInventory.ActiveRuntime, HeadsetRefresh.PimaxRuntimeFolder, service.StateRoot, _profile.Runtime, _profile.OnSteamVrHeadset));
-                // Which build this is (version, commit, its release record, its files checked as app-verify does) and
-                // what the applied profile asks for against what the logs say ran.
-                var packageBuild = await Task.Run(() => Diagnostics.ReadAppIdentity(offline ? null : AppRoot));
-                var packageRan = await Task.Run(ConfiguredVsRanNow);
-                var packageIssues = await Task.Run(() => ProfileValidation.Validate(_profile, CurrentInventory));  // reads the runtime file (identity check)
-                var packageReport = JsonData.Serialize(new { schemaVersion = 1, version = ProductInfo.Version, created = DateTimeOffset.Now, summary = packageHeadset.Line, headsetRuntime = packageHeadset, dcsRunning = DcsRunning(),
-                    draft = _profile, applied = packageApplied?.Profile, inventory = CurrentInventory, issues = packageIssues, readiness = _readiness,
-                    lastFlight = await Task.Run(() => { try { return LastFlight.Read(FlightSourcesNow()); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return null; } }),
-                    dlssFocus = packageFocus, headsetRefresh = packageRefresh, originals = service.Originals.Status(), leftovers = Leftovers(), packages = PackageCatalog.All,
-                    build = packageBuild, configuredVsRan = packageRan });
-                var packageOfxr = await Task.Run(OfxrSessionNow);
-                var packaged = await Task.Run(() => Diagnostics.CreatePackage(packageSources, packageReport, packageDialog.FileName, packageHeadset, Diagnostics.FormatRanTable(packageRan), packageOfxr));
-                _status = Diagnostics.PackageStatus(Path.GetFileName(packageDialog.FileName), packaged.Count, new FileInfo(packageDialog.FileName).Length);
-                using (var process = FlightPriority.App.Start(new ProcessStartInfo("explorer.exe") { ArgumentList = { "/select,", packageDialog.FileName }, UseShellExecute = false })) { }
-                break;
+            case "diagnosticPackage": await SaveDiagnosticPackage(); break;
             case "pupilOpenLog":
                 EnsureInteractive();
                 var pupilLog = (await Task.Run(service.ReadAppliedProfile)) is { } applied && applied.Profile.ForLaunch().UsesPerceptionLayer
@@ -335,11 +279,7 @@ internal sealed partial class WebBridge(ControlService service, Window? owner = 
             case "save":
                 if (ProfileFile(save: true) is { } save) { service.SaveProfile(_profile, save); _status = "Settings exported."; } break;
             case "import": ImportProfile(); break;
-            case "export":
-                EnsureInteractive(); var export = new SaveFileDialog { Filter = "Diagnostic report|*.json", FileName = "dcs-control-report.json" };
-                if (export.ShowDialog(owner) == true) { await Capture(hashFiles: true); _readiness = await Task.Run(() => Readiness.Check(_profile, CurrentInventory, service));
-                    Diagnostics.WriteReport(export.FileName, JsonData.Serialize(new { schemaVersion = 1, version = ProductInfo.Version, inventory = CurrentInventory, profile = _profile, readiness = _readiness,
-                        packages = PackageCatalog.All, originals = service.Originals.Status(), leftovers = Leftovers() }), service.StateRoot, Diagnostics.SavedGamesFromOptions(CurrentInventory.OptionsPath)); _status = "Fresh diagnostic and readiness report exported."; } break;
+            case "export": await ExportReport(); break;
             case "importSboys":
                 EnsureInteractive(); var sboysImport = new OpenFileDialog { Title = "Import official Sboys " + PackageCatalog.Get("sboys").Version + " ZIP", Filter = "Official Sboys archive|*.zip" };
                 if (sboysImport.ShowDialog(owner) != true) break;
