@@ -14,6 +14,7 @@ $exe = Join-Path $tmp 'HitchTestDcs.exe'; Copy-Item (Join-Path $env:WINDIR 'Syst
 $QvLog = Join-Path $tmp 'DcsQvCull.log'; $Script:PerfSec = 2.0; $Script:HangSec = 8; $Script:DcsStartAt = Get-Date; $dcs = $null; $w = $null
 function Note([string]$m) { $script:notes += "$m`n" }
 function Test-ModuleLog($a) { $true }
+function Assert-NoCrash($r) { }   # no crash log here
 # The log as a flight leaves it: the newest perf line $Age s old. $Then: a writer that adds a line of the kind after so many seconds, then each second.
 function Flight([double]$Age, [string]$Kind = '', [double]$After = 0) {
   $script:notes = ''; $Script:FrozenCheckAt = $null; $Script:NotRespSince = $null; $script:w = $null; $rec = [ordered]@{ run = 'test' }

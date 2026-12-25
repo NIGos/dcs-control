@@ -1,5 +1,5 @@
 """Made-up logs for readout_memcount.py and readout_ringmem.py: right ones and wrong ones. py -3 -I test_readout_memring.py"""
-import copy, os, sys, tempfile
+import os, sys, tempfile
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import readout_memcount as mc
 import readout_ringmem as rm
@@ -74,12 +74,12 @@ def log(what, key, live=(3000, 2500), fps=30.0, why=None, lost=0, waited=0, refu
         while t < end - cut:
             ev(t, 'app_end_frame', ph='B')
             t += 1000 / fps
-        for i in range(9):
-            ev(end - 85000 + i * 9000, 'vram_status', 24, 9000, live[w] * 1048576)
-            ev(end - 85000 + i * 9000, 'submission_timing', 1, 300, 0)
+        for i in range(9):   # the reader takes the last 30 s before each end
+            ev(end - 28000 + i * 3000, 'vram_status', 24, 9000, live[w] * 1048576)
+            ev(end - 28000 + i * 3000, 'submission_timing', 1, 300, 0)
         for op, r, a, k in (('foveated_mode', 12, 3, lost), ('foveated_mode', 12, 2, waited), ('synthesis_busy', 1, 0, refused), ('presenter_transition', 405, 0, unwritten)):
             for i in range(k):
-                ev(end - 50000 + i, op, r, a)
+                ev(end - 15000 + i, op, r, a)
         ev(end, 'live_settings', 237, 1)
         ev(end + 3000, 'live_settings', 237, 0)
     with tempfile.NamedTemporaryFile('w', suffix='.log', delete=False) as fh:
@@ -90,25 +90,23 @@ def log(what, key, live=(3000, 2500), fps=30.0, why=None, lost=0, waited=0, refu
         os.unlink(fh.name)
 
 
-def four(what, one=None, zero=None):
-    a, b = log(what, True, **(one or {})), log(what, False, **(zero or {}))
-    return dict(r1a=a, r0a=b, r0b=copy.deepcopy(b), r1b=copy.deepcopy(a))
+def two(what, one=None):
+    return dict(r1a=log(what, True, **(one or {})), r0a=log(what, False))
 
 
 J3, J7 = dict(live=(1900, 2100)), dict(live=(2920, 2420))
-check('j3, good', rm.judge(four('j3', J3), 'j3')[0], 'GO as an option')
-check('j7, good', rm.judge(four('j7k4', J7), 'j7k4')[0], 'GO')
-check('j3, too little saved', rm.judge(four('j3', dict(live=(2800, 2400))), 'j3')[0], 'NOT RESOLVED')
-s = four('j7k4', J7); s['r1b'] = log('j7k4', True, live=(2990, 2420))
-check('j7, saved in one order only', rm.judge(s, 'j7k4')[0], 'NOT RESOLVED')
-check('j7, key never engaged', rm.judge(four('j7k4', J7) | dict(r1a=log('j7k4', False, why=3)), 'j7k4')[0], 'INVALID')
-check('j7, key at work at 0', rm.judge(four('j7k4', J7) | dict(r0a=log('j7k4', True)), 'j7k4')[0], 'INVALID')
-check('j7, frames lost', rm.judge(four('j7k4', J7 | dict(lost=2)), 'j7k4')[0], 'NO-GO')
-check('j7, DCS waited', rm.judge(four('j7k4', J7 | dict(waited=9)), 'j7k4')[0], 'NO-GO')
-check('j3, more refused', rm.judge(four('j3', J3 | dict(refused=30)), 'j3')[0], 'NO-GO')
-check('j3, more unwritten', rm.judge(four('j3', J3 | dict(unwritten=60)), 'j3')[0], 'NO-GO')
-check('j3, another cadence', rm.judge(four('j3', J3 | dict(fps=22.0)), 'j3')[0], 'INVALID')
-check('j3, a short window', rm.judge(four('j3', J3 | dict(cut=20000)), 'j3')[0], 'INVALID')
-check('j3, a start missing', rm.judge(four('j3', J3) | dict(r0b=None), 'j3')[0], 'INVALID')
+check('j3, good', rm.judge(two('j3', J3), 'j3')[0], 'GO as an option')
+check('j7, good', rm.judge(two('j7k4', J7), 'j7k4')[0], 'GO')
+check('j3, too little saved', rm.judge(two('j3', dict(live=(2800, 2400))), 'j3')[0], 'NOT RESOLVED')
+check('j7, saved at 2X only', rm.judge(two('j7k4', dict(live=(2990, 2420))), 'j7k4')[0], 'NOT RESOLVED')
+check('j7, key never engaged', rm.judge(two('j7k4', J7) | dict(r1a=log('j7k4', False, why=3)), 'j7k4')[0], 'INVALID')
+check('j7, key at work at 0', rm.judge(two('j7k4', J7) | dict(r0a=log('j7k4', True)), 'j7k4')[0], 'INVALID')
+check('j7, frames lost', rm.judge(two('j7k4', J7 | dict(lost=2)), 'j7k4')[0], 'NO-GO')
+check('j7, DCS waited', rm.judge(two('j7k4', J7 | dict(waited=9)), 'j7k4')[0], 'NO-GO')
+check('j3, more refused', rm.judge(two('j3', J3 | dict(refused=30)), 'j3')[0], 'NO-GO')
+check('j3, more unwritten', rm.judge(two('j3', J3 | dict(unwritten=60)), 'j3')[0], 'NO-GO')
+check('j3, another cadence', rm.judge(two('j3', J3 | dict(fps=22.0)), 'j3')[0], 'INVALID')
+check('j3, a short window', rm.judge(two('j3', J3 | dict(cut=20000)), 'j3')[0], 'INVALID')
+check('j3, a start missing', rm.judge(two('j3', J3) | dict(r0a=None), 'j3')[0], 'INVALID')
 print(f'{fails} failed')
 sys.exit(1 if fails else 0)

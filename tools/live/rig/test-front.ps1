@@ -13,7 +13,7 @@ function Check([bool]$Ok, [string]$What, $Detail = '') { if ($Ok) { "PASS $What"
 $ast = [Management.Automation.Language.Parser]::ParseFile($Runner, [ref]$null, [ref]$null)
 Add-Type -AssemblyName System.Drawing
 foreach ($i in $ast.FindAll({ $args[0] -is [Management.Automation.Language.IfStatementAst] }, $false)) { if ($i.Extent.Text -match "^if \(-not \('Rig\.\w+' -as \[type\]\)\)") { . ([scriptblock]::Create($i.Extent.Text)) } }
-foreach ($n in 'Get-DcsWin', 'Get-ForegroundInfo', 'Focus-Window', 'Stop-ShellHost', 'Keep-DcsFront', 'Wait-DcsFront') {
+foreach ($n in 'Get-DcsWin', 'Assert-RigNotStopped', 'Get-ForegroundInfo', 'Focus-Window', 'Stop-ShellHost', 'Keep-DcsFront', 'Wait-DcsFront') {
   $f = $ast.Find({ $args[0] -is [Management.Automation.Language.FunctionDefinitionAst] -and $args[0].Name -eq $n }, $true)
   if (-not $f) { "FAIL the runner has no $n"; exit 1 }
   $text = $f.Extent.Text.Replace('Get-Process DCS ', 'Get-Process FrontTestDcs ')

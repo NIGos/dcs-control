@@ -30,7 +30,6 @@ $excluded = [ordered]@{
     'tools/vram/test_vramhog.ps1' = 'needs vramhog.exe and the GPU'
     'tools/live/rig/test-background.ps1' = 'mutes a program in Windows'' sound mixer and opens a second desktop: by hand'
     'tools/live/rig/flights/test-night-1215.ps1' = 'plays whole nights in real time, a quarter of an hour: by hand after a change to its script'
-    'tools/live/rig/flights/test-night-1221.ps1' = 'its queue needs the night-lib.ps1 the rig flies with; git''s is older: tools\live\sync-from-artifacts.ps1 brings it, then delete this line'
     'tools/live/rig/flights/archive/test_preflight_cum2.ps1' = 'archived with its flight'
 }
 foreach ($name in 'readout_block3', 'readout_block4', 'readout_block5', 'readout_factorial', 'stacks_xb') { $excluded["tools/live/readers/test_$name.py"] = $moved }

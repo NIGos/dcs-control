@@ -6,7 +6,8 @@ function Ok([string]$W, $C) { if ($C) { "ok   $W" } else { $script:bad++; "FAIL 
 function Fresh([string]$n) { $script:d = Join-Path $T $n; [void](New-Item -ItemType Directory "$d\move" -Force); $script:rec = "$d\rec.json"; $script:marks = "$d\marks.tsv"; "utc`tqpc`tlabel" | Set-Content $marks }
 function Label([string]$l) { "x`t1`t$l" | Add-Content $marks }
 function State($p) { $h = Open-L1 $p.Id; try { $r = Read-L1 $h; if ($r) { "$($r.sets -join ',')|$($r.affinity)" } } finally { [void][L1.Cpu]::CloseHandle($h) } }
-function Until([scriptblock]$C, [int]$S = 15) { $e = (Get-Date).AddSeconds($S); while ((Get-Date) -lt $e) { if (& $C) { return $true }; Start-Sleep -Milliseconds 150 }; $false }
+function Until([scriptblock]$C, [int]$S = 60) {   # two PowerShell starts on a busy PC take over 15 s
+  $e = (Get-Date).AddSeconds($S); while ((Get-Date) -lt $e) { if (& $C) { return $true }; Start-Sleep -Milliseconds 150 }; $false }
 function Start-Fake([string]$n) { Start-Process "$T\Scratch\$n.exe" -ArgumentList '-n', '600', '127.0.0.1' -WindowStyle Hidden -PassThru }
 function Start-Mover { Start-Process (Get-Process -Id $PID).Path -WindowStyle Hidden -PassThru -ArgumentList '-NoProfile', '-File', "`"$PSScriptRoot\l1-move.ps1`"", '-Out', "`"$d\move`"", '-Seconds', '120', '-Record', "`"$rec`"", '-Process', "l1dcs$PID", '-DcsLog', "`"$T\dcs.log`"", '-Marks', "`"$marks`"", '-TestNames', "l1a$PID,l1b$PID,l1c$PID", '-TestPath', '\Scratch\' }
 $all = @()

@@ -12,7 +12,7 @@ function Good { foreach ($n in 'engine', 'cheeky') { Stub $n "'100% tests passed
 function Commit { & git -C $tree add -A; & git -C $tree -c user.name=t -c user.email=t@t -c commit.gpgsign=false commit -qm x --allow-empty; $script:sha = (& git -C $tree rev-parse HEAD) }
 function Run([string[]]$More = @(), [string]$Sha_ = '', [string]$Dcs = 'no-such-dcs') {
   Remove-Item $ran, (Join-Path $live 'session-*') -ErrorAction SilentlyContinue
-  & pwsh -NoProfile -NonInteractive -File (Join-Path $live 'fly-pcfree-1216.ps1') -Trial 'C:\some where\p' -Commit $(if ($Sha_) { $Sha_ } else { $sha.Substring(0, 8) }) -Tree $tree -PriceScript $file.price -Lane $lane -TestEvents $ev -DcsName $Dcs -DcsWaitSec 1 -TestMinute 0.004 -TestReady $rdy @More *>&1 | Out-Null
+  & pwsh -NoProfile -NonInteractive -File (Join-Path $live 'fly-pcfree-1216.ps1') -Trial 'C:\some where\p' -Commit $(if ($Sha_) { $Sha_ } else { $sha.Substring(0, 8) }) -Tree $tree -PriceScript $file.price -Lane $lane -TestEvents $ev -DcsName $Dcs -DcsWaitSec 1 -TestMinute 0.012 -TestReady $rdy @More *>&1 | Out-Null
   $script:rc = $LASTEXITCODE; $script:lines = @(Get-Content $ran -ErrorAction SilentlyContinue); $script:did = @($lines | ForEach-Object { ($_ -split ' ')[0] }) -join ','; $script:log = [string](Get-Content (Join-Path $live "session-$(Get-Date -Format 'yyyy-MM-dd')-pcfree.log") -Raw) }
 $all = 'engine,cheeky,ofxr,price,chain'
 try {
@@ -21,8 +21,8 @@ try {
   Check ($lines[1] -match '-Component cheeky' -and $lines[3] -match '-WaitMinutes 15' -and $lines[4] -match '-Trial C:\\some where\\p -Commit') 'each with its arguments, a path with a space whole' ($lines -join ' | ')
   Good; Stub 'engine' "'99% tests passed, 1 tests failed out of 3'; throw 'DcsQvCull tests failed (full output: x).'"; Stub 'cheeky' "'Cheeky timing tests (ctest label alone) SKIPPED (x): TIMING TESTS NOT VERIFIED.'"; Stub 'price' "'TREE PRICE: INVALID input seen'; exit 2"; Commit
   Run; Check ($rc -eq 1 -and $did -eq $all -and $log -match 'engine: FAILED \(exit 1\): .*DcsQvCull tests failed' -and $log -match 'cheeky: TIMING TESTS NOT RUN' -and $log -match 'price: FAILED \(exit 2\): TREE PRICE: INVALID input') 'three steps fail, each with its reason; the rest runs: 1' "$rc $did $log"
-  Good; Stub 'engine' "'x'; Start-Process ping -ArgumentList '-n 40 127.0.0.1' -WindowStyle Hidden -Wait"; Stub 'price' "'nothing said'"; Commit; $t0 = Get-Date
-  Run; Check ($rc -eq 1 -and $did -eq $all -and $log -match 'engine: ENDED at its limit of 45 min' -and $log -match 'price: FAILED \(exit 0\): no TREE PRICE line' -and ((Get-Date) - $t0).TotalSeconds -lt 38) 'a limit ends a step; a price run without its line counts for nothing' "$rc $did $log"
+  Good; Stub 'engine' "'x'; Start-Process ping -ArgumentList '-n 120 127.0.0.1' -WindowStyle Hidden -Wait"; Stub 'price' "'nothing said'"; Commit; $t0 = Get-Date
+  Run; Check ($rc -eq 1 -and $did -eq $all -and $log -match 'engine: ENDED at its limit of 45 min' -and $log -match 'price: FAILED \(exit 0\): no TREE PRICE line' -and ((Get-Date) - $t0).TotalSeconds -lt 115) 'a limit ends a step; a price run without its line counts for nothing' "$rc $did $log"
   Start-Sleep 1; Check (-not (Get-Process ping -ErrorAction SilentlyContinue | Where-Object { $_.StartTime -gt $t0 })) 'and its children are gone' ''
   Good; Commit; Run -Sha_ 'abcd1234'; Check ($rc -eq 1 -and $did -eq 'price,chain' -and $log -match "engine: NOT RUN: .* not at abcd1234") 'a tree at another commit: its tests do not run' "$rc $did $log"
   Add-Content $file.engine '# changed'; Run; Check ($did -eq 'price,chain' -and $log -match 'engine: NOT RUN: .*1 changed file') 'a changed tree: the same' "$did $log"; Good; Commit
