@@ -51,6 +51,9 @@ struct D3D12BackendTiming {
 ) noexcept;
 
 void release_d3d12_view(DlssViewId view_id) noexcept;
+// DCS Control (A1 review H2): true when the next evaluate_d3d12_backend of this view reuses its private feature.
+[[nodiscard]] bool dcs_d3d12_feature_ready(const DlssFrameContract& contract, const CropGeometry& crop,
+    const NgxParameters* parameters) noexcept;
 void skip_d3d12_history(DlssViewId view_id) noexcept;
 
 [[nodiscard]] bool composite_d3d11_crop(

@@ -1,4 +1,5 @@
 #include "dcs_vram_probe.hpp"
+#include "dcs_transport_worker.hpp"
 #include "dcs_quad_focus_env.hpp"
 #include "depth_formats.hpp"
 #include "dcs_nr_failure_latch.hpp"
@@ -23,6 +24,7 @@
 #include <atomic>
 #include <cstdint>
 #include <deque>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <utility>
@@ -866,6 +868,10 @@ void trace_format_support(
     return true;
 }
 
+// DCS Control (Q_LOAD3D_BURST #1): where the private device is being made (logged with its time); null = upstream's
+// first focus evaluation.
+thread_local const char* dcs_device_create_site{};
+
 [[nodiscard]] TransportDevice* find_or_create_device(
     ID3D11Device* const device11,
     const D3D11TransportNgx& ngx
@@ -888,9 +894,17 @@ void trace_format_support(
         device11->AddRef();
     }
     TransportDevice created{};
+    LARGE_INTEGER dcs_create_started{}, dcs_create_ended{}, dcs_create_frequency{};
+    QueryPerformanceCounter(&dcs_create_started);
     const double dcs_vram_before = dcs_process_vram_mb();
     const bool dcs_device_created = create_transport_device(device11, ngx, created);
     const double dcs_vram_after = dcs_process_vram_mb();
+    QueryPerformanceCounter(&dcs_create_ended);
+    QueryPerformanceFrequency(&dcs_create_frequency);
+    trace_event("Private D3D12 device + NGX init %s in %.1f ms at %s", dcs_device_created ? "made" : "failed",
+        dcs_create_frequency.QuadPart ? 1000.0 * static_cast<double>(dcs_create_ended.QuadPart - dcs_create_started.QuadPart) /
+            static_cast<double>(dcs_create_frequency.QuadPart) : 0.0,
+        dcs_device_create_site ? dcs_device_create_site : "the first focus evaluation (render thread, inside the frame)");
     if (dcs_device_created) // Failed attempts retry every 5 s; only the one that succeeds is measured.
         trace_event("VRAM_STAGE private D3D12 device + NGX init vram_before_mb=%.1f vram_after_mb=%.1f delta_mb=%+.1f",
             dcs_vram_before, dcs_vram_after, dcs_vram_after - dcs_vram_before);
@@ -1571,12 +1585,16 @@ void mirror_transport_parameters(
 
 }  // namespace
 
+#include "dcs_transport_prewarm.inc"
+#include "dcs_transport_worker.inc"
+
 void remember_d3d11_ngx_init(
     const unsigned long long application_id,
     const wchar_t* const application_data_path,
     const void* const feature_common_info,
     const std::uint32_t sdk_version
 ) noexcept {
+    dcs_transport_worker_drain(); // DCS Control (A1)
     std::lock_guard lock(transport_mutex);
     init_contract.application_id = application_id;
     init_contract.application_data_path = application_data_path == nullptr
@@ -1599,6 +1617,7 @@ bool evaluate_d3d11_via_d3d12(
     // The core can forward private DX12 work into hooked public DLSS exports.
     // Those calls are not new game frames: recursively processing one would
     // re-enter the backend while its non-recursive view mutex is held.
+    dcs_transport_worker_drain(); // DCS Control (A1): the previous frame's private work has been submitted
     D3D12NgxInterceptionScope private_dx12_scope;
     // DCS Control: once DLSS 5 has stopped for the session (dcs_nr_failure_latch.hpp) the transport runs SR only:
     // the same private SR feature and textures, no NR pass, as with DLSS 5 off.
@@ -1995,7 +2014,9 @@ bool evaluate_d3d11_via_d3d12(
         return reject_transport(D3D11TransportStatus::transport_slot_busy);
     }
     if (!textures_match) textures.native_sr = native_sr;
-    if ((!textures_match || !slot.allocator || !slot.timing_end || (settings.nr_enabled && !slot.nr_allocator)) &&
+    const bool dcs_slot_fresh = !textures_match || !slot.allocator || !slot.timing_end ||
+        (settings.nr_enabled && !slot.nr_allocator); // DCS Control (A1 review H2)
+    if (dcs_slot_fresh &&
         !initialize_slot(
             *device, slot, textures, reconstruction, mv_width, mv_height, nr_depth_capacity_x, nr_depth_capacity_y,
             nr_geometry.width, nr_geometry.height,
@@ -2126,6 +2147,14 @@ bool evaluate_d3d11_via_d3d12(
             if (!complete) static_cast<void>(dlss_nr_input_history_reset(view, order, false, width, height));
         }
     } input_completion{contract.view_id, settings.nr_processing_order, render_width, render_height};
+    // DCS Control (A1): this frame's private D3D12 work on the transport worker (dcs_transport_worker.inc).
+    const auto dcs_route = cheeky::dcsvr::dcs_worker_route({settings.dcs_transport_worker,
+        dcs_worker_latched.load(std::memory_order_acquire), settings.peripheral_dlaa_enabled, settings.nr_enabled,
+        settings.dcs_nr_suppressed, nr_before, nr_in_place, settings.eye_independent_coverage});
+    const bool dcs_worker_frame = !native_sr && dcs_route == DcsWorkerRoute::worker;
+    if (!native_sr && (settings.dcs_transport_worker ||
+            dcs_worker_last_route.load(std::memory_order_relaxed) == static_cast<std::uint32_t>(DcsWorkerRoute::worker)))
+        dcs_worker_note_route(dcs_route);
     if (native_sr) {
         contract.reset = dlss_nr_input_history_reset(contract.view_id, settings.nr_processing_order,
             false, render_width, render_height) || contract.reset;
@@ -2141,6 +2170,8 @@ bool evaluate_d3d11_via_d3d12(
         if (native_count <= 4U || (native_count & (native_count - 1U)) == 0U)
             trace_event("DX11 transport NR-only: game DX11 DLSS evaluated natively; DLSS-NR only on D3D12 view=%llu frames=%llu",
                 static_cast<unsigned long long>(contract.view_id), static_cast<unsigned long long>(native_count));
+    } else if (dcs_worker_frame) {
+#include "dcs_transport_worker_branch.inc"
     } else {
     const auto ready_value = device->next_fence_value++;
     if (FAILED(context4->Signal(device->fence11, ready_value)) ||
@@ -2642,6 +2673,7 @@ bool evaluate_d3d11_via_d3d12(
 }
 
 bool release_d3d11_transport_view(const NgxHandle* const game_handle, const std::uint32_t wait_ms) noexcept {
+    dcs_transport_worker_drain(); // DCS Control (A1)
     D3D12NgxInterceptionScope private_dx12_scope;
     if (game_handle == nullptr) return true;
     const auto view_id = static_cast<DlssViewId>(
@@ -2668,12 +2700,15 @@ bool release_d3d11_transport_view(const NgxHandle* const game_handle, const std:
 // DCS VR Control: drops the depth conversion's cached views of the game's depth
 // buffers (each keeps its buffer alive), e.g. the previous mission's.
 void dcs_flush_transport_depth_views() noexcept {
+    dcs_transport_worker_drain(); // DCS Control (A1)
     std::lock_guard lock(transport_mutex);
     for (auto& device : transport_devices)
         for (auto& cached : device.depth_source_views) { release(cached.srv); cached = {}; }
 }
 
 void release_d3d11_d3d12_transport() noexcept {
+    // DCS Control (A1, review M3): bounded; never waits when the process is exiting or the worker thread is gone.
+    if (!dcs_transport_worker_drain_for_release()) return;
     D3D12NgxInterceptionScope private_dx12_scope;
     std::lock_guard lock(transport_mutex);
     for (auto& device : transport_devices) release_device(device);

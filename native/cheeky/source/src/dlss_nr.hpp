@@ -118,6 +118,9 @@ void release_dlss_nr_view(DlssViewId view_id) noexcept;
 void skip_dlss_nr_history(DlssViewId view_id) noexcept;
 void release_dlss_nr_resources() noexcept;
 void reset_dlss_nr() noexcept;
+bool dcs_prewarm_dlss_nr_runtime(ID3D12Device* device) noexcept; // DCS Control (Q_LOAD3D_BURST #1)
+// DCS Control (start-up stall): the view's DLSS-NR feature (0: none yet; its next evaluation creates it).
+[[nodiscard]] std::uintptr_t dcs_dlss_nr_feature_identity(DlssViewId view_id) noexcept;
 
 [[nodiscard]] DlssNrSnapshot dlss_nr_snapshot() noexcept;
 [[nodiscard]] const char* dlss_nr_state_name(DlssNrState state) noexcept;

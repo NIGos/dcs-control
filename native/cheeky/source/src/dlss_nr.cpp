@@ -1702,6 +1702,25 @@ void release_dlss_nr_resources() noexcept {
     diagnostics = {};
 }
 
+// DCS Control (Q_LOAD3D_BURST #1): the DLSS-NR runtime on the transport's private device before the first NR frame;
+// the same initialization evaluate_dlss_nr makes lazily, under the same locks.
+bool dcs_prewarm_dlss_nr_runtime(ID3D12Device* const device) noexcept {
+    AfwPrivateWorkScope private_work;
+    std::lock_guard execution_lock(calibration12_execution_mutex());
+    std::lock_guard lock(nr_mutex);
+    return initialize_runtime(device);
+}
+// DCS Control (start-up stall, transport worker warm-start gate): the view's DLSS-NR feature as an identity, 0 when it
+// has none (or its create failed): then its next evaluate_dlss_nr creates it. Under nr_mutex (the caller holds
+// transport_mutex with the worker drained, the order the worker's own evaluate_dlss_nr takes them in).
+std::uintptr_t dcs_dlss_nr_feature_identity(const DlssViewId view_id) noexcept {
+    std::lock_guard lock(nr_mutex);
+    for (const auto& view : views)
+        if (view.view_id == view_id && !view.retired)
+            return view.handle != nullptr && view.has_key && !view.feature_failed
+                ? reinterpret_cast<std::uintptr_t>(view.handle) : std::uintptr_t{};
+    return std::uintptr_t{};
+}
 void reset_dlss_nr() noexcept {
     requested_nr_reset_generation.fetch_add(1U, std::memory_order_acq_rel);
     std::lock_guard execution_lock(calibration12_execution_mutex());

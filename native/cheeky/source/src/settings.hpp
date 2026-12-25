@@ -120,6 +120,8 @@ struct Settings {
     std::uint32_t nr_brightness_match{};
     // DCS Control: DLSS 5 sees the scene with the game's exposure (dcs_nr_exposure.hpp).
     bool nr_game_exposure{true};
+    // DCS Control (A1): the transport's private D3D12 work on a worker thread instead of the game's render thread.
+    bool dcs_transport_worker{};
     // DCS VR Control (transient, never persisted): the D3D11 transport runs SR only and skips the NR pass.
     bool dcs_nr_suppressed{};
 };

@@ -1,6 +1,7 @@
 #include "vulkan_observer.hpp"
 #include "dcs_log_roll.hpp"
 #include "dcs_quad_focus_env.hpp"
+#include "dcs_nr_failure_latch.hpp"
 #include "ngx_frame_contract.hpp"
 #include "exposure_diagnostics.hpp"
 #include "debug_exposure.hpp"
@@ -3751,6 +3752,7 @@ NgxResult hook_core_init_d3d11(
     const void* const feature_common_info,
     const std::uint32_t sdk_version
 ) {
+    dcs_transport_worker_drain(); // DCS Control (A1)
     const auto original = real_core_init_d3d11.load(std::memory_order_acquire);
     if (original == nullptr) return 0xBAD00007U;
     const auto result = original(
@@ -4097,6 +4099,7 @@ NgxResult hook_core_create_d3d11(
     NgxParameters* const parameters,
     NgxHandle** const handle
 ) {
+    dcs_transport_worker_drain(); // DCS Control (A1)
     const auto original = real_core_create_d3d11.load(std::memory_order_acquire);
     if (original == nullptr) return 0xBAD00007U;
     diagnostic_note_create(DiagnosticApi::d3d11);
@@ -4165,6 +4168,8 @@ NgxResult evaluate_d3d11_impl(const D3D11RuntimeCallbacks& runtime,
         return original(context, handle, parameters, callback);
     }
     const auto settings = current_settings();
+    // DCS Control (Q_LOAD3D_BURST #3): a deferred focus view starts DLSS 5 2 s after its proof (SR only until then).
+    if (NgxResult warm{}; dcs_deferred_nr_warmup(runtime, context, handle, parameters, settings, warm)) return warm;
 
     if (!settings.enabled &&
         !(settings.nr_enabled && settings.d3d11_use_d3d12_transport)) {
@@ -4347,6 +4352,8 @@ NgxResult evaluate_d3d11_c_impl(const D3D11RuntimeCallbacks& runtime,
         return original(context, handle, parameters, callback);
     }
     const auto settings = current_settings();
+    // DCS Control (Q_LOAD3D_BURST #3): a deferred focus view starts DLSS 5 2 s after its proof (SR only until then).
+    if (NgxResult warm{}; dcs_deferred_nr_warmup(runtime, context, handle, parameters, settings, warm)) return warm;
 
     if (!settings.enabled &&
         !(settings.nr_enabled && settings.d3d11_use_d3d12_transport)) {
@@ -4561,14 +4568,17 @@ NgxResult runtime_release_d3d11(const D3D11RuntimeCallbacks& runtime, NgxHandle*
 template<std::size_t Slot> struct D3D11RuntimeHooks {
     static NgxResult init(unsigned long long app, const wchar_t* path, ID3D11Device* device,
         const void* info, std::uint32_t sdk) {
+        dcs_transport_worker_drain(); // DCS Control (A1)
         return runtime_init_d3d11(d3d11_runtimes[Slot], app, path, device, info, sdk);
     }
     static NgxResult create(ID3D11DeviceContext* context, std::uint32_t feature,
         NgxParameters* parameters, NgxHandle** handle) {
+        dcs_transport_worker_drain(); // DCS Control (A1)
         return runtime_create_d3d11(d3d11_runtimes[Slot], context, feature, parameters, handle);
     }
     static NgxResult evaluate(ID3D11DeviceContext* context, const NgxHandle* handle,
         const NgxParameters* parameters, NgxProgressCallback callback) {
+        dcs_transport_worker_drain(); // DCS Control (A1)
         const auto& runtime = d3d11_runtimes[Slot];
         if (Slot != 0 || !calibration_evaluation_depth)
             diagnostic_note_dlss_source(DiagnosticApi::d3d11, Slot != 0);
@@ -4583,6 +4593,7 @@ template<std::size_t Slot> struct D3D11RuntimeHooks {
     }
     static NgxResult evaluate_c(ID3D11DeviceContext* context, const NgxHandle* handle,
         const NgxParameters* parameters, NgxProgressCallbackC callback) {
+        dcs_transport_worker_drain(); // DCS Control (A1)
         const auto& runtime = d3d11_runtimes[Slot];
         if (Slot != 0 || !calibration_evaluation_depth)
             diagnostic_note_dlss_source(DiagnosticApi::d3d11, Slot != 0);
@@ -4594,6 +4605,7 @@ template<std::size_t Slot> struct D3D11RuntimeHooks {
             [&] { return evaluate_d3d11_c_impl(runtime, context, handle, parameters, callback); });
     }
     static NgxResult release(NgxHandle* handle) {
+        dcs_transport_worker_drain(); // DCS Control (A1)
         return runtime_release_d3d11(d3d11_runtimes[Slot], handle);
     }
 };
@@ -4618,6 +4630,7 @@ NgxResult hook_release_d3d11(NgxHandle* handle) {
 }
 
 NgxResult hook_core_release_d3d11(NgxHandle* const handle) {
+    dcs_transport_worker_drain(); // DCS Control (A1)
     if (NgxResult deferred{}; dcs_release_deferred_d3d11(handle, deferred)) return deferred;
     const auto original = real_core_release_d3d11.load(std::memory_order_acquire);
     release_d3d11_transport_view(handle, dcs_transport_release_wait_forever);

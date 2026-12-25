@@ -71,5 +71,11 @@ inline constexpr std::uint32_t dcs_transport_release_wait_ms = 1500U;
 bool release_d3d11_transport_view(const NgxHandle* game_handle,
     std::uint32_t wait_ms = dcs_transport_release_wait_ms) noexcept;
 void release_d3d11_d3d12_transport() noexcept;
+// DCS Control (Q_LOAD3D_BURST #1): makes the private D3D12 device and NGX init for DCS's device (and the DLSS-NR
+// runtime when with_nr) ahead of the first evaluation. False leaves the lazy path exactly as it was.
+bool dcs_prewarm_d3d11_transport(ID3D11DeviceContext* context, const D3D11TransportNgx& ngx, bool with_nr) noexcept;
+// DCS Control (A1): returns once the transport worker's queued frames have been submitted (no-op when idle, and on the
+// worker itself). Called before every NGX entry point Cheeky hooks and every use of the transport state.
+void dcs_transport_worker_drain() noexcept;
 
 }  // namespace cheeky::foveated_dlss

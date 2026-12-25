@@ -2,6 +2,9 @@
 #include "mock_ngx_parameters.hpp"
 #include "../shared/cheeky_gaze_abi.h"
 #include <atomic>
+#include <algorithm>
+#include <d3d12.h>
+#include <wrl/client.h>
 using namespace cheeky::foveated_dlss;
 namespace {
 std::atomic<unsigned> creates{}, evaluates{}, releases{};
@@ -31,6 +34,9 @@ Evaluate11C forward_evaluate11_c{};
 Release12 forward_release11{};
 bool fail_evaluation{};
 bool copy_nr_color{};
+bool copy_sr_color{}, remove_device_next{}; // DCS Control (A1)
+std::atomic<bool> in_d3d12_evaluation{}; std::atomic<unsigned> slow_evaluation_ms{}, shutdowns{}; // DCS Control (A1)
+void (*observe_shutdown)(){};
 bool require_feature_path{};
 bool fail_initialization{};
 std::atomic<unsigned> initializations{};
@@ -61,6 +67,29 @@ EXPORT void __cdecl CheekyOpenXR_SetSimulationPattern(unsigned) {}
 EXPORT void CheekyFakeObserveCreated(Observe callback) { observe_created = callback; }
 EXPORT void CheekyFakeFailEvaluations(bool fail) { fail_evaluation = fail; }
 EXPORT void CheekyFakeCopyNrColor(bool enabled) { copy_nr_color = enabled; }
+EXPORT void CheekyFakeCopySrColor(bool enabled) { copy_sr_color = enabled; }
+// DCS Control (A1 review, M1): D3D12 evaluations take this long; whether one runs now; the D3D11 shutdowns.
+EXPORT void CheekyFakeSlowEvaluations(unsigned ms) { slow_evaluation_ms = ms; }
+EXPORT bool CheekyFakeInEvaluation() { return in_d3d12_evaluation.load(); }
+EXPORT void CheekyFakeObserveShutdown(void (*callback)()) { observe_shutdown = callback; }
+EXPORT unsigned CheekyFakeShutdowns() { return shutdowns.load(); }
+EXPORT NgxResult NVSDK_NGX_D3D11_Shutdown() { ++shutdowns; if (observe_shutdown) observe_shutdown(); return 1U; }
+// DCS exit (2026-12-08): the core's Shutdown1 has the status pointer the SDK's static library passes second. The
+// driver writes it unconditionally; here only when it is the pointer the test passed (CheekyFakeExpectShutdownStatus),
+// so a lost argument fails the check instead of writing through a stray pointer.
+std::atomic<std::uint32_t*> shutdown_status{}, expected_shutdown_status{};
+std::atomic<void*> shutdown_r8{}, shutdown_r9{}; // the third and fourth register arguments the core got
+EXPORT void CheekyFakeExpectShutdownStatus(std::uint32_t* status) { expected_shutdown_status = status; shutdown_status = nullptr; }
+EXPORT std::uint32_t* CheekyFakeShutdownStatus() { return shutdown_status.load(); }
+EXPORT void* CheekyFakeShutdownArgument(unsigned index) { return index == 3U ? shutdown_r8.load() : shutdown_r9.load(); }
+EXPORT NgxResult NVSDK_NGX_D3D11_Shutdown1(ID3D11Device*, std::uint32_t* status, void* a3, void* a4) {
+    ++shutdowns; if (observe_shutdown) observe_shutdown();
+    shutdown_status = status; shutdown_r8 = a3; shutdown_r9 = a4;
+    if (status != nullptr && status == expected_shutdown_status.load()) *status = 0U;
+    return 1U;
+}
+// DCS Control (A1): the next D3D12 evaluation removes its device (ID3D12Device5::RemoveDevice) and fails.
+EXPORT void CheekyFakeRemoveDeviceOnNextEvaluation(bool enabled) { remove_device_next = enabled; }
 EXPORT void CheekyFakeRequireFeaturePath(bool enabled) { require_feature_path = enabled; }
 EXPORT void CheekyFakeFailInitialization(bool fail) { fail_initialization = fail; }
 EXPORT unsigned CheekyFakeInitializations() { return initializations.load(); }
@@ -133,11 +162,42 @@ EXPORT NgxResult NVSDK_NGX_D3D11_EvaluateFeature_C(ID3D11DeviceContext* context,
     return ngx_succeeded(result) && forward_evaluate11_c ? forward_evaluate11_c(context, reinterpret_cast<const Feature*>(handle)->lower, params, callback) : result;
 }
 EXPORT NgxResult NVSDK_NGX_D3D12_EvaluateFeature(ID3D12GraphicsCommandList* list, const NgxHandle* handle, const NgxParameters* params, NgxProgressCallback callback) {
+    struct Running { Running() { in_d3d12_evaluation = true; if (const auto ms = slow_evaluation_ms.load()) Sleep(ms); }
+        ~Running() { in_d3d12_evaluation = false; } } running; // DCS Control (A1 review, M1)
     const auto result = evaluate(handle, params);
     if (ngx_succeeded(result) && forward_evaluate)
         return forward_evaluate(list, reinterpret_cast<const Feature*>(handle)->lower, params, callback);
     if (ngx_succeeded(result) && forward_evaluate_c)
         return forward_evaluate_c(list, reinterpret_cast<const Feature*>(handle)->lower, params, nullptr);
+    if (remove_device_next) { // DCS Control (A1): the device is removed during this evaluation
+        remove_device_next = false;
+        Microsoft::WRL::ComPtr<ID3D12Device5> device;
+        if (SUCCEEDED(list->GetDevice(IID_PPV_ARGS(&device)))) device->RemoveDevice();
+        return 0xBAD00007U;
+    }
+    if (ngx_succeeded(result) && copy_sr_color) { // DCS Control (A1): SR output = its input, tiled
+        ID3D12Resource* color{}; ID3D12Resource* output{};
+        params->Get("Color", &color); params->Get("Output", &output);
+        if (color && output) {
+            const auto in = color->GetDesc(); const auto out = output->GetDesc();
+            D3D12_RESOURCE_BARRIER barriers[2]{};
+            barriers[0].Type = barriers[1].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+            barriers[0].Transition = {color, 0, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_SOURCE};
+            barriers[1].Transition = {output, 0, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_DEST};
+            list->ResourceBarrier(2, barriers);
+            D3D12_TEXTURE_COPY_LOCATION destination{}, source{};
+            destination.pResource = output; destination.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+            source.pResource = color; source.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+            for (UINT y = 0; y < out.Height; y += in.Height)
+                for (UINT x = 0; x < static_cast<UINT>(out.Width); x += static_cast<UINT>(in.Width)) {
+                    const D3D12_BOX box{0U, 0U, 0U, static_cast<UINT>((std::min)(in.Width, out.Width - x)),
+                        (std::min)(in.Height, out.Height - y), 1U};
+                    list->CopyTextureRegion(&destination, x, y, 0U, &source, &box);
+                }
+            for (auto& barrier : barriers) std::swap(barrier.Transition.StateBefore, barrier.Transition.StateAfter);
+            list->ResourceBarrier(2, barriers);
+        }
+    }
     if (ngx_succeeded(result) && copy_nr_color) {
         ID3D12Resource* color{}; ID3D12Resource* output{};
         params->Get("DLSSNR.Color", &color); params->Get("DLSSNR.Output", &output);

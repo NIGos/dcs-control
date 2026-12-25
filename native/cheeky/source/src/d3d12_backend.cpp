@@ -1604,6 +1604,15 @@ void finish_d3d12_streamline(
     );
 }
 
+// DCS Control (A1 review H2): true when evaluate_d3d12_backend would reuse this view's private feature (no create).
+bool dcs_d3d12_feature_ready(const DlssFrameContract& contract, const CropGeometry& crop,
+    const NgxParameters* const parameters) noexcept {
+    std::lock_guard lock(canonical_views_mutex);
+    const auto* const view = find_view(contract.view_id);
+    return view != nullptr && view->private_handle != nullptr && view->has_key &&
+        same_key(view->key, make_key(contract, crop, parameters));
+}
+
 NgxResult evaluate_d3d12_backend(
     ID3D12GraphicsCommandList* const command_list,
     const DlssFrameContract& contract,

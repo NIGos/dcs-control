@@ -686,6 +686,7 @@ int main(int argc, char** argv) {
             else if (arg == "--transport-dcs-deferred-nr-off") { transport = dx11 = dcs_deferred_mode = true; dcs_deferred_scenario = 2; }
             else if (arg == "--transport-dcs-deferred-nr-fail") { transport = dx11 = dcs_deferred_mode = true; dcs_deferred_scenario = 3; }
             else if (arg == "--transport-dcs-deferred-transport-fail") { transport = dx11 = dcs_deferred_mode = true; dcs_deferred_scenario = 4; }
+            else if (arg == "--transport-dcs-deferred-prewarm") { transport = dx11 = dcs_deferred_mode = true; dcs_deferred_scenario = 5; }
             else if (arg == "--transport-dcs-deferred-uneven") { transport = dx11 = dcs_deferred_mode = true; dcs_deferred_scenario = 8; }
             else if (arg == "--transport-dcs-exposure-focus") transport = dx11 = dcs_exposure_mode = dcs_exposure_focus = true;
             else if (arg == "--transport-dcs-exposure") {
@@ -779,6 +780,8 @@ int main(int argc, char** argv) {
             if (dcs_deferred_mode) {
                 // DCS: the game calls the core, which dispatches DX11 features into the SR snippet.
                 SetEnvironmentVariableW(L"DCSVR_QUAD_FOCUS", L"1");
+                // DCS Control: the DLSS 5 warm-up (dcs_deferred_nr_warmup) only in its own fixture.
+                SetEnvironmentVariableW(L"DCSVR_NR_WARMUP_MS", dcs_deferred_scenario == 5 ? L"600" : L"0");
                 proc<void(*)(HMODULE)>(GetModuleHandleW(L"_nvngx.dll"), "CheekyFakeForwardDX11To")(fake_ngx);
             }
         }
@@ -929,6 +932,13 @@ int main(int argc, char** argv) {
                 directory / "CheekyFoveatedDLSS-Standalone.log", bin, dcs_deferred_scenario);
             detach(attachment);
             puts("PASS: DCS focus views of eyes with different sizes: both proven by size, DLSS 5 at each size, nothing made again, also after a mission change");
+            return 0;
+        }
+        if (dcs_deferred_mode && dcs_deferred_scenario == 5) { // DCS Control: Q_LOAD3D_BURST #1 and #3
+            verify_dcs_deferred(command, get, attachment, device11.Get(), context11.Get(), fake_ngx,
+                directory / "CheekyFoveatedDLSS-Standalone.log", bin, dcs_deferred_scenario);
+            detach(attachment);
+            puts("PASS: DCS focus create makes the private D3D12 device, NGX init and DLSS-NR runtime; the first frame finds them ready; DLSS 5 starts after the warm-up");
             return 0;
         }
         if (dcs_deferred_mode && dcs_deferred_scenario == 4) { // DCS Control: transport failures (dcs_deferred_feature.inc)

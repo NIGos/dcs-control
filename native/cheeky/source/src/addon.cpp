@@ -931,6 +931,10 @@ void load_settings_from_reshade() noexcept {
         settings.nr_brightness_match
     ));
     static_cast<void>(reshade::get_config_value(
+        nullptr, config_section, "DcsTransportWorker",
+        settings.dcs_transport_worker
+    ));
+    static_cast<void>(reshade::get_config_value(
         nullptr, config_section, "NrGameExposure",
         settings.nr_game_exposure
     ));
@@ -1107,6 +1111,14 @@ void save_settings_to_reshade(const Settings& settings) noexcept {
         nullptr, config_section, "NrBrightnessMatch",
         settings.nr_brightness_match
     );
+    // DCS Control (A1 review L6): at its default (off) the key is written only when the ini already has it (to store
+    // the switch back to off), so saving with the key off never changes the ini.
+    if (bool stored{}; settings.dcs_transport_worker || reshade::get_config_value(
+            nullptr, config_section, "DcsTransportWorker", stored))
+        reshade::set_config_value(
+            nullptr, config_section, "DcsTransportWorker",
+            settings.dcs_transport_worker
+        );
     if (bool stored{}; !settings.nr_game_exposure || reshade::get_config_value(
             nullptr, config_section, "NrGameExposure", stored))
         reshade::set_config_value(
