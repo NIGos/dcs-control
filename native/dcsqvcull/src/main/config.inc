@@ -38,8 +38,6 @@ struct Config {
   bool suiteProfile = false;
   bool suiteSelfTest = false;
   bool suiteBenchPartition = false;
-  bool suiteBenchIsolation = false;
-  bool suiteBenchTimerRes = false;
   bool diagnostics = false;      // measurement hooks always on
   int toggleVk = 122;            // [Hotkeys] Toggle, default Alt+Shift+F11
   int toggleMods = 6;
@@ -453,7 +451,6 @@ struct Config {
   bool suiteBenchFrameHeap = false;     // [Suite] MotionProfile: CPU profile of the sweep's translation phase        // [Suite] Quick: configuration check + A/B only
   int suiteBenchFilter = 0;  // 1 = end-to-end A/B, 2 = also filter vs hooks
   bool d3dFilter = false;        // skip redundant D3D11 state calls
-  bool fineTimer = false;
   bool partitionBoost = false;
   bool suiteBenchCull = false;
   bool suiteBenchTimer = false;
@@ -902,25 +899,6 @@ std::atomic<uint64_t> g_frameHeapGen{1};
 std::atomic<int64_t> g_sceneChangeQpc{0};
 std::atomic<bool> g_shadowTexSkipOn{false};    // shadow_tex.h        // time the allocator/texture hooks (suite counters only)
 
-// System timer resolution for the DCS process (NtSetTimerResolution, 100 ns
-// units). DCS reports 15.5 ms; Sleep(1) then lasts up to a full tick.
-// D4: the request is made only when it changes, and released (FALSE) only if this payload made it (TRUE): every
-// config reload called it, and a FALSE without a TRUE first could drop a request it never made.
-ULONG g_timerResCurrent = 0;
-bool g_timerResSet = false;  // this payload holds a 0.5 ms request
-uint64_t g_timerResCalls = 0;  // NtSetTimerResolution calls made (tests)
-bool SetTimerResolution(bool fine) {
-  using Fn = LONG(NTAPI*)(ULONG, BOOLEAN, PULONG);
-  static Fn fn = reinterpret_cast<Fn>(GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtSetTimerResolution"));
-  if (!fn) return false;
-  if (fine == g_timerResSet) return true;  // nothing to change
-  ULONG actual = 0;
-  const LONG st = fn(5000, fine ? TRUE : FALSE, &actual);
-  ++g_timerResCalls;
-  g_timerResCurrent = actual;
-  if (st == 0) g_timerResSet = fine;
-  return st == 0;
-}
 // OpenXR session state tracked from dcs.log by the worker thread.
 std::atomic<bool> g_xrFocused{true};
 std::atomic<uint64_t> g_focusLosses{0};

@@ -1128,16 +1128,6 @@ DWORD WINAPI SuiteThread(void*) {
     }
     Chime(1000, 60);
   }
-  if (ok && g_cfg.suiteBenchTimerRes && !g_benchAbort) {
-    Log("-- A/B: system timer resolution 0.5 ms --");
-    ok = RunBenchmark(5, false);
-    Chime(1000, 60);
-  }
-  if (ok && g_cfg.suiteBenchIsolation && !g_benchAbort) {
-    Log("-- A/B: render thread isolation --");
-    ok = RunBenchmark(4, false);
-    Chime(1000, 60);
-  }
   ok = ok && !g_benchAbort;
   Log("suite: no test is running any more, your own settings apply again");
   Log("==== suite %s ====", ok ? "finished" : "aborted");

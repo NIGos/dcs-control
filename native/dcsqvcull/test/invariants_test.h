@@ -119,8 +119,8 @@ const NotParts kNotParts[] = {
      "govCadenceRenderPct govCadenceReachPct"},
     {"measurement, test or log only: acts while a suite, benchmark, probe or dump runs (dev ini), or only logs",
      "cubeOverlapLogSec statsIntervalSec dumpViews benchBlocks benchBlockSec benchSettleSec benchAutoStartSec "
-     "profileSeconds profileThreads profilePeriodMs profilePayload suiteProfile suiteSelfTest suiteBenchPartition suiteBenchIsolation "
-     "suiteBenchTimerRes diagnostics suiteBenchAllocSlabs suiteBenchTexDedupe suiteBenchEngine "
+     "profileSeconds profileThreads profilePeriodMs profilePayload suiteProfile suiteSelfTest suiteBenchPartition "
+     "diagnostics suiteBenchAllocSlabs suiteBenchTexDedupe suiteBenchEngine "
      "motionSeconds suiteQuick suiteBenchTriPlain suiteBenchCbSkip suiteBenchMicro suiteBenchCostWeights suiteTerrain "
      "suiteBenchCbUpload suiteBenchPacer motionSweep motionProfile motionTaxi suiteBenchShadowTex suiteBenchTexTable "
      "suiteBenchBigPages suiteBenchParUpload suiteDirectUploadVerify suiteBenchDirectUpload motionCounters "
@@ -251,9 +251,9 @@ void Registration() {
   for (const EnginePart& p : kEngineParts)
     if (p.gate == kGateNone) none.insert(p.name);
   Check(none == std::set<std::string>{"peripheral exclusion",
-                                      "D3D state filter (old)", "fine timer resolution"},
-        "invariants: only the three research experiments ([Cull] Enabled, [D3D] "
-        "Filter, FineTimerResolution) are outside the kill switch");
+                                      "D3D state filter (old)"},
+        "invariants: only the two research experiments ([Cull] Enabled, [D3D] "
+        "Filter) are outside the kill switch");
 }
 
 // ---- helpers for the config passes -----------------------------------------------------------------------------
@@ -280,7 +280,6 @@ struct Saved {
     g_colorKeyVk = colorKeyVk;
     g_colorKeyMods = colorKeyMods;
     g_colorCfg = color;
-    SetTimerResolution(false);
   }
 };
 
@@ -536,7 +535,6 @@ const KeyVal kModuleOnlyOn[] = {
     {L"Effects", L"SkipSameConstantUpload", L"1"}, {L"General", L"LowPowerPacer", L"1"}, {L"D3D", L"FxApplySkip", L"2"},
     {L"Views", L"LampLight", L"1"}, {L"Views", L"FarGroundShade", L"1"}, {L"Views", L"SunGlare", L"1"},  // view_fix.h (default 0)
     {L"Views", L"ThreeViews", L"1"},       {L"Cull", L"Enabled", L"1"},
-    {L"Scene", L"FineTimerResolution", L"1"},
     {L"D3D", L"Filter", L"1"},            {L"General", L"Diagnostics", L"0"},
     {L"D3D", L"BillboardPinAtCreation", L"1"}, {L"Water", L"MergeWaterSample", L"1"},  // F9 (module only, default 0)
     {L"RtMeasure", L"EmptySkip", L"1"}, {L"Dev", L"EmptySkipResearch", L"1"}, {L"RtMeasure", L"EmptySkip2", L"1"},  // audit I3

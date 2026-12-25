@@ -155,16 +155,5 @@ void SetBenchVariant(bool on) {
     g_d3dMode = on ? 1 : 0;
     return;
   }
-  if (g_benchActiveMode.load() == 5) {
-    SetTimerResolution(on);
-    return;
-  }
-  if (g_benchActiveMode.load() == 4) {
-    if (on)
-      threadtune::Apply();
-    else
-      threadtune::Restore();
-    return;
-  }
 }
 

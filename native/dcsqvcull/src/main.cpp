@@ -86,7 +86,7 @@ using namespace layout;
 #include "frame_marks_provider.h"             // [Diag] FrameMarks (G8b): the ETW TraceLogging provider (global scope)
 #include "main/log.inc"                       // async log queue (qvalog), Log, HookSlot / UnhookSlot, report capture
 #include "busy_lanes.h"                       // [D3D] PayloadLean: threads inside our hooks, counted per thread (pure)
-#include "main/config.inc"                    // Config, globals, chime, hotkey parse, timer resolution, ReadDouble, PerceptionOnlyConfig
+#include "main/config.inc"                    // Config, globals, chime, hotkey parse, ReadDouble, PerceptionOnlyConfig
 #include "main/config_load.inc"               // LoadConfig: every ini key
 #include "main/geometry.inc"                  // frustum decoding, exclusion volumes (R3 peripheral exclusion), stats globals
 #include "main/log_writer.inc"                // exit guard / patch threads / disk prune includes, the async log writer thread

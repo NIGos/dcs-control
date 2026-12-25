@@ -1625,23 +1625,6 @@ int main(int argc, char** argv) {
       Check(other && !none && notSelf != self,
             "frame heap R3: the import scan finds another importer of a function and skips the known ones");
     }
-    // D4: the timer resolution request only on a change; released only if this payload made it.
-    {
-      const bool wasSet = g_timerResSet;
-      SetTimerResolution(false);
-      const uint64_t c0 = g_timerResCalls;
-      SetTimerResolution(false);  // never set by us: no FALSE call
-      const bool noRelease = g_timerResCalls == c0 && !g_timerResSet;
-      SetTimerResolution(true);
-      const bool set = g_timerResCalls == c0 + 1 && g_timerResSet;
-      SetTimerResolution(true);  // a reload with the same value: no call
-      const bool same = g_timerResCalls == c0 + 1;
-      SetTimerResolution(false);
-      const bool released = g_timerResCalls == c0 + 2 && !g_timerResSet;
-      SetTimerResolution(wasSet);
-      Check(noRelease && set && same && released,
-            "D4: NtSetTimerResolution only when the value changes, FALSE only after our own TRUE");
-    }
     // D2: the cost-weight scale from the occupied slots equals the whole-table walk (random objects, costs and
     // weights, evictions and a rebuild in between).
     {

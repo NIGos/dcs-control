@@ -19,7 +19,6 @@ std::atomic<uint64_t> g_quadFrame{0};
 std::atomic<DWORD> g_quadTid{0};
 #include "pass_timing.h"
 #include "pass_ident.h"  // audit 2026-12-14: pass identity captured at execute time, for the pass reports' names
-#include "thread_tuning.h"
 #include <condition_variable>
 #include <functional>
 #include <thread>

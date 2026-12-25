@@ -65,7 +65,7 @@ void WriteIni(const char* text) {
 // Every engine key on, the perception keys of option 3 with ownship stage 2.
 const char kEngineAndPerception[] =
     "[Cull]\nEnabled=1\nDebugHole=1\n"
-    "[Scene]\nPartitionBoost=1\nCostWeights=1\nFineTimerResolution=1\n"
+    "[Scene]\nPartitionBoost=1\nCostWeights=1\n"
     "[Model]\nAllocSlabs=1\nBigModelPages=1\nFrameHeapSlabs=1\nShadowInstancing=1\nShadowBatching=1\n"
     "ShadowPlanAsync=1\nShadowRecorder=1\nGBufferRecorder=1\nGBufferBatching=1\nShadowTextureSkip=1\n"
     "ParallelUpload=1\nDirectUpload=1\nPlainTriangleCounter=1\nSrvTailTrim=1\nPassFlush=0xff\n"
@@ -114,7 +114,7 @@ void Config_() {
   LoadConfig(true);
   const Config& c = g_cfg;
   Check(g_perceptionOnly.load() && c.perceptionOnly, "perception only: [General] PerceptionOnly=1 latched by the initial read");
-  Check(!c.enabled && !c.debugHole && !c.partitionBoost && !c.costWeights && !c.fineTimer &&
+  Check(!c.enabled && !c.debugHole && !c.partitionBoost && !c.costWeights &&
             !c.allocSlabs && !c.bigPages && !c.frameHeapSlabs && !c.shadowInst && !c.shadowBatch && !c.shadowPlanAsync &&
             !c.shadowRecorder && !c.gbufferRecorder && !c.gbufferBatch && !c.shadowTexSkip && !c.parUpload &&
             !c.directUpload && !c.triPlain && !c.srvTailTrim && c.passFlush == 0 && c.peripheralLodScale == 0 &&
