@@ -294,15 +294,17 @@ void release_slot(TransportSlot& slot) noexcept {
     return pending;
 }
 
-void drain_transport_work(TransportDevice& device, const std::uint64_t pending) noexcept {
-    if (!pending) return; // No private submissions (including partial initialization).
+// DCS VR Control: wait_ms bounds the wait; false when it ran out with the work still pending.
+bool drain_transport_work(TransportDevice& device, const std::uint64_t pending,
+    const std::uint32_t wait_ms = dcs_transport_release_wait_forever) noexcept {
+    if (!pending) return true; // No private submissions (including partial initialization).
     // Teardown also releases global SR/NR resources immediately after this
     // returns. A timeout cannot safely defer just the transport slots.
     // Keep every owner alive until completion or confirmed device removal.
     const auto removed = [&] {
         return device.device12 && FAILED(device.device12->GetDeviceRemovedReason());
     };
-    if (removed()) return;
+    if (removed()) return true;
     if (device.device11 != nullptr) {
         ID3D11DeviceContext* context{};
         device.device11->GetImmediateContext(&context);
@@ -319,11 +321,17 @@ void drain_transport_work(TransportDevice& device, const std::uint64_t pending) 
     bool warned{};
     const auto start = GetTickCount64();
     for (;;) {
-        if (removed()) return;
+        if (removed()) return true;
         if (!signaled && device.queue12 && device.fence12)
             signaled = SUCCEEDED(device.queue12->Signal(device.fence12, target));
         const auto completed = device.fence12 ? device.fence12->GetCompletedValue() : 0;
-        if (signaled && completed >= target) return;
+        if (signaled && completed >= target) return true;
+        if (wait_ms != dcs_transport_release_wait_forever && GetTickCount64() - start >= wait_ms) {
+            trace_event("Transport release gave up waiting for private DX12 work after %u ms fence=%llu completed=%llu "
+                "signaled=%u; resources kept, released on a later call", wait_ms, static_cast<unsigned long long>(target),
+                static_cast<unsigned long long>(completed), signaled ? 1U : 0U);
+            return false;
+        }
         if (!warned && GetTickCount64() - start >= 2000U) {
             trace_event("Transport release still waiting for private DX12 work fence=%llu completed=%llu signaled=%u; retaining resources",
                 static_cast<unsigned long long>(target), static_cast<unsigned long long>(completed),
@@ -1486,6 +1494,8 @@ bool evaluate_d3d11_via_d3d12(
             }
         }
     } nr_attempt{settings, view_id};
+    // DCS VR Control: SR only (the caller holds NR off and has reset its history).
+    if (settings.dcs_nr_suppressed) nr_attempt.attempted = true;
     auto transport_settings = settings;
     if (!transport_settings.enabled && transport_settings.nr_enabled) {
         // NR-only mode still runs the game's SR feature through transport.
@@ -1946,7 +1956,11 @@ bool evaluate_d3d11_via_d3d12(
     }
 
     bool nr_before_succeeded{};
-    if (nr_before) {
+    if (nr_before && settings.dcs_nr_suppressed) {
+        // DCS VR Control: SR only. Same textures and private SR feature as with NR; the NR pass is skipped.
+        if (measure_dlss) device->command_list12->EndQuery(slot.dlss_timing_heap, D3D12_QUERY_TYPE_TIMESTAMP, 4U);
+        slot.dlss_nr_timing_foveated = settings.nr_foveated;
+    } else if (nr_before) {
         if (measure_dlss) device->command_list12->EndQuery(slot.dlss_timing_heap, D3D12_QUERY_TYPE_TIMESTAMP, 4U);
         slot.dlss_nr_timing_foveated = settings.nr_foveated;
         transition(device->command_list12, slot.nr_color.resource12,
@@ -2225,7 +2239,7 @@ bool evaluate_d3d11_via_d3d12(
     }
 
     bool nr_succeeded{};
-    if (settings.nr_enabled && !nr_before) {
+    if (settings.nr_enabled && !nr_before && !settings.dcs_nr_suppressed) {
         D3D11_BOX output_box{
             output_x + nr_geometry.base_x,
             output_y + nr_geometry.base_y,
@@ -2391,9 +2405,9 @@ bool evaluate_d3d11_via_d3d12(
     return true;
 }
 
-void release_d3d11_transport_view(const NgxHandle* const game_handle) noexcept {
+bool release_d3d11_transport_view(const NgxHandle* const game_handle, const std::uint32_t wait_ms) noexcept {
     D3D12NgxInterceptionScope private_dx12_scope;
-    if (game_handle == nullptr) return;
+    if (game_handle == nullptr) return true;
     const auto view_id = static_cast<DlssViewId>(
         reinterpret_cast<std::uintptr_t>(game_handle)
     );
@@ -2402,7 +2416,8 @@ void release_d3d11_transport_view(const NgxHandle* const game_handle) noexcept {
         for (auto iterator = device.views.begin();
              iterator != device.views.end(); ++iterator) {
             if (iterator->view_id != view_id) continue;
-            drain_transport_work(device, pending_work(*iterator));
+            // DCS VR Control: on timeout nothing is freed; the view stays whole for a later release.
+            if (!drain_transport_work(device, pending_work(*iterator), wait_ms)) return false;
             release_peripheral_dlaa_view(view_id);
             release_d3d12_view(view_id);
             for (auto& slot : iterator->slots) release_slot(slot);
@@ -2410,6 +2425,15 @@ void release_d3d11_transport_view(const NgxHandle* const game_handle) noexcept {
             break;
         }
     }
+    return true;
+}
+
+// DCS VR Control: drops the depth conversion's cached views of the game's depth
+// buffers (each keeps its buffer alive), e.g. the previous mission's.
+void dcs_flush_transport_depth_views() noexcept {
+    std::lock_guard lock(transport_mutex);
+    for (auto& device : transport_devices)
+        for (auto& cached : device.depth_source_views) { release(cached.srv); cached = {}; }
 }
 
 void release_d3d11_d3d12_transport() noexcept {

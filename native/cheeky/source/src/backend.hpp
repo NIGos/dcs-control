@@ -155,6 +155,8 @@ void finish_d3d12_streamline(
     bool succeeded
 ) noexcept;
 
+// DCS VR Control: drops the transport's cached depth views (d3d11_d3d12_transport.cpp).
+void dcs_flush_transport_depth_views() noexcept;
 void release_d3d11_resources() noexcept;
 void collect_d3d12_resources() noexcept;
 void release_d3d12_resources() noexcept;

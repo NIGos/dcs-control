@@ -52,7 +52,12 @@ void remember_d3d11_ngx_init(
     NgxResult& result
 ) noexcept;
 
-void release_d3d11_transport_view(const NgxHandle* game_handle) noexcept;
+// DCS VR Control: wait_ms bounds the wait for the view's private DX12 work; on
+// timeout nothing is released and false is returned (call again later).
+inline constexpr std::uint32_t dcs_transport_release_wait_forever = 0xFFFFFFFFU;
+inline constexpr std::uint32_t dcs_transport_release_wait_ms = 1500U;
+bool release_d3d11_transport_view(const NgxHandle* game_handle,
+    std::uint32_t wait_ms = dcs_transport_release_wait_ms) noexcept;
 void release_d3d11_d3d12_transport() noexcept;
 
 }  // namespace cheeky::foveated_dlss

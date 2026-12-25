@@ -116,6 +116,8 @@ struct Settings {
     std::uint32_t nr_depth_convention{};
     float nr_motion_scale_x_multiplier{1.0F};
     float nr_motion_scale_y_multiplier{1.0F};
+    // DCS VR Control (transient, never persisted): the D3D11 transport runs SR only and skips the NR pass.
+    bool dcs_nr_suppressed{};
 };
 
 inline bool uses_coordinated_center(const Settings& settings) noexcept {

@@ -28,11 +28,13 @@
 #include "peripheral_dlaa.hpp"
 #include "runtime.hpp"
 #include "settings.hpp"
+#include "dcs_hold_upscale.hpp"
 
 #include <Windows.h>
 #include <winver.h>
 #include <Psapi.h>
 #include <MinHook.h>
+#include <dxgi1_4.h>
 
 #include <algorithm>
 #include <array>
@@ -4026,6 +4028,8 @@ void prepare_d3d11_direct_peripheral(const D3D11RuntimeCallbacks& runtime,
     ));
 }
 
+#include "dcs_feature_ledger.inc"
+
 // Bound creation diagnostics per route and feature: first eight, then powers of two.
 // These report observed calls, not proof that a created feature was evaluated.
 template<class Fn, class Context>
@@ -4044,7 +4048,12 @@ NgxResult traced_feature_create(Fn original, Context context, std::uint32_t feat
         parameters ? get_ui(parameters,"OutHeight") : 0,
         parameters && (feature == 1 || feature == 13) ? get_ngx_integer_bits(parameters,"DLSS.Feature.Create.Flags") : 0,
         reinterpret_cast<void*>(original), context);
+    const auto dcs_vram_before = dcs_vram_sample(context);
     const auto result = original(context, feature, parameters, handle);
+    // D3D11 routes are the game's features (D3D12 creates include the private transport features).
+    dcs_trace_feature_create(route, feature, parameters, result, ngx_succeeded(result) && handle ? *handle : nullptr,
+        dcs_vram_before, dcs_vram_sample(context), GetTickCount64() - creation_started,
+        route < 2U && !dcs_materializing_feature);
     if (report) trace_event("FEATURE_CREATE end route=%s feature=%u(%s) count=%llu result=0x%08X handle=%p elapsed_ms=%llu",
         routes[route], feature, name, count, unsigned(result),
         ngx_succeeded(result) && handle ? *handle : nullptr, GetTickCount64()-creation_started);
@@ -4067,7 +4076,7 @@ NgxResult runtime_create_d3d11(const D3D11RuntimeCallbacks& runtime,
     const NgxOutputExtent output_extent{get_ui(parameters, "OutWidth"), get_ui(parameters, "OutHeight")};
     const auto result = traced_feature_create(original, context, feature, parameters, handle, 0);
     if (ngx_succeeded(result) && handle != nullptr && *handle != nullptr &&
-        feature == 1U) {
+        feature == 1U && !dcs_materializing_feature) {
         register_d3d11_game_feature(
             *handle,
             feature,
@@ -4091,6 +4100,7 @@ NgxResult hook_core_create_d3d11(
     const auto original = real_core_create_d3d11.load(std::memory_order_acquire);
     if (original == nullptr) return 0xBAD00007U;
     diagnostic_note_create(DiagnosticApi::d3d11);
+    if (NgxResult deferred{}; dcs_try_defer_d3d11_create(context, feature, parameters, handle, deferred)) return deferred;
 
     const NgxOutputExtent output_extent{get_ui(parameters, "OutWidth"), get_ui(parameters, "OutHeight")};
     const auto result = traced_feature_create(original, context, feature, parameters, handle, 1);
@@ -4133,6 +4143,8 @@ NgxResult evaluate_d3d11_impl(const D3D11RuntimeCallbacks& runtime,
     if (!dcs_quad_focus_processing_allowed(reinterpret_cast<DlssViewId>(handle), dcs_output,
             get_ui(parameters, "DLSS.Output.Subrect.Base.X"), get_ui(parameters, "DLSS.Output.Subrect.Base.Y"),
             get_ui(parameters, "OutWidth"), get_ui(parameters, "OutHeight"), dcs_reset_original)) {
+        // DCS VR Control: a deferred focus view whose proof is not ready yet never creates DCS's own feature.
+        if (NgxResult held{}; dcs_deferred_hold_unproven(runtime, context, handle, parameters, held)) return held;
         release_d3d11_transport_view(handle);
         skip_dlss_nr_history(reinterpret_cast<DlssViewId>(handle));
         struct ResetScope {
@@ -4156,6 +4168,8 @@ NgxResult evaluate_d3d11_impl(const D3D11RuntimeCallbacks& runtime,
 
     if (!settings.enabled &&
         !(settings.nr_enabled && settings.d3d11_use_d3d12_transport)) {
+        // DCS VR Control: DLSS 5 off in flight keeps a deferred focus view on the private D3D12 SR.
+        if (NgxResult kept{}; dcs_deferred_keep_transport(runtime, context, handle, parameters, settings, kept)) return kept;
         diagnostic_note_state(DiagnosticApi::d3d11, DiagnosticState::disabled);
         diagnostic_note_d3d11_execution_path(
             D3D11ExecutionPath::disabled_passthrough
@@ -4178,12 +4192,15 @@ NgxResult evaluate_d3d11_impl(const D3D11RuntimeCallbacks& runtime,
         );
     }
     if (settings.d3d11_use_d3d12_transport) {
+        // DCS VR Control: a deferred view's private SR uses DCS's creation-time DLSS parameters.
+        DcsDeferredCreateValuesScope dcs_create_values{handle, parameters};
         NgxPresetOverrideScope center_preset{
             parameters, settings.center_preset
         };
         if (evaluate_d3d11_via_d3d12(
                 context, handle, parameters, settings,
                 current_transport_ngx(runtime), transport_result)) {
+            dcs_deferred_transport_ok(handle); // DCS VR Control: ends a run of transport failures.
             release_d3d11_peripheral_dlaa_view(handle);
             diagnostic_note_d3d11_execution_path(
                 D3D11ExecutionPath::dx12_transport
@@ -4194,6 +4211,9 @@ NgxResult evaluate_d3d11_impl(const D3D11RuntimeCallbacks& runtime,
         }
     }
 
+    // DCS VR Control: a brief transport failure on an accepted deferred focus view never creates DCS's own feature.
+    if (NgxResult held{}; settings.d3d11_use_d3d12_transport &&
+        dcs_deferred_hold_transport_failure(context, handle, parameters, held)) return held;
     D3D11PeripheralDlaaResult peripheral{};
     prepare_d3d11_direct_peripheral(runtime,
         context,
@@ -4301,6 +4321,8 @@ NgxResult evaluate_d3d11_c_impl(const D3D11RuntimeCallbacks& runtime,
     if (!dcs_quad_focus_processing_allowed(reinterpret_cast<DlssViewId>(handle), dcs_output,
             get_ui(parameters, "DLSS.Output.Subrect.Base.X"), get_ui(parameters, "DLSS.Output.Subrect.Base.Y"),
             get_ui(parameters, "OutWidth"), get_ui(parameters, "OutHeight"), dcs_reset_original)) {
+        // DCS VR Control: a deferred focus view whose proof is not ready yet never creates DCS's own feature.
+        if (NgxResult held{}; dcs_deferred_hold_unproven(runtime, context, handle, parameters, held)) return held;
         release_d3d11_transport_view(handle);
         skip_dlss_nr_history(reinterpret_cast<DlssViewId>(handle));
         struct ResetScope {
@@ -4324,6 +4346,8 @@ NgxResult evaluate_d3d11_c_impl(const D3D11RuntimeCallbacks& runtime,
 
     if (!settings.enabled &&
         !(settings.nr_enabled && settings.d3d11_use_d3d12_transport)) {
+        // DCS VR Control: DLSS 5 off in flight keeps a deferred focus view on the private D3D12 SR.
+        if (NgxResult kept{}; dcs_deferred_keep_transport(runtime, context, handle, parameters, settings, kept)) return kept;
         diagnostic_note_state(DiagnosticApi::d3d11, DiagnosticState::disabled);
         diagnostic_note_d3d11_execution_path(
             D3D11ExecutionPath::disabled_passthrough
@@ -4346,12 +4370,15 @@ NgxResult evaluate_d3d11_c_impl(const D3D11RuntimeCallbacks& runtime,
         );
     }
     if (settings.d3d11_use_d3d12_transport) {
+        // DCS VR Control: a deferred view's private SR uses DCS's creation-time DLSS parameters.
+        DcsDeferredCreateValuesScope dcs_create_values{handle, parameters};
         NgxPresetOverrideScope center_preset{
             parameters, settings.center_preset
         };
         if (evaluate_d3d11_via_d3d12(
                 context, handle, parameters, settings,
                 current_transport_ngx(runtime), transport_result)) {
+            dcs_deferred_transport_ok(handle); // DCS VR Control: ends a run of transport failures.
             release_d3d11_peripheral_dlaa_view(handle);
             diagnostic_note_d3d11_execution_path(
                 D3D11ExecutionPath::dx12_transport
@@ -4362,6 +4389,9 @@ NgxResult evaluate_d3d11_c_impl(const D3D11RuntimeCallbacks& runtime,
         }
     }
 
+    // DCS VR Control: a brief transport failure on an accepted deferred focus view never creates DCS's own feature.
+    if (NgxResult held{}; settings.d3d11_use_d3d12_transport &&
+        dcs_deferred_hold_transport_failure(context, handle, parameters, held)) return held;
     D3D11PeripheralDlaaResult peripheral{};
     prepare_d3d11_direct_peripheral(runtime,
         context,
@@ -4469,9 +4499,25 @@ NgxResult evaluate_with_eye_calibration(ID3D11DeviceContext* context, const NgxH
                 handle, evaluated_width, evaluated_height, created_output.width, created_output.height,
                 static_cast<unsigned long long>(count));
     }
-    if (depth.outer && !is_d3d11_private_handle(handle))
+    bool dcs_first_evaluation{};
+    DcsVram dcs_first_before{};
+    if (depth.outer && !is_d3d11_private_handle(handle)) {
         log_ngx_exposure<ID3D11Resource>(11, handle, parameters);
+        // NGX allocates a feature's working set on its first evaluation, not at creation.
+        dcs_first_evaluation = dcs_ledger_evaluated(handle);
+        if (dcs_first_evaluation) {
+            dcs_release_superseded_views(handle); // the finished mission's private features, before this view makes its own
+            dcs_first_before = dcs_vram_sample(context);
+        }
+    }
     const auto result = invoke();
+    if (dcs_first_evaluation) {
+        const auto dcs_first_after = dcs_vram_sample(context);
+        trace_event("FEATURE_VRAM first-evaluation handle=%p result=0x%08X vram_before_mb=%.1f vram_after_mb=%.1f "
+            "delta_mb=%+.1f (whichever path evaluated it: the game's own feature or the transport)", handle,
+            unsigned(result), dcs_mb(dcs_first_before.usage), dcs_mb(dcs_first_after.usage),
+            dcs_delta_mb(dcs_first_before, dcs_first_after));
+    }
     // All temporary NGX parameters and private composites have been restored
     // before this point. Tag only the outer game evaluation's final output.
     if (depth.outer && eye_calibration_enabled() && ngx_succeeded(result) && parameters && !is_d3d11_private_handle(handle)) {
@@ -4487,9 +4533,11 @@ NgxResult evaluate_with_eye_calibration(ID3D11DeviceContext* context, const NgxH
     }
     return result;
 }
+#include "dcs_deferred_feature.inc"
+
 NgxResult runtime_release_d3d11(const D3D11RuntimeCallbacks& runtime, NgxHandle* const handle) {
     const auto original = runtime.release.load(std::memory_order_acquire);
-    release_d3d11_transport_view(handle);
+    release_d3d11_transport_view(handle, dcs_transport_release_wait_forever);
     release_d3d11_peripheral_dlaa_view(handle);
     unregister_d3d11_game_feature(handle);
     const auto view_id = static_cast<DlssViewId>(
@@ -4497,7 +4545,9 @@ NgxResult runtime_release_d3d11(const D3D11RuntimeCallbacks& runtime, NgxHandle*
     );
     unregister_stereo_view(view_id);
     forget_gaze_view(view_id);
-    return original == nullptr ? 0xBAD00007U : original(handle);
+    return dcs_traced_feature_release(0U, handle, [&]() -> NgxResult {
+        return original == nullptr ? 0xBAD00007U : original(handle);
+    });
 }
 
 template<std::size_t Slot> struct D3D11RuntimeHooks {
@@ -4560,8 +4610,9 @@ NgxResult hook_release_d3d11(NgxHandle* handle) {
 }
 
 NgxResult hook_core_release_d3d11(NgxHandle* const handle) {
+    if (NgxResult deferred{}; dcs_release_deferred_d3d11(handle, deferred)) return deferred;
     const auto original = real_core_release_d3d11.load(std::memory_order_acquire);
-    release_d3d11_transport_view(handle);
+    release_d3d11_transport_view(handle, dcs_transport_release_wait_forever);
     release_d3d11_peripheral_dlaa_view(handle);
     unregister_d3d11_game_feature(handle);
     const auto view_id = static_cast<DlssViewId>(
@@ -4569,7 +4620,9 @@ NgxResult hook_core_release_d3d11(NgxHandle* const handle) {
     );
     unregister_stereo_view(view_id);
     forget_gaze_view(view_id);
-    return original == nullptr ? 0xBAD00007U : original(handle);
+    return dcs_traced_feature_release(1U, handle, [&]() -> NgxResult {
+        return original == nullptr ? 0xBAD00007U : original(handle);
+    });
 }
 
 NgxResult runtime_create_d3d12(
@@ -6219,6 +6272,17 @@ template <typename T>
             real_core_release_d3d11,
             DiagnosticApi::d3d11
         );
+        // DCS VR Control: opaque deferred handles must never reach the core.
+        if (dcs_quad_focus_env()) {
+            installed |= install_direct_hook(core_runtime, "NVSDK_NGX_D3D11_EvaluateFeature",
+                reinterpret_cast<void*>(&hook_core_evaluate_d3d11), real_core_evaluate_d3d11, DiagnosticApi::d3d11);
+            installed |= install_direct_hook(core_runtime, "NVSDK_NGX_D3D11_EvaluateFeature_C",
+                reinterpret_cast<void*>(&hook_core_evaluate_d3d11_c), real_core_evaluate_d3d11_c, DiagnosticApi::d3d11);
+            installed |= install_direct_hook(core_runtime, "NVSDK_NGX_D3D11_Shutdown",
+                reinterpret_cast<void*>(&hook_core_shutdown_d3d11), real_core_shutdown_d3d11, DiagnosticApi::d3d11);
+            installed |= install_direct_hook(core_runtime, "NVSDK_NGX_D3D11_Shutdown1",
+                reinterpret_cast<void*>(&hook_core_shutdown_d3d11_1), real_core_shutdown_d3d11_1, DiagnosticApi::d3d11);
+        }
         installed |= install_direct_hook(
             core_runtime,
             "NVSDK_NGX_D3D12_CreateFeature",
@@ -6390,6 +6454,12 @@ void remember_original(
         CHEEKY_REPLACE("NVSDK_NGX_D3D12_Shutdown1", real_core_shutdown_d3d12_1, hook_core_shutdown_d3d12_1, DiagnosticApi::d3d12)
         CHEEKY_REPLACE("NVSDK_NGX_D3D11_CreateFeature", real_core_create_d3d11, hook_core_create_d3d11, DiagnosticApi::d3d11)
         CHEEKY_REPLACE("NVSDK_NGX_D3D11_ReleaseFeature", real_core_release_d3d11, hook_core_release_d3d11, DiagnosticApi::d3d11)
+        if (dcs_quad_focus_env()) {
+            CHEEKY_REPLACE("NVSDK_NGX_D3D11_EvaluateFeature", real_core_evaluate_d3d11, hook_core_evaluate_d3d11, DiagnosticApi::d3d11)
+            CHEEKY_REPLACE("NVSDK_NGX_D3D11_EvaluateFeature_C", real_core_evaluate_d3d11_c, hook_core_evaluate_d3d11_c, DiagnosticApi::d3d11)
+            CHEEKY_REPLACE("NVSDK_NGX_D3D11_Shutdown", real_core_shutdown_d3d11, hook_core_shutdown_d3d11, DiagnosticApi::d3d11)
+            CHEEKY_REPLACE("NVSDK_NGX_D3D11_Shutdown1", real_core_shutdown_d3d11_1, hook_core_shutdown_d3d11_1, DiagnosticApi::d3d11)
+        }
         CHEEKY_REPLACE("NVSDK_NGX_D3D12_CreateFeature", real_core_create_d3d12, hook_core_create_d3d12, DiagnosticApi::d3d12)
         CHEEKY_REPLACE("NVSDK_NGX_D3D12_EvaluateFeature", real_core_evaluate_d3d12, hook_core_evaluate_d3d12, DiagnosticApi::d3d12)
         CHEEKY_REPLACE("NVSDK_NGX_D3D12_ReleaseFeature", real_core_release_d3d12, hook_core_release_d3d12, DiagnosticApi::d3d12)

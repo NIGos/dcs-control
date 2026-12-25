@@ -600,7 +600,11 @@ void verify_transport(CheekyRuntimeCommandFn command, CheekyRuntimeSnapshotFn ge
 }
 }
 
+bool dcs_deferred_mode{};
+int dcs_deferred_scenario{};
+#include "dcs_deferred_tests.inc"
 #include "dcs_live_reload_host_tests.inc"
+
 int main(int argc, char** argv) {
     // The scenarios change DCSVR_QUAD_FOCUS inside this process: read it on every call (dcs_quad_focus_env.hpp).
     SetEnvironmentVariableW(L"DCSVR_QUAD_FOCUS_UNCACHED_FOR_TESTS", L"1");
@@ -627,6 +631,11 @@ int main(int argc, char** argv) {
             else if (arg == "--transport-release-drain") { transport = dx11 = release_drain = true; }
             else if (arg == "--transport-backpressure") { transport = dx11 = backpressure = true; }
             else if (arg == "--transport-forwarded") { transport = true; dx11 = true; forwarded_transport = true; }
+            else if (arg == "--transport-dcs-deferred") { transport = dx11 = dcs_deferred_mode = true; }
+            else if (arg == "--transport-dcs-deferred-unproven") { transport = dx11 = dcs_deferred_mode = true; dcs_deferred_scenario = 1; }
+            else if (arg == "--transport-dcs-deferred-nr-off") { transport = dx11 = dcs_deferred_mode = true; dcs_deferred_scenario = 2; }
+            else if (arg == "--transport-dcs-deferred-transport-fail") { transport = dx11 = dcs_deferred_mode = true; dcs_deferred_scenario = 4; }
+            else if (arg == "--transport-dcs-deferred-uneven") { transport = dx11 = dcs_deferred_mode = true; dcs_deferred_scenario = 8; }
             else if (arg == "--dcs-live-reload") dcs_live_reload_mode = true;
             else if (arg.starts_with("--openvr-late-")) {
                 openvr_version = static_cast<unsigned>(std::stoul(arg.substr(14)));
@@ -707,6 +716,11 @@ int main(int argc, char** argv) {
                 // public feature DLL, whose exports are also intercepted.
                 proc<void(*)(HMODULE, bool)>(GetModuleHandleW(L"_nvngx.dll"),
                     "CheekyFakeForwardTo")(fake_ngx, false);
+            }
+            if (dcs_deferred_mode) {
+                // DCS: the game calls the core, which dispatches DX11 features into the SR snippet.
+                SetEnvironmentVariableW(L"DCSVR_QUAD_FOCUS", L"1");
+                proc<void(*)(HMODULE)>(GetModuleHandleW(L"_nvngx.dll"), "CheekyFakeForwardDX11To")(fake_ngx);
             }
         }
         const auto runtime = LoadLibraryW(runtime_path.c_str());
@@ -841,6 +855,29 @@ int main(int argc, char** argv) {
             }
             require(hooked, "OTA hooks ready before transport evaluation");
             require(contains(snapshot(get), "Cached runtime loaded; use not observed"), "Loading alone does not claim override active");
+        }
+        if (dcs_deferred_mode && dcs_deferred_scenario == 8) { // DCS Control: GitHub #78
+            verify_dcs_deferred(command, get, attachment, device11.Get(), context11.Get(), fake_ngx,
+                directory / "CheekyFoveatedDLSS-Standalone.log", bin, dcs_deferred_scenario);
+            detach(attachment);
+            puts("PASS: DCS focus views of eyes with different sizes: both proven by size, DLSS 5 at each size, nothing made again, also after a mission change");
+            return 0;
+        }
+        if (dcs_deferred_mode && dcs_deferred_scenario == 4) { // DCS Control: transport failures (dcs_deferred_feature.inc)
+            verify_dcs_deferred(command, get, attachment, device11.Get(), context11.Get(), fake_ngx,
+                directory / "CheekyFoveatedDLSS-Standalone.log", bin, dcs_deferred_scenario);
+            detach(attachment);
+            puts("PASS: DCS deferred focus view with a failing transport: brief failures held, only a lasting one creates DCS's own feature");
+            return 0;
+        }
+        if (dcs_deferred_mode) {
+            verify_dcs_deferred(command, get, attachment, device11.Get(), context11.Get(), fake_ngx,
+                directory / "CheekyFoveatedDLSS-Standalone.log", bin, dcs_deferred_scenario);
+            detach(attachment);
+            puts(dcs_deferred_scenario == 1 ? "PASS: DCS deferred focus view before the Quad Views proof: private D3D12 SR without NR, NR on the same textures, never DCS's own feature"
+                : dcs_deferred_scenario == 2 ? "PASS: DCS deferred focus view with DLSS 5 off in flight: private D3D12 SR without NR, never DCS's own feature"
+                : "PASS: DCS deferred DX11 feature: no VRAM until evaluated, bounded bilinear hold without a layout, then materialized once, released once");
+            return 0;
         }
         if (transport) verify_transport(command, get, attachment, device11.Get(), context11.Get(), fake_ngx,
             directory / (uevr ? "CheekyFoveatedDLSS-UEVR.log" : optiscaler ? "CheekyFoveatedDLSS-OptiScaler.log" : "CheekyFoveatedDLSS-Standalone.log"),depth24,backpressure,init_failure, ota_only ? directory / "runtime" : std::filesystem::path{}, release_drain);
