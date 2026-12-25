@@ -3,7 +3,7 @@ using System.Text.Json;
 namespace DcsVr.Core;
 
 /// <summary>
-/// One-time changes to the profiles kept on this PC (the draft and the presets) when a new version changes a default
+/// One-time changes to the profiles kept on this PC (the draft, the presets and their copies as opened) when a new version changes a default
 /// that earlier versions stored explicitly. Each runs once per state folder: state root\migrations.json records it by
 /// its id. Nothing in the profile format changes (a key is taken out, or set to a value the earlier versions read), so
 /// the files stay readable by the version that wrote them. A value the pilot sets afterwards is kept: a migration never
@@ -21,7 +21,9 @@ namespace DcsVr.Core;
 /// undone on a guess); a record that is gone means a new state folder. The applied profile
 /// (managed\profiles\&lt;id&gt;\profile.json, part of the install record) is never rewritten: the editor shows it with the
 /// migrations of this start (<see cref="Applied"/>, <see cref="StartProfile"/>), keeps that as the draft, and Launch DCS
-/// applies it; the CLI's launch runs the same start (<see cref="AtStart"/>) and applies it at once.
+/// applies it; the CLI's launch runs the same start (<see cref="AtStart"/>) and applies it at once. A number whose meaning
+/// changed (<see cref="HorizontalFromAhead"/>) is read by the version that applied it, at every start until it is
+/// applied again (<see cref="Shown"/>).
 /// </summary>
 public static class ProfileMigrations
 {
@@ -200,7 +202,7 @@ public static class ProfileMigrations
         {
             if (record is null) break;
             // The returned presets this migration has not seen (their copy's record does not list it).
-            var unseen = returned is null ? [] : returned.Where(r => !r.Value.Contains(migration.Id)).Select(r => Path.Combine("presets", r.Key + ".json")).ToList();
+            var unseen = returned is null ? [] : returned.Where(r => !r.Value.Contains(migration.Id)).SelectMany(r => new[] { Path.Combine("presets", r.Key + ".json"), Path.Combine("presets", "opened", r.Key + ".json") }).ToList();
             var isDone = record.Done.Contains(migration.Id);
             // Relative paths of the files to do: those recorded as pending (then also the returned presets it has not seen);
             // else, done here before, only those returned presets; else every profile file now but the returned presets
@@ -229,8 +231,11 @@ public static class ProfileMigrations
 
     /// <summary>The migrations done here that run at a start (the app's editor, the CLI's launch), then the applied
     /// profile with those of this start (null: they change nothing in it, or it could not be read). The record says what
-    /// ran, so a later start (the app after a CLI launch) finds them done.</summary>
-    public static (IReadOnlyList<string> Ran, VrProfile? MigratedApplied) AtStart(string stateRoot, string? appliedProfilePath, Action<string>? log, IReadOnlyDictionary<string, IReadOnlyCollection<string>>? returned = null)
+    /// ran, so a later start (the app after a CLI launch) finds them done. <paramref name="appliedBy"/>: the version that
+    /// applied it (<see cref="TransactionJournal.AppVersion"/>), which alone decides <see cref="HorizontalFromAhead"/>
+    /// for it: at a later start its number still has the old meaning, and after going back and updating again a number
+    /// this version applied already has the new one. Null: not known, so with the updates of this start.</summary>
+    public static (IReadOnlyList<string> Ran, VrProfile? MigratedApplied) AtStart(string stateRoot, string? appliedProfilePath, Action<string>? log, IReadOnlyDictionary<string, IReadOnlyCollection<string>>? returned = null, string? appliedBy = null)
     {
         var fovea = appliedProfilePath is null ? null : PimaxFovea.ReadApplied(appliedProfilePath);
         var ran = Run(stateRoot, log, returned, fovea is { AsShown: true });
@@ -240,7 +245,9 @@ public static class ProfileMigrations
             var text = File.ReadAllText(appliedProfilePath);
             // On the monitor nothing of Pimax Play's is written, so no record says which version applied the profile: its
             // focus is kept at the start this update runs, and never again (From Pimax Play chosen later stays).
-            var migrated = ran.Count == 0 ? null : Applied(text, [.. ran.Where(id => id != PimaxFineKept || OnMonitor(text))]);
+            var ids = ran.Where(id => id != PimaxFineKept || OnMonitor(text)).ToList();
+            if (ReleaseVersion.Parse(appliedBy) is not null) { ids.Remove(HorizontalFromAhead); if (CountsFromOldCentre(appliedBy)) ids.Add(HorizontalFromAhead); }
+            var migrated = ids.Count == 0 ? null : Applied(text, ids);
             // Until it is applied again it is shown with the size it flies, at every start.
             try { migrated = PimaxFovea.KeepShown(migrated ?? JsonData.Deserialize<VrProfile>(text), fovea) ?? migrated; }
             catch (Exception e) when (e is JsonException or InvalidDataException or NotSupportedException) { }
@@ -252,6 +259,20 @@ public static class ProfileMigrations
             log?.Invoke($"Profile update: the applied profile could not be read ({e.Message}); it is shown as it is.");
             return (ran, null);
         }
+    }
+
+    /// <summary>The first version whose Horizontal position counts from straight ahead (0.8.2-beta1 and -beta2 did not yet).</summary>
+    private static readonly ReleaseVersion FromAheadSince = ReleaseVersion.Parse("0.8.2-beta3")!;
+    private static bool CountsFromOldCentre(string? appliedBy) =>
+        appliedBy != ProductInfo.Version && ReleaseVersion.Parse(appliedBy) is { } version && version.CompareTo(FromAheadSince) < 0;
+
+    /// <summary>The applied profile as the settings in effect read in this version: what "Undo changes" brings back. Its
+    /// file keeps what the version that applied it wrote; until it is applied again, the focus from Pimax Play's Fine mode
+    /// (<see cref="PimaxFovea.KeepShown(VrProfile, AppliedFovea?)"/>) and Horizontal position are read as that version did.</summary>
+    public static VrProfile Shown(AppliedProfile applied)
+    {
+        var shown = PimaxFovea.KeepShown(applied.Profile, applied.Fovea) ?? applied.Profile;
+        return CountsFromOldCentre(applied.Journal.AppVersion) ? Applied(JsonData.Serialize(shown), [HorizontalFromAhead]) ?? shown : shown;
     }
 
     /// <summary>An imported profile file (Import): the migrations whose change was released after the file was last
@@ -392,14 +413,15 @@ public static class ProfileMigrations
         file.StartsWith("presets" + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)
         && names.Contains(Path.GetFileNameWithoutExtension(file), StringComparer.OrdinalIgnoreCase);
 
-    /// <summary>The draft and every preset file, relative to the state root.</summary>
+    /// <summary>The draft, every preset file and its copy as opened (<see cref="PresetStore.OpenedPath"/>, which the Presets
+    /// page compares with the preset and puts back), relative to the state root.</summary>
     private static IEnumerable<string> ProfileFiles(string stateRoot)
     {
         if (File.Exists(Path.Combine(stateRoot, "draft.json"))) yield return "draft.json";
-        var presets = Path.Combine(stateRoot, "presets");
-        if (Directory.Exists(presets))
-            foreach (var file in Directory.EnumerateFiles(presets, "*.json"))
-                yield return Path.Combine("presets", Path.GetFileName(file));
+        foreach (var folder in new[] { "presets", Path.Combine("presets", "opened") })
+            if (Directory.Exists(Path.Combine(stateRoot, folder)))
+                foreach (var file in Directory.EnumerateFiles(Path.Combine(stateRoot, folder), "*.json"))
+                    yield return Path.Combine(folder, Path.GetFileName(file));
     }
 
     /// <summary>Applies <paramref name="migration"/> to the file (the draft's "profile" object, or a preset's root); true

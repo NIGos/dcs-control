@@ -328,6 +328,11 @@ template <class F>
 inline F Orig(int h) {
   return reinterpret_cast<F>(g_orig[h]);
 }
+// The same for our table hooks, called by whoever holds the slot (#62: d3ds::Onward).
+template <class F>
+inline F Fwd(Ctx* c, int h) {
+  return reinterpret_cast<F>(d3ds::Onward(c, &(*reinterpret_cast<void***>(c))[g_slot[h]], &g_orig[h]));
+}
 // Through c's own table (our hook when hooked, else whatever d3d11 has there).
 template <class F>
 inline F Table(Ctx* c, int h) {
@@ -350,7 +355,7 @@ void STDMETHODCALLTYPE H_OMSetBlendState(Ctx* c, ID3D11BlendState* b, const FLOA
     g_sh.sampleMask = mask;
     Foreign(kBlend);
   }
-  Orig<decltype(&H_OMSetBlendState)>(kBlend)(c, b, f, mask);
+  if (const auto to = Fwd<decltype(&H_OMSetBlendState)>(c, kBlend)) to(c, b, f, mask);
 }
 void STDMETHODCALLTYPE H_OMSetDepthStencilState(Ctx* c, ID3D11DepthStencilState* d, UINT ref) {
   if (Mine(c)) {
@@ -358,28 +363,28 @@ void STDMETHODCALLTYPE H_OMSetDepthStencilState(Ctx* c, ID3D11DepthStencilState*
     g_sh.stencilRef = ref;
     Foreign(kDepth);
   }
-  Orig<decltype(&H_OMSetDepthStencilState)>(kDepth)(c, d, ref);
+  if (const auto to = Fwd<decltype(&H_OMSetDepthStencilState)>(c, kDepth)) to(c, d, ref);
 }
 void STDMETHODCALLTYPE H_RSSetState(Ctx* c, ID3D11RasterizerState* r) {
   if (Mine(c)) {
     g_sh.rs = r;
     Foreign(kRS);
   }
-  Orig<decltype(&H_RSSetState)>(kRS)(c, r);
+  if (const auto to = Fwd<decltype(&H_RSSetState)>(c, kRS)) to(c, r);
 }
 void STDMETHODCALLTYPE H_IASetPrimitiveTopology(Ctx* c, D3D11_PRIMITIVE_TOPOLOGY t) {
   if (Mine(c)) {
     g_sh.topo = t;
     Foreign(kTopo);
   }
-  Orig<decltype(&H_IASetPrimitiveTopology)>(kTopo)(c, t);
+  if (const auto to = Fwd<decltype(&H_IASetPrimitiveTopology)>(c, kTopo)) to(c, t);
 }
 void STDMETHODCALLTYPE H_IASetInputLayout(Ctx* c, ID3D11InputLayout* l) {
   if (Mine(c)) {
     g_sh.il = l;
     Foreign(kIL);
   }
-  Orig<decltype(&H_IASetInputLayout)>(kIL)(c, l);
+  if (const auto to = Fwd<decltype(&H_IASetInputLayout)>(c, kIL)) to(c, l);
 }
 #define SH_SHADER(NAME, TYPE, OP, FIELD)                                                        \
   void STDMETHODCALLTYPE H_##NAME(Ctx* c, TYPE* s, ID3D11ClassInstance* const* ci, UINT nci) { \
@@ -387,7 +392,7 @@ void STDMETHODCALLTYPE H_IASetInputLayout(Ctx* c, ID3D11InputLayout* l) {
       g_sh.FIELD = nci == 0 ? static_cast<void*>(s) : kUnknown;                                 \
       Foreign(OP);                                                                              \
     }                                                                                           \
-    Orig<decltype(&H_##NAME)>(OP)(c, s, ci, nci);                                               \
+    if (const auto to = Fwd<decltype(&H_##NAME)>(c, OP)) to(c, s, ci, nci);                     \
   }
 SH_SHADER(VSSetShader, ID3D11VertexShader, kVS, vs)
 SH_SHADER(PSSetShader, ID3D11PixelShader, kPS, ps)
@@ -397,7 +402,7 @@ SH_SHADER(PSSetShader, ID3D11PixelShader, kPS, ps)
       StoreRange(g_sh.FIELD, s, n, reinterpret_cast<const void* const*>(v)); \
       Foreign(OP);                                                            \
     }                                                                         \
-    Orig<decltype(&H_##NAME)>(OP)(c, s, n, v);                                \
+    if (const auto to = Fwd<decltype(&H_##NAME)>(c, OP)) to(c, s, n, v);      \
   }
 SH_RANGE(VSSetConstantBuffers, ID3D11Buffer, kVSCB, vsCb)
 SH_RANGE(PSSetConstantBuffers, ID3D11Buffer, kPSCB, psCb)
@@ -430,7 +435,7 @@ inline void AfterTableCall(Ctx* c) {
 std::atomic<uint32_t> g_forgetGen{0};
 void STDMETHODCALLTYPE H_ClearState(Ctx* c) {
   Reset(c);
-  Orig<decltype(&H_ClearState)>(kHClearState)(c);
+  if (const auto to = Fwd<decltype(&H_ClearState)>(c, kHClearState)) to(c);
   d3ds::OmTouched();
   if (Mine(c)) g_sh.ForgetAll(), g_forgetGen.fetch_add(1, std::memory_order_relaxed);
   AfterTableCall(c);
@@ -448,7 +453,7 @@ void STDMETHODCALLTYPE H_ExecuteCommandList(Ctx* c, ID3D11CommandList* l, BOOL r
   Reset(c);
   const void* const outer = t_eclCaller;
   t_eclCaller = _ReturnAddress();
-  Orig<decltype(&H_ExecuteCommandList)>(kHExecuteCommandList)(c, l, restore);
+  if (const auto to = Fwd<decltype(&H_ExecuteCommandList)>(c, kHExecuteCommandList)) to(c, l, restore);
   t_eclCaller = outer;
   d3ds::OmTouched();
   if (Mine(c)) g_sh.ForgetAll();
@@ -461,7 +466,7 @@ void STDMETHODCALLTYPE H_ExecuteCommandList(Ctx* c, ID3D11CommandList* l, BOOL r
 // would take the hooks out again until the next swap.
 void STDMETHODCALLTYPE H_SwapDeviceContextState(Ctx* c, ID3DDeviceContextState* s, ID3DDeviceContextState** p) {
   Reset(c);
-  Orig<decltype(&H_SwapDeviceContextState)>(kHSwap)(c, s, p);
+  if (const auto to = Fwd<decltype(&H_SwapDeviceContextState)>(c, kHSwap)) to(c, s, p);
   d3ds::OmTouched();
   if (Mine(c)) g_sh.ForgetAll(), g_forgetGen.fetch_add(1, std::memory_order_relaxed);
   void** vt = *reinterpret_cast<void***>(c);
@@ -478,7 +483,7 @@ void STDMETHODCALLTYPE H_VSSetConstantBuffers1(Ctx* c, UINT s, UINT n, ID3D11Buf
     Shadow::Forget(g_sh.vsCb);
     if (g_count.load(std::memory_order_relaxed)) g_c.resets++;
   }
-  Orig<decltype(&H_VSSetConstantBuffers1)>(kHVSSetCB1)(c, s, n, b, f, k);
+  if (const auto to = Fwd<decltype(&H_VSSetConstantBuffers1)>(c, kHVSSetCB1)) to(c, s, n, b, f, k);
   if (Mine(c)) Shadow::Forget(g_sh.vsCb);
 }
 void STDMETHODCALLTYPE H_PSSetConstantBuffers1(Ctx* c, UINT s, UINT n, ID3D11Buffer* const* b, const UINT* f,
@@ -487,7 +492,7 @@ void STDMETHODCALLTYPE H_PSSetConstantBuffers1(Ctx* c, UINT s, UINT n, ID3D11Buf
     Shadow::Forget(g_sh.psCb);
     if (g_count.load(std::memory_order_relaxed)) g_c.resets++;
   }
-  Orig<decltype(&H_PSSetConstantBuffers1)>(kHPSSetCB1)(c, s, n, b, f, k);
+  if (const auto to = Fwd<decltype(&H_PSSetConstantBuffers1)>(c, kHPSSetCB1)) to(c, s, n, b, f, k);
   if (Mine(c)) Shadow::Forget(g_sh.psCb);
 }
 
@@ -802,7 +807,8 @@ bool RepatchLocked() {
     if (cur == kHooks[i] || d3ds::InPayload(cur)) continue;  // R48: not over a hook of ours
     if (!d3ds::AdoptableOrig(cur, g_seen[i])) continue;      // F1: nor over another program's (counted above)
     if (cur != g_orig[i]) g_switches.fetch_add(1, std::memory_order_relaxed);
-    g_orig[i] = g_seen[i] = cur;  // #62: a foreign hook seen at install is not adopted again after d3d11's entry
+    g_orig[i] = cur;
+    g_seen[i] = d3ds::SeenWhileIn(&vt[g_slot[i]], cur);  // #62: a foreign hook is adopted once, not again over ours
     g_buried &= ~(1u << i);
     d3ds::WriteTablePointer(&vt[g_slot[i]], kHooks[i]);
   }
@@ -1302,6 +1308,15 @@ bool Attach() {
     }
     Log("split filter: DCS context %p, table %p hooked; filtered ops 0x%x", static_cast<void*>(g_ctx.load()),
         static_cast<void*>(g_table), g_active);
+    std::string others;  // #62: who else hooks these entries (module and offset)
+    for (int i = 0; i < kHookCount; ++i) {
+      void* const under = g_orig[i];
+      if (!On(i) || !under || d3ds::InPayload(under) || d3ds::AdoptableOrig(under, nullptr)) continue;
+      char at[MAX_PATH + 32];
+      d3ds::DescribeAddress(under, at, sizeof(at));
+      others += std::string(others.empty() ? "" : ", ") + kSlotNames[i] + " = " + at;
+    }
+    if (!others.empty()) Log("split filter: another program hooks the same entries: %s; the filter went in over them", others.c_str());
   }
   g_sh.ForgetAll();
   MemoryBarrier();
@@ -1344,12 +1359,15 @@ void LogCounters(const char* label, double frames) {
   }
   Log("  split filter (%s): ops 0x%x, %.0f frames, %s%s; site calls %.0f/frame, skipped %.0f/frame (%.1f%%), foreign calls "
       "%.0f/frame, foreign invalidations %.1f/frame, table rewrites found at a site %.1f/frame (re-hooks %llu, "
-      "implementation switches %llu, refused over another hook of ours %llu), other context or not live %.0f/frame, "
+      "implementation switches %llu, refused over another hook of ours %llu, over another program's, all hooks %llu, loops with one opened %llu), other context or not live %.0f/frame, "
       "verify mismatches %llu",
       label, g_active, frames, Live() ? "live" : "not live", g_disabled.load() ? ", DISABLED" : "", calls / frames,
       skipped / frames, calls ? 100.0 * skipped / calls : 0.0, foreign / frames, c.resets / frames, c.lost / frames,
       static_cast<unsigned long long>(g_rewrites.load()), static_cast<unsigned long long>(g_switches.load()),
-      static_cast<unsigned long long>(g_oursOnTop.load()), c.other / frames, static_cast<unsigned long long>(mism));
+      static_cast<unsigned long long>(g_oursOnTop.load()),
+      static_cast<unsigned long long>(d3ds::g_foreignRearmRefused.load(std::memory_order_relaxed)),
+      static_cast<unsigned long long>(d3ds::g_loopsOpened.load(std::memory_order_relaxed)), c.other / frames,
+      static_cast<unsigned long long>(mism));
   for (int i = 0; i < kOpCount; ++i) {
     if (!c.calls[i] && !c.foreign[i]) continue;
     Log("    %-8s site calls/frame %7.0f  skipped %5.1f%%  foreign calls/frame %6.0f  mismatches %llu", kOpNames[i],

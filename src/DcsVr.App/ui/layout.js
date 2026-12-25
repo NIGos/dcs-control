@@ -257,11 +257,13 @@ const placeName = group => group ? (UI.groups[group].name) : '';
 // ---- The settings of the last launch and what changed since ----------------------------------------------------------
 /** What DCS started with: the take-off settings in flight, else the applied ones. */
 const launchBase = () => (state?.dcsRunning && flightLog?.open ? flightLog.takeoff : state?.appliedDraft) ?? null;
-/** Changes the next launch brings: in flight without those DCS already has. */
+/** Changes the next launch brings: in flight without those DCS already has. What was sent to DCS counts by the app's answer
+ *  (liveWaits), what was edited since by its tag. */
 function waitingChanges() {
-  const base = state?.dcsRunning ? liveBase || state?.appliedDraft : state?.appliedDraft; if (!base || !profile) return [];
-  const live = liveSet(), list = changesBetween(base, profile);
-  return liveMode() ? list.filter(c => !c.props.every(p => live.has(p))) : list;
+  const start = state?.appliedDraft; if (!start || !profile) return [];
+  if (!state.dcsRunning) return changesBetween(start, profile);
+  const live = liveSet(), held = changesBetween(start, profile).filter(c => c.props.some(p => liveWaits.has(p)));
+  return [...held, ...changesBetween(liveBase || start, profile).filter(c => !held.some(h => h.key === c.key) && !(liveMode() && c.props.every(p => live.has(p))))];
 }
 function renderChanges() {
   if (!profile || !state) return;
@@ -337,6 +339,9 @@ const LIVE_TABS = {
   smooth:['Smoothness', () => ['frameGenFactor','frameGenAdaptiveCadence','frameGen']]
 };
 let liveTab = 'color';
+/** A tab's settings on this route, and the tabs that have one: on a monitor the VR pages are hidden, and so are their rows here. */
+const liveSettings = id => LIVE_TABS[id][1]().filter(path => !groupHidden(fieldOf(path).group, profile));
+const liveTabs = () => Object.keys(LIVE_TABS).filter(id => liveSettings(id).length);
 /** The rows shown on the In flight page are the settings' own: they come from their tab and go back when the page is left. */
 const movedRows = new Map();
 function borrowRows(paths) {
@@ -350,17 +355,19 @@ function renderLivePage() {
   if (page !== 'live' || !profile || !state) return;
   const flying = Boolean(state.dcsRunning), ready = flying && state.launchReady;
   $('liveOff').hidden = ready; $('liveOn').hidden = !ready;
-  if (!ready) { returnRows(); $('liveOffText').textContent = flying ? 'This DCS runs without settings from DCS Control. Start it with Launch DCS to change settings in flight.' : 'While DCS runs, color, depth and sharpness change here at once.'; $('liveLaunch').hidden = flying; return; }
-  const paths = LIVE_TABS[liveTab][1](), now = [...movedRows.keys()].map(e => e.id.slice(8));
+  if (!ready) { returnRows(); $('liveOffText').textContent = flying ? 'This DCS runs without settings from DCS Control. Start it with Launch DCS to change settings in flight.' : profile.desktop ? 'While DCS runs, DLSS improvements change here at once.' : 'While DCS runs, color, depth and sharpness change here at once.'; $('liveLaunch').hidden = flying; return; }
+  const tabs = liveTabs(); if (!tabs.includes(liveTab)) liveTab = tabs[0];
+  const paths = liveSettings(liveTab), now = [...movedRows.keys()].map(e => e.id.slice(8));
   if (paths.join() !== now.join()) { const focus = document.activeElement?.id; borrowRows(paths); if (focus && document.activeElement?.id !== focus) $(focus)?.focus({preventScroll:true}); }
-  Object.keys(LIVE_TABS).forEach(id => { const b = $('liveTab-'+id), on = id === liveTab; b.setAttribute('aria-selected',String(on)); b.tabIndex = on ? 0 : -1; });
+  Object.keys(LIVE_TABS).forEach(id => { const b = $('liveTab-'+id), on = id === liveTab; b.hidden = !tabs.includes(id); b.setAttribute('aria-selected',String(on)); b.tabIndex = on ? 0 : -1; });
   $('liveRows').setAttribute('aria-labelledby','liveTab-'+liveTab);
   $('livePageToggle').checked = liveOn;
   const time = at => new Date(at).toLocaleTimeString('en-GB',{hour:'2-digit',minute:'2-digit'}), log = [...(flightLog?.entries ?? [])].reverse();
   $('liveLog').innerHTML = log.map(e => liveEntry(e, time(e.at))).join('') + `<li class="st0"><small>Take-off</small>${escape(state.presets?.active ? 'Preset '+state.presets.active : 'Settings at launch')}</li>`;
   $('takeoffBack').disabled = busy || !flightLog?.takeoff || !changedProps(flightLog.takeoff, profile).length;
   const waiting = waitingChanges(); $('liveWaiting').hidden = !waiting.length; $('liveWaitingList').innerHTML = waiting.map(c => changeRow(c,'back')).join('');
-  $('liveKeys').innerHTML = LIVE_KEYS.map(k => `<li><span>${escape(HOTKEYS[k].name[0].toUpperCase()+HOTKEYS[k].name.slice(1))}</span><b>${escape(hotkeyText(profile[k], HOTKEYS[k].fallback))}</b></li>`).join('');
+  $('liveKeysTitle').textContent = profile.desktop ? 'Keys in DCS' : 'Keys in the headset';
+  $('liveKeys').innerHTML = LIVE_KEYS.filter(k => HOTKEYS[k].used(profile)).map(k => `<li><span>${escape(HOTKEYS[k].name[0].toUpperCase()+HOTKEYS[k].name.slice(1))}</span><b>${escape(hotkeyText(profile[k], HOTKEYS[k].fallback))}</b></li>`).join('');
 }
 const entryText = (e, side) => describeProp(Object.keys(e.from)[0]).text({...profile, ...side});
 const liveEntry = (e, when, actions = `<button type="button" class="link-button" data-live-undo="${escape(e.id)}">Undo</button>`) => { const d = describeProp(Object.keys(e.from)[0]);
@@ -566,7 +573,7 @@ function initializeLayout() {
   // In flight.
   $('liveTabs').innerHTML = Object.entries(LIVE_TABS).map(([id,[name]]) => `<button type="button" role="tab" id="liveTab-${id}" data-live-tab="${id}" aria-controls="liveRows">${name}</button>`).join('');
   $('liveTabs').addEventListener('click',e => { const b = e.target.closest('[data-live-tab]'); if (!b) return; liveTab = b.dataset.liveTab; renderLivePage(); updateControls(); });
-  $('liveTabs').addEventListener('keydown',e => { const ids = Object.keys(LIVE_TABS), at = ids.indexOf(liveTab), next = {ArrowLeft:at-1,ArrowRight:at+1,Home:0,End:ids.length-1}[e.key]; if (next === undefined) return; e.preventDefault(); const b = $('liveTab-'+ids[(next+ids.length)%ids.length]); b.click(); b.focus(); });
+  $('liveTabs').addEventListener('keydown',e => { const ids = liveTabs(), at = ids.indexOf(liveTab), next = {ArrowLeft:at-1,ArrowRight:at+1,Home:0,End:ids.length-1}[e.key]; if (next === undefined) return; e.preventDefault(); const b = $('liveTab-'+ids[(next+ids.length)%ids.length]); b.click(); b.focus(); });
   $('livePageToggle').addEventListener('change',e => { $('liveToggle').checked = e.target.checked; $('liveToggle').dispatchEvent(new Event('change',{bubbles:true})); });
   $('liveFind').addEventListener('click',openSearch); $('takeoffBack').addEventListener('click',backToTakeoff); $('liveKeysChange').addEventListener('click',() => navigate('keys')); $('liveLaunch').addEventListener('click',() => $('launch').click());
   // Presets.

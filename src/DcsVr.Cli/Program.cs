@@ -161,7 +161,7 @@ try
             // going back is pending: the files may be the earlier version's, the app's next start decides.
             VrProfile? migrated = null;
             if (!new Rollback(service.StateRoot, null).GoingBackPending)
-                try { migrated = ProfileMigrations.AtStart(service.StateRoot, applied?.ProfilePath, line => Diagnostics.AppendAppLog(appLog, line)).MigratedApplied; }
+                try { migrated = ProfileMigrations.AtStart(service.StateRoot, applied?.ProfilePath, line => Diagnostics.AppendAppLog(appLog, line), appliedBy: applied?.Journal.AppVersion).MigratedApplied; }
                 catch (Exception e) when (e is IOException or UnauthorizedAccessException) { Console.Error.WriteLine("The profile update could not run: " + e.Message); }
             var (sync, process) = service.SyncAndLaunch(migrated, inventory, in2D);
             using (process) Console.WriteLine(sync.Message + (in2D ? " DCS launched in 2D." : " DCS launched."));

@@ -5,7 +5,9 @@
 // and the lenses drifting apart: every texel submitted must show the colour of its own direction, in both eyes, and
 // neither eye may get fewer pixels than its view asks for (patches 0049-0050). With Far depth, the right focus image a
 // little narrower than the left one: the warp must run on every frame that has depth (patch 0052). And with the focus
-// views' field of view handed back as DCS can: the next frame's, located while this one was drawn (patch 0054).
+// views' field of view handed back as DCS can: the next frame's, located while this one was drawn (patch 0054). And with
+// the runtime giving each eye another view from the fifth frame on (the lenses moved), in the same session or in a new one
+// (patch 0055): what is submitted must be the eye's view of that frame.
 // Usage: qv_frame_test <layer.dll> <empty folder>          every case, key 0 and key 1, each in a process of its own
 //        qv_frame_test <layer.dll> <folder> <case> <file>  one of them (settings.cfg in <folder>), its result to <file>
 #include "../quadviews-locate/pretend_runtime.h"
@@ -35,6 +37,11 @@ namespace {
         Unknown,      // the frame ends with a display time that was never located
         DrawnNext,    // the next frame's, and drawn with it (no DCS): it stands
     };
+    enum class Lenses {
+        Still,
+        Moved,       // each eye's field of view another one from the fifth frame on
+        MovedAnew,   // the same, with the session destroyed and a new one begun
+    };
     struct Case {
         const wchar_t* name;
         const char* settings;
@@ -46,6 +53,7 @@ namespace {
         bool tracked = false;
         Back back = Back::Own;
         const char* application = "DCS";
+        Lenses lenses = Lenses::Still;
     };
 #define COMMON "smoothen_focus_view_edges=0.2\ndcsvr_sharpen_taper=1\n"
     constexpr uint64_t Texels(Size s) { return uint64_t(s.w) * s.h * 8; }
@@ -86,6 +94,11 @@ namespace {
         BACK(L"next-dcs-world", STEADY, Back::Next, "DCS World"), BACK(L"first-of-two", STEADY, Back::FirstOfTwo),
         BACK(L"second-of-two", STEADY, Back::SecondOfTwo), BACK(L"unknown", STEADY, Back::Unknown),
         BACK(L"other-application", STEADY, Back::DrawnNext, "Another"),
+#define LENSES(name, settings, tracked, lenses) {name, settings, {}, {}, false, 0, "", true, tracked, Back::Own, "DCS", lenses}
+        LENSES(L"a+fixed-lenses", SCENE "force_no_eye_tracking=1\n", false, Lenses::Moved), LENSES(L"a+tracked-lenses", STEADY, true, Lenses::Moved),
+        LENSES(L"a+layers-lenses", LAYERS, true, Lenses::Moved), LENSES(L"b+far-lenses", FAR_DEPTH, true, Lenses::Moved),
+        LENSES(L"f+tracked-lenses", STEADY, true, Lenses::Moved), LENSES(L"a+fixed-session", SCENE "force_no_eye_tracking=1\n", false, Lenses::MovedAnew),
+        LENSES(L"b+tracked-session", STEADY, true, Lenses::MovedAnew), LENSES(L"a+far-session", FAR_DEPTH, true, Lenses::MovedAnew),
     };
     constexpr int Frames = 9;
     const Case* g_test = nullptr;
@@ -233,7 +246,7 @@ namespace {
     }
     double g_worst[2]{};     // the farthest texel of each eye, in levels
     uint64_t g_far[2]{}, g_texels[2]{};
-    bool g_small = false;
+    bool g_small = false, g_other = false;
     // Against the eye's true place in this frame, not what the layer says of it: both must be right.
     void CheckScene(uint32_t eye, const XrCompositionLayerProjectionView& view, bool whole) {
         const XrSwapchainSubImage& sub = view.subImage;
@@ -243,6 +256,8 @@ namespace {
         const uint32_t w = static_cast<uint32_t>(sub.imageRect.extent.width), h = static_cast<uint32_t>(sub.imageRect.extent.height);
         Need(w == c.info.width && h == c.info.height, "the whole image is shown");
         if (whole) g_small = g_small || w < uint32_t(1.1 * g_eyes.size[eye].width) || h < uint32_t(1.1 * g_eyes.size[eye].height);
+        if (whole)  // the eye's view as the runtime gives it now
+            for (int i = 0; i < 4; i++) g_other = g_other || std::fabs((&view.fov.angleLeft)[i] - (&g_eyes.fov[eye].angleLeft)[i]) > 1e-5f;
         const Tangent t(view.fov);
         for (uint32_t y = 0; y < h; y++)
             for (uint32_t x = 0; x < w; x++) {
@@ -408,6 +423,15 @@ namespace {
             }
         };
         makeChains(false);
+        // The lenses moved: every edge of each eye's view another one.
+        const auto moveLenses = [&] {
+            const double by[2][4] = {{1.07, 0.96, 1.03, 0.98}, {0.95, 1.04, 0.97, 1.05}};  // left, right, up, down
+            for (int e = 0; e < 2; e++)
+                for (int i = 0; i < 4; i++) {
+                    float& angle = (&g_eyes.fov[e].angleLeft)[i];
+                    angle = float(std::atan(std::tan(double(angle)) * by[e][i]));
+                }
+        };
         const float apart[2] = {g_eyes.inHead[0].position.x, g_eyes.inHead[1].position.x};
         // The head turns 1.5 degrees a frame, the gaze goes the other way, the lenses drift apart by 1 mm.
         const auto pose = [&](int f, float aside) {
@@ -434,6 +458,18 @@ namespace {
         Four next{};
         for (int f = 0; f < Frames; f++) {
             if (test->resize && (f == 3 || f == 6)) makeChains(f == 3);
+            if (test->lenses != Lenses::Still && f == 4) {
+                moveLenses();
+                if (test->lenses == Lenses::MovedAnew) {
+                    for (XrSwapchain& chain : chains) {
+                        Need(xrDestroySwapchain(chain) == XR_SUCCESS, "a swapchain is destroyed");
+                        chain = XR_NULL_HANDLE;
+                    }
+                    Need(xrDestroySession(session) == XR_SUCCESS && xrCreateSession(layer.instance, &sessionInfo, &session) == XR_SUCCESS &&
+                             xrBeginSession(session, &begin) == XR_SUCCESS, "a new session begins");
+                    makeChains(false);
+                }
+            }
             XrFrameState frameState{XR_TYPE_FRAME_STATE};
             Need(xrWaitFrame(session, nullptr, &frameState) == XR_SUCCESS && xrBeginFrame(session, nullptr) == XR_SUCCESS, "a frame begins");
             if (test->scene) pose(f, 0);
@@ -495,7 +531,8 @@ namespace {
             }
             if (farDepth) file << warped << " of " << Frames << " frames with the Far depth warp, focus " << sizes[2].w << "x" << sizes[2].h << " and " << sizes[3].w << "x" << sizes[3].h << "; ";
             file << (g_small ? "an eye's picture is smaller than its view asks for" : "each eye has the pixels its view asks for");
-            return file.good() && !g_small && g_texels[0] && g_texels[1] && !g_far[0] && !g_far[1] && (!farDepth || warped == Frames) ? 0 : 1;
+            if (g_other) file << "; a view was submitted that is not the eye's";
+            return file.good() && !g_small && !g_other && g_texels[0] && g_texels[1] && !g_far[0] && !g_far[1] && (!farDepth || warped == Frames) ? 0 : 1;
         }
         file.write(reinterpret_cast<const char*>(&live), sizeof(live));
         file.write(reinterpret_cast<const char*>(&left), sizeof(left));

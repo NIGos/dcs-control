@@ -295,7 +295,7 @@ public sealed partial record PupilShiftStatus(string State, string Summary, bool
             _ when path != "dual" && path != "legacy" && engineEvent == "stopped" => ("engine-stopped",
                 "Depth boost is paused, so depth is normal. Its in-flight key, a safety check or the setting turned it off."),
             _ when path == "waiting" => ("no-engine",
-                "Depth boost is waiting for Engine Optimizations' module to start. Until then depth is normal."),
+                "Depth boost is waiting for DCS Control's module in DCS to start. Until then depth is normal."),
             { Frames: > 0 } l when l.NoGaze == l.Frames => ("no-gaze", "No gaze arrives: the headset's eye tracking must be on. The scale stays normal."),
             { Mode: "realistic" } when sceneLess => ("no-scene", "Realistic mode got no distance from the scene, so depth is normal. Open the Engine Optimizations page and check that the module is loaded."),
             { Source: "constant" or "none" } l when l.VergenceState == "constant" => ("no-depth", "Both eyes' focus areas follow one shared gaze and no scene depth arrives, so the distance you look at cannot be measured. The scale stays normal."),

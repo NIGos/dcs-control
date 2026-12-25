@@ -1110,6 +1110,8 @@ window.runWebSmoke = async function(userGuide) {
     { const route = ui.profile.runtime, features = ui.featureState(ui.profile), title = path => ui.fields.find(f => f.path === path).title.replace(/<[^>]+>/g,'').trim();
       // Diagnostic hooks is a developer option: without developerOptions it loads at its safe value.
       select('Pimax',{engine:true,quad:true}); ui.profile.developerOptions = true; ui.invalidate(); $('launch').click(); await waitIdle();
+      { const beepsUsable = change => { const held = {...ui.profile}; Object.assign(ui.profile, change); const f = ui.fields.find(x => x.path === 'engineBeeps'), on = f.condition(ui.profile); Object.keys(ui.profile).forEach(k => { if (!(k in held)) delete ui.profile[k]; }); Object.assign(ui.profile, held); return on; };
+        check('Key beeps can be set with Engine Optimizations, or with a Color mode key alone',beepsUsable({engineOptimizations:true, colorModeKey:'Off'}) && !beepsUsable({engineOptimizations:false, colorModeKey:'Off'}) && beepsUsable({engineOptimizations:false, desktop:false, colorModeKey:'122:6'})); }
       check('Live: the applied profile lists its live settings (engine parts, Quad Views sharpening, Diagnostic hooks on) but not settings read at launch',ui.state.launchReady && ui.state.liveFields.includes('engineBeeps') && ui.state.liveFields.includes('engineShadowCache') && ui.state.liveFields.includes('engineDiagnosticHooks')
         && ui.state.liveFields.includes('quadSharpening') && ui.state.liveFields.includes('quadEdgeBlend') && !ui.state.liveFields.includes('foveaWidth') && !ui.state.liveFields.includes('quadTurbo') && !ui.state.liveFields.includes('quadFocusScale'));
       check('Live: nothing changes while DCS is not running (no switch, no tags)',$('liveSwitch').hidden && !document.body.classList.contains('live-mode') && liveTag('engineBeeps') === '');
@@ -1131,6 +1133,7 @@ window.runWebSmoke = async function(userGuide) {
         check('Live: an edit made while the app is busy is applied once it is free',held && applied && ui.profile.quadSharpening === .3); }
       edit('quadTurbo',!turbo); await ui.applyLive();
       check('Live: a setting read at launch waits for the next launch (the sharpening applied before is not listed again)',ui.liveStatus === 'Waits for the next launch: '+title('quadTurbo')+'.' && $('status').textContent === ui.liveStatus);
+      check('Live: what waits stays listed for the next launch, beside the count of what is live',$('trayText').textContent === '2 live in DCS. 1 change for the next launch: '+title('quadTurbo'));
       const r = await ui.request('liveApply',ui.draft());
       check('Live: the backend lists what is applied live and what waits, and keeps the applied profile for Launch DCS',r.applied.includes('engineBeeps') && r.waiting.includes('quadTurbo') && !r.waiting.includes('engineBeeps') && r.written.length === 0 && !ui.matchesApplied());
       $('liveToggle').click(); edit('engineBeeps',beeps);

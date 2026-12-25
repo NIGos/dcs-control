@@ -6,7 +6,7 @@ namespace DcsVr.Core;
 /// applied profile that only exist in the environment Launch DCS gives DCS (its OpenXR layers and variables) and so are not
 /// in that flight. Shown only when dcs.log and app.log prove it; whatever cannot be told apart gives nothing.</summary>
 /// <param name="Running">That DCS still runs; otherwise it was the last flight.</param>
-/// <param name="Keys">The named parts, as the page knows them: quad, dlss, framegen, pupil, depth.</param>
+/// <param name="Keys">The named parts, as the page knows them: quad, dlss, framegen, pupil, depth, panel.</param>
 public sealed partial record LaunchNotice(bool Running, string Text, string Todo, IReadOnlyList<string> Keys)
 {
     /// <summary>DCS ran with quad views all the same: Pimax's own or the pilot's own install, not this profile's.</summary>
@@ -20,7 +20,9 @@ public sealed partial record LaunchNotice(bool Running, string Text, string Todo
     public static readonly TimeSpan UpdateSpan = TimeSpan.FromHours(6);
 
     /// <summary>The parts of <paramref name="profile"/> that need Launch DCS. Not Pimax's own Quad Views, the engine and CPU
-    /// optimizations or 3D audio, which run from any start; DLSS 5 only where it works on the Quad Views focus area.</summary>
+    /// optimizations or 3D audio, which run from any start; DLSS 5 only where it works on the Quad Views focus area; the
+    /// headset panel only where the pilot chose it (with frame generation alone it is that part's own), as Launch DCS
+    /// loads it: with a key, or shown at start (GitHub #90).</summary>
     public static IReadOnlyList<(string Key, string Name)> Parts(VrProfile profile)
     {
         var p = profile.ForLaunch();
@@ -32,6 +34,7 @@ public sealed partial record LaunchNotice(bool Running, string Text, string Todo
             (p.FrameGen != FrameGeneration.Off, "framegen", "frame generation"),
             (p.UsesPupilShift, "pupil", "Pupil shift"),
             (p.UsesDepthBoost, "depth", "Depth boost"),
+            (p.HeadsetPanel && (p.DiagnosticOverlayAtStart || NeuralHotkeys.Bound(p.DiagnosticOverlayKey, NeuralHotkeys.DiagnosticDefault)), "panel", "the headset panel"),
         }.Where(x => x.On).Select(x => (x.Key, x.Name)).ToArray();
     }
 

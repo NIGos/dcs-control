@@ -16,7 +16,7 @@ namespace DcsVr.Tests;
 /// profile survives save and load; and (one fake PC per route) Live mode writes the values a full apply writes.
 /// Deterministic sampling keeps it short: each option on every route (the preset rotating) and on every preset (the route
 /// rotating); the run prints what it covered.</summary>
-static class SettingsMatrixTests
+static partial class SettingsMatrixTests
 {
     const string Lua = "options = {\n\t[\"graphics\"] = {\n\t\t[\"maxFPS\"] = 120,\n\t\t[\"sync\"] = true,\n\t\t[\"Upscaling\"] = \"TAA\",\n\t\t[\"width\"] = 2560,\n\t\t[\"height\"] = 1440,\n\t\t[\"fullScreen\"] = true,\n\t\t[\"aspect\"] = 1.7777777777778,\n\t},\n\t[\"miscellaneous\"] = {\n\t\t[\"launcher\"] = true,\n\t},\n\t[\"sound\"] = {\n\t\t[\"main_layout\"] = \"auto\",\n\t},\n\t[\"VR\"] = {\n\t\t[\"enable\"] = false,\n\t\t[\"openxr_quadView\"] = false,\n\t\t[\"custom_IPD_enable\"] = true,\n\t\t[\"custom_IPD\"] = 63.5,\n\t},\n}\n";
 
@@ -52,6 +52,9 @@ static class SettingsMatrixTests
         Pc Fixture() => pc ??= MakePc(workspace, Path.Combine(root, "settings-matrix"), "matrix");
         test("Settings matrix: every preset, route and option (one at a time, pairs of switches, numbers at their limits) validates, plans and writes valid files", () => Matrix(require, workspace, Fixture()));
         test("Settings matrix: Live mode writes what a full apply of the same draft writes, on every route", () => Live(require, workspace, root));
+        test("Route claims: on every route a usable setting does something and a greyed-out one says why", () => RoutesOffer(require, skip, workspace, root));
+        test("Route claims: on every route the Live tags are what Live mode does", () => RoutesLive(require, skip, workspace, root));
+        test("Route claims: in flight, what waits stays listed for the next launch", () => TrayInFlight(require, skip, workspace, root));
         // Found by the matrix: a DLSS 5 runtime file deleted or moved since it was chosen (and no saved copy) made the plan
         // throw a bare "Could not find a part of the path" instead of refusing it like every other missing component.
         test("Settings matrix: a DLSS 5 runtime file that is gone is refused with a message, not an I/O error", () =>
@@ -71,7 +74,7 @@ static class SettingsMatrixTests
 
     static string Make(string root, string relative, string text) { var path = PathPolicy.UnderRoot(root, relative); AtomicFile.WriteText(path, text); return path; }
 
-    static Pc MakePc(string workspace, string root, string name)
+    static Pc MakePc(string workspace, string root, string name, bool live = false)
     {
         var dist = Path.Combine(root, name, "dist");
         void Component(string relative, string content) { var path = Make(root, name + "/dist/components/" + relative, content); AtomicFile.WriteText(path + ".sha256", Hashing.FileSha256(path)); }
@@ -79,12 +82,12 @@ static class SettingsMatrixTests
         {
             Component(folder + "/dxgi.dll", "MZ matrix " + kind + " loader (fixture, never loaded)");
             Component(folder + "/CheekyFoveatedDLSS/CheekyFoveatedDLSSHost.dll", "MZ " + kind + " host (fixture)");
-            Component(folder + "/CheekyFoveatedDLSS/CheekyFoveatedDLSSRuntime.dll", "MZ " + kind + " runtime (fixture)");
+            Component(folder + "/CheekyFoveatedDLSS/CheekyFoveatedDLSSRuntime.dll", "MZ " + kind + " runtime (fixture)" + (live && kind == "focus" ? " DCS Control live reload NrGameExposure" : ""));
         }
-        Component("CheekyOpenXRLayer.dll", "MZ cheeky layer (fixture)"); Component("ofxr/XR_APILAYER_XRFrameBridge_diagnostic.dll", "MZ ofxr fork (fixture)");
+        Component("CheekyOpenXRLayer.dll", "MZ cheeky layer (fixture)"); Component("ofxr/XR_APILAYER_XRFrameBridge_diagnostic.dll", "MZ ofxr fork (fixture)" + (live ? $" {LiveSettings.FgModeMarker} {LiveSettings.FgNativeMarker} {LiveSettings.FgLiveContractMarker}{LiveSettings.FgLiveContract}" : ""));
         Component("dcsqvcull/DcsQvCull.dll", "MZ engine loader (fixture)"); Component("dcsqvcull/DcsQvCull.lua", "-- engine hook (fixture)");
         Component("dcsqvcull/" + "dcs_cpu_opt.dll", "MZ cpu opt (fixture)");
-        { var payload = Make(root, name + "/dist/components/dcsqvcull/DcsQvCullPayload.dll", ""); File.WriteAllBytes(payload, PayloadWithHrtf()); AtomicFile.WriteText(payload + ".sha256", Hashing.FileSha256(payload)); }
+        { var payload = Make(root, name + "/dist/components/dcsqvcull/DcsQvCullPayload.dll", ""); File.WriteAllBytes(payload, [.. PayloadWithHrtf(), .. live ? Encoding.Unicode.GetBytes("EdgeRepairLightMotion toggle_dlss.flag LampLight CockpitSpaceFamily") : []]); AtomicFile.WriteText(payload + ".sha256", Hashing.FileSha256(payload)); }
         Component("pupilshift/XR_APILAYER_DCSVR_pupil_shift.dll", "MZ pupil shift (fixture)");
         // Quad Views: the bundled provider's own manifest and settings.cfg, a fixture library (never loaded).
         var quadSource = Path.Combine(workspace, "external/quadviews/bin/x64/Release");

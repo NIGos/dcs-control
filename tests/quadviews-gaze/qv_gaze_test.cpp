@@ -1,10 +1,12 @@
 // Offline checks of native/quadviews/dcsvr_gaze.h: the saccade lead and the fixation deadzone of the eye-tracked
 // focus area, on simulated gaze at DCS's rendered frame rates with frame generation (45 FPS in 2X, 30 FPS in 3X), and the
 // saccade tail and lost-gaze ease (GitHub PR #26), checked against the filter before them when switched off.
-// And dcsvr_focus_area.h: which focus area a frame was drawn with, given what DCS hands back, and the log's line on it.
+// And dcsvr_focus_area.h: which focus area a frame was drawn with, given what DCS hands back, and the log's line on it;
+// and which eyes' views a frame has when the runtime gives others in flight.
 // Built and run by scripts/build-quadviews.ps1.
 #include <cmath>
 #include <cstdio>
+#include <limits>
 #include <memory>
 #include <random>
 #include <string>
@@ -790,6 +792,33 @@ int main() {
                                                "none known 1; pose of another frame 0"), "focus area: the log tells of an area it never handed out");
         for (int f = 0; f < 1000; ++f) handOut(*areas, Begin + (400 + f) * Step, float(f));
         Check(is(areas->Drawn(Begin + 300 * Step, 0, area(1.f, 0), turn(1.f)), area(1.f, 0)), "focus area: the history is bounded");
+    }
+    {
+        // The eyes' views of a display time: the last ones added for it or for one before.
+        const auto views = [](int64_t time, float wide) {
+            dcsvr::EyeViews v;
+            v.time = time;
+            for (dcsvr::FocusArea& a : v.area) a = {-wide * Rad, wide * Rad, wide * Rad, -wide * Rad};
+            return v;
+        };
+        const auto wide = [](const dcsvr::EyeViews& v) { return std::lround(v.area[1].right / Rad); };
+        auto history = std::make_unique<dcsvr::EyeViewHistory>();
+        history->Add(views(std::numeric_limits<int64_t>::min(), 50.f));
+        Check(wide(history->At(-5)) == 50 && wide(history->At(1000)) == 50, "eye views: the start's stand for every frame");
+        history->Add(views(2000, 48.f));
+        Check(wide(history->At(1999)) == 50 && wide(history->At(2000)) == 48 && wide(history->At(9000)) == 48,
+              "eye views: others stand from their display time on, the frame before keeps its own");
+        history->Add(views(2000, 47.f));
+        Check(wide(history->At(1999)) == 50 && wide(history->At(2000)) == 47, "eye views: a display time located again has the last ones");
+        for (int i = 0; i < 100; ++i) history->Add(views(3000 + i * 10, float(i % 40 + 1)));
+        Check(wide(history->At(3000 + 99 * 10)) == 20 && wide(history->At(3000 + 95 * 10 + 5)) == 16 && wide(history->At(0)) == 29,
+              "eye views: the history is bounded, and the oldest kept stand for a frame before it");
+        const float none = std::nanf("");
+        Check(dcsvr::Usable(dcsvr::FocusArea{-1.f, 1.f, 1.f, -1.f}) && !dcsvr::Usable(dcsvr::FocusArea{}) &&
+                  !dcsvr::Usable(dcsvr::FocusArea{none, 1.f, 1.f, -1.f}) && !dcsvr::Usable(dcsvr::FocusArea{1.f, -1.f, 1.f, -1.f}) &&
+                  dcsvr::Usable(dcsvr::FocusTurn{0.f, 0.f, 0.f, -1.f}) && !dcsvr::Usable(dcsvr::FocusTurn{0.f, 0.f, 0.f, 0.f}) &&
+                  !dcsvr::Usable(dcsvr::FocusTurn{none, 0.f, 0.f, 1.f}),
+              "eye views: an empty field of view, a rotation that is none and what is not finite are refused");
     }
     std::printf("%d failure(s)\n", failures);
     return failures == 0 ? 0 : 1;

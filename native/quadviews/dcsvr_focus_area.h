@@ -1,5 +1,5 @@
-// DCS Control: the field of view the submitted focus pictures were drawn with (copied in by scripts/build-quadviews.ps1;
-// patch 0054; tested by tests/quadviews-gaze and, in the built layer, by tests/quadviews-frame).
+// DCS Control: the fields of view the submitted pictures were drawn with (copied in by scripts/build-quadviews.ps1;
+// patches 0054 and 0055; tested by tests/quadviews-gaze and, in the built layer, by tests/quadviews-frame).
 //
 // DCS locates the next frame's views on its simulation thread while its render thread still draws this one, so what it
 // hands back for the focus views in xrEndFrame can be another frame's, where the gaze is by then. Shown there, the focus
@@ -7,6 +7,8 @@
 //  - the area handed back is one of this display time's (DCS may locate one time more than once): DCS drew with it;
 //  - it is not: the last one of this display time stands for it;
 //  - nothing is known of this display time: what DCS says stands.
+// The eyes' own views (EyeViewHistory): a runtime can give others while DCS runs, when the lenses are moved apart or a
+// setting of the headset's software changes. A frame shows the ones of its display time.
 // No allocation, one lock; xrLocateViews' thread writes, xrEndFrame's reads.
 #pragma once
 
@@ -26,9 +28,53 @@ struct FocusTurn {
     float x{}, y{}, z{}, w{1.f};
 };
 
+constexpr float SameAngle = 1e-5f;  // radians
+inline bool Same(const FocusArea& a, const FocusArea& b) {
+    const auto same = [](float x, float y) { return std::fabs(x - y) <= SameAngle; };
+    return same(a.left, b.left) && same(a.right, b.right) && same(a.up, b.up) && same(a.down, b.down);
+}
+// A field of view that can be drawn: finite, and not empty.
+inline bool Usable(const FocusArea& a) { return std::isfinite(a.left + a.right + a.up + a.down) && a.left < a.right && a.down < a.up; }
+// A rotation: finite, and not all zero.
+inline bool Usable(const FocusTurn& a) {
+    const float n = a.x * a.x + a.y * a.y + a.z * a.z + a.w * a.w;
+    return std::isfinite(n) && n > 1e-6f;
+}
+
+// Both eyes' views from a display time on, and each eye's turn in the head's frame.
+struct EyeViews {
+    int64_t time{};
+    FocusArea area[2];
+    FocusTurn turn[2];
+};
+class EyeViewHistory {
+  public:
+    void Add(const EyeViews& views) {
+        std::lock_guard lock(m_mutex);
+        m_views[m_next] = views;
+        m_next = (m_next + 1) % Size;
+        m_count = std::min(m_count + 1, Size);
+    }
+    // The views at a display time: the last ones added for it or for one before, else the oldest kept.
+    EyeViews At(int64_t time) const {
+        std::lock_guard lock(m_mutex);
+        EyeViews views;
+        for (uint32_t i = 0; i < m_count; ++i) {
+            views = m_views[(m_next + Size - 1 - i) % Size];
+            if (views.time <= time) break;
+        }
+        return views;
+    }
+
+  private:
+    static constexpr uint32_t Size = 32;
+    mutable std::mutex m_mutex;
+    EyeViews m_views[Size]{};
+    uint32_t m_next{}, m_count{};
+};
+
 class FocusAreas {
   public:
-    static constexpr float SameAngle = 1e-5f;             // radians
     static constexpr int64_t Kept = 1'000'000'000;        // ns of display time
     static constexpr int64_t ReportEvery = 30'000'000'000;  // ns
 
@@ -118,9 +164,7 @@ class FocusAreas {
         uint32_t otherTurn{}, noTurn{};
     };
     static bool Near(float a, float b) { return std::fabs(a - b) <= SameAngle; }
-    static bool Same(const FocusArea& a, const FocusArea& b) {
-        return Near(a.left, b.left) && Near(a.right, b.right) && Near(a.up, b.up) && Near(a.down, b.down);
-    }
+    static bool Same(const FocusArea& a, const FocusArea& b) { return dcsvr::Same(a, b); }
     static bool Same(const FocusTurn& a, const FocusTurn& b) {
         const float s = a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w < 0.f ? -1.f : 1.f;
         return Near(a.x, s * b.x) && Near(a.y, s * b.y) && Near(a.z, s * b.z) && Near(a.w, s * b.w);

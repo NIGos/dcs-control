@@ -39,6 +39,9 @@ namespace {
     bool g_tracker = false, g_gazeValid = false;
     XrPosef g_gaze = {{0.f, 0.f, 0.f, 1.f}, {}};
     const XrSpace BaseSpace = (XrSpace)3, HeadSpace = (XrSpace)4;
+    // A display time's views were asked for in both spaces. A layer below Quad Views that keeps the views of each display
+    // time (Cheeky's) would take the ones in the head's frame for DCS's.
+    bool g_bothSpaces = false;
 
     XrVector3f Turn(const XrQuaternionf& q, const XrVector3f& v) {
         const XrVector3f t{2 * (q.y * v.z - q.z * v.y), 2 * (q.z * v.x - q.x * v.z), 2 * (q.x * v.y - q.y * v.x)};
@@ -120,6 +123,10 @@ namespace {
     XrResult XRAPI_CALL BeginFrame(XrSession, const XrFrameBeginInfo*) { return XR_SUCCESS; }
     XrResult XRAPI_CALL LocateViews(XrSession, const XrViewLocateInfo* info, XrViewState* state, uint32_t capacity, uint32_t* count,
                                     XrView* views) {
+        static XrTime asked[2] = {-1, -1};
+        const bool head = info->space == HeadSpace;
+        asked[head] = info->displayTime;
+        if (asked[!head] == info->displayTime) g_bothSpaces = true;
         state->viewStateFlags = g_viewState;
         *count = 2;
         for (uint32_t i = 0; i < 2 && i < capacity; i++) {

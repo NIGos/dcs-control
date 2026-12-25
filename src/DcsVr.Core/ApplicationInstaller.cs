@@ -46,7 +46,6 @@ public sealed class ApplicationInstaller(string destination)
         if (Root.Equals(sourceRoot, StringComparison.OrdinalIgnoreCase) || Root.StartsWith(sourceRoot + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase) || sourceRoot.StartsWith(Root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
             throw new InvalidDataException("Source and destination must be separate application folders.");
         var manifest = VerifySource(sourceRoot);
-        var replaced = InstalledVersion();
         // Journals an earlier update left before its consolidated baseline (cut short while pruning) go first.
         PruneSuperseded();
         var journals = Live(Transactions.List());
@@ -62,6 +61,8 @@ public sealed class ApplicationInstaller(string destination)
                 throw new InvalidOperationException("The interrupted application update could not be rolled back" + (failed.Conflicts.Count > 0 ? " (" + failed.Conflicts[0] + ")" : "")
                     + ". Close DCS Control and anything using its folder, then run the setup again; if it keeps failing, report it with the logs.");
         if (interrupted.Length > 0) journals = Live(Transactions.List());
+        // Read here, not before: an update ended after its last file had already written the new version's number.
+        var replaced = InstalledVersion();
         if (journals.Any(j => j.Status is not ("applied" or "restored"))) throw new InvalidOperationException("Restore the interrupted application installation before updating.");
         var owned = CurrentOwned(journals);
         foreach (var entry in owned.Values) VerifyOwned(entry, Root);
