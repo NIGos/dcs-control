@@ -1320,7 +1320,7 @@ void LiveTests(Dev& D, ID3D11ComputeShader* cs) {
       D.c->Flush();
       eolive::FrameStep(D.c, f);
       eolive::WorkerRun(1e9);
-      Sleep(2);
+      Sleep(i < 50 ? 2 : 15);  // a capture is given up after 240 looks (FrameStep): seconds of them, for a PC full of other tests
     }
     return false;
   };
