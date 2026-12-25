@@ -15,7 +15,8 @@
 # compiler, its version and the build flags from the CMake cache: REVIEW_R5 #13), in a12-verified.stamp in the build
 # folder. When A12 is SKIPPED again with the same sources and toolchain (a build with DCS open, say), it counts as
 # verified and nothing re-runs: the binary A12 measures has not changed since it passed. A new compiler (an MSVC update,
-# a seeded toolchain) measures again. DCSC_FORCE_TESTS=1 ignores the stamp. BINAURAL_RT_RETRIES=0
+# a seeded toolchain) measures again. A signed release (DCSC_BUILD_KIND=release) and DCSC_FORCE_TESTS=1 ignore the stamp,
+# and a signed release does not count a pass recorded with it (scripts/test-cache.ps1, -NotForRelease). BINAURAL_RT_RETRIES=0
 # turns the re-runs off (a development build): A12 is then verified only by the stamp or a quiet ctest run.
 # -LockOwner <name>: the caller holds the quiet lock under that name (DCSC_LOCK_OWNER), scripts/quiet-lock.ps1.
 param([string]$DumpDir, [string]$LockOwner)
@@ -32,7 +33,7 @@ if ($LASTEXITCODE -ne 0) { throw 'BinauralCore configuration failed.' }
 & $wrapper cmake --build $build --parallel (Get-BuildJobs)
 if ($LASTEXITCODE -ne 0) { throw 'BinauralCore build failed.' }
 $testSources = @((Join-Path $workspaceRoot 'native/binaural'))  # its data and the C# fixture included
-$testFingerprint = Get-NativeTestFingerprint $build $testSources -NoDcs
+$testFingerprint = Get-NativeTestFingerprint $build $testSources -NoDcs -Machine
 $skipMark = 'SKIPPED (PC busy'
 # The timing part of each test that can print $skipMark, as its own run.
 $timingReruns = @{ binaural_core = @('binaural_core_test.exe', '--real-time'); binaural_room = @('binaural_room_test.exe', '--cpu') }
@@ -78,6 +79,7 @@ function Get-CpuLoad {
     catch { return -1 }
 }
 if ($DumpDir -or -not (Test-NativeTestsCurrent $build $testFingerprint)) {
+    Clear-NativeTestsPassed $build
     if ($DumpDir) { $env:BINAURAL_DUMP_DIR = $DumpDir }
     $timingSkip = Get-TimingSkipReason
     try {
@@ -102,16 +104,16 @@ if ($DumpDir -or -not (Test-NativeTestsCurrent $build $testFingerprint)) {
         Write-Host "A12 NOT VERIFIED: binaural_core (A12) and binaural_room did not run ($timingSkip). The test cache was not saved."
     } else {
         $busy = @(Get-BusySkippedTests $lines)
-        $verified = -not $busy.Count
+        $verified = -not $busy.Count; $byStamp = $false
         $attempts = 3
         if ($env:BINAURAL_RT_RETRIES -match '^\d+$') { $attempts = [int]$env:BINAURAL_RT_RETRIES }
         # A12 is a timing measure: no re-runs while the pilot uses the PC or someone else holds the quiet lock.
         if (-not $verified -and $attempts -gt 0 -and -not (Test-TimingAllowed 'A12 real-time re-runs' $LockOwner)) { $attempts = 0 }
         if ($verified) {
             Set-Content -LiteralPath $a12Stamp -Value $sourcesHash -Encoding ascii
-        } elseif ($env:DCSC_FORCE_TESTS -ne '1' -and (Test-Path -LiteralPath $a12Stamp) -and (Get-Content -LiteralPath $a12Stamp -Raw).Trim() -eq $sourcesHash) {
+        } elseif ($env:DCSC_FORCE_TESTS -ne '1' -and $env:DCSC_BUILD_KIND -ne 'release' -and (Test-Path -LiteralPath $a12Stamp) -and (Get-Content -LiteralPath $a12Stamp -Raw).Trim() -eq $sourcesHash) {
             Write-Host ("A12 real time: a scene was SKIPPED on a busy PC, but A12 already passed on these binaural sources and toolchain ({0}, {1:yyyy-MM-dd HH:mm}): verified, no re-runs (DCSC_FORCE_TESTS=1 measures again)." -f $sourcesHash.Substring(0, 12), (Get-Item -LiteralPath $a12Stamp).LastWriteTime)
-            $verified = $true
+            $verified = $true; $byStamp = $true
         } elseif ($attempts -eq 0) {
             Write-Host "A12 real time: a scene was SKIPPED on a busy PC; no re-runs (BINAURAL_RT_RETRIES=0)."
         } else {
@@ -138,7 +140,7 @@ if ($DumpDir -or -not (Test-NativeTestsCurrent $build $testFingerprint)) {
             if ($verified) { Set-Content -LiteralPath $a12Stamp -Value $sourcesHash -Encoding ascii }
         }
         if ($verified) {
-            Save-NativeTestsPassed $build $testFingerprint
+            Save-NativeTestsPassed $build $testFingerprint -NotForRelease:$byStamp
         } else {
             Write-Host "A12 NOT VERIFIED: a real-time scene of $($busy -join ', ') was SKIPPED on a busy PC in every run ($attempts re-runs). Run 'binaural_core_test --real-time' and 'binaural_room_test --cpu' on a quiet PC (or BINAURAL_RT_STRICT=1). The test cache was not saved."
         }

@@ -332,46 +332,10 @@ try {
     $gateAt = $bu.IndexOf('Get-CtestGateCode $runOptions -Hold'); $runAt = $bu.IndexOf('& $ctest @runOptions')
     Check 'build-upstream.ps1: gate right before the direct ctest' ($gateAt -gt 0 -and $runAt -gt $gateAt)
     Check 'build-upstream.ps1: no other direct ctest call' (([regex]::Matches($bu, '&\s*\$ctest\b')).Count -eq 1)
-    # The builds that run alone-labelled tests: -LE alone first, the -L alone run left out on a skip reason, no record then
-    foreach ($b in 'build-pupil-shift.ps1', 'build-dcsqvcull.ps1', 'build-binaural.ps1', 'build-upstream.ps1') {
-        $src = Get-Content -LiteralPath (Join-Path $PSScriptRoot $b) -Raw
-        Check "${b}: functional run (-LE alone), then timing run (-L alone) unless Get-TimingSkipReason" (($src.Contains("'-LE', 'alone'") -or $src.Contains('-LE alone')) -and ($src.Contains("'-L', 'alone'") -or $src.Contains('-L alone')) -and $src.Contains('Get-TimingSkipReason') -and $src.Contains('Write-TimingTestsSkipped'))
-    }
-
-    # Pupil shift in two calls (build-release.ps1): the functional tests are left out of the second only under the first's
-    # run id and inputs, and only the timing run records a pass
-    $pupil = (Get-Content -LiteralPath (Join-Path $PSScriptRoot 'build-pupil-shift.ps1') -Raw).Replace("`r`n", "`n")
-    $r = & pwsh -NoProfile -Command "try { & '$(Join-Path $PSScriptRoot 'build-pupil-shift.ps1')' -FunctionalOnly; 'NOTHROW' } catch { `$_.Exception.Message }"
-    Check 'build-pupil-shift.ps1: -FunctionalOnly without -RunId stops before building' (($r | Select-Object -Last 1) -match '-FunctionalOnly needs -RunId')
-    Check 'build-pupil-shift.ps1: the functional stamp holds the run id and the inputs, and is cleared before a run' ($pupil.Contains('$functionalRun = "$RunId $testFingerprint"') -and
-        $pupil.Contains('if ($RunId -and -not $FunctionalOnly -and (Test-Path -LiteralPath $functionalStamp) -and (Get-Content -LiteralPath $functionalStamp -Raw).Trim() -eq $functionalRun)') -and
-        $pupil.IndexOf('Remove-Item -LiteralPath $functionalStamp') -lt $pupil.IndexOf('-LE alone --parallel'))
-    Check 'build-pupil-shift.ps1: the functional call returns before the timing run and the record of a pass' ($pupil.IndexOf('if ($FunctionalOnly) { Write-Host') -gt 0 -and
-        $pupil.IndexOf('if ($FunctionalOnly) { Write-Host') -lt $pupil.IndexOf('--no-tests=error -L alone') -and $pupil.IndexOf('if ($FunctionalOnly) { Write-Host') -lt $pupil.IndexOf('Save-NativeTestsPassed'))
-    $rel = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'build-release.ps1') -Raw
-    Check 'build-release.ps1: both pupil shift calls, one new run id, the second after the first has ended' (([regex]::Matches($rel, 'RunId = \$pupilRun')).Count -eq 2 -and $rel.Contains('$pupilRun = [guid]::NewGuid()') -and
-        $rel.IndexOf("'pupil-shift-functional' 'build-pupil-shift.ps1' @{ FunctionalOnly = `$true") -lt $rel.IndexOf("'pupil-shift' 'build-pupil-shift.ps1' @{ RunId"))
-
-    # DcsQvCull in two calls as well (build-release.ps1): its timing run only after the publish and cargo beside the first
-    # have ended (they hold no part of the lane, so the exclusive lock does not keep them away)
-    $dq = (Get-Content -LiteralPath (Join-Path $PSScriptRoot 'build-dcsqvcull.ps1') -Raw).Replace("`r`n", "`n")
-    $r = & pwsh -NoProfile -Command "try { & '$(Join-Path $PSScriptRoot 'build-dcsqvcull.ps1')' -FunctionalOnly; 'NOTHROW' } catch { `$_.Exception.Message }"
-    Check 'build-dcsqvcull.ps1: -FunctionalOnly without -RunId stops before building' (($r | Select-Object -Last 1) -match '-FunctionalOnly needs -RunId')
-    Check 'build-dcsqvcull.ps1: the functional stamp holds the run id and the inputs, is cleared before a run and written only with the GPU groups run' ($dq.Contains('$functionalRun = "$RunId $testFingerprint"') -and
-        $dq.Contains('$functionalPassed = $RunId -and -not $FunctionalOnly -and (Test-Path -LiteralPath $functionalStamp) -and (Get-Content -LiteralPath $functionalStamp -Raw).Trim() -eq $functionalRun') -and
-        $dq.IndexOf('Remove-Item -LiteralPath $functionalStamp') -gt 0 -and $dq.IndexOf('Remove-Item -LiteralPath $functionalStamp') -lt $dq.IndexOf('-LE alone @gpuSkip') -and
-        $dq.Contains('if ($testExit -eq 0 -and $RunId -and -not $gpuSkip) { Set-Content -LiteralPath $functionalStamp'))
-    $dqReturn = $dq.IndexOf('Write-Host "DcsQvCull functional tests passed ($RunId); the timing tests are the second call''s."')
-    Check 'build-dcsqvcull.ps1: the functional call returns before the timing run and the record of a pass' ($dqReturn -gt 0 -and
-        $dqReturn -lt $dq.IndexOf('--no-tests=error -L alone') -and $dqReturn -lt $dq.IndexOf('Save-NativeTestsPassed') -and $dqReturn -lt $dq.IndexOf("Save-BuildStamp 'dcsqvcull'"))
-    $relN = $rel.Replace("`r`n", "`n")
-    $dqFirst = $relN.IndexOf("Start-NativeBuild 'dcsqvcull-functional' 'build-dcsqvcull.ps1' @{ FunctionalOnly = `$true; RunId = `$dcsqvRun }")
-    $dqSecond = $relN.IndexOf("Start-NativeBuild 'dcsqvcull' 'build-dcsqvcull.ps1' @{ RunId = `$dcsqvRun }")
-    $dqWait = if ($dqFirst -ge 0) { $relN.IndexOf('Wait-NativeBuilds $nativeBuilds', $dqFirst) } else { -1 }
-    Check 'build-release.ps1: both DcsQvCull calls, one new run id, the second alone after the first and its neighbours have ended' (([regex]::Matches($relN, 'RunId = \$dcsqvRun')).Count -eq 2 -and
-        $relN.Contains('$dcsqvRun = [guid]::NewGuid()') -and $dqFirst -gt 0 -and $dqWait -gt $dqFirst -and $dqSecond -gt $dqWait -and
-        $relN.IndexOf('Wait-NativeBuilds $nativeBuilds', $dqSecond) -lt $relN.IndexOf("'pupil-shift' 'build-pupil-shift.ps1' @{ RunId", $dqSecond) -and
-        -not $relN.Contains("Start-NativeBuild 'dcsqvcull' 'build-dcsqvcull.ps1')"))
+    # build-upstream.ps1 runs alone-labelled tests: -LE alone first, the -L alone run left out on a skip reason, no record then.
+    # The same of the DcsQvCull, pupil shift and BinauralCore builds, and their two calls in a release: test-native-suites.ps1
+    # runs them.
+    Check 'build-upstream.ps1: functional run (-LE alone), then timing run (-L alone) unless Get-TimingSkipReason' ($bu.Contains("'-LE', 'alone'") -and $bu.Contains("'-L', 'alone'") -and $bu.Contains('Get-TimingSkipReason') -and $bu.Contains('Write-TimingTestsSkipped'))
 
     # build-jobs.ps1: Get-BuildJobs waits once for a foreign lock, then counts as usual
     Set-Lock 'bench-runner, x'

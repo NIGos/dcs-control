@@ -41,6 +41,24 @@ $personalRegexes = [ordered]@{}
 foreach ($patternName in $personal.Patterns.Keys) {
     $personalRegexes[$patternName] = [regex]::new($personal.Patterns[$patternName], [Text.RegularExpressions.RegexOptions]'IgnoreCase, CultureInvariant, Compiled')
 }
+# The patterns are matched in compiled code: PowerShell reads through every string it hands to a method as an argument, and
+# with whole files as arguments that took minutes, many times what the matching itself takes.
+Add-Type -TypeDefinition @'
+using System;
+using System.Text;
+using System.Text.RegularExpressions;
+public static class ArchiveText {
+    // The first pattern found in a file's bytes (-1: none): over the Latin-1 text, and over a UTF-16 reading when the
+    // bytes have NULs (UTF-16 text, binaries).
+    public static int FirstMatch(byte[] bytes, Regex[] patterns) {
+        string text = Encoding.Latin1.GetString(bytes);
+        string wide = Array.IndexOf(bytes, (byte)0) >= 0 ? Encoding.Unicode.GetString(bytes) : null;
+        for (int i = 0; i < patterns.Length; i++)
+            if (patterns[i].IsMatch(text) || (wide != null && patterns[i].IsMatch(wide))) return i;
+        return -1;
+    }
+}
+'@
 # An entry's path as the allow list names it: as it is, and without its archive's top folder (manager/, the release
 # folder), and in the release ZIP also without "<top>/files/", so a repository path in scripts/personal-data-allow.txt
 # covers its copy in either archive (docs/X.md ships as DcsControl-<v>-win-x64/files/docs/X.md). A file the release
@@ -60,17 +78,16 @@ function Assert-Clean([string]$name, [byte[]]$bytes, [string]$entryName) {
     foreach ($needle in $needles) {
         if ($text.IndexOf([string]$needle.Text, [StringComparison]$needle.Comparison) -ge 0) { throw "$name holds $($needle.What)." }
     }
-    # The patterns over the Latin-1 text, and over a UTF-16 reading when the bytes have NULs (UTF-16 text, binaries).
-    $texts = @($text); if ([Array]::IndexOf($bytes, [byte]0) -ge 0) { $texts += [Text.Encoding]::Unicode.GetString($bytes) }
     if (-not $entryName) { $entryName = $name }
     # Upstream trees in the sources ZIP are third parties' published sources: their authors' e-mail addresses are theirs
     # to publish. Every address pattern (the shared 'email' and any local one whose regex matches an '@', such as a
     # generic gmail pattern) is skipped there; every other pattern still applies.
     $upstream = $entryName.StartsWith('upstream/', [StringComparison]::OrdinalIgnoreCase)
-    foreach ($patternName in $personalRegexes.Keys) {
-        if ($upstream -and ($patternName -eq 'email' -or $personalRegexes[$patternName].ToString().Contains('@'))) { continue }
-        if (Test-PersonalAllowed $patternName $entryName) { continue }
-        foreach ($candidate in $texts) { if ($personalRegexes[$patternName].IsMatch($candidate)) { throw "$name holds personal data ($patternName, scripts/personal-data-patterns.ps1). Remove it, or allow a false positive in scripts/personal-data-allow.txt." } }
+    $names = @($personalRegexes.Keys | Where-Object {
+        -not ($upstream -and ($_ -eq 'email' -or $personalRegexes[$_].ToString().Contains('@'))) -and -not (Test-PersonalAllowed $_ $entryName) })
+    if ($names.Count) {
+        $hit = [ArchiveText]::FirstMatch($bytes, [regex[]]@($names | ForEach-Object { $personalRegexes[$_] }))
+        if ($hit -ge 0) { $patternName = $names[$hit]; throw "$name holds personal data ($patternName, scripts/personal-data-patterns.ps1). Remove it, or allow a false positive in scripts/personal-data-allow.txt." }
     }
 }
 # Names that must not be in a published archive, whatever the bytes. $kind: 'release' or 'sources'.

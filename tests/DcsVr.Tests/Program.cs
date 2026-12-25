@@ -683,15 +683,15 @@ Test("Leftovers: every component DCS Control shipped is known, so any version's 
     Require(known.Count >= 60 && known.All(h => h.Length == 64 && h.All(Uri.IsHexDigit)), "The embedded list loads: " + known.Count);
     Require(known.Contains("d9401877c6609106bd0d121eed5c29ecc5261e2c99378b1321ee16ad19ad3b0c"), "The Cheeky loader of 0.2.3-0.6.2");
     // This version's release folder only, when it was built here: packages of other versions and branches on disk do
-    // not decide the result. And only the components that can land in DCS's folders (the list build-release.ps1 records).
+    // not decide the result. And only the components that can land in DCS's folders (the list scripts/release-gates.ps1 records).
     var components = Path.Combine(workspace, "artifacts/release", $"DcsControl-{ProductInfo.Version}-win-x64", "files", "components");
     var recorded = Leftovers.RecordedComponentFolders;
     var built = Directory.Exists(components)
         ? Directory.EnumerateFiles(components, "*.sha256", SearchOption.AllDirectories).Where(p => recorded.Any(folder => Path.GetRelativePath(components, p).Replace(Path.DirectorySeparatorChar, '/').StartsWith(folder, StringComparison.OrdinalIgnoreCase))).ToArray() : [];
     var missing = built.Where(p => File.ReadAllText(p).Trim().Split(' ')[0] is { Length: 64 } h && !known.Contains(h)).ToArray();
     Require(missing.Length == 0, "Components built here but not in src/DcsVr.Core/KnownComponents.txt (scripts/build-release.ps1 adds them): " + string.Join(", ", missing.Take(5)));
-    var script = File.ReadAllText(Path.Combine(workspace, "scripts/build-release.ps1"));
-    Require(script.Contains("$recordedComponents = @(" + string.Join(", ", recorded.Select(folder => "'" + folder + "'")) + ")"), "build-release.ps1 records the same component folders as Leftovers.RecordedComponentFolders");
+    var script = File.ReadAllText(Path.Combine(workspace, "scripts/release-gates.ps1"));
+    Require(script.Contains("$RecordedComponentFolders = @(" + string.Join(", ", recorded.Select(folder => "'" + folder + "'")) + ")"), "release-gates.ps1 records the same component folders as Leftovers.RecordedComponentFolders");
 });
 Test("Release scripts: a signed release needs a clean tree, and the manifest names the commit", () =>
 {
@@ -699,8 +699,8 @@ Test("Release scripts: a signed release needs a clean tree, and the manifest nam
     // Refused before anything is checked, built or deleted, and only -AllowDirty lifts it.
     var refusal = release.IndexOf("if ($Sign -and -not $AllowDirty) {", StringComparison.Ordinal);
     Require(refusal > 0 && refusal < release.IndexOf("check-contracts.ps1", StringComparison.Ordinal) && refusal < release.IndexOf("Remove-Item", StringComparison.Ordinal), "a dirty tree stops a signed build first");
-    Require(release.Contains("[switch]$AllowDirty)") && release.Contains("status --porcelain") && release.Contains("if ($sourceChanges.Count) {"), "the check is git's own list of changed and untracked paths");
-    Require(release.Contains("if ($sourceCommit) { $manifest.commit = $sourceCommit }") && release.Contains("\"$sourceHead-dirty\""), "the manifest gets the commit, marked when the tree was not clean");
+    Require(release.Contains("[switch]$AllowDirty)") && release.Contains("= Read-SourceCommit $workspaceRoot") && release.Contains("if ($sourceChanges.Count) {"), "the check is git's own list of changed and untracked paths");
+    Require(release.Contains("if ($sourceCommit) { $manifest.commit = $sourceCommit }") && release.Contains("$sourceCommit = $checkout.Commit"), "the manifest gets the commit, marked when the tree was not clean");
     // The manifest is read strictly: the installer of this version knows the field, and a manifest without it still reads.
     const string file = "\"files\":[{\"path\":\"app.bin\",\"sha256\":\"00\",\"bytes\":1}]";
     var named = JsonData.Deserialize<ReleaseManifest>("{\"schemaVersion\":1,\"product\":\"DcsControl\",\"version\":\"0.6.7-preview\",\"commit\":\"0123abc-dirty\"," + file + "}");
@@ -712,14 +712,13 @@ Test("Release scripts: a signed build stops before packaging when KnownComponent
     // Review 2026-11-29 #5: the new lines are written (the record step), then a -Sign build stops before the ZIP, the
     // setup and the signatures, so the signed package is built at the commit that holds them.
     var release = File.ReadAllText(Path.Combine(workspace, "scripts", "build-release.ps1")).Replace("\r\n", "\n");
-    var written = release.IndexOf("[IO.File]::WriteAllText($knownList", StringComparison.Ordinal);
-    var stop = release.IndexOf("if ($Sign) {\n        throw \"$(@($added).Count) new component hash(es) were added to src/DcsVr.Core/KnownComponents.txt. Commit that file", StringComparison.Ordinal);
+    var written = release.IndexOf("Add-KnownComponents $knownList", StringComparison.Ordinal);
+    var stop = release.IndexOf("if ($Sign) { throw \"$($knownAdded.Count) new component hash(es) were added to src/DcsVr.Core/KnownComponents.txt. Commit that file", StringComparison.Ordinal);
     var zip = release.IndexOf("[IO.Compression.ZipFile]::CreateFromDirectory($releaseRoot", StringComparison.Ordinal);
     var signing = release.IndexOf("sign-release.ps1') -Files", StringComparison.Ordinal);
     Require(written > 0 && stop > written && zip > stop && signing > zip, "written, then -Sign stops, before the ZIP and the signing");
     // Audit 2026-12-08 F5: only a signed release labels its lines with the version; any other build is "dev <commit>".
-    Require(release.Contains("$knownLabel = if ($Sign) { $version } elseif", StringComparison.Ordinal) && release.Contains("\"$hash $component ($knownLabel)\"", StringComparison.Ordinal)
-        && !release.Contains("\"$hash $component ($version)\"", StringComparison.Ordinal), "a build without -Sign is labelled dev <commit>");
+    Require(release.Contains("$knownLabel = if ($Sign) { & (Join-Path $PSScriptRoot 'version.ps1') } else { Get-DeveloperLabel $checkout }", StringComparison.Ordinal), "a build without -Sign is labelled dev <commit>");
     var known = File.ReadAllText(Path.Combine(workspace, "src", "DcsVr.Core", "KnownComponents.txt"));
     foreach (var hash in new[] { "81d85197", "1c063099", "d1c838be", "0168e53c", "b264019c" })
         Require(known.Split('\n').Single(l => l.StartsWith(hash, StringComparison.Ordinal)).TrimEnd('\r').EndsWith(")", StringComparison.Ordinal)
