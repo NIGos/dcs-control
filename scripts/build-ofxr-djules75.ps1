@@ -82,7 +82,7 @@ $compileText = Update-PinnedText $compileText 'set(${PERMUTATION_OUTPUTS} ${PERM
 [IO.File]::WriteAllText($compilePath, $compileText)
 # Reproducible binaries: /Brepro on every compile and link, so two builds of the same sources give the same bytes (the
 # PE time stamp becomes a hash of the content) and a rebuild of unchanged sources adds no line to the list of known
-# components. The flags are given to the configuration, not put in a patch: the patch set stays what the fork's licence
+# components. The flags are given to the configuration, not put in the sources: these stay what the fork's licence
 # covers. CMake takes *_FLAGS_INIT only when it creates a build folder, so a folder configured without the flag is
 # deleted first and the cache is checked after the configuration.
 $reproFlags = @('-DCMAKE_C_FLAGS_INIT=/Brepro', '-DCMAKE_CXX_FLAGS_INIT=/Brepro', '-DCMAKE_SHARED_LINKER_FLAGS_INIT=/Brepro',
@@ -113,15 +113,16 @@ if (-not (Test-ReproCache $sdkBuild)) { throw "FidelityFX is not configured with
 & $wrapper cmake --build $sdkBuild --parallel (Get-BuildJobs)
 if ($LASTEXITCODE -ne 0) { throw 'FidelityFX build failed.' }
 # --- djules75 fork of OFXR Bridge (DCS-capable since 0.2.6), pinned to tag 0.2.9.1 ---
-$forkRoot = Join-Path $workspaceRoot 'external/ofxr-djules75'
+. (Join-Path $PSScriptRoot 'layer-source.ps1')  # the pin, and the files DCS Control changes in the fork or adds to it
+$forkLayer = Get-OfxrLayer
+$forkRoot = $forkLayer.Checkout
 $forkTag = '0.2.9.1'
-$forkCommit = '8cdee48ec97afc41cff0a48c68a44566643c9943'
 if (-not (Test-Path -LiteralPath $forkRoot)) {
     & git clone --branch $forkTag --depth 1 https://github.com/djules75/OFXR-Bridge.git $forkRoot
     if ($LASTEXITCODE -ne 0) { throw 'OFXR fork download failed.' }
 }
 $forkRevision = & git -C $forkRoot rev-parse HEAD
-if ($forkRevision -ne $forkCommit) { throw "Unexpected OFXR fork revision $forkRevision (expected $forkCommit for $forkTag)." }
+if ($forkRevision -ne $forkLayer.Pin) { throw "Unexpected OFXR fork revision $forkRevision (expected $($forkLayer.Pin) for $forkTag)." }
 # The fork's layer needs openvr.h (FPS overlay reads SteamVR delivery stats). Same pin as its CI.
 $openvrHeader = Join-Path $forkRoot 'external/openvr/openvr.h'
 $openvrSha256 = '94E5545370159C85F87CD6E15DD3739F7C919FC7A6E869F5E4ED463533A07ED0'
@@ -131,68 +132,15 @@ if (-not (Test-Path -LiteralPath $openvrHeader)) {
     if ($LASTEXITCODE -ne 0) { throw 'openvr.h download failed.' }
 }
 if ((Get-FileHash -LiteralPath $openvrHeader -Algorithm SHA256).Hash -ne $openvrSha256) { throw 'openvr.h hash mismatch.' }
-# The fork fixes the DCS second-thread xrWaitFrame deadlock itself, and defer_until_submitted is not
-# ported. DCS Control's own changes (the in-headset diagnostic panel) are kept as source patches in
-# patches/ofxr-djules75 (LGPL: the corresponding-source package carries them) and applied here in name
-# order to the pinned checkout. A patch that is already applied is left as it is, so re-running is safe;
-# a checkout that matches neither state stops the build. Restore a clean checkout with
-# `git -C external/ofxr-djules75 checkout -- .` plus `git -C external/ofxr-djules75 clean -n` (review, then -f).
-$forkPatches = @(Get-ChildItem -LiteralPath (Join-Path $workspaceRoot 'patches/ofxr-djules75') -Filter '*.patch' -File -ErrorAction SilentlyContinue | Sort-Object Name)
-if ($forkPatches.Count -eq 0) { throw 'No OFXR fork patches found in patches/ofxr-djules75: the build would ship the fork without DCS Control''s changes.' }
-function Test-ForkPatch([string]$patchFile, [switch]$Reverse) {
-    $savedPreference = $ErrorActionPreference
-    $ErrorActionPreference = 'Continue'
-    try {
-        $arguments = @('-C', $forkRoot, 'apply', '--check', '--whitespace=nowarn')
-        if ($Reverse) { $arguments += '--reverse' }
-        & git @arguments $patchFile 2>&1 | Out-Null
-        return $LASTEXITCODE -eq 0
-    } finally { $ErrorActionPreference = $savedPreference }
-}
-# Patches are LF; a checkout with core.autocrlf may have turned them into CRLF.
-$normalizedPatches = @($forkPatches | ForEach-Object {
-    $temp = [IO.Path]::GetTempFileName()
-    [IO.File]::WriteAllText($temp, [IO.File]::ReadAllText($_.FullName).Replace("`r`n", "`n"))
-    [pscustomobject]@{ Name = $_.Name; FullName = $temp }
-})
-# The patch set applied last is recorded in the fork's .git folder. When any patch changed since (an earlier one edited,
-# for example), the checkout goes back to the pinned sources and every patch is applied again: finding only the newest
-# applied patch would take an edited earlier one as applied and build stale code. Ignored files (external/openvr) stay.
-# The hash and the marker's place are shared with scripts/assert-components-current.ps1 (scripts/build-stamp.ps1).
-. (Join-Path $PSScriptRoot 'build-stamp.ps1')
-$patchSet = Get-OfxrPatchSetHash
-$patchMarker = Get-OfxrPatchMarkerPath $forkRoot
-$recordedSet = if (Test-Path -LiteralPath $patchMarker) { (Get-Content -LiteralPath $patchMarker -Raw).Trim() } else { $null }
-if ($recordedSet -and $recordedSet -ne $patchSet) {
-    Write-Host 'OFXR fork patches changed since they were applied: starting again from the pinned sources.'
-    & git -C $forkRoot checkout -- .
-    if ($LASTEXITCODE -ne 0) { throw 'OFXR fork source reset failed.' }
-    & git -C $forkRoot clean -fdq
-    if ($LASTEXITCODE -ne 0) { throw 'OFXR fork source reset failed.' }
-}
-try {
-    # A later patch may edit files an earlier one created, so earlier patches no longer reverse-apply on a fully
-    # patched tree. Find the newest applied patch first; everything before it counts as applied.
-    $appliedThrough = -1
-    for ($i = $normalizedPatches.Count - 1; $i -ge 0; $i--) {
-        if (Test-ForkPatch $normalizedPatches[$i].FullName -Reverse) { $appliedThrough = $i; break }
-    }
-    for ($i = 0; $i -lt $normalizedPatches.Count; $i++) {
-        $forkPatch = $normalizedPatches[$i]
-        if ($i -le $appliedThrough) { Write-Host "OFXR fork patch $($forkPatch.Name) already applied."; continue }
-        if (-not (Test-ForkPatch $forkPatch.FullName)) { throw "OFXR fork patch $($forkPatch.Name) neither applies to nor is applied in $forkRoot; restore a clean checkout." }
-        & git -C $forkRoot apply --whitespace=nowarn $forkPatch.FullName
-        if ($LASTEXITCODE -ne 0) { throw "OFXR fork patch $($forkPatch.Name) failed to apply." }
-        Write-Host "Applied OFXR fork patch $($forkPatch.Name)."
-    }
-    Set-Content -LiteralPath $patchMarker -Value $patchSet -Encoding ascii
-} finally { $normalizedPatches | ForEach-Object { Remove-Item -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue } }
-# The shared-memory contract headers the patches put in the fork must match their canonical copies: a drifted copy
+# The fork fixes the DCS second-thread xrWaitFrame deadlock itself, and defer_until_submitted is not ported. DCS Control's
+# own changes are the files of native/ofxr/source (LGPL: the corresponding-source package carries them), written over the
+# pinned checkout. Only what differs is written, so the build below compiles what changed; an edit made by hand in
+# external/ofxr-djules75 stops it here.
+Sync-LayerSource $forkLayer
+# The shared-memory contract headers in native/ofxr/source must match their canonical copies: a drifted copy
 # stops the build here rather than shipping a layer that reads the engine module's blocks differently.
 & (Join-Path $PSScriptRoot 'check-contracts.ps1')
-# Every key the app writes for this component must be read by it (scripts/written-keys.txt), checked on the patched
-# sources: here, after the patches, so a fresh worktree (no checkout before the clone) is checked too, and -Require
-# makes a missing checkout a failure instead of a skip.
+# Every key the app writes for this component must be read by it (scripts/written-keys.txt).
 & (Join-Path $PSScriptRoot 'check-written-keys.ps1') -Require Ofxr
 if ($LASTEXITCODE -ne 0) { throw 'The app writes a key this component never reads (check-written-keys.ps1).' }
 $forkBuild = Join-Path $workspaceRoot 'artifacts/native/ofxr-djules75'
@@ -240,11 +188,11 @@ if ($env:DCSC_FORCE_TESTS -ne '1' -and $env:DCSC_SKIP_TIMING_TESTS -ne '1' -and 
         return
     }
 }
-# Which tests run where is said by two ctest labels the patch set gives them (0091, the end of the fork's
-# CMakeLists.txt), not by names in this script:
+# Which tests run where is said by two ctest labels (0091, the end of native/ofxr/source/CMakeLists.txt), not by names
+# in this script:
 #   alone  - runs in the second phase, one at a time with no neighbour;
 #   pacing - as alone, and its verdict is a pacing measure: it may be run again (see the second phase).
-# The labels are read from the configured build; a build whose patch set has no such label stops here.
+# The labels are read from the configured build; a build without such a label stops here.
 $testInfo = (& $wrapper ctest --test-dir $forkBuild --show-only=json-v1 | Out-String | ConvertFrom-Json).tests
 $testLabels = @{}
 foreach ($test in $testInfo) {
@@ -253,7 +201,7 @@ foreach ($test in $testInfo) {
 }
 $aloneTests = @($testLabels.Keys | Where-Object { $testLabels[$_] -contains 'alone' })
 $pacingLabelled = @($testLabels.Keys | Where-Object { $testLabels[$_] -contains 'pacing' })
-if (-not $aloneTests.Count -or -not $pacingLabelled.Count) { throw 'The OFXR fork build has no test labelled alone / pacing: the patch that labels them (0091) is missing.' }
+if (-not $aloneTests.Count -or -not $pacingLabelled.Count) { throw 'The OFXR fork build has no test labelled alone / pacing: the end of native/ofxr/source/CMakeLists.txt gives them the labels.' }
 $unpaired = @($pacingLabelled | Where-Object { $testLabels[$_] -notcontains 'alone' })
 if ($unpaired.Count) { throw "OFXR fork tests labelled pacing but not alone: $($unpaired -join ', ')." }
 # The first phase: every test once, except the ones labelled alone, the tray tests (they create a notification icon)
@@ -381,7 +329,7 @@ if ($LASTEXITCODE -ne 0) {
 } else {
     Write-Host 'OFXR fork pacing tests, second phase: all passed at the first attempt, nothing retried.'
 }
-# Built and tested: build-release.ps1 ships this DLL only while its sources and patches match this stamp, and the
+# Built and tested: build-release.ps1 ships this DLL only while its sources match this stamp, and the
 # DLL's SHA-256 is the stamp's.
 $notRun = @(Get-TestSkips (@($mainOutput) + @($firstOutput))) + @($testLabels.Keys | Where-Object { $_ -match 'tray_lifecycle' } | Sort-Object | ForEach-Object { "SKIP $_ (excluded)" })
 $notRun = if ($notRun.Count) { $notRun -join '; ' } else { 'none' }

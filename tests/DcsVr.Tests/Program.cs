@@ -861,7 +861,7 @@ Test("Setup: deleting the settings needs Back to stock first; DCS's updater and 
     // GitHub #62: a DCS.exe started as a dedicated server is such a server.
     Require(busy.IndexOf("if (!binHelpers)", StringComparison.Ordinal) < busy.IndexOf("Running(L\"DCS.exe\"))", StringComparison.Ordinal), "a dedicated server only when DCS is restored");
 });
-Test("Release scripts: a local-only package is refused with -Sign and never signed; the OFXR patch set is hashed in one place", () =>
+Test("Release scripts: a local-only package is refused with -Sign and never signed; each upstream layer is described in one place", () =>
 {
     string Script(string name) => File.ReadAllText(Path.Combine(workspace, "scripts", name));
     var release = Script("build-release.ps1");
@@ -875,14 +875,13 @@ Test("Release scripts: a local-only package is refused with -Sign and never sign
     // A sources ZIP of an earlier build of this version would be compared with this checkout by the release test.
     Require(release.Contains("\"artifacts/release/DcsControl-$version-sources.zip\", \"artifacts/release/DcsControl-$version-sources.zip.sha256\")"), "an earlier build's sources ZIP goes with its signatures");
     Require(Script("package-sources.py").Contains("verify-release-archives.ps1"), "the sources ZIP is checked when it is made");
-    // One definition of "this patch set": the build that records it and the check that compares it cannot drift apart.
-    var stamp = Script("build-stamp.ps1");
-    Require(stamp.Contains("function Get-OfxrPatchSetHash") && stamp.Contains("function Get-OfxrPatchMarkerPath"), "scripts/build-stamp.ps1 defines both");
-    foreach (var name in new[] { "build-ofxr-djules75.ps1", "assert-components-current.ps1" })
-    {
-        var text = Script(name);
-        Require(text.Contains("= Get-OfxrPatchSetHash") && text.Contains("= Get-OfxrPatchMarkerPath ") && !text.Contains("ComputeHash") && !text.Contains("dcs-control-patches"), name + " uses the shared functions and has no hash of its own");
-    }
+    // One description of a layer (pin, sources, scope, files left alone): the build that writes the checkout and the two
+    // checks before a release cannot disagree on what it must be.
+    var stamp = Script("build-stamp.ps1"); var layers = Script("layer-source.ps1");
+    foreach (var (name, function) in new[] { ("build-ofxr-djules75.ps1", "Get-OfxrLayer"), ("build-quadviews.ps1", "Get-QuadViewsLayer") })
+        Require(layers.Contains("function " + function + " {") && Script(name).Contains("= " + function) && Script(name).Contains("Sync-LayerSource $"), name + " takes the layer from layer-source.ps1");
+    foreach (var name in new[] { "assert-components-current.ps1", "release-preflight.ps1" })
+        Require(Script(name).Contains("foreach ($layer in Get-SourceLayers)") && Script(name).Contains("Get-LayerSourceDrift $layer"), name + " compares every layer's checkout with its sources");
     // Cheeky's build stamp covers scripts/build-upstream.ps1: a line changed there asks for a Cheeky rebuild before a release.
     Require(stamp.Contains("cheeky    = @('scripts/build-upstream.ps1', 'scripts/patch-cheeky.py', 'scripts/cheeky-stereo-runtime.py', 'patches/cheeky')"), "the inputs of Cheeky's stamp, as scripts/python.ps1 describes them");
 });
