@@ -460,8 +460,6 @@ bool RunBenchmark(int mode, bool beeps) {
     g_enabled = restoreOn;
     Log(mode == 2   ? "bench: mode shader time cache, OFF = real timer per draw, ON = cached"
         : mode == 3 ? "bench: mode culling partition, OFF = DCS default, ON = 16 parse tasks"
-        : mode == 6 ? "bench: mode D3D11 filter, OFF = all calls forwarded, ON = redundant calls skipped"
-        : mode == 7 ? "bench: mode D3D11 filter end to end, OFF = no hooks installed, ON = filter"
         : mode == 9 ? "bench: mode allocator slabs, OFF = DCS allocator (locked), ON = per-thread slabs"
         : mode == 10 ? "bench: mode texture streaming dedupe, OFF = every request, ON = repeats within 1 ms skipped"
         : mode == 11 ? "bench: mode all engine optimizations, OFF = parts off, module loaded, ON = as configured"
@@ -656,8 +654,6 @@ bool RunBenchmark(int mode, bool beeps) {
     g_triPlainOn = g_cfg.triPlain && !g_engineOff.load();
     ApplyTriCounter();
   }
-  if (mode == 6 || mode == 7) g_d3dMode = g_cfg.d3dFilter ? 1 : 0;
-  if (mode == 7) RestoreD3dHooks();
   if (g_benchAbort) {
     Log("bench: aborted");
     Chime(300, 300);
@@ -674,8 +670,6 @@ bool RunBenchmark(int mode, bool beeps) {
                                  : "the tested part is back as configured",
             mode == 2   ? "shader time cache OFF/ON"
             : mode == 3 ? "culling partition 12 -> 16 tasks"
-            : mode == 6 ? "skip redundant D3D11 state calls"
-            : mode == 7 ? "D3D11 filter end to end (OFF = no hooks)"
             : mode == 9 ? "per-thread slabs for the model data allocator"
             : mode == 10 ? "skip repeated texture streaming requests within 1 ms"
             : mode == 11 ? "all engine optimizations vs parts off, module loaded"

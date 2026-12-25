@@ -152,7 +152,7 @@ const NotParts kNotParts[] = {
      "suiteCheckBoundCacheVerify rtmLightDiag rtmEmptyIndirect rtmEmptyEvery rtmEmptyOracle rtmEmptyOracleEvery rtmEmptyOracleDump rtmEmptyItemsCount rtmEmptyItemsCountDir rtmEmptyItemsSkip rtmEmptyItemsSkipList rtmEmptyItemSkipSplit rtmEmptyItemSkipVertSplit rtmEmptyItemSkipLeanSplit rtmEmptyItemSkipCascadeSplit rtmTerrainRt "
      "rtmLogSec rtmBlock ownCensusOn ownCensusLogSec ownCensusBlock "
       "tcenOn tcenSec tcenEvery tcenBlock trecObserve trecReplay trecVerify trecVerifySec trecAlternate trecLogSec trecBlock tholdOn tholdWithSkip tholdSample tholdLogSec tholdBlock "
-     "suiteBenchFilter suiteBenchCull suiteBenchTimer d3dMeter recorderDetail logCensus costTiming maskReplayCensus perfIntervalSec "
+     "suiteBenchCull suiteBenchTimer d3dMeter recorderDetail logCensus costTiming maskReplayCensus perfIntervalSec "
      "reloadFrameTimes vramIntervalSec devTrimAfterFlySec devOffPartsTest waterFrustumLog logicWait "
      "frameBudget frameBudgetMaxUs treeCullLogSec treeCullCheck computeCullLogSec stereoTerrain stereoTerrainArm computeCullCheck"},
     {"perception / visual feature (Depth boost, far depth, Framegen exports, night tone): not an engine "
@@ -245,15 +245,13 @@ void Registration() {
          inParts.size(), kEnginePartCount, classified.size());
   Check(fields.size() > 250 && inParts.size() > 30 && unclassified == 0 && both == 0 && twice == 0 && unknown == 0,
         "invariants: every Config field is an engine part (parts.inc kEngineParts) or classified as not one, once");
-  // The parts that may stay on under the kill switch: exactly the pre-kill-switch research experiments (a new part
-  // cannot join them silently).
+  // The parts that may stay on under the kill switch: exactly the pre-kill-switch research part (a new part
+  // cannot join it silently).
   std::set<std::string> none;
   for (const EnginePart& p : kEngineParts)
     if (p.gate == kGateNone) none.insert(p.name);
-  Check(none == std::set<std::string>{"peripheral exclusion",
-                                      "D3D state filter (old)"},
-        "invariants: only the two research experiments ([Cull] Enabled, [D3D] "
-        "Filter) are outside the kill switch");
+  Check(none == std::set<std::string>{"peripheral exclusion"},
+        "invariants: only the peripheral exclusion ([Cull] Enabled) is outside the kill switch");
 }
 
 // ---- helpers for the config passes -----------------------------------------------------------------------------
@@ -535,7 +533,7 @@ const KeyVal kModuleOnlyOn[] = {
     {L"General", L"LowPowerPacer", L"1"}, {L"D3D", L"FxApplySkip", L"2"},
     {L"Views", L"LampLight", L"1"}, {L"Views", L"FarGroundShade", L"1"}, {L"Views", L"SunGlare", L"1"},  // view_fix.h (default 0)
     {L"Views", L"ThreeViews", L"1"},       {L"Cull", L"Enabled", L"1"},
-    {L"D3D", L"Filter", L"1"},            {L"General", L"Diagnostics", L"0"},
+    {L"General", L"Diagnostics", L"0"},
     {L"D3D", L"BillboardPinAtCreation", L"1"}, {L"Water", L"MergeWaterSample", L"1"},  // F9 (module only, default 0)
     {L"RtMeasure", L"EmptySkip", L"1"}, {L"Dev", L"EmptySkipResearch", L"1"}, {L"RtMeasure", L"EmptySkip2", L"1"},  // audit I3
 };

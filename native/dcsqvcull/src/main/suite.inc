@@ -370,7 +370,6 @@ DWORD WINAPI SuiteThread(void*) {
     }
     Chime(1000, 60);
   }
-  bool filterSafe = false;
   if (d3ds::g_vtblCount.load() > 0) {
     const int savedMode = g_d3dMode.load();
     g_d3dMode = 0;
@@ -379,9 +378,9 @@ DWORD WINAPI SuiteThread(void*) {
     uint64_t f0 = g_quadFrame.load();
     Sleep(5000);
     d3ds::Report(a, d3ds::Snapshot(), g_quadFrame.load() - f0);
-    // Verification: every call the filter would skip is checked against the
-    // binding d3d11 really has. Any mismatch means skipping is not safe.
-    Log("-- D3D11 filter verification (10 s): would-be-skipped calls checked against d3d11 --");
+    // Verification: every call the meter counts as redundant is checked against
+    // the binding d3d11 really has.
+    Log("-- D3D11 meter verification (10 s): calls counted as redundant checked against d3d11 --");
     g_d3dMode = 2;
     a = d3ds::Snapshot();
     f0 = g_quadFrame.load();
@@ -389,10 +388,7 @@ DWORD WINAPI SuiteThread(void*) {
     d3ds::Totals b = d3ds::Snapshot();
     g_d3dMode = savedMode;
     d3ds::Report(a, b, g_quadFrame.load() - f0);
-    uint64_t mm = d3ds::Mismatches(a, b);
-    filterSafe = mm == 0;
-    Log("  verification: %llu mismatches -> filter %s", static_cast<unsigned long long>(mm),
-        filterSafe ? "SAFE" : "NOT SAFE (A/B skipped)");
+    Log("  verification: %llu mismatches", static_cast<unsigned long long>(d3ds::Mismatches(a, b)));
     Chime(1000, 60);
   }
   if (ok && g_cfg.suiteBenchTimer && timercache::g_orig && !g_benchAbort) {
@@ -1102,17 +1098,6 @@ DWORD WINAPI SuiteThread(void*) {
   if (ok && g_cfg.suiteBenchTexDedupe && texbind::g_orig && !g_benchAbort) {
     Log("-- A/B: skip repeated texture streaming requests within 1 ms --");
     ok = RunBenchmark(10, false);
-    Chime(1000, 60);
-  }
-  if (ok && g_cfg.suiteBenchFilter && filterSafe && !g_benchAbort) {
-    if (g_cfg.suiteBenchFilter > 1) {
-      Log("-- A/B: D3D11 filter, OFF = hooks forwarding everything, ON = filter --");
-      ok = RunBenchmark(6, false);
-    }
-    if (ok && !g_benchAbort) {
-      Log("-- A/B: D3D11 filter end to end (OFF = no hooks at all, ON = filter) --");
-      ok = RunBenchmark(7, false);
-    }
     Chime(1000, 60);
   }
   ok = ok && !g_benchAbort;

@@ -1,7 +1,6 @@
 }  // namespace
 void SetBenchVariant(bool on);
 void BenchSetEngineOff(bool off);
-void RestoreD3dHooks();
 #include "exit_guard.h"  // DCS shutdown: quiesce, late faults on our threads end the thread only
 #include "patch_threads.h"  // R90: this process's threads without a system-wide snapshot; suspended code writes
 #include "disk_prune.h"     // R90: output caps at payload start (newest-N families, .qvc LRU, orphaned .tmp)

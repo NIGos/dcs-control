@@ -91,9 +91,8 @@ const EnginePart kEngineParts[] = {
     // outside the kill switch, with their own kill input: worker.inc TickDlssParts, toggle_dlss.flag.)
     QV_PART("worker placement", "[Threads] WorkerPlacement", c.workerPlacement != 0, nullptr, kGateWorkerLoop),
     QV_PART("three views", "[Views] ThreeViews", c.threeViews, nullptr, kGateWorkerLoop),
-    // Research experiments from before the kill switch (no app option; written 0 only in developer mode).
+    // Research from before the kill switch (no app option; written 0 only in developer mode).
     QV_PART("peripheral exclusion", "[Cull] Enabled", c.enabled, QV_REQ(g_enabled.load()), kGateNone),
-    QV_PART("D3D state filter (old)", "[D3D] Filter", c.d3dFilter, QV_REQ(g_d3dMode.load() != 0), kGateNone),
 };
 #undef QV_REQ
 #undef QV_PART

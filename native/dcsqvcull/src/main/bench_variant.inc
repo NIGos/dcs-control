@@ -1,8 +1,6 @@
 }  // namespace
 
 // Benchmark variant switch (declared before bench.h).
-void RestoreD3dHooks() { d3ds::g_hooksWanted = true; }
-
 void BenchSetEngineOff(bool off) { SetEngineOff(off); }
 
 void SetBenchVariant(bool on) {
@@ -16,10 +14,6 @@ void SetBenchVariant(bool on) {
   }
   if (g_benchActiveMode.load() == 3) {
     g_partitionBoost = on;
-    return;
-  }
-  if (g_benchActiveMode.load() == 6) {
-    g_d3dMode = on ? 1 : 0;
     return;
   }
   if (g_benchActiveMode.load() == 24) {
@@ -144,11 +138,6 @@ void SetBenchVariant(bool on) {
   }
   if (g_benchActiveMode.load() == 9) {
     g_allocSlabsOn = on;
-    return;
-  }
-  if (g_benchActiveMode.load() == 7) {
-    d3ds::g_hooksWanted = on;
-    g_d3dMode = on ? 1 : 0;
     return;
   }
 }

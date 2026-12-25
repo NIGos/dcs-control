@@ -71,7 +71,7 @@ const char kEngineAndPerception[] =
     "ParallelUpload=1\nDirectUpload=1\nPlainTriangleCounter=1\nSrvTailTrim=1\nPassFlush=0xff\n"
     "PeripheralLodScale=50\n"
     "[Texture]\nStreamDedupe=1\n[Effects]\nSkipSameConstantBuffer=1\n"
-    "[Timing]\nShaderTimeCache=1\nTaskQueueClock=1\n[D3D]\nSplitFilter=1\nFilter=1\nMeter=1\n"
+    "[Timing]\nShaderTimeCache=1\nTaskQueueClock=1\n[D3D]\nSplitFilter=1\nMeter=1\n"
     "[Prefetch]\nMode=skip\n[Governor]\nEnabled=1\n"
     "[Hotkeys]\nToggle=122:6\nDeveloperKeys=1\n[Bench]\nAutoStartSec=5\n"
     "[Suite]\nBenchEngine=1\nGBufferRecVerifyLive=1\nHoldYawDeg=90\nGpuPassTiming=1\nProfile=1\n"
@@ -119,7 +119,7 @@ void Config_() {
             !c.shadowRecorder && !c.gbufferRecorder && !c.gbufferBatch && !c.shadowTexSkip && !c.parUpload &&
             !c.directUpload && !c.triPlain && !c.srvTailTrim && c.passFlush == 0 && c.peripheralLodScale == 0 &&
             !c.texDedupe && !c.cbSkip && !c.shaderTimeCache && !c.taskClock && !c.splitFilter &&
-            !c.d3dFilter && !c.d3dMeter && c.prefetchMode == 0 && !c.pacerLowPower && !c.diagnostics,
+            !c.d3dMeter && c.prefetchMode == 0 && !c.pacerLowPower && !c.diagnostics,
         "perception only: every engine optimization and diagnostics hook of the ini is off in the applied config");
   Check(!c.govEnabled && c.toggleVk == 0 && !c.developerKeys && c.benchAutoStartSec == 0 && !c.suiteBenchEngine &&
             !c.suiteGBufferRecVerifyLive && c.holdYawDeg == -1 && !c.suiteGpuPassTiming &&

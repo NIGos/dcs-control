@@ -447,8 +447,6 @@ struct Config {
   int suiteRunnableThreadsEvery = 16; // [Suite] RunnableThreadsEvery: frames between snapshots
   uint32_t bigPageBytes = 4u << 20;  // [Model] BigPageBytes
   bool suiteBenchFrameHeap = false;     // [Suite] MotionProfile: CPU profile of the sweep's translation phase        // [Suite] Quick: configuration check + A/B only
-  int suiteBenchFilter = 0;  // 1 = end-to-end A/B, 2 = also filter vs hooks
-  bool d3dFilter = false;        // skip redundant D3D11 state calls
   bool partitionBoost = false;
   bool suiteBenchCull = false;
   bool suiteBenchTimer = false;
@@ -857,7 +855,7 @@ cpass::Cfg g_colorCfg;
 bool g_starSize = false;  // [Color] StarSize (star_size.h), config thread
 int g_colorKeyVk = 0, g_colorKeyMods = 0;  // [Color] ModeKey, off unless set
 std::atomic<int> g_colorKeyMode{-1};
-std::atomic<int> g_d3dMode{0};  // D3D11 filter mode, see d3dstate.h
+std::atomic<int> g_d3dMode{0};  // D3D11 state-call meter: 0 count, 2 verify (d3dstate.h)
 std::atomic<uint64_t> g_frameShadowRend{0};    // cascade renderables of the last quad frame (benchmark)
 std::atomic<bool> g_allocSlabsOn{false};       // alloc_slab.h
 std::atomic<uint32_t> g_allocSlabBytes{4096};
