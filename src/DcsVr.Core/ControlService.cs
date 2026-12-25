@@ -909,7 +909,7 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
         // another change in its file waits, and one held back is "waiting" even when the draft is profile.json again).
         var effective = InEffect(applied);
         var effectLaunch = JsonData.Deserialize<VrProfile>(effective.ToJsonString()).ForLaunch();
-        var available = LiveSettings.AvailableFields(applied.Profile, journal).ToHashSet(StringComparer.Ordinal);
+        var available = LiveSettings.AvailableFields(applied.Profile, journal, inventory.DcsSettings).ToHashSet(StringComparer.Ordinal);
         // The frame generation Fine-tune options run while the engine module does not run Canopy frame and aircraft trails
         // (VrProfile.UsesFrameGenFineTune). The module runs the draft's choice once DcsQvCull.ini is written live (it comes
         // first in LiveSettings.Files), otherwise the one in effect; OFXR's keys follow that.
@@ -1186,8 +1186,28 @@ public sealed class ControlService(string distributionRoot, string stateRoot)
     /// component's owned INI values, otherwise the bytes): profile.json and pimax-fovea.json are left out (Launch DCS
     /// writes them anyway), as are the live files.</summary>
     /// <paramref name="ignoreCap"/>: DCS's frame limit (graphics.maxFPS) is left out (<see cref="FrameCapHolds"/>).
-    private static Dictionary<string, string> NonLiveSignature(ApplyPlan plan, IReadOnlySet<string> blocked, bool ignoreCap = false) => Signature(plan.Files.Select(f => (f.Path, f.LuaChanges, f.IniValues, f.Source.Sha256)), blocked, ignoreCap);
-    private static Dictionary<string, string> InstalledSignature(TransactionJournal journal, IReadOnlySet<string> blocked, bool ignoreCap = false) => Signature(journal.Entries.Select(e => (e.Path, e.LuaChanges, e.IniValues, e.InstalledSha256)), blocked, ignoreCap);
+    private static Dictionary<string, string> NonLiveSignature(ApplyPlan plan, IReadOnlySet<string> blocked, bool ignoreCap = false) =>
+        Signature(plan.Files.Select(f => (f.Path, f.LuaChanges, f.IniValues, IsLaunchFile(f.Path) ? WithoutPanelKeyNames(f.Content) ?? f.Source.Sha256 : f.Source.Sha256)), blocked, ignoreCap);
+    private static Dictionary<string, string> InstalledSignature(TransactionJournal journal, IReadOnlySet<string> blocked, bool ignoreCap = false) =>
+        Signature(journal.Entries.Select(e => (e.Path, e.LuaChanges, e.IniValues, IsLaunchFile(e.Path) ? InstalledLaunchFile(e) : e.InstalledSha256)), blocked, ignoreCap);
+    private static bool IsLaunchFile(string path) => Path.GetFileName(path).Equals("launch.json", StringComparison.OrdinalIgnoreCase);
+    /// <summary>launch.json as Live mode compares it: everything but the panel's names of the in-flight keys
+    /// (<see cref="LiveSettings.PanelKeyNames"/>). Null when it does not read.</summary>
+    private static string? WithoutPanelKeyNames(byte[] content)
+    {
+        try
+        {
+            var launch = JsonData.Deserialize<LaunchConfiguration>(System.Text.Encoding.UTF8.GetString(content));
+            return JsonData.Serialize(launch with { Environment = launch.Environment.Where(v => !LiveSettings.PanelKeyNames.Contains(v.Key, StringComparer.OrdinalIgnoreCase)).ToDictionary() });
+        }
+        catch (Exception e) when (e is System.Text.Json.JsonException or InvalidDataException) { return null; }
+    }
+    /// <summary>The installed one, read back; its record's hash when the file is gone or was changed.</summary>
+    private static string InstalledLaunchFile(JournalEntry entry)
+    {
+        try { var bytes = File.ReadAllBytes(entry.Path); return Hashing.BytesSha256(bytes) == entry.InstalledSha256 ? WithoutPanelKeyNames(bytes) ?? entry.InstalledSha256 : entry.InstalledSha256; }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return entry.InstalledSha256; }
+    }
     private const string FrameCapPath = "graphics.maxFPS";
     /// <summary>The inventory <see cref="FramePacing"/> judges <paramref name="resolved"/> by: with the pilot's own frame limit
     /// while the refresh rate is not known (<see cref="WithOwnFrameCap"/>).</summary>

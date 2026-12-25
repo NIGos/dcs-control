@@ -61,7 +61,22 @@ City lights, stars and sun glare fixed with Quad Views, and cleaner frame genera
   Pimax Play (GitHub #78), or with a focus area of about 60% or more.
 - With eyes of different image sizes, both eyes now get the same focus area, and Far depth works (GitHub #78).
 - Turbo mode could freeze DCS for a second or hang it.
+- DCS could hang at the start while the headset was not tracked yet.
+- The focus area could jump for a moment after a faulty reading from the eye tracker.
+- If your headset changes its field of view while DCS runs, the picture and the focus area now follow.
 - Cull hidden distant trees kept turning itself on and off on slower graphics cards.
+
+**App:**
+
+- The **Live** tag is now right for every headset and setup, and a new key set in flight works without a "waits" message.
+- Changes that wait for the next launch stay listed while you fly.
+- Greyed-out settings name what is really missing.
+- With **Optimizations only**, In flight shows only the settings that work there.
+- **Go back** also works after a setup that was interrupted at the very end and run again.
+- Home tells you when the headset panel is missing because DCS was started without **Launch DCS** (GitHub #90).
+- Engine Optimizations could crash DCS together with some mods that hook its graphics.
+- Diagnostic packages leave out long PC names too.
+- Diagnostic packages show whether the headset panel was loaded, and which known tools run as administrator.
 
 # 0.8.1 preview
 

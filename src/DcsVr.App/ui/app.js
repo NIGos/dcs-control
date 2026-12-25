@@ -281,7 +281,7 @@ const routeOf = p => ROUTES[headsetOf(p)] || ROUTES.Pimax;
 /** A Quest 3 has no eye tracking; a Quest Pro has (C# VrProfile.HeadsetWithoutGaze). Over Link and on another SteamVR
  *  headset the pilot chooses: it depends on the headset. */
 // <uses-rules>
-const noEyes = p => vdRoute(p) && !p.questPro && !p.metaLink;
+const noEyes = p => vdRoute(p) && !p.questPro && !p.metaLink, NO_EYES = 'Quest 3 has no eye tracking.';
 // </uses-rules>
 /** The headset menu: [route, name, line, tag]. Optimizations only leaves DCS's VR settings, the runtime and the headset alone. */
 const HEADSETS = [['Pimax','Pimax headset','Connected through Pimax Play'],['SboysSteamVr','Pimax through SteamVR','Needs the Sboys driver'],['VirtualDesktop','Meta Quest 3','Streamed with Virtual Desktop'],['QuestPro','Meta Quest Pro','Virtual Desktop, with eye tracking'],['MetaLink','Meta Quest (Link)','Link cable or Air Link','Experimental'],['SteamVr','SteamVR headset','Bigscreen Beyond, Index, Vive, PS VR2, Reverb G2 (Oasis)','Experimental'],['Desktop','Optimizations only','Any headset or monitor. DCS keeps its own VR settings.']];
@@ -608,9 +608,9 @@ function syncSegment(f) {
 /** What the chosen value does, under the setting: "Fix: Deeper blacks. Recommended." */
 function renderMeaning(f) {
   const line = f.type === 'select' && $('mean-'+f.path); if (!line) return;
-  const c = f.choices.find(x => String(x[0]) === f.input.value), text = c ? [c[2], c[3] ? c[3]+'.' : ''].filter(Boolean).join(' ') : '';
+  const c = f.choices.find(x => String(x[0]) === f.input.value), does = c && (profile?.quadViews === 'PimaxNative' && UI.settings[f.path]?.withPimaxNative?.[c[0]] || c[2]), text = c ? [does, c[3] ? c[3]+'.' : ''].filter(Boolean).join(' ') : '';
   const key = text && c[1]+'|'+text; line.hidden = !text; if (line.dataset.text === key) return;
-  line.dataset.text = key; line.innerHTML = !text ? '' : c[2] ? `<b>${escape(c[1])}:</b> ${escape(text)}` : c[1] === 'Default' ? '' : escape(text);
+  line.dataset.text = key; line.innerHTML = !text ? '' : does ? `<b>${escape(c[1])}:</b> ${escape(text)}` : c[1] === 'Default' ? '' : escape(text);
   line.hidden = !line.innerHTML;
 }
 /** A list field's one-line summary ("None", or "N programs: a, b, c +K") above its folded textarea. */
@@ -1157,8 +1157,8 @@ function buildFields() {
   // Red-out is drawn only when G vision does the full effect (vrfx EffectiveGvMode 2): Full, or Auto with DCS's G-EFFECT
   // read as None. Auto with the option not read is Complement in the engine (no red-out): greyed out too (REVIEW_R5 #11).
   // Greyed out otherwise, value kept (options review 2026-12-02).
-  field('gVisionRedout', 'toggle', null, redoutRuns, '', null, null, p => gVisionOn(p) ? [dcsGEffect() === '' ? 'Set DCS G effect to Full first.' : 'Set DCS G effect to Full, or G-EFFECT to None in DCS.','gVisionMode'] : null);
-  field('gVisionUseGaze', 'toggle', null, gVisionOn, '', noEyes);
+  field('gVisionRedout', 'toggle', null, redoutRuns, '', null, null, p => gVisionOn(p) ? [dcsGEffect() === '' ? 'Set DCS G effect to Full first.' : 'Set DCS G effect to Full, or G-EFFECT to None in DCS.','gVisionMode'] : [`Turn on ${nameOf('gVision')} first.`,'gVision']);
+  field('gVisionUseGaze', 'toggle', null, p => gVisionOn(p) && layerGaze(p), '', noEyes);
   field('gazeDof', 'toggle', null, p => layerGaze(p) || Boolean(p.gazeDof), '', noEyes);
   field('gazeDofStrength', 'number', [0,1,.05], usesGazeDof, 'ratio');
   field('gazeDofMaxArcmin', 'number', [1,20,1], usesGazeDof, 'arcmin');
@@ -1225,6 +1225,8 @@ function buildFields() {
   // The switches the catalogue describes completely (needs): an engine part needs no line here.
   for (const [path, o] of Object.entries(UI.settings)) if (o.needs) field(path, 'toggle', null, o.needs.length ? p => o.needs.every(k => p[k]) : null, '', o.shown === 'dev' ? p => devHidden(p) && !p[path] : null, null,
     o.needs.length ? p => { const missing = o.needs.find(k => !p[k]); return missing ? [`Turn on ${nameOf(missing)} first.`, missing] : null; } : null);
+  // The Color mode key beeps too, with Engine Optimizations off.
+  { const f = fields.find(x => x.path === 'engineBeeps'), withEngine = f.condition; f.condition = p => withEngine(p) || Boolean(!p.desktop && parseKey(p.colorModeKey ?? HOTKEYS.colorModeKey.fallback)?.[0]); }
   placeFields();
   // Why a greyed-out setting waits: [text, the setting to open]. The first rule that fits a field stays.
   const because = (test,why) => fields.filter(test).forEach(f => { if (!f.why) f.why = why; }), at = (...paths) => f => paths.includes(f.path);
@@ -1238,7 +1240,8 @@ function buildFields() {
   because(at('quadTurbo'),p => !quad(p) ? qvWhy(p) : ['Not with frame generation.','frameGen']);
   because(at('quadSaccadeLead','quadGazeStabilize','quadLostGazeEase'),p => !quad(p) ? qvWhy(p) : eyes);
   because(at('quadSaccadeTail'),p => !quad(p) ? qvWhy(p) : p.gaze !== 'EyeTracked' ? eyes : on('quadSaccadeLead'));
-  because(at('quadFocusFadeIn','quadBandMatch','quadBandMatchColor'),p => !quad(p) ? qvWhy(p) : !p.quadHideFocusEdge ? hide : !usesFoveatedFg(p) ? on('frameGenFoveated') : [`Set ${nameOf('quadBandMatch')} above 0 first.`,'quadBandMatch']);
+  const foveatedWhy = p => fgOff(p) ? on('frameGen') : p.frameGen !== 'Nvidia' ? ['NVIDIA frame generation only.','frameGen'] : qvWhy(p);
+  because(at('quadFocusFadeIn','quadBandMatch','quadBandMatchColor'),p => !quad(p) ? qvWhy(p) : !p.quadHideFocusEdge ? hide : !usesFoveatedFg(p) ? p.frameGenFoveated ? foveatedWhy(p) : on('frameGenFoveated') : [`Set ${nameOf('quadBandMatch')} above 0 first.`,'quadBandMatch']);
   because(at('quadGazeGlideMs'),p => !quad(p) ? qvWhy(p) : !p.quadHideFocusEdge ? hide : eyes);
   because(at('quadKeepHistoryOnSaccade'),p => !quad(p) ? qvWhy(p) : !p.quadHideFocusEdge ? hide : on('peripheryStability'));
   // With Pimax Play's values and its Transition Mode off the edge is hard whatever Focus edge blending says.
@@ -1257,7 +1260,7 @@ function buildFields() {
   because(at('frameGenHelmetSymbols'),p => p.desktop ? NEEDS_VR : on(fgOff(p) ? 'frameGen' : 'frameGenHudSymbology'));
   because(at('diagnosticFrameRecords'),p => on(fgOff(p) ? 'frameGen' : 'diagnosticRecorder'));
   because(f => f.condition === flow || f.condition === nvidia,p => fgOff(p) ? on('frameGen') : ['NVIDIA frame generation only.','frameGen']);
-  because(at('frameGenFoveated'),p => fgOff(p) ? on('frameGen') : p.frameGen !== 'Nvidia' ? ['NVIDIA frame generation only.','frameGen'] : qvWhy(p));
+  because(at('frameGenFoveated'),foveatedWhy);
   because(at('frameGenTripleDepthKeep'),p => fgOff(p) ? on('frameGen') : p.runtime === 'SboysSteamVr' ? 'Not through SteamVR.' : p.frameGenFactor !== 3 ? ['Set Generated frames to 3× first.','frameGenFactor'] : on('frameGenDeepPipeline'));
   because(f => ['framegen','fgimage'].includes(f.group),on('frameGen'));
   because(at('renderedFpsCap'),['Set Frame limit to Custom first.','fpsLimit']);
@@ -1274,7 +1277,7 @@ function buildFields() {
   because(at('frameGenLowMemory'),p => fgOff(p) ? on('frameGen') : ['Foveated frame generation already saves this memory.','frameGenFoveated']);
   because(at('flightDisplayMode'),on('lowerMonitor'));
   because(at('eyeDistanceMm'),['Set Eye distance to Set here first.','eyeDistance']);
-  because(at('pupilShift','depthBoost'),'Quest 3 has no eye tracking.');
+  because(at('pupilShift','depthBoost'),NO_EYES);
   because(f => f.condition === pupil,on('pupilShift'));
   because(f => f.condition === stability,on('peripheryStability'));
   because(f => [depth,realistic,enhanced].includes(f.condition),on('depthBoost'));
@@ -1287,15 +1290,17 @@ function buildFields() {
   because(at('gazeDof'),eyes);
   because(f => f.condition === usesGazeDof,p => layerGaze(p) ? on('gazeDof') : eyes);
   because(f => f.condition === gVisionOn,on('gVision'));
+  because(at('gVisionUseGaze'),p => gVisionOn(p) ? eyes : on('gVision'));
   because(at('binauralLateHeadTracking'),p => !audioOn(p) ? on('binauralAudio') : p.desktop ? NEEDS_VR : 'Not in this version of DCS Control.');
   because(f => f.condition === spaceOn,p => on(audioOn(p) ? 'cockpitSpace' : 'binauralAudio'));
   because(f => f.condition === audioOn,on('binauralAudio'));
   because(f => f.condition === panelOn,p => p.desktop ? NEEDS_VR : on('headsetPanel'));
   const keyOf = {frameGenModeKey:'frameGen',diagnosticOverlayKey:'headsetPanel',engineToggleKey:'engineOptimizations',neuralToggleKey:'neuralRendering',pupilShiftToggleKey:'pupilShift',farDepthToggleKey:'farDepth',depthBoostToggleKey:'depthBoost',audioToggleKey:'binauralAudio'};
   because(f => f.type === 'hotkey',p => p.desktop ? NEEDS_VR : null);
-  Object.entries(keyOf).forEach(([key,path]) => { const f = fields.find(x => x.path === key); f.why = [`Works while ${nameOf(path)} is on.`,path]; });
+  Object.entries(keyOf).forEach(([key,path]) => { const f = fields.find(x => x.path === key); const off = [`Works while ${nameOf(path)} is on.`,path], group = UI.groupOf[path].group;
+    f.why = p => p[path] === true && groupNeed(group, p) || off; });  // on, but it cannot run on this route: what it needs
   // DLSS 5 on without Quad Views: its key and Match brightness are in the other Cheeky build (nrLive).
-  for (const path of ['neuralToggleKey','neuralBrightnessMatch']) { const f = fields.find(x => x.path === path), off = f.why ?? on('neuralRendering'); f.why = p => p.neuralRendering ? ['Needs Quad Views.','quadViews'] : off; }
+  for (const path of ['neuralToggleKey','neuralBrightnessMatch']) { const f = fields.find(x => x.path === path), off = f.why ?? on('neuralRendering'); f.why = p => p.neuralRendering ? ['Needs Quad Views.','quadViews'] : typeof off === 'function' ? off(p) : off; }
   because(f => f.condition && /p\s*=>\s*!p\.desktop|vrOnly/.test(String(f.condition)),NEEDS_VR);
 }
 /** Home: what reaches the headset, from the same values as the Frame generation tab's numbers. Nothing
@@ -1567,7 +1572,7 @@ const dlssOffInDcs = p => { const upscaling = dcsSetting('graphics.Upscaling'); 
 function groupNeed(id, p) {
   if (p && id === 'dlss') return dlssOffInDcs(p) ? ['DLSS is off in DCS, so these settings do nothing now. In DCS, set Anti-aliasing to DLAA or Upscaling to DLSS.'] : null;
   if (!p || p.desktop) return null; const vd = noEyes(p), quadNeed = ['Needs the bundled Quad Views.','quadViews'];
-  const eyes = p.quadViews === 'None' && id === 'depthboost' ? ['Needs Quad Views.','quadViews'] : vd ? ['Quest 3 has no eye tracking.'] : ['Needs eye tracking.','gaze'];
+  const eyes = vd ? [NO_EYES] : p.quadViews === 'None' ? ['Needs Quad Views.','quadViews'] : ['Needs eye tracking.','gaze'];
   if (id === 'fsr') return p.quadViews === 'None' ? null : ['Works without Quad Views only.','quadViews'];
   if (id === 'far') return quad(p) ? null : quadNeed;
   if (id === 'stability') return quad(p) ? null : quadNeed;
@@ -1584,10 +1589,10 @@ function audioNeed(p) {
 /** Eye distance: what DCS renders with now. Then how to check each depth feature in flight, with the key it has. */
 function renderPerceptionNotes() {
   const ipd = $('pupilIpd'), p = profile; if (!p) return;
-  const mm = p.eyeDistance === 'Manual' ? p.eyeDistanceMm : !p.eyeDistance || p.eyeDistance === 'DcsCustom' ? state?.dcsCustomIpd : null, shifted = p.pupilShift || p.depthBoost;
+  const mm = p.eyeDistance === 'Manual' ? p.eyeDistanceMm : !p.eyeDistance || p.eyeDistance === 'DcsCustom' ? state?.dcsCustomIpd : null, boosted = usesDepthBoost(p), shifted = usesPupilShift(p) || boosted;
   ipd.hidden = !shifted || (!mm && (!p.eyeDistance || p.eyeDistance === 'DcsCustom'));
-  ipd.textContent = mm ? `DCS renders with ${mm} mm${p.depthBoost ? `, the world outside with up to ${(mm * depthMaxAt(p, mm)).toFixed(1)} mm` : ''}. DCS's own custom IPD is off while these settings are applied.`
-    : `DCS renders with the headset's own eye distance${p.depthBoost ? '; Depth boost raises it while you look far' : ''}.${state?.dcsCustomIpd ? ` DCS's custom IPD (${state.dcsCustomIpd} mm) is off while these settings are applied.` : ''}`;
+  ipd.textContent = mm ? `DCS renders with ${mm} mm${boosted ? `, the world outside with up to ${(mm * depthMaxAt(p, mm)).toFixed(1)} mm` : ''}. DCS's own custom IPD is off while these settings are applied.`
+    : `DCS renders with the headset's own eye distance${boosted ? '; Depth boost raises it while you look far' : ''}.${state?.dcsCustomIpd ? ` DCS's custom IPD (${state.dcsCustomIpd} mm) is off while these settings are applied.` : ''}`;
   const key = path => { const k = parseKey(p[path] ?? HOTKEYS[path].fallback); return k && k[0] ? keyLabel(k) : 'no key set'; };
   const lines = [['Pupil shift','pupilShiftToggleKey','look at a switch and move only your eyes. The cockpit stays still. It does not fix lens blur or edge distortion.'],
     ['Depth boost','depthBoostToggleKey','look at a distant aircraft. The world gains depth, the cockpit does not.'],
@@ -1837,7 +1842,8 @@ function renderBoostPlan({plan:b, dcsLog, dcsRunning, readAt}) {
   const small = section('Smaller mirror window',profile.desktop ? vrOnly : profile.smallDcsWindow ? 'The DCS window on the monitor becomes 1280×720, windowed.' : 'Off. The DCS window keeps your size.',
     `<p class="fine">Set in DCS's settings: ${escape(b.smallWindow || '')}. Back to stock DCS puts your values back.</p>`);
   const services = b.tobiiServices || [];
-  const tobii = section('Desktop Tobii',profile.desktop ? vrOnly : !services.length ? 'No desktop Tobii on this PC.' : profile.pauseTobiiDesktop ? `${plural(services.length,'Tobii service','Tobii services')} paused while DCS runs.` : 'Off. A desktop Tobii tracker keeps running.', services.length
+  const tobiiCan = !profile.desktop && !noPimax(profile);
+  const tobii = section('Desktop Tobii',!tobiiCan ? (profile.desktop ? vrOnly : vdRoute(profile) && !profile.metaLink ? 'Not with Virtual Desktop.' : 'Not with this headset.') : !services.length ? 'No desktop Tobii on this PC.' : profile.pauseTobiiDesktop ? `${plural(services.length,'Tobii service','Tobii services')} paused while DCS runs.` : 'Off. A desktop Tobii tracker keeps running.', services.length && tobiiCan
     ? `<p class="fine">Paused while DCS runs, started again when it exits: ${services.map(s => '<b>'+escape(s)+'</b>').join(', ')}. The eye tracking services of the headset are not touched.</p>` : '');
   // CPU Boost: priority and cores for DCS, and how many headset services and apps move away, then the full plan.
   const rows = [['DCS main and render threads',b.renderCores],['VR runtime and headset services',b.vrRuntimeCores],['Background apps',b.backgroundCores]];
@@ -1853,10 +1859,18 @@ function renderBoostPlan({plan:b, dcsLog, dcsRunning, readAt}) {
   $('boostPlan').innerHTML = held + vram + monitor + small + tobii + cpu;
   fillDisplayModes(m);
 }
-/** The reason a greyed-out field gives (field()'s why) as [text, path to open], or null. */
+/** Why a setting cannot be used with this profile (field()'s why) as [text, path to open], or null. When what it waits for
+ *  is greyed out itself, that one's reason: never "Turn on X first" for an X that cannot be turned on. */
+function whyOf(f, p, from = []) {
+  const said = typeof f.why === 'function' ? f.why(p) : f.why, why = !said ? null : Array.isArray(said) ? said : [said];
+  if (why?.[1] === 'gaze' && noEyes(p)) return [NO_EYES];
+  const next = why?.[1] && !from.includes(f) && fields.find(x => x.path === why[1]);
+  return next && next.condition && !next.condition(p) ? whyOf(next, p, [...from, f]) ?? why : why;
+}
+/** The reason a greyed-out field gives, or null. */
 function reasonOf(f) {
   if (!f.element.classList.contains('inactive') || !f.why) return null;
-  const r = typeof f.why === 'function' ? f.why(profile) : f.why; return !r ? null : Array.isArray(r) ? r : [r];
+  return whyOf(f, profile);
 }
 function setReason(element, r) {
   // What it waits for is on the same tab: a switch gets a button that turns it on, a choice in sight needs no link.
@@ -2103,7 +2117,9 @@ function updateWorkflow() {
 // ---- Live mode: while DCS runs, settings its components re-read in flight are written at once -------------------------
 // The backend sends the live settings of the applied profile (state.liveFields, from LiveSettings in C#); the page only
 // tags those fields and sends the draft a moment after the last edit. Everything else waits for the next launch.
-let liveOn = true, liveTimer = null, liveBase = null, liveBusy = null, liveAgain = false, liveStatus = '';
+// liveBase: the settings last sent. liveWaits: those of them that DCS does not have (the app's own answer), so they stay
+// listed for the next launch.
+let liveOn = true, liveTimer = null, liveBase = null, liveWaits = new Set(), liveBusy = null, liveAgain = false, liveStatus = '';
 const liveMode = () => Boolean(state?.dcsRunning && state.launchReady && liveOn);
 const liveSet = () => new Set(state?.liveFields || []);
 const LIVE_HITCH = new Set(['neuralIntensity','neuralLocalTone','neuralLocalStructure','neuralSkinStructure','neuralStyle','neuralModel','neuralAutomaticMask','neuralUiCorrection','nvidiaFlowScale','bidirectionalFlow']);
@@ -2164,7 +2180,7 @@ async function applyLive() {
   liveBusy = (async () => {
     try {
       const before = liveBase || state.appliedDraft, r = await request('liveApply', draft());
-      liveBase = sent; logLive(before, sent, r.applied);
+      liveBase = sent; liveWaits = new Set(r.waiting); logLive(before, sent, r.applied);
       // Held: Fine-tune options held back while Canopy frame and aircraft trails runs; they apply live once it is off.
       const held = (r.held || []).filter(p => edited.includes(p));
       const applied = r.applied.filter(p => edited.includes(p)), waiting = r.waiting.filter(p => edited.includes(p) && !held.includes(p));
@@ -2182,6 +2198,7 @@ async function applyLive() {
       liveStatus = parts.join(' ') || (r.written.length ? 'Applied live.' : '');
       watchEngineLive(applied, liveStatus);
     } catch (error) {
+      edited.forEach(p => liveWaits.add(p));
       liveStatus = (edited.length ? 'Waits for the next launch: '+liveNames(edited)+'. ' : '')+error.message;
     } finally { liveBusy = null; }
     // The live result is newer than an error from before the flight (a missing log, say): it replaces it.
@@ -2217,7 +2234,7 @@ async function pollDcs() {
     // The DCS processes the warning is about: End DCS sends them back and ends only those (review 07).
     if (state) state.dcsStuckIds = dcsStuck ? dcsStuckIds || [] : null;
     if (state && dcsRunning !== Boolean(state.dcsRunning)) {
-    state.dcsRunning = dcsRunning; liveOn = true; liveBase = null; liveStatus = '';
+    state.dcsRunning = dcsRunning; liveOn = true; liveBase = null; liveWaits = new Set(); liveStatus = '';
     // DCS starting or closing makes an older error stale, and the scan's DCS row and "DCS is closed" check too.
     $('statusDot').classList.remove('error'); statusByMode = true;
     if (state.inventory) state.inventory.dcsRunning = dcsRunning;

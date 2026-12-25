@@ -625,6 +625,24 @@ inline bool InSystemD3d11Image(const void* p) {
   const uintptr_t a = reinterpret_cast<uintptr_t>(p);
   return a >= lo && a < hi;
 }
+// #62: whether an entry lies in the module that holds the table itself: a device proxy's class vtable and its own functions (d3d_proxy.h). d3d11's
+// table of DCS's context is heap memory: never. The last table's module is remembered (one per thread; asked for foreign entries only).
+inline bool OfTableModule(void* const* slot, const void* entry) {
+  thread_local uintptr_t page = 0, lo = 0, hi = 0;
+  const uintptr_t at = reinterpret_cast<uintptr_t>(slot) & ~uintptr_t{4095};
+  if (at != page) {
+    MEMORY_BASIC_INFORMATION m{};
+    lo = hi = 0;
+    if (VirtualQuery(slot, &m, sizeof(m)) && m.Type == MEM_IMAGE) {
+      const auto* const base = static_cast<const uint8_t*>(m.AllocationBase);
+      lo = reinterpret_cast<uintptr_t>(base);
+      hi = lo + reinterpret_cast<const IMAGE_NT_HEADERS*>(base + reinterpret_cast<const IMAGE_DOS_HEADER*>(base)->e_lfanew)->OptionalHeader.SizeOfImage;
+    }
+    page = at;
+  }
+  const uintptr_t a = reinterpret_cast<uintptr_t>(entry);
+  return a >= lo && a < hi;
+}
 // F1: an entry a re-arm may take as d3d11's original: d3d11's own, or the very entry seen when the hook first went in
 // (a device proxy's, e.g. ReShade's wrapper). Any other (a hook another program put in after ours, which may hold ours
 // as its original) is refused: adopting it and writing ours on top makes the two forward to each other until the
@@ -635,16 +653,71 @@ inline bool AdoptableOrig(const void* cur, const void* seenAtInstall) {
   const auto in = g_inD3d11;
   return in ? in(cur) : InSystemD3d11Image(cur);
 }
+// d3d11 writes its whole table of the immediate context again when another context state goes in and back (what is bound stays); the first call after
+// that, a getter too, puts the final entries in (split_filter.h). On the thread that uses the context.
+inline void HaveTableWritten(ID3D11DeviceContext* c) {
+  ID3D11DeviceContext1* c1 = nullptr;
+  ID3D11Device* dev = nullptr;
+  ID3D11Device1* d1 = nullptr;
+  ID3DDeviceContextState *other = nullptr, *was = nullptr;
+  c->GetDevice(&dev);
+  if (dev && c->GetType() == D3D11_DEVICE_CONTEXT_IMMEDIATE && SUCCEEDED(c->QueryInterface(__uuidof(ID3D11DeviceContext1), reinterpret_cast<void**>(&c1))) &&
+      SUCCEEDED(dev->QueryInterface(__uuidof(ID3D11Device1), reinterpret_cast<void**>(&d1)))) {
+    const D3D_FEATURE_LEVEL level = dev->GetFeatureLevel();
+    const UINT flags = dev->GetCreationFlags() & D3D11_CREATE_DEVICE_SINGLETHREADED ? D3D11_1_CREATE_DEVICE_CONTEXT_STATE_SINGLETHREADED : 0;
+    if (SUCCEEDED(d1->CreateDeviceContextState(flags, &level, 1, D3D11_SDK_VERSION, __uuidof(ID3D11Device1), nullptr, &other)) && other) {
+      c1->SwapDeviceContextState(other, &was);
+      c1->SwapDeviceContextState(was, nullptr);
+      D3D11_PRIMITIVE_TOPOLOGY t;
+      c->IAGetPrimitiveTopology(&t);
+    }
+  }
+  if (was) was->Release();
+  if (other) other->Release();
+  if (d1) d1->Release();
+  if (c1) c1->Release();
+  if (dev) dev->Release();
+}
+// #62: where a hook of ours forwards to. Ours went in over another program's hook, and that program, its hook gone, put it back over ours: it holds ours
+// as its original now, and ours still holds it. The sign: ours runs while its slot shows the very entry it forwards to. Nobody knows d3d11's own entry
+// any more, so d3d11 writes its table again and the call goes there; our hooks go back in as after any rewrite of d3d11's, the program's when it looks
+// again. Null: no entry of d3d11's to be had (the call ends here; forwarding it would run the stack out).
+inline std::atomic<uint64_t> g_loopsOpened{0};
+__declspec(noinline) inline void* OpenLoop(ID3D11DeviceContext* c, void** slot, void* volatile* orig) {
+  thread_local bool busy = false;
+  void* const theirs = *orig;
+  if (InPayload(theirs) || AdoptableOrig(theirs, nullptr) || OfTableModule(slot, theirs)) return theirs;  // a late call: ours is out already
+  if (busy) return nullptr;
+  busy = true;
+  HaveTableWritten(c);
+  busy = false;
+  void* const now = *slot;
+  if (now == theirs) return nullptr;
+  g_loopsOpened.fetch_add(1, std::memory_order_relaxed);
+  if (AdoptableOrig(now, nullptr)) *orig = now;
+  return AdoptableOrig(*orig, nullptr) ? *orig : now;
+}
+inline void* Onward(ID3D11DeviceContext* c, void** slot, void* volatile* orig) {
+  void* const to = *orig;
+  return *slot != to ? to : OpenLoop(c, slot, orig);
+}
 // #62: "seen" is the last entry adopted. A program that hooked the slot before us is seen at install; once d3d11 rewrote
 // the table and its own entry was adopted, that program may hook again and now hold our hook as its original, so its
 // entry is refused from then on. (A device proxy's table is never rewritten: its entry stays the one seen.)
+// While ours is in the slot, no other program's entry counts as seen (SeenWhileIn): one found there went in over ours and
+// holds it as its original, the very entry ours had gone over included (a program that finds its hook gone and puts it back
+// at once). When ours gives the slot back itself, the entry it puts there is the one seen again.
+inline void* const kOverOurs = reinterpret_cast<void*>(uintptr_t{1});  // equals no entry
 inline std::atomic<uint64_t> g_foreignRearmRefused{0};  // F1: re-arms refused over a foreign entry (all modules)
 // F1 for hooks armed again and again (no separate install): the first arm's entry is the one seen at install (kept
 // in `seen`); true when cur may be taken as the original, else counted.
-inline bool AdoptOnArm(void* cur, void*& seen) {
+inline void* SeenWhileIn(void* const* slot, void* cur) {
+  return AdoptableOrig(cur, nullptr) || OfTableModule(slot, cur) ? cur : kOverOurs;
+}
+inline bool AdoptOnArm(void* cur, void*& seen, void* const* slot) {
   if (!seen) seen = cur;
   if (AdoptableOrig(cur, seen)) {
-    seen = cur;  // #62: the last entry adopted, not the first
+    seen = SeenWhileIn(slot, cur);  // #62: the last entry adopted, not the first
     return true;
   }
   g_foreignRearmRefused.fetch_add(1, std::memory_order_relaxed);

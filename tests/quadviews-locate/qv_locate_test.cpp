@@ -7,15 +7,22 @@
 //   direction, at -1 outward of it by the eye's place, the same angle in both eyes. Each run starts with one of them (or
 //   without the key) and goes to the next in flight. What is expected is worked out here on its own, in tangents, not
 //   with the layer's code.
+// - The same after the runtime has changed the eyes' views: a session begun with one layout's, then the other's from one
+//   frame to the next, or in a new session (patch 0055).
+// - A gaze pose the tracker calls valid that is not a pose is a frame without gaze, and a session that begins while
+//   nothing is tracked begins (patch 0055).
 // Usage: qv_locate_test <layer.dll> <empty folder for the layer's log>    everything, each layout and setting in a
 //                                                                         process of its own, eight at a time
-//        qv_locate_test <layer.dll> <folder> <layout> <setting> <distance>  one of them (dcsvr_focus_distance at its
+//        qv_locate_test <layer.dll> <folder> <layout> <setting> <distance> [flight|session <layout before>]
+//                                                                         one of them (dcsvr_focus_distance at its
 //                                                                         start; none: without the key)
 #include "pretend_runtime.h"
 #include "dcsvr_gaze.h"
 
 #include <algorithm>
+#include <atomic>
 #include <fstream>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -155,11 +162,15 @@ namespace {
         return n;
     }
 
-    int One(wchar_t** argv) {
-        const layouts::Layout* layout = nullptr;
+    int One(int argc, wchar_t** argv) {
+        const layouts::Layout *layout = nullptr, *earlier = nullptr;
         const Setting* setting = nullptr;
-        for (const auto& l : layouts::All)
+        const bool inFlight = argc == 8 && !wcscmp(argv[6], L"flight"), anew = argc == 8 && !inFlight;
+        for (const auto& l : layouts::All) {
             if (!wcscmp(l.name, argv[3])) layout = &l;
+            if (argc == 8 && !wcscmp(l.name, argv[7])) earlier = &l;
+        }
+        Need(argc == 6 || earlier, "a known layout before");
         for (const Setting& s : Settings)
             if (!wcscmp(s.name, argv[4])) setting = &s;
         Need(layout && setting, "a known layout and setting");
@@ -168,7 +179,8 @@ namespace {
         const std::wstring settingsFile = std::wstring(argv[2]) + L"\\settings.cfg";
         SetEnvironmentVariableW(L"LOCALAPPDATA", argv[2]);
         SetEnvironmentVariableW(L"DCSVR_QUAD_SETTINGS", settingsFile.c_str());
-        SetEyes(*layout, layout->pixels);
+        if (earlier) SetEyes(*earlier, earlier->pixels);
+        else SetEyes(*layout, layout->pixels);
         g_tracker = setting->tracked;
         g_endFrame = [](XrSession, const XrFrameEndInfo*) -> XrResult { return XR_SUCCESS; };
         const Layer layer = StartLayer(argv[1]);
@@ -184,6 +196,44 @@ namespace {
         XrSystemGetInfo systemInfo{XR_TYPE_SYSTEM_GET_INFO, nullptr, XR_FORM_FACTOR_HEAD_MOUNTED_DISPLAY};
         XrSystemId system = 0;
         Need(xrGetSystem(layer.instance, &systemInfo, &system) == XR_SUCCESS, "xrGetSystem succeeds");
+        Microsoft::WRL::ComPtr<ID3D11Device> device;
+        Need(SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr, nullptr)),
+             "a WARP device");
+        XrGraphicsBindingD3D11KHR binding{XR_TYPE_GRAPHICS_BINDING_D3D11_KHR, nullptr, device.Get()};
+        XrSessionCreateInfo sessionInfo{XR_TYPE_SESSION_CREATE_INFO, &binding, 0, system};
+        XrSession session = XR_NULL_HANDLE;
+        const auto beginSession = [&] {
+            Need(xrCreateSession(layer.instance, &sessionInfo, &session) == XR_SUCCESS, "the session is created");
+            XrSessionBeginInfo begin{XR_TYPE_SESSION_BEGIN_INFO, nullptr, XR_VIEW_CONFIGURATION_TYPE_PRIMARY_QUAD_VARJO};
+            Need(xrBeginSession(session, &begin) == XR_SUCCESS, "the quad views session begins");
+        };
+        XrTime time = 1'000'000'000;
+        XrView located[4];
+        const auto locate = [&](int ms) {
+            time += ms * 1'000'000ll;
+            XrViewLocateInfo info{XR_TYPE_VIEW_LOCATE_INFO, nullptr, XR_VIEW_CONFIGURATION_TYPE_PRIMARY_QUAD_VARJO, time, BaseSpace};
+            XrViewState state{XR_TYPE_VIEW_STATE};
+            for (XrView& v : located) v = {XR_TYPE_VIEW};
+            uint32_t count = 0;
+            Need(xrLocateViews(session, &info, &state, 4, &count, located) == XR_SUCCESS && count == 4, "four views located");
+            printf("fov");  // to the bit, to compare two builds of the layer
+            for (int v = 2; v < 4; v++)
+                for (int i = 0; i < 4; i++) {
+                    uint32_t bits;
+                    memcpy(&bits, reinterpret_cast<const float*>(&located[v].fov) + i, 4);
+                    printf(" %08x", bits);
+                }
+            printf("\n");
+        };
+        if (earlier) {
+            // Some frames of the views before, then the runtime has the others.
+            beginSession();
+            g_gazeValid = true;
+            for (int i = 0; i < 3; i++) locate(11);
+            g_gazeValid = false;
+            if (anew) Need(xrDestroySession(session) == XR_SUCCESS, "the session is destroyed");
+            SetEyes(*layout, layout->pixels);
+        }
         const Point unit = Unit();
         // The eyes' places at the session's start. At -1 their metres count as shares of half the view.
         const XrVector3f place[2] = {g_eyes.inHead[0].position, g_eyes.inHead[1].position};
@@ -215,34 +265,7 @@ namespace {
                       std::fabs(config[2].recommendedImageRectWidth - w) < 3 && std::fabs(config[2].recommendedImageRectHeight - h) < 3, text);
         }
 
-        Microsoft::WRL::ComPtr<ID3D11Device> device;
-        Need(SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr, nullptr)),
-             "a WARP device");
-        XrGraphicsBindingD3D11KHR binding{XR_TYPE_GRAPHICS_BINDING_D3D11_KHR, nullptr, device.Get()};
-        XrSessionCreateInfo sessionInfo{XR_TYPE_SESSION_CREATE_INFO, &binding, 0, system};
-        XrSession session = XR_NULL_HANDLE;
-        Need(xrCreateSession(layer.instance, &sessionInfo, &session) == XR_SUCCESS, "the session is created");
-        XrSessionBeginInfo begin{XR_TYPE_SESSION_BEGIN_INFO, nullptr, XR_VIEW_CONFIGURATION_TYPE_PRIMARY_QUAD_VARJO};
-        Need(xrBeginSession(session, &begin) == XR_SUCCESS, "the quad views session begins");
-
-        XrTime time = 1'000'000'000;
-        XrView located[4];
-        const auto locate = [&](int ms) {
-            time += ms * 1'000'000ll;
-            XrViewLocateInfo info{XR_TYPE_VIEW_LOCATE_INFO, nullptr, XR_VIEW_CONFIGURATION_TYPE_PRIMARY_QUAD_VARJO, time, BaseSpace};
-            XrViewState state{XR_TYPE_VIEW_STATE};
-            for (XrView& v : located) v = {XR_TYPE_VIEW};
-            uint32_t count = 0;
-            Need(xrLocateViews(session, &info, &state, 4, &count, located) == XR_SUCCESS && count == 4, "four views located");
-            printf("fov");  // to the bit, to compare two builds of the layer
-            for (int v = 2; v < 4; v++)
-                for (int i = 0; i < 4; i++) {
-                    uint32_t bits;
-                    memcpy(&bits, reinterpret_cast<const float*>(&located[v].fov) + i, 4);
-                    printf(" %08x", bits);
-                }
-            printf("\n");
-        };
+        if (!inFlight) beginSession();
         const auto shown = [&](int eye) { return ViewOf(located[2 + eye].fov); };
         const auto expect = [&](const std::string& what, const Box (&wanted)[2]) {
             for (int e = 0; e < 2; e++) {
@@ -390,8 +413,22 @@ namespace {
             for (int e = 0; e < 2; e++) g_eyes.inHead[e].position.x += float(Outward(e) * 0.0005);
             locate(11);
             Check(!memcmp(before, &located[2].fov, sizeof(XrFovf)) && !memcmp(&before[1], &located[3].fov, sizeof(XrFovf)), "another eye distance: the same focus");
-            // The gaze lost, past Quad Views' own 600 ms: eased to the fixed focus, or there at once.
             g_gaze.position = {};
+            locate(11);
+            // Called valid, but no pose: a frame without gaze, the focus stays where the last gaze was.
+            const XrFovf held[2] = {located[2].fov, located[3].fov};
+            const XrQuaternionf good = g_gaze.orientation;
+            const float nan = std::numeric_limits<float>::quiet_NaN();
+            for (const XrQuaternionf& none : {XrQuaternionf{nan, nan, nan, nan}, XrQuaternionf{0.f, 0.f, 0.f, 0.f}}) {
+                g_gaze.orientation = none;
+                locate(11);
+                float in[2][3]{};
+                const uint32_t flags = exported(time, in[0], in[1]);
+                snprintf(text, sizeof(text), "a gaze pose that is none (%g): the focus of the last gaze, the exported gaze its (flags %u)", none.w, flags);
+                Check(!memcmp(held, &located[2].fov, sizeof(XrFovf)) && !memcmp(&held[1], &located[3].fov, sizeof(XrFovf)) && (flags & 3) == 3, text);
+            }
+            g_gaze.orientation = good;
+            // The gaze lost, past Quad Views' own 600 ms: eased to the fixed focus, or there at once.
             locate(11);
             g_gazeValid = false;
             Sleep(650);
@@ -468,8 +505,11 @@ namespace {
             expect("the gaze lost after the change", fixed);
         }
         const std::string lines = ReadAll(log);
-        Check(Count(lines, "DCSVR focus place: ") == 1 && Count(lines, number("(dcsvr_focus_distance=%g)", first, 0)) == 1 && Count(lines, said) == 1,
+        const int places = earlier ? 2 : 1;  // the views' change too
+        Check(Count(lines, "DCSVR focus place: ") == places && Count(lines, number("(dcsvr_focus_distance=%g)", first, 0)) == places && Count(lines, said) == 1,
               "the log names the place at the start and the change, each once");
+        Check(Count(lines, "DCSVR eye views: ") == (earlier ? 1 : 0), "the log says once that the views are others, and only then");
+        Check(!g_bothSpaces, "no frame's views are asked for in the head's frame too");
         if (!wcscmp(layout->name, L"a")) {
             const char* outward = first < 0 ? "2.4 degrees outward in the left eye, 2.4 in the right" : first > 0 ? "-1.9 degrees outward in the left eye, -1.9 in the right"
                                                                                                                   : "0.0 degrees outward in the left eye, 0.0 in the right";
@@ -480,11 +520,16 @@ namespace {
         return g_failed ? 1 : 0;
     }
 
-    // ---- With and without a valid view pose (patch 0045), in this process ------------------------------------------
+    std::atomic<bool> g_begun{false};
+    // ---- With and without a valid view pose (patch 0045), in this process; the session begins without one ----------
     void LostTracking(wchar_t** argv) {
         // The layer's log and user settings: in the test's own folder, never the user's.
         SetEnvironmentVariableW(L"LOCALAPPDATA", argv[2]);
         SetEnvironmentVariableW(L"DCSVR_QUAD_SETTINGS", nullptr);
+        g_waitFrame = [](XrSession, const XrFrameWaitInfo*, XrFrameState* state) -> XrResult {
+            Sleep(11);
+            return WaitFrame(XR_NULL_HANDLE, nullptr, state);
+        };
         const Layer layer = StartLayer(argv[1]);
         const XrInstance instance = layer.instance;
         GET(xrGetSystem);
@@ -505,7 +550,18 @@ namespace {
         XrSession session = XR_NULL_HANDLE;
         Need(xrCreateSession(instance, &sessionInfo, &session) == XR_SUCCESS, "the session is created");
         XrSessionBeginInfo begin{XR_TYPE_SESSION_BEGIN_INFO, nullptr, XR_VIEW_CONFIGURATION_TYPE_PRIMARY_QUAD_VARJO};
+        // Nothing is tracked yet (patch 0055): the session begins all the same, within ten seconds.
+        g_viewState = 0;
+        std::thread([] {
+            Sleep(10'000);
+            if (g_begun) return;
+            printf("FAILED: a session that begins while nothing is tracked never begins\n");
+            fflush(stdout);
+            TerminateProcess(GetCurrentProcess(), 1);
+        }).detach();
         Need(xrBeginSession(session, &begin) == XR_SUCCESS, "the quad views session begins");
+        g_begun = true;
+        Check(true, "a session begins while nothing is tracked");
 
         XrFovf validFov[2]{};
         for (const bool valid : {true, false}) {
@@ -542,18 +598,23 @@ namespace {
         std::wstring output;
         HANDLE process = nullptr;
     };
-    Run Start(wchar_t** argv, const layouts::Layout& layout, const Setting& setting, const wchar_t* distance) {
-        const std::wstring own = std::wstring(argv[2]) + L"\\" + layout.name + L"-" + setting.name + L"-" + distance;
+    Run Start(wchar_t** argv, const layouts::Layout& layout, const Setting& setting, const wchar_t* distance, const wchar_t* change = nullptr,
+              const wchar_t* before = nullptr) {
+        const std::wstring own = std::wstring(argv[2]) + L"\\" + layout.name + L"-" + setting.name + L"-" + distance +
+                                 (change ? std::wstring(L"-") + change + L"-" + before : L"");
         CreateDirectoryW(own.c_str(), nullptr);
         std::ofstream((own + L"\\settings.cfg").c_str(), std::ios::binary) << setting.keys << (*distance == L'n' ? "" : "dcsvr_focus_distance=" + Narrow(distance) + "\n");
         DeleteFileW((own + L"\\Quad-Views-Foveated\\Quad-Views-Foveated.log").c_str());
-        Run run{Narrow(layout.name) + " (" + layout.what + "), " + Narrow(setting.name) + ", distance " + Narrow(distance), own + L"\\checks.txt"};
+        Run run{Narrow(layout.name) + " (" + layout.what + "), " + Narrow(setting.name) + ", distance " + Narrow(distance) +
+                    (change ? ", in " + std::string(*change == L's' ? "a new session" : "flight") + " after " + Narrow(before) : ""),
+                own + L"\\checks.txt"};
         SECURITY_ATTRIBUTES inherit{sizeof(inherit), nullptr, TRUE};
         const HANDLE file = CreateFileW(run.output.c_str(), GENERIC_WRITE, FILE_SHARE_READ, &inherit, CREATE_ALWAYS, 0, nullptr);
         Need(file != INVALID_HANDLE_VALUE, "a file for a run's checks");
         wchar_t self[MAX_PATH]{};
         GetModuleFileNameW(nullptr, self, MAX_PATH);
-        std::wstring command = L"\"" + std::wstring(self) + L"\" \"" + argv[1] + L"\" \"" + own + L"\" " + layout.name + L" " + setting.name + L" " + distance;
+        std::wstring command = L"\"" + std::wstring(self) + L"\" \"" + argv[1] + L"\" \"" + own + L"\" " + layout.name + L" " + setting.name + L" " + distance +
+                               (change ? std::wstring(L" ") + change + L" " + before : L"");
         STARTUPINFOW start{sizeof(start)};
         start.dwFlags = STARTF_USESTDHANDLES;
         start.hStdOutput = start.hStdError = file;
@@ -592,7 +653,7 @@ namespace {
 
 int wmain(int argc, wchar_t** argv) {
     SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
-    if (argc == 6) return One(argv);
+    if (argc == 6 || argc == 8) return One(argc, argv);
     Need(argc == 3, "usage: qv_locate_test <layer.dll> <folder>");
     CreateDirectoryW(argv[2], nullptr);
     std::vector<Run> runs;
@@ -605,6 +666,17 @@ int wmain(int argc, wchar_t** argv) {
                 if (runs.size() - finished == 8) Finish(runs[finished++]);  // most of a tracked run is waiting
                 runs.push_back(Start(argv, layout, setting, distance));
             }
+    // Another layout's views before: every focus as in a session that began with these.
+    const auto layoutOf = [](const wchar_t* name) { return *std::find_if(std::begin(layouts::All), std::end(layouts::All), [&](const auto& l) { return !wcscmp(l.name, name); }); };
+    for (const auto& [before, after] : {std::pair{L"a", L"b"}, std::pair{L"e", L"f-uneven"}})
+        for (const Setting& setting : Settings) {
+            if (wcscmp(setting.name, L"fixed-right") && wcscmp(setting.name, L"tracked-offset") && wcscmp(setting.name, L"head") && wcscmp(setting.name, L"filter")) continue;
+            for (const wchar_t* distance : Distances)
+                for (const wchar_t* change : {L"flight", L"session"}) {
+                    if (runs.size() - finished == 8) Finish(runs[finished++]);
+                    runs.push_back(Start(argv, layoutOf(after), setting, distance, change, before));
+                }
+        }
     while (finished < runs.size()) Finish(runs[finished++]);
     LostTracking(argv);
     printf("%zu runs (layouts, settings, focus distances), %d checks in them\n", runs.size(), g_checks);

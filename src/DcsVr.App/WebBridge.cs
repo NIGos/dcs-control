@@ -47,7 +47,7 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
         VrProfile? migratedApplied = null; var keptPimaxFine = false;
         lock (_draftLock)
             if (!_stateFrozen)
-                try { (var ran, migratedApplied) = ProfileMigrations.AtStart(service.StateRoot, applied?.ProfilePath, AppLog.Info, _start.ReturnedDone); keptPimaxFine = ran.Contains(ProfileMigrations.PimaxFineKept); }
+                try { (var ran, migratedApplied) = ProfileMigrations.AtStart(service.StateRoot, applied?.ProfilePath, AppLog.Info, _start.ReturnedDone, applied?.Journal.AppVersion); keptPimaxFine = ran.Contains(ProfileMigrations.PimaxFineKept); }
                 catch (Exception e) when (e is not OutOfMemoryException) { AppLog.Error("Profile update at start", e); }
         // A draft that cannot be used: the active preset instead, after the updates above and before the page can save.
         SavedDraft? draft; string? fromPreset = null;
@@ -1619,9 +1619,9 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
             originals = new { count = originals.Count + leftovers.Count, files = originals.Files.Concat(leftovers.Select(l => new OriginalItem(l.Path, l.RenameTo is null ? "remove" : "restore", false, l.Detail + "; not in the record of originals"))).ToArray(), state = originals.State, problem = originals.Problem, lastAction = originals.LastAction, lastActionAt = originals.LastActionAt, folder = originals.Folder },
             launchReady = applied is not null, appliedProfile = applied?.Journal.ProfileId, appliedName = applied?.Profile?.Name ?? applied?.Journal.ProfileId,
             // The applied profile.json content, so the page labels a draft "Applied" only when it matches it.
-            appliedDraft = applied?.Profile is { } appliedProfile ? JsonData.ProfileNode(PimaxFovea.KeepShown(appliedProfile, applied.Fovea) ?? appliedProfile) : null, appliedDcs = applied?.Executable, appliedOptions = applied?.OptionsPath, foveaChanged = FoveaChanged(applied), updateNotInstalled = service.UpdateNotInstalled(applied, CurrentInventory with { DcsRunning = dcsNow }), dcsRunning = dcsNow, launchNotice = LaunchNoticeNow(dcsNow), dcsStuck = DcsStuckLast(dcsNow), dcsStuckIds = DcsStuckIds(DcsStuckLast(dcsNow)), vramLine = dcsNow ? null : _vramLine,
+            appliedDraft = applied?.Profile is not null ? JsonData.ProfileNode(ProfileMigrations.Shown(applied)) : null, appliedDcs = applied?.Executable, appliedOptions = applied?.OptionsPath, foveaChanged = FoveaChanged(applied), updateNotInstalled = service.UpdateNotInstalled(applied, CurrentInventory with { DcsRunning = dcsNow }), dcsRunning = dcsNow, launchNotice = LaunchNoticeNow(dcsNow), dcsStuck = DcsStuckLast(dcsNow), dcsStuckIds = DcsStuckIds(DcsStuckLast(dcsNow)), vramLine = dcsNow ? null : _vramLine,
             // The settings Live mode writes while DCS runs (LiveSettings): the page tags them.
-            liveFields = LiveSettings.AvailableFields(applied?.Profile, applied?.Journal),
+            liveFields = LiveSettings.AvailableFields(applied?.Profile, applied?.Journal, CurrentInventory.DcsSettings),
             savedRuntime = SavedRuntimeView(), retainedRuntime = RetainedRuntime(), sboysReady = _sboys is not null, launcherBlocked, launcherUnknown = LaunchSafety.LauncherRestartUnknown, dcsDefaultKeys, readiness,
             // 3D headphone audio: the pilot's own HRTF sets (the generic one is always there), and whether this build has
             // the pupil shift layer that publishes the head pose.
@@ -1696,7 +1696,7 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
         // is not a mismatch (review 2026-12-13 of 4c7af9b9..7e02de74).
         // DCS running is the #72 case itself (started from its own shortcut after the update): not gated on it here.
         var olderInstall = service.UpdateNotInstalled(applied, CurrentInventory with { DcsRunning = false }) ? applied?.Journal.AppVersion : null;
-        return Diagnostics.ConfiguredVsRan(applied?.Profile, flight, engine, pupil, quad, launch, olderInstall);
+        return Diagnostics.ConfiguredVsRan(applied?.Profile, flight, engine, pupil, quad, launch, olderInstall, Diagnostics.PanelLayerListed(sources.DcsLog));
     }
     /// <summary>Frame generation in the last session for the Copy text and summary.txt: the applied profile's settings
     /// (with the smearing warning of Checks, GitHub #79) and its newest OFXR flight log read in full. Read-only.</summary>

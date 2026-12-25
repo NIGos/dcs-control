@@ -948,6 +948,7 @@ const char* const kDkNames[kDkCount] = {"Draw", "DrawIndexed", "DrawInstanced", 
 int g_slot[kDkCount];
 void* volatile g_orig[kDkCount] = {};
 bool g_armed[kDkCount] = {};
+void* g_overOurs[kDkCount] = {};  // #62: another program's entry found where ours was: it went in over ours and may hold it
 void** g_vt = nullptr;
 int g_armDepth = -1;  // depth of the pass that armed (render thread), -1 none
 std::atomic<uint64_t> g_armRefused{0}, g_armLost{0};
@@ -1360,9 +1361,13 @@ using DrawIdxInstFn = void(STDMETHODCALLTYPE*)(Ctx*, UINT, UINT, UINT, INT, UINT
 using DrawAutoFn = void(STDMETHODCALLTYPE*)(Ctx*);
 using IndFn = void(STDMETHODCALLTYPE*)(Ctx*, ID3D11Buffer*, UINT);
 using DispFn = void(STDMETHODCALLTYPE*)(Ctx*, UINT, UINT, UINT);
+extern bool g_indParked;  // below
+void* DrawOnward(Ctx* c, int k) {  // #62 (parked: what we forward to is in the slot because we put it there)
+  return g_vt && !(k == kDIdxInd && g_indParked) ? d3ds::Onward(c, &g_vt[g_slot[k]], &g_orig[k]) : g_orig[k];
+}
 #define ES_BODY(K, FN, COUNT, INST, ...)                    \
   ID3D11PixelShader* r = Pre(c, K, COUNT, INST);            \
-  reinterpret_cast<FN>(g_orig[K])(__VA_ARGS__);             \
+  if (void* const to = DrawOnward(c, K)) reinterpret_cast<FN>(to)(__VA_ARGS__); \
   Post(c, r);
 void STDMETHODCALLTYPE E_Draw(Ctx* c, UINT n, UINT sv) { ES_BODY(kDDraw, DrawFn, n, 1, c, n, sv) }
 void STDMETHODCALLTYPE E_DrawIndexed(Ctx* c, UINT n, UINT si, INT bv) { ES_BODY(kDIdx, DrawIdxFn, n, 1, c, n, si, bv) }
@@ -1395,7 +1400,7 @@ void STDMETHODCALLTYPE E_DrawIdxInd(Ctx* c, ID3D11Buffer* b, UINT o) {
   // call is timed for it; otherwise no __rdtsc around the call (integ review c1).
   const bool timed = ours && rtm::indempty::g_lastRec >= 0;
   const uint64_t tCall = timed ? __rdtsc() : 0;
-  reinterpret_cast<IndFn>(g_orig[kDIdxInd])(c, ab, ao);
+  if (void* const to = DrawOnward(c, kDIdxInd)) reinterpret_cast<IndFn>(to)(c, ab, ao);
   if (timed) rtm::indempty::OnCall(__rdtsc() - tCall);  // measure only (OnCall checks the record again)
   if (ours) vbsp::g_rt.dcsArgs = nullptr;
   Post(c, r);
@@ -1706,7 +1711,8 @@ bool Arm(int k0, int k1, bool drawIndirectOnly = false) {
       NoteOwner(k, cur, o, inContext, "taken back as armed");
       continue;
     }
-    if (o == kOwnPayload || (o == kOwnForeign && !inContext)) {
+    if (o == kOwnD3d11) g_overOurs[k] = nullptr;
+    if (o == kOwnPayload || (o == kOwnForeign && (!inContext || cur == g_overOurs[k]))) {
       g_armRefused.fetch_add(1, std::memory_order_relaxed);
       NoteOwner(k, cur, o, inContext, "refused");
       continue;
@@ -1730,8 +1736,10 @@ bool Disarm() {
     g_armed[k] = false;
     if (g_vt && g_vt[g_slot[k]] == kHooks[k])
       d3ds::WriteTablePointer(&g_vt[g_slot[k]], g_orig[k]);
-    else if (!(k == kDIdxInd && g_indParked && g_vt && (g_vt[g_slot[k]] == g_orig[k] || fixdepth::InD3d11(g_vt[g_slot[k]]))))
+    else if (!(k == kDIdxInd && g_indParked && g_vt && (g_vt[g_slot[k]] == g_orig[k] || fixdepth::InD3d11(g_vt[g_slot[k]])))) {
       kept = false;  // (parked: d3d11's own entry is there already, not a lost arm)
+      if (g_vt && OwnerOf(k, g_vt[g_slot[k]]) == kOwnForeign) g_overOurs[k] = g_vt[g_slot[k]];
+    }
   }
   g_indParked = false;
   vbsp::g_rt.fast = vbsp::g_rt.parked = false;  // BillboardFastReject: the pass's parking ends with its arm

@@ -45,7 +45,7 @@
         </div><aside class="side" aria-label="This flight">
           <section><h2>Changed in this flight</h2><ol class="timeline" id="liveLog"></ol><button type="button" id="takeoffBack" class="button secondary">Back to take-off settings</button></section>
           <section id="liveWaiting" hidden><h2>Waits for the next launch</h2><ul class="chg" id="liveWaitingList"></ul></section>
-          <section><h2>Keys in the headset</h2><ul class="keys" id="liveKeys"></ul><button type="button" id="liveKeysChange" class="link-button">Change keys</button></section>
+          <section><h2 id="liveKeysTitle">Keys in the headset</h2><ul class="keys" id="liveKeys"></ul><button type="button" id="liveKeysChange" class="link-button">Change keys</button></section>
         </aside></div>
       </section>
       <section id="page-flight" class="page" aria-labelledby="pageTitle" hidden>
@@ -105,7 +105,7 @@
   <section class="block" data-after="audio" id="audioBlock"><div class="block-head"><h2>Status in DCS</h2><button type="button" id="refreshAudio" class="button quiet">Refresh</button><button type="button" id="audioToggleNow" class="button secondary" title="In flight: switches 3D audio off or on, like its key">Switch 3D audio off</button></div><div id="audioStatus" aria-live="polite"></div></section>
   <p class="fine" data-after="keys">Not available: Ctrl+Alt with F8 to F12, Page Up or Page Down (used by Engine Optimizations).</p>
   <div class="setup-actions" data-before="dcs"><div id="headsetActive" class="headset-active"></div><p class="fine" id="otherRuntime" hidden></p><div class="inline-actions"><button type="button" id="detectSetup" class="button secondary">Read settings from this PC</button><button type="button" id="guidedSetupHere" class="button quiet">Guided setup</button></div></div>
-  <section class="block" data-after="dcs" id="sboysCard"><h2>Sboys driver</h2><p class="fine">Get the official 1.3.0 release, then in its tool choose About, Install driver.</p><div class="inline-actions"><button type="button" id="prepareSboys" class="button secondary">Download and verify</button><button type="button" id="importSboys" class="button quiet">Import ZIP…</button><button type="button" id="openSboys" class="button quiet" disabled>Open Sboys tool</button></div></section>
+  <section class="block" data-after="dcs" id="sboysCard"><h2>Sboys driver</h2><p class="fine">Get the official release, then in its tool choose About, Install driver.</p><div class="inline-actions"><button type="button" id="prepareSboys" class="button secondary">Download and verify</button><button type="button" id="importSboys" class="button quiet">Import ZIP…</button><button type="button" id="openSboys" class="button quiet" disabled>Open Sboys tool</button></div></section>
   <div data-before="addons" id="addOnList"></div>
   <div id="pimaxFovea" class="sub-block" hidden></div><div id="savedRuntime" class="sub-block" hidden></div><p class="fine" id="pupilIpd" hidden></p>
   <p class="fine" id="colorTuneTip" hidden>Brightness, night and saturation settings appear once a color mode is on.</p>

@@ -204,8 +204,9 @@ public static partial class Diagnostics
 
     /// <summary>The applied profile against the logs of the last DCS start, one row per part. Every input is optional:
     /// a part without its log says so.</summary>
+    /// <param name="panelLayer">Whether dcs.log lists the headset panel's layer (<see cref="PanelLayerListed"/>).</param>
     public static IReadOnlyList<RanRow> ConfiguredVsRan(VrProfile? applied, FlightSummary? flight, EngineStatus? engine, PupilShiftStatus? pupil,
-        QuadViewsRun? quadViews, LaunchEvidence? launch, string? appliedAppVersion = null)
+        QuadViewsRun? quadViews, LaunchEvidence? launch, string? appliedAppVersion = null, bool? panelLayer = null)
     {
         var rows = new List<RanRow>();
         var p = applied?.ForLaunch();
@@ -318,6 +319,14 @@ public static partial class Diagnostics
             flight?.Framegen is { } g ? $"1× {Span(g.Seconds1x)}, 2× {Span(g.Seconds2x)}, 3× {Span(g.Seconds3x)}, changed {g.Switches} {(g.Switches == 1 ? "time" : "times")}" + (g.Cadence ? ", only when needed" : "") : fgLogOff ? "Not known: the frame generation log is off" : noLog,
             "Frame generation", fgWanted.Replace("Nvidia", "NVIDIA", StringComparison.Ordinal).Replace("2x", "2×", StringComparison.Ordinal).Replace("3x", "3×", StringComparison.Ordinal));
 
+        // Headset panel (GitHub #90): OFXR draws it and writes no log when it runs for the panel alone, so what is known is
+        // whether DCS had its layer, from the list in dcs.log.
+        var panelKey = p is not null && NeuralHotkeys.Bound(p.DiagnosticOverlayKey, NeuralHotkeys.DiagnosticDefault);
+        var panelOn = p?.UsesHeadsetPanel == true;
+        AddVr("Headset panel", p is null ? noProfile : !panelOn ? "off" : "on, " + (panelKey ? "key " + NeuralHotkeys.Label(p.DiagnosticOverlayKey) : "no key") + (p.DiagnosticOverlayAtStart ? ", shown at start" : ""),
+            panelLayer switch { true => "its layer (OFXR) was loaded", false => panelOn ? "not loaded: DCS had no panel layer (OFXR) at this start" : "not loaded", _ => "no OpenXR layer list in dcs.log" },
+            panelOn && panelLayer == false, panelLayer switch { true => "Loaded", false => "Not loaded", _ => noLog });
+
         // DLSS 5 / Foveated SR (Cheeky).
         var cheekyWanted = p is null ? noProfile : p.NeuralRendering ? "DLSS 5" + (p.UsesQuadFocus ? " on the focus area" : "") : p.UsesFoveatedDlss ? "Foveated SR" : "off";
         var cheekyRan = flight?.Dlss5 is { } n ? n.State + (n.Version is { } v ? " " + v : "") + (n.Error is { } err ? ": " + err : "") + (n.Rejected > 0 ? ", some frames skipped" : "") + (n.OnAtExit is { } on ? on ? ", on at exit" : ", off at exit" : "") : "no Cheeky log for this session";
@@ -356,6 +365,19 @@ public static partial class Diagnostics
         rows.Add(new("3D audio", audioWanted is null ? noProfile : OnOff(audioWanted.Value), flight?.Audio is { } a ? $"{a.State}: {a.Summary}" : "no audio line in the module log",
             audioWanted == true && flight is not null && flight.Audio?.State != "running" || audioWanted == false && flight?.Audio?.State == "running") { Said = flight?.Audio is { } heard ? Say(heard.State, heard.Summary) : noLog });
         return rows;
+    }
+
+    /// <summary>Whether the DCS that wrote <paramref name="dcsLog"/> had the layer that draws the headset panel (OFXR), from
+    /// the OpenXR layer list DCS logs when it starts VR; null when it lists none (on the monitor) or cannot be read.</summary>
+    public static bool? PanelLayerListed(string? dcsLog)
+    {
+        try
+        {
+            if (dcsLog is null || !File.Exists(dcsLog)) return null;
+            var head = SharedFile.ReadHead(dcsLog, 256 * 1024);
+            return head.Contains("OpenXR: Available Layers:", StringComparison.Ordinal) ? head.Contains("Name=XR_APILAYER_XRFrameBridge_", StringComparison.Ordinal) : null;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return null; }
     }
 
     /// <summary>The "Ran" cell of a VR layer's row after Launch in 2D.</summary>
@@ -399,6 +421,7 @@ public static partial class Diagnostics
         ["OVRToolkit"] = "OVR Toolkit", ["Bandicam"] = "Bandicam", ["Medal"] = "Medal", ["XSplit.Core"] = "XSplit", ["Fraps"] = "Fraps",
         ["OpenXR-MotionCompensation"] = "OpenXR Motion Compensation", ["OXRMC_Tracker"] = "OpenXR Motion Compensation",
         ["Helios.ControlCenter"] = "Helios", ["ControlCenter"] = "Helios Control Center", ["DCS-BIOS"] = "DCS-BIOS",
+        ["DCS"] = "DCS",
     };
 
     /// <summary>Process names of this PC, without command lines (tests replace it).</summary>
@@ -410,17 +433,49 @@ public static partial class Diagnostics
     };
 
     /// <summary>The known VR-related tools among <paramref name="processNames"/>, by name only: "OpenKneeboard (OpenKneeboardApp.exe)".</summary>
-    internal static IReadOnlyList<string> RunningTools(IEnumerable<string> processNames) =>
+    internal static IReadOnlyList<string> RunningTools(IEnumerable<string> processNames, Func<string, string>? rights = null) =>
         processNames.Where(n => KnownTools.ContainsKey(n)).Distinct(StringComparer.OrdinalIgnoreCase)
-            .Select(n => $"{KnownTools[n]} ({n}.exe)").Order(StringComparer.OrdinalIgnoreCase).ToList();
+            .Select(n => $"{KnownTools[n]} ({n}.exe){rights?.Invoke(n)}").Order(StringComparer.OrdinalIgnoreCase).ToList();
 
-    private static string ToolsText()
+    /// <summary>Whether a program runs as administrator, by process name; null when Windows does not say (tests replace it).</summary>
+    internal static Func<string, bool?> RunsElevated { get; set; } = ReadElevated;
+
+    /// <summary>The elevation Windows gives for the processes of that name: true when one runs as administrator, null when
+    /// none can be read (a service, or none runs).</summary>
+    internal static bool? ReadElevated(string name)
+    {
+        bool? result = null;
+        foreach (var process in Process.GetProcessesByName(name))
+            using (process)
+            {
+                var handle = IntPtr.Zero; var token = IntPtr.Zero;
+                try
+                {
+                    handle = OpenProcess(0x1000 /* PROCESS_QUERY_LIMITED_INFORMATION */, false, (uint)process.Id);
+                    if (handle == IntPtr.Zero || !OpenProcessToken(handle, 8 /* TOKEN_QUERY */, out token)
+                        || !GetTokenInformation(token, 20 /* TokenElevation */, out var elevated, sizeof(int), out _)) continue;
+                    if (elevated != 0) return true;
+                    result = false;
+                }
+                finally { if (token != IntPtr.Zero) CloseHandle(token); if (handle != IntPtr.Zero) CloseHandle(handle); }
+            }
+        return result;
+    }
+    [System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError = true)] private static extern IntPtr OpenProcess(uint access, bool inherit, uint processId);
+    [System.Runtime.InteropServices.DllImport("kernel32.dll")] private static extern bool CloseHandle(IntPtr handle);
+    [System.Runtime.InteropServices.DllImport("advapi32.dll", SetLastError = true)] private static extern bool OpenProcessToken(IntPtr process, uint access, out IntPtr token);
+    [System.Runtime.InteropServices.DllImport("advapi32.dll", SetLastError = true)] private static extern bool GetTokenInformation(IntPtr token, int kind, out int value, int length, out int needed);
+
+    /// <summary>The known tools with their rights: a program that runs as administrator may not be reached by a DCS that does
+    /// not (GitHub #75, a head tracker DCS no longer saw).</summary>
+    internal static string ToolsText()
     {
         IReadOnlyList<string> tools;
-        try { tools = RunningTools(ProcessNames()); }
+        try { tools = RunningTools(ProcessNames(), name => RunsElevated(name) switch { true => ", as administrator", false => "", null => ", rights not readable" }); }
         catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception or UnauthorizedAccessException) { return "Running programs could not be listed: " + e.Message + "\n"; }
-        return "VR-related programs running when the package was made (process names only, never command lines):\n"
+        return "VR-related programs running when the package was made (process names and administrator rights, never command lines):\n"
             + (tools.Count == 0 ? "  none of the known ones\n" : string.Concat(tools.Select(t => "  " + t + "\n")))
+            + "Launch DCS always starts DCS without administrator rights.\n"
             + "Known ones: " + string.Join(", ", KnownTools.Values.Distinct().Order(StringComparer.OrdinalIgnoreCase)) + ".\n";
     }
 

@@ -59,7 +59,7 @@ DcsProcess.HelperProvider = () => []; // nor its DCS_updater or DCS_server (Hard
 OwnQuadTurbo.UserSettingsProvider = () => Path.Combine(root, "no-quad-views/settings.cfg"); // nor its Quad Views settings
 VectorXr.ConfigPathProvider = () => Path.Combine(root, "no-vectorxr/settings.json"); // never the build machine's VectorXR settings
 // The diagnostic package reads Windows events, running programs, OpenXR layers and XR_* variables: never the build machine's.
-Diagnostics.EventQuery = (_, _) => null; Diagnostics.ProcessNames = () => []; Diagnostics.RegisteredLayers = () => []; Diagnostics.XrEnvironment = () => [];
+Diagnostics.EventQuery = (_, _) => null; Diagnostics.ProcessNames = () => []; Diagnostics.RunsElevated = _ => null; Diagnostics.RegisteredLayers = () => []; Diagnostics.XrEnvironment = () => [];
 // A test that cannot run here calls Skip(reason) and returns: it is listed with its reason at the end of the run.
 var skipped = new List<(string Test, string Reason)>(); var currentTest = "";
 void Skip(string reason) { skipped.Add((currentTest, reason)); Console.WriteLine("SKIP " + currentTest + ": " + reason); }
@@ -100,6 +100,8 @@ DcsVr.Tests.StateAuditTests.Register(Test, Require, root, workspace);
 DcsVr.Tests.Notes077Tests.Register(Test, TestAlone, Require, Skip, root, workspace);
 // Update to 0.8, going back and records of system changes (Update080Tests.cs).
 DcsVr.Tests.Update080Tests.Register(Test, Require, Skip, root, workspace);
+// The update after 0.8.1: presets as opened, the applied profile until it is applied again, a setup that was ended (NextUpdateTests.cs).
+DcsVr.Tests.NextUpdateTests.Register(Test, Require, ReleaseFixture, root, workspace);
 // A DCS started without Launch DCS is said in the app (GitHub #78, LaunchNoticeTests.cs).
 DcsVr.Tests.LaunchNoticeTests.Register(Test, Require, root);
 // The diagnostic summary's frame generation part, from the whole OFXR log of the last session (OfxrSessionTests.cs).
@@ -4274,6 +4276,25 @@ Test("The diagnostic package adds crash reports, WER reports, Windows events, ru
     }
     finally { (Diagnostics.EventQuery, Diagnostics.ProcessNames, Diagnostics.RegisteredLayers, Diagnostics.XrEnvironment) = (eventQuery, processNames, layers, environment); }
 });
+// GitHub #75: a head tracker that runs as administrator beside a DCS that never does (Launch DCS) was not to be seen in a package.
+Test("The package's list of running tools says which run as administrator, by name only, and that Launch DCS never starts DCS so", () =>
+{
+    var (names, elevated) = (Diagnostics.ProcessNames, Diagnostics.RunsElevated);
+    try
+    {
+        Diagnostics.ProcessNames = () => ["TrackIR5", "opentrack", "OpenKneeboardApp", "svchost"];
+        Diagnostics.RunsElevated = name => name switch { "TrackIR5" => true, "opentrack" => false, "svchost" => throw new Exception("only the known tools are asked"), _ => null };
+        var text = Diagnostics.ToolsText();
+        Require(text.Contains("  TrackIR (TrackIR5.exe), as administrator\n") && text.Contains("  opentrack (opentrack.exe)\n") && text.Contains("  OpenKneeboard (OpenKneeboardApp.exe), rights not readable\n") && !text.Contains("svchost"), text);
+        Require(text.Contains("Launch DCS always starts DCS without administrator rights."), text);
+        Diagnostics.ProcessNames = () => ["DCS", "TrackIR5"]; Diagnostics.RunsElevated = _ => true;
+        Require(Diagnostics.ToolsText().Contains("  DCS (DCS.exe), as administrator\n"), "a running DCS is listed with its rights");
+    }
+    finally { (Diagnostics.ProcessNames, Diagnostics.RunsElevated) = (names, elevated); }
+    // The real reading: this test runs as the signed-in user or as administrator, and says which; a name nobody runs is unknown.
+    var self = System.Diagnostics.Process.GetCurrentProcess().ProcessName;
+    Require(Diagnostics.ReadElevated(self) == Environment.IsPrivilegedProcess && Diagnostics.ReadElevated("no-such-program-" + Guid.NewGuid().ToString("N")) is null, "Windows' own answer");
+});
 Test("The diagnostic package removes the user's SID from the ProgramData layer folder in every kind of file it collects", () =>
 {
     const string sid = "S-1-5-21-1111111111-2222222222-3333333333-1001";
@@ -4395,6 +4416,17 @@ Test("Configured vs ran: the applied profile against the logs of the last DCS st
     var stale = Diagnostics.ConfiguredVsRan(profile with { QuadViews = QuadProvider.None }, flight, null, null, ran with { LogTime = start.LocalDateTime.AddDays(-1) }, new LaunchEvidence("launch-dcs", start, start)).Single(r => r.Part == "Quad Views");
     Require(own is { Configured: "off", Mismatch: false } && own.Ran.StartsWith("your own Quad Views: ran on PimaxXR 1.2.3", StringComparison.Ordinal), own.ToString());
     Require(stale is { Configured: "off", Mismatch: false } && stale.Ran.StartsWith("ran on PimaxXR", StringComparison.Ordinal), stale.ToString());
+    // GitHub #90: the headset panel's row says whether DCS had its layer, from the list dcs.log keeps; the panel alone writes no log.
+    var panelProfile = profile with { HeadsetPanel = true, DiagnosticOverlayAtStart = true };
+    RanRow Panel(VrProfile p, bool? layer) => Diagnostics.ConfiguredVsRan(p, flight, null, null, bypassed, new LaunchEvidence("other", null, start), panelLayer: layer).Single(r => r.Part == "Headset panel");
+    Require(Panel(panelProfile, false) is { Configured: "on, key Alt+Shift+F12, shown at start", Mismatch: true, Ran: "not loaded: DCS had no panel layer (OFXR) at this start" }, Panel(panelProfile, false).ToString());
+    Require(Panel(panelProfile, true) is { Mismatch: false, Ran: "its layer (OFXR) was loaded" } && Panel(panelProfile, null) is { Mismatch: false, Ran: "no OpenXR layer list in dcs.log" }, "loaded, or not known");
+    Require(Panel(panelProfile with { DiagnosticOverlayKey = "joy:044F:0402:5", DiagnosticOverlayAtStart = false }, true).Configured == "on, key Joystick button 5" && Panel(panelProfile with { DiagnosticOverlayKey = "Off" }, true).Configured == "on, no key, shown at start", "its key and start");
+    Require(Row("Headset panel") is { Configured: "off", Mismatch: false } && Panel(profile, false) is { Configured: "off", Mismatch: false }, "off is no mismatch");
+    var panelLog = Path.Combine(root, "panel-dcs.log");
+    bool? Listed(params string[] lines) { File.WriteAllLines(panelLog, ["=== Log opened UTC 2026-12-24 18:00:00", .. lines]); return Diagnostics.PanelLayerListed(panelLog); }
+    Require(Listed("x OpenXR: Available Layers: (1)", "x OpenXR:   Name=XR_APILAYER_XRFrameBridge_diagnostic SpecVersion=1.0.0") == true && Listed("x OpenXR: Available Layers: (1)", "x OpenXR:   Name=XR_APILAYER_OTHER_tool SpecVersion=1.0.0") == false
+        && Listed("x DCS on the monitor") is null && Diagnostics.PanelLayerListed(Path.Combine(root, "no-such-dcs.log")) is null, "the layer list in dcs.log");
     var none = Diagnostics.ConfiguredVsRan(null, null, null, null, null, null);
     Require(none.Count == rows.Count && none.All(r => !r.Mismatch) && none.Single(r => r.Part == "Pupil shift").Configured == "no profile applied", "without a profile nothing is a mismatch");
     // GitHub #72: the files Launch DCS installed came from an earlier version (updated, DCS started another way): named.
@@ -5698,7 +5730,7 @@ Test("The Pupil shift page reads Depth boost from the layer's log: working, prob
     const string dualPath = "10:00:01.000 depth: engine dual camera acknowledged: one world scale, changed at most 20 mm/s\n10:00:01.000 depth: path dual camera (the engine keeps the cockpit at the true eye distance)\n";
     File.WriteAllText(log, settingsLine + waitingPath + Depth("on", "vergence", "far", 1, 1, 0, 90, 0) + "\n");
     Require(PupilShiftStatus.Read(folder, true).Depth is { State: "no-engine", Path: "waiting" } waiting
-        && waiting.Summary == "Depth boost is waiting for Engine Optimizations' module to start. Until then depth is normal.", "waiting for the engine");
+        && waiting.Summary == "Depth boost is waiting for DCS Control's module in DCS to start. Until then depth is normal.", "waiting for the engine");
     File.WriteAllText(log, settingsLine + waitingPath + dualPath + Depth("on", "vergence", "far", 1.25, 1.25, 0, 90, 80) + "\n");
     Require(PupilShiftStatus.Read(folder, true).Depth is { State: "working", Path: "dual", EngineEvent: "acknowledged" }, "the dual camera: working");
     File.AppendAllText(log, "10:00:05.000 depth: engine dual camera stopped (pause key, health or option off): x1 at once, the engine draws the cockpit at the boosted eye\n"
@@ -5884,8 +5916,8 @@ Test("DCS engine optimizations install in Saved Games Scripts with the profile's
     Require(ProfileValidation.Validate(dev with { EngineDevPayloadPath = "relative.dll" }).Any(i => i.Code == "engine-dev"));
     Require(ProfileValidation.Validate(dev with { EngineDevPayloadPath = devPayload + "\nx.dll" }).Any(i => i.Code == "engine-dev"));
     Require(ProfileValidation.Validate(dev with { EngineDevPayloadPath = Path.Combine(root, "engine/none.dll") }).Any(i => i.Code == "engine-dev-missing" && i.Severity == IssueSeverity.Warning));
-    Require(ProfileValidation.Validate(on with { NeuralRendering = true, EngineToggleKey = NeuralHotkeys.Default }).Any(i => i.Code == "hotkey-conflict"));
-    Require(!ProfileValidation.Validate(on with { EngineOptimizations = false, NeuralRendering = true, EngineToggleKey = NeuralHotkeys.Default }).Any(i => i.Code == "hotkey-conflict"));
+    Require(ProfileValidation.Validate(on with { NeuralRendering = true, QuadViews = QuadProvider.QuadViewsFoveated, EngineToggleKey = NeuralHotkeys.Default }).Any(i => i.Code == "hotkey-conflict"));
+    Require(!ProfileValidation.Validate(on with { EngineOptimizations = false, NeuralRendering = true, QuadViews = QuadProvider.QuadViewsFoveated, EngineToggleKey = NeuralHotkeys.Default }).Any(i => i.Code == "hotkey-conflict"));
     // Without the bundled component the profile cannot be planned.
     Throws<InvalidDataException>(() => new DeploymentPlanner(new(null, null, null)).Build(on, inventory, Path.Combine(root, "engine/managed-missing")));
 
@@ -12332,7 +12364,10 @@ Test("DLSS card Live without Engine Optimizations (0.7.4): live with a payload t
     var journal = f.Service.Originals.ReadCurrent()!;
     string[] dlss = ["dlssImprovements", "dlssAutoExposure", "dlssEdgeRepair", "dlssLightMotion", "dlssEdgeRepairEffects", "dlssEdgeRepairGlass"];
     var fields = LiveSettings.AvailableFields(f.Service.ReadAppliedProfile()!.Profile, journal);
-    Require(LiveSettings.DlssOutsideEngineInstalled(journal) && dlss.All(fields.Contains) && !fields.Contains("engineBeeps"),
+    // The switch itself waits here: nothing else needs the module, so turned off it is not installed any more.
+    Require(!fields.Contains("dlssImprovements") && f.Service.ApplyLive(monitor with { DlssImprovements = false }, E2eInventory(f)).Waiting.Contains("dlssImprovements"), "the module goes with DLSS improvements: waits");
+    Require(LiveSettings.AvailableFields(monitor with { BinauralAudio = true }, journal).Contains("dlssImprovements"), "with 3D audio the module stays: live");
+    Require(LiveSettings.DlssOutsideEngineInstalled(journal) && dlss.Skip(1).All(fields.Contains) && !fields.Contains("engineBeeps"),
         "offered live without Engine Optimizations, on a monitor; the engine parts still are not: " + string.Join(",", fields.Where(x => x.StartsWith("dlss", StringComparison.Ordinal) || x.StartsWith("engine", StringComparison.Ordinal))));
     // A 0.7.3 payload reads the keys but ticks the DLSS parts only with Engine Optimizations: they wait for the next launch.
     var oldPayload = Path.Combine(root, "e2e-dlssfix-noengine-old", "DcsQvCullPayload.dll"); Directory.CreateDirectory(Path.GetDirectoryName(oldPayload)!); File.WriteAllBytes(oldPayload, [.. PayloadFixture(), .. Encoding.Unicode.GetBytes("EdgeRepairLightMotion")]);
@@ -14357,8 +14392,10 @@ Test("Live: the gaze settings wait while the launched pupil shift layer has its 
     TransactionJournal Journal() => new() { Id = "j", ProfileId = "p", AppVersion = ProductInfo.Version, Entries = [.. new[] { LiveSettings.EngineFile, LiveSettings.PupilFile }.Select(n => new JournalEntry { Path = Path.Combine(root, "gaze-live", n), InstalledSha256 = "0" })] };
     string[] gaze = ["pupilShift", "depthBoost", "gazeDof", "gVisionUseGaze"];
     var eyeTracked = new VrProfile { EngineOptimizations = true, QuadViews = QuadProvider.QuadViewsFoveated, Gaze = GazeMode.EyeTracked, Runtime = RuntimeKind.Pimax };
-    // Eye-tracked Quad Views, the layer with its gaze: Live.
-    Require(ConfigurationWriters.LayerInstanceKeys(eyeTracked) == (false, false) && LiveSettings.AvailableFields(eyeTracked, Journal()).Contains("pupilShift"), "eye-tracked: live");
+    // Eye-tracked Quad Views, the layer with its gaze (G vision follows the eyes): Live. As the only thing that needs the
+    // layer, Pupil shift waits: turned off, the layer is not installed any more.
+    Require(ConfigurationWriters.LayerInstanceKeys(eyeTracked) == (false, false) && LiveSettings.AvailableFields(eyeTracked with { GVision = true, GVisionUseGaze = true }, Journal()).Contains("pupilShift"), "eye-tracked: live");
+    Require(!LiveSettings.AvailableFields(eyeTracked with { PupilShift = true }, Journal()).Contains("pupilShift") && LiveSettings.AvailableFields(eyeTracked with { PupilShift = true }, Journal()).Contains("pupilShiftEyeRadiusMm"), "the layer goes with it: waits");
     // The layer runs only for the Periphery DLSS preset: OpenXrEyeGaze=0, but with eye-tracked Quad Views the layer takes
     // the gaze from Quad Views' export whatever that key says, so the gaze settings stay Live.
     var presetOnly = eyeTracked with { PeripheryDlssPreset = PeripheryDlssPreset.K };
@@ -14366,15 +14403,16 @@ Test("Live: the gaze settings wait while the launched pupil shift layer has its 
     Require(ConfigurationWriters.LayerInstanceKeys(presetOnly).GazeOff && ConfigurationWriters.PupilShift(presetOnly).Contains("OpenXrEyeGaze=0") && gaze.All(presetTags.Contains) && presetTags.Contains("pupilShiftEyeRadiusMm"), string.Join(", ", presetTags));
     // Without Quad Views the layer reads the gaze itself: 3D audio's late head tracking alone turns it off (OpenXrEyeGaze=0)
     // until the next launch.
-    var headOnly = new VrProfile { EngineOptimizations = true, QuadViews = QuadProvider.None, Runtime = RuntimeKind.Pimax, BinauralAudio = true, BinauralLateHeadTracking = true };
+    var headOnly = new VrProfile { EngineOptimizations = true, QuadViews = QuadProvider.None, Runtime = RuntimeKind.Pimax, BinauralAudio = true, BinauralLateHeadTracking = true, GVision = true, GVisionUseGaze = false };
     var headTags = LiveSettings.AvailableFields(headOnly, Journal());
     Require(ConfigurationWriters.LayerInstanceKeys(headOnly).GazeOff && ConfigurationWriters.PupilShift(headOnly).Contains("OpenXrEyeGaze=0") && !gaze.Any(headTags.Contains), string.Join(", ", headTags));
     // A fixed Quad Views focus on the Pimax route: turning a gaze user on adds QuadViewsFixedFocus=1, read at start.
-    var fixedFocus = eyeTracked with { Gaze = GazeMode.Fixed };
+    var fixedFocus = eyeTracked with { Gaze = GazeMode.Fixed, GVision = true, GVisionUseGaze = false };
     Require(!gaze.Any(LiveSettings.AvailableFields(fixedFocus, Journal()).Contains) && ConfigurationWriters.LayerInstanceKeys(fixedFocus with { PupilShift = true }).FixedFocus, "fixed focus: waits");
-    // Pupil shift already on at launch there: the key is already written, so the others stay Live.
-    var fixedOn = fixedFocus with { PupilShift = true };
-    Require(LiveSettings.AvailableFields(fixedOn, Journal()).Contains("pupilShift") && ConfigurationWriters.PupilShift(fixedOn).Contains("QuadViewsFixedFocus=1"), "fixed focus with pupil shift on: live");
+    // Pupil shift already on at launch there: the key is already written, so the others are Live (not Depth boost, which
+    // does not run with a fixed focus), but turning Pupil shift itself off takes the key away again.
+    var fixedOn = fixedFocus with { PupilShift = true }; var fixedTags = LiveSettings.AvailableFields(fixedOn, Journal());
+    Require(fixedTags.Contains("gazeDof") && fixedTags.Contains("gVisionUseGaze") && !fixedTags.Contains("pupilShift") && !fixedTags.Contains("depthBoost") && ConfigurationWriters.PupilShift(fixedOn).Contains("QuadViewsFixedFocus=1"), "fixed focus with pupil shift on: " + string.Join(", ", fixedTags));
     // Owned INI values compared by meaning: any order, key case, float formatting.
     Require(IniFile.SameValues(new Dictionary<string, string> { ["S.A"] = "0.35", ["S.B"] = "1" }, new Dictionary<string, string> { ["s.b"] = "1", ["S.a"] = "0.349999994" })
         && !IniFile.SameValues(new Dictionary<string, string> { ["S.A"] = "1" }, new Dictionary<string, string> { ["S.A"] = "1", ["S.B"] = "1" })
