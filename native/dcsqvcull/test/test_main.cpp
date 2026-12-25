@@ -49,181 +49,19 @@ void QvSkip(const char* fmt, ...) {
   while (!s.empty() && (s.back() == '\n' || s.back() == '\r')) s.pop_back();
   g_skipped.push_back(s);
 }
-// f7 [D3D] SubmitThread, the suite's second way (DCSQV_TEST_SUBMIT=1; ctest DcsQvCullTestsSubmit): every device this
-// executable creates through d3d11.dll's D3D11CreateDevice gets the submission thread on its immediate context (one at
-// a time: a device created while another one still holds it runs direct), the window opened on the creating thread,
-// so every test drives its context through the private table, the shadow getters, the deferred releases and the
-// payload's own table hooks on top of it. The device is held until only that reference is left, then the private
-// table goes (before the device can be destroyed). The summary says how many contexts ran it.
-namespace subvar {
-using CreateFn = HRESULT(WINAPI*)(IDXGIAdapter*, D3D_DRIVER_TYPE, HMODULE, UINT, const D3D_FEATURE_LEVEL*, UINT, UINT,
-                                  ID3D11Device**, D3D_FEATURE_LEVEL*, ID3D11DeviceContext**);
-CreateFn g_real = nullptr;
-ID3D11Device* g_held = nullptr;
-int g_installs = 0, g_refused = 0, g_busy = 0, g_optOut = 0;
-// A test that asserts what d3d11's OWN context and device tables look like (R146: "not a proxy": slots in the system d3d11.dll)
-// cannot run on a wrapped device by definition: it opts out for its scope and its device is created direct.
-int g_noWrap = 0;
-struct NoWrap { NoWrap() { ++g_noWrap; } ~NoWrap() { --g_noWrap; } };
-std::string g_firstRefusal;
-std::recursive_mutex g_mu;
-// The harness's own reference on the device is hidden from the test: while a device is held, d3d11's (shared) device
-// table's AddRef / Release entries point at functions that subtract it for that device (a test that counts references,
-// or checks that its last Release returns 0, sees what it would see without the variant). The table itself is not
-// replaced (tests that look at d3d11's own device table find it where it is). The app's last Release (only ours left) takes the
-// private table off the context (draining the ring and running the queued releases) before it destroys the device.
-// Every AddRef / Release on the producer thread first settles the deferred releases (Drain: the worker replayed
-// everything, queued final releases ran): a count taken there is the count once d3d11 has finished with the calls
-// the test made, which is when it would have been taken without the ring.
-void** g_devTable = nullptr;
-using RefFn = ULONG(WINAPI*)(void*);
-RefFn g_addRef = nullptr, g_rel = nullptr;   // the table's own AddRef / Release
-ULONG WINAPI DevAddRef(void* d);
-ULONG WINAPI DevRelease(void* d);
-void SetDevSlots(bool ours) {
-  DWORD old = 0;
-  VirtualProtect(&g_devTable[1], 2 * sizeof(void*), PAGE_READWRITE, &old);
-  g_devTable[1] = ours ? reinterpret_cast<void*>(&DevAddRef) : reinterpret_cast<void*>(g_addRef);
-  g_devTable[2] = ours ? reinterpret_cast<void*>(&DevRelease) : reinterpret_cast<void*>(g_rel);
-  VirtualProtect(&g_devTable[1], 2 * sizeof(void*), old, &old);
-}
-void Settle() {
-  if (d3dsub::Active() && d3dsub::Tid() == d3dsub::g_producer.load()) d3dsub::Drain(d3dsub::wEnd);
-}
-void Teardown() {   // g_held's last app reference is gone
-  ID3D11Device* d = g_held;
-  SetDevSlots(false);
-  d3dsub::Uninstall();
-  g_held = nullptr;
-  g_rel(d);   // the harness's own reference: the device is destroyed here
-}
-ULONG WINAPI DevAddRef(void* d) {
-  if (d == g_held) Settle();
-  const ULONG c = g_addRef(d);
-  return d == g_held && c > 1 ? c - 1 : c;
-}
-ULONG WINAPI DevRelease(void* d) {
-  if (d != g_held) return g_rel(d);
-  Settle(); d3dsub::ReleaseSavedStates();   // the states the ring kept for a swap-back are the submit thread's own, not the test's
-  std::lock_guard<std::recursive_mutex> lock(g_mu);
-  if (d != g_held) return g_rel(d);
-  const ULONG c = g_rel(d);   // includes ours
-  if (c == 1) { Teardown(); return 0; }
-  return c > 1 ? c - 1 : c;
-}
-void Reap(bool force) {   // g_mu held
-  if (!g_held) return;
-  Settle(); d3dsub::ReleaseSavedStates();   // the releases the test made are still queued behind the ring: count after they ran
-  if (!force) {
-    ULONG c = 0;
-    for (int i = 0; i < 40; ++i) {   // d3d11 frees a destroyed child (and its device reference) after a Flush, on its own time
-      c = g_addRef(g_held);
-      g_rel(g_held);
-      if (c <= 2) break;
-      ID3D11DeviceContext* ic = nullptr;
-      g_held->GetImmediateContext(&ic);
-      Settle();   // run the queued final releases (they queue the destroys) ...
-      if (ic) { ic->Flush(); ic->Release(); }   // ... then the Flush that frees them
-      Settle();
-      Sleep(1);
-    }
-    if (c > 2) return;   // the test still holds it
-  }
-  Teardown();
-}
-HRESULT WINAPI Create(IDXGIAdapter* a, D3D_DRIVER_TYPE t, HMODULE sw, UINT fl, const D3D_FEATURE_LEVEL* lv, UINT n,
-                      UINT sdk, ID3D11Device** dev, D3D_FEATURE_LEVEL* got, ID3D11DeviceContext** ctx) {
-  std::lock_guard<std::recursive_mutex> lock(g_mu);
-  Reap(false);
-  const HRESULT hr = g_real(a, t, sw, fl, lv, n, sdk, dev, got, ctx);
-  if (FAILED(hr) || !dev || !*dev) return hr;
-  if (g_noWrap) { ++g_optOut; return hr; }
-  if (d3dsub::Installed()) {
-    ++g_busy;
-    static void* reported = nullptr;
-    if (g_held && g_held != reported) {   // once per held device: which one the tests keep, and how many references they hold
-      reported = g_held;
-      const ULONG c = g_addRef(g_held);
-      g_rel(g_held);
-      printf("     (submit variant: a device was created while device %p is still held by the test: %lu reference(s) besides ours; it runs direct)\n",
-             static_cast<void*>(g_held), static_cast<unsigned long>(c - 2));
-    }
-    return hr;
-  }  // (a test whose device ran direct: counted, not installed)
-  const char* why = nullptr;
-  ID3D11DeviceContext* ic = nullptr;
-  (*dev)->GetImmediateContext(&ic);
-  bool ok = ic && d3dsubw::InstallRelease(*dev, &why);
-  if (ok) ok = d3dsub::Install(ic, &why);
-  if (ic) ic->Release();
-  if (!ok) {
-    if (g_firstRefusal.empty()) g_firstRefusal = why ? why : "?";
-    ++g_refused;
-    return hr;
-  }
-  g_held = *dev;
-  g_devTable = *reinterpret_cast<void***>(g_held);
-  g_addRef = reinterpret_cast<RefFn>(g_devTable[1]);
-  g_rel = reinterpret_cast<RefFn>(g_devTable[2]);
-  g_addRef(g_held);   // the harness's reference (hidden from the test, see above)
-  SetDevSlots(true);
-  d3dsub::Begin();
-  ++g_installs;
-  printf("     (submit variant: device %p runs the submission thread (context %d))\n", static_cast<void*>(g_held), g_installs);
-  return hr;
-}
-void Start() {
-  if (!getenv("DCSQV_TEST_SUBMIT")) return;
-  void** slot = timercache::FindImport(GetModuleHandleW(nullptr), "d3d11.dll", "D3D11CreateDevice");
-  if (!slot) { printf("FAIL submit variant: D3D11CreateDevice is not imported\n"); return; }
-  g_real = reinterpret_cast<CreateFn>(*slot);
-  DWORD old = 0;
-  VirtualProtect(slot, sizeof(void*), PAGE_READWRITE, &old);
-  *slot = reinterpret_cast<void*>(&Create);
-  VirtualProtect(slot, sizeof(void*), old, &old);
-  printf("     (submit variant: [D3D] SubmitThread on every device this suite creates)\n");
-}
-void Report() {
-  if (!g_real) return;
-  {
-    std::lock_guard<std::recursive_mutex> lock(g_mu);
-    Reap(true);
-  }
-  const d3dsub::Snap s = d3dsub::TakeSnap();
-  printf("submit variant: %d contexts ran it (%d created while another held it, %d opted out, %d refused%s%s); recorded %llu, "
-         "replayed %llu, getters from the shadow %llu, read-backs %llu, releases deferred %llu, kills %llu\n",
-         g_installs, g_busy, g_optOut, g_refused, g_refused ? ": " : "", g_firstRefusal.c_str(),
-         static_cast<unsigned long long>(s.recorded), static_cast<unsigned long long>(s.replayed),
-         static_cast<unsigned long long>(s.getterHits), static_cast<unsigned long long>(s.resyncs),
-         static_cast<unsigned long long>(s.deferred), static_cast<unsigned long long>(s.kills));
-  if (g_installs == 0 || s.recorded == 0) {
-    printf("FAIL submit variant: no context ran the submission thread\n");
-    ++g_fail;
-  }
-}
-}  // namespace subvar
 
 #include "qv_shard.h"  // QV_SHARD / --shard: the suite split over processes (QvGroup)
 // The real GPU belongs to the groups marked for it (QvGpuGroup, QvTimingGroup): they run one process at a time. Every
 // hardware device this executable creates (tests and payload code alike) passes here: refused, as a failure that names
 // the group, in a shard that runs beside others; in any other run it first takes the machine's GPU lock.
 namespace gpuguard {
-subvar::CreateFn g_next = nullptr;
-std::string g_told, g_device;
+using CreateFn = HRESULT(WINAPI*)(IDXGIAdapter*, D3D_DRIVER_TYPE, HMODULE, UINT, const D3D_FEATURE_LEVEL*, UINT, UINT,
+                                  ID3D11Device**, D3D_FEATURE_LEVEL*, ID3D11DeviceContext**);
+CreateFn g_next = nullptr;
+std::string g_told;
 std::mutex g_mu;
 HRESULT WINAPI Create(IDXGIAdapter* a, D3D_DRIVER_TYPE t, HMODULE sw, UINT fl, const D3D_FEATURE_LEVEL* lv, UINT n,
                       UINT sdk, ID3D11Device** dev, D3D_FEATURE_LEVEL* got, ID3D11DeviceContext** ctx) {
-  // The submit variant puts its thread on this device (outside NoWrap): its group must run in both variants.
-  if (!subvar::g_noWrap && qvshard::g_cur) {
-    std::lock_guard<std::mutex> lock(g_mu);
-    if (g_device != qvshard::g_cur) {
-      g_device = qvshard::g_cur;
-      if (qvshard::IsOnce(qvshard::g_cur))
-        printf("FAIL shard: group '%s' creates a D3D11 device but runs in the plain variant only (take it off kOnce, qv_shard.h)\n", qvshard::g_cur), ++g_fail;
-      else if (qvshard::g_times)
-        printf("     (group %s: a device for the submit variant)\n", qvshard::g_cur);
-    }
-  }
   if (t == D3D_DRIVER_TYPE_HARDWARE || t == D3D_DRIVER_TYPE_UNKNOWN) {
     std::lock_guard<std::mutex> lock(g_mu);
     const char* group = qvshard::g_cur ? qvshard::g_cur : "(no group)";
@@ -245,10 +83,10 @@ HRESULT WINAPI Create(IDXGIAdapter* a, D3D_DRIVER_TYPE t, HMODULE sw, UINT fl, c
 void Done(ID3D11Device* dev) {
   if (dev && dev->Release() == 0 && qvshard::g_sourcesOnly) gpulock::Release();
 }
-void Start() {  // before subvar::Start, which wraps what it finds in the import
+void Start() {
   void** slot = timercache::FindImport(GetModuleHandleW(nullptr), "d3d11.dll", "D3D11CreateDevice");
   if (!slot) { printf("FAIL gpu guard: D3D11CreateDevice is not imported\n"); ++g_fail; return; }
-  g_next = reinterpret_cast<subvar::CreateFn>(*slot);
+  g_next = reinterpret_cast<CreateFn>(*slot);
   DWORD old = 0;
   VirtualProtect(slot, sizeof(void*), PAGE_READWRITE, &old);
   *slot = reinterpret_cast<void*>(&Create);
@@ -258,7 +96,6 @@ void Start() {  // before subvar::Start, which wraps what it finds in the import
 
 // The last lines of every run: the skipped checks, then "N failure(s), M skipped".
 void PrintSummary() {
-  subvar::Report();
   if (!g_skipped.empty()) {
     printf("SKIPPED (%zu):\n", g_skipped.size());
     for (const std::string& s : g_skipped) printf("  SKIP %s\n", s.c_str());
@@ -606,7 +443,6 @@ struct NgBuildPin {
 #include "r83_test.h"  // R83: R82 D1, no false MISSED tone-map swaps at VrFx transitions in Mode 0
 #include "r90_test.h"  // R90: lossless hitch fixes (patching, placement, async log, readbacks, Lua, disk, shadow inst)
 #include "r93_test.h"  // R93: R92's D1 (async log ring at DCS start) and D2 (FrameTimeline behind the cockpit mask)
-#include "r10_xr_chain_test.h"  // r10 (2026-12-10): the d3d11 submission thread's OpenXR wrapper and our OpenXR hooks, one chain in either order
 #include "regress07_test.h"  // regress-07 offline fixes: recorder lines without frames, gbuffer inst check names
 #include "r95_test.h"       // R95: the symbology emission export (contract, pure parts, ovl_cpu record point)
 #include "r95_tone_test.h"  // R95: the tone map's second evaluation on WARP (every colour mode and effect)
@@ -822,7 +658,6 @@ int main(int argc, char** argv) {
   r90::NoteRingAtLoad();  // R115 (L2): the async log ring before any test (checked in r90::AsyncLog)
   StartTestLoad();
   gpuguard::Start();  // hardware devices: only outside the shards, one process at a time
-  subvar::Start();  // DCSQV_TEST_SUBMIT=1: the suite's [D3D] SubmitThread way
   // QV_R146_ONLY=1: only the R146 proxy tests (after the split filter's, which they build on).
   if (getenv("QV_R146_ONLY")) {
     sftest::Run();
@@ -1059,7 +894,6 @@ int main(int argc, char** argv) {
     return g_fail ? 1 : 0;
   }
   if (getenv("QV_ALL080_ONLY")) {  // every lever of a new 0.8 user at once (WARP; QV_ALL080_SEED, QV_ALL080_FRAMES)
-    subvar::NoWrap noWrap;
     alltest::Run();
     PrintSummary();
     return g_fail ? 1 : 0;
@@ -2891,7 +2725,6 @@ int main(int argc, char** argv) {
   // (no device), 4-7 (hardware devices).
   if (QvGroup("sitest 1")) sitest::Run(1);
   if (QvSourcesGroup("sitest model")) {
-    subvar::NoWrap noWrap;  // its device has no use for the submission thread: no context call
     sitest::Run(4);
   }
   if (QvGroup("sitest cache")) sitest::Run(3);
@@ -2901,7 +2734,6 @@ int main(int argc, char** argv) {
   if (QvGroup("sttest")) sttest::Run();
   // G-buffer instancing stage 1 (R13): model_vs variants, checks 1-4, gate.
   if (QvSourcesGroup("gbtest sources")) {
-    subvar::NoWrap noWrap;  // as "sitest model"
     gbtest::Run(2);
   }
   if (QvGpuGroup("gbtest")) gbtest::Run(1);
@@ -3004,11 +2836,9 @@ int main(int argc, char** argv) {
   if (QvGroup("mask65test")) mask65test::Run();
   // Cockpit at the true eye distance (R31 option 3: patch math, matcher, upload filter, WARP pipeline, stencil split, off path).
   if (QvTimingGroup("cktest clock")) {
-    subvar::NoWrap noWrap;  // submit variant: direct, as eotest below (d3d11's own table and its switch are checked)
     cktest::Run(cktest::kClock);
   }
   if (QvGroup("cktest")) {
-    subvar::NoWrap noWrap;
     cktest::Run(cktest::kFunctional);
   }
   if (QvGroup("cktest::r128t")) cktest::r128t::Run(false);  // R128: cockpit ipd's dormant mode (exactness against the full work, first boosted frame)
@@ -3061,24 +2891,20 @@ int main(int argc, char** argv) {
   if (QvTimingGroup("fabtest")) fabtest::Run();        // [Bench] FrameAb: frame-block A/B (scheduler, statistics, render-thread entry, worker run)
   // [Diag] field instruments (G3 black box, G8b frame marks, B1 terrain items, G6 terrain phases)
   if (QvGroup("diagtest")) {
-    subvar::NoWrap noWrap;  // submit variant: direct, as eotest below (d3d11's own table and its switch are checked)
     diagtest::Run();
   }
   if (QvGroup("scopetest")) {
-    subvar::NoWrap noWrap;  // as diagtest
     scopetest::Run();  // [Diag] TerrainItemsScope
   }
   if (QvGroup("verttest")) verttest::Run();  // [Diag] VertItems
   if (QvGroup("towntest")) towntest::Run();  // [OwnCensus]: the own terrain renderer census
   if (QvGroup("tslotstest")) tslotstest::Run();  // [D3D] TerrainPrefetch: what it reads, one hook with several readers
   if (QvGroup("cculltest")) {
-    subvar::NoWrap noWrap;  // as diagtest: d3d11's own table is checked
     cculltest::Run();       // [D3D] ComputeCull: the compute cull's observer
     ccoretest::Run();       // ... its lever's GPU core
     clevertest::Run();      // ... and the lever as it runs in DCS
   }
   if (QvGroup("spsttest")) {
-    subvar::NoWrap noWrap;
     spsttest::Run();        // [D3D] StereoTerrain: timing only
   }
   if (QvGroup("cbsharetest")) cbsharetest::Run();  // [Suite] CbShareCount: repeats in a frame, the upload timer, lines
@@ -3086,7 +2912,6 @@ int main(int argc, char** argv) {
   if (QvGroup("tculltest lever")) tculltest::RunLever();   // ... the lever
   if (QvGroup("tculltest small")) tculltest::Small();   // ... and its small batches (packed draws of the distant trees)
   if (QvGroup("alltest")) {
-    subvar::NoWrap noWrap;  // as cculltest
     alltest::Run();         // every lever of a new 0.8 user at once: random scenes, random events, against DCS's plain drawing
   }
   if (QvGroup("fbtest")) fbtest::Run();         // [Log] FrameBudget: buckets on synthetic TSC, residual, line v=1, guard, wiring
@@ -3131,7 +2956,7 @@ int main(int argc, char** argv) {
   if (QvGroup("r83")) r83::Run();  // R83 (R82 D1): miss accounting decides "due" from the state the swap goes by
   if (QvTimingGroup("r90")) r90::Run();  // R90: lossless hitch fixes
   if (QvTimingGroup("r93")) r93::Run();  // R93: async log start burst and render-thread no-I/O; FrameTimeline with the cockpit mask export
-  if (QvGroup("r10xr")) r10xr::Run();  // r10: submission-thread OpenXR wrapper and our OpenXR hooks in both install orders (flight 20261210-0810 kill)
+  if (QvGroup("xrhook")) fsttest::XrOut();  // our hooks on DCS's OpenXR dispatch table taken out (xr_hook.h)
   if (QvGroup("regress07test")) regress07test::Run();  // regress-07: recorder lines without frames, gbuffer inst selection check names
   if (QvGroup("r94")) r94::Run();  // R94: SymbologyTrace (dev live HUD trace)
   if (QvGroup("r95test")) r95test::Run();  // R95: the symbology emission export (last: it installs and stops the cockpit mask export itself)
@@ -3152,16 +2977,13 @@ int main(int argc, char** argv) {
   if (QvGroup("gaptest")) gaptest::Run();  // GPU map (G1): draw classes, ablation schedule, block rows, W2 (WARP)
   // 0.7 early shaders: SSAO patch, identity by output, swap, census parts
   if (QvGroup("estest")) {
-    subvar::NoWrap noWrap;  // submit variant: direct, as eotest below (d3d11's own table and its switch are checked)
     estest::Run();
   }
   if (QvGroup("startest")) {  // [Color] StarSize: the stars by angle (WARP, the draw through the arm)
-    subvar::NoWrap noWrap;
     startest::Run();
   }
   if (QvGroup("vbsptest")) vbsptest::Run();  // billboard VB spread (pure parts, the WARP draw path through the arm)
   if (QvGroup("vbpintest")) {
-    subvar::NoWrap noWrap;  // VbPin works only on d3d11's own context (pdev::CheckContextSeh): with the submission thread it does nothing
     vbpintest::Run();  // billboard VB pinned at creation (pure parts, allocator model, WARP table path)
   }
   if (QvGroup("vbpinhw")) vbpinhw::Run();    // ... the GPU criterion (QV_VBPIN_HW=1; else one line)
@@ -3169,20 +2991,15 @@ int main(int argc, char** argv) {
   if (QvGroup("eskiplivetest")) eskiplivetest::Run();  // [RtMeasure] EmptySkip glue (fake manager, learning, arming, verify latches, DCS build check)
   // [RtMeasure] EmptySkip2 (REVIEW-3 §4: one check group per weakness; WARP watch and read-back)
   if (QvTimingGroup("eskip2test")) {
-    subvar::NoWrap noWrap;  // submit variant: direct, as eotest below (d3d11's own table and its switch are checked)
     eskip2test::Run();
   }
   if (QvGroup("sx2test")) sx2test::Run();  // small exact 2: pass records and the tone-map check cache against the paths they replace
   if (QvGroup("bbpktest")) bbpktest::Run();  // billboard packing (pure parts and the patch, packed draw = stock on WARP, the safety latches, rescan)
   if (QvGroup("bbflattest")) bbflattest::Run();  // k16flat: packing in the flat shadow pass with DCS's own flat VS / PS (this PC's cache; else SKIP)
   if (QvGroup("eotest")) {
-    // In the submit variant its device runs direct, as it did in the unsplit suite (another test still held a device):
-    // d3d11's table switch, which the toggle checks need, does not happen in the private table.
-    subvar::NoWrap noWrap;
     eotest::Run();
   }  // empty indirect draws, L2 step 1 (the proof on DCS's Parse kernels on WARP, the read-only live path)
   if (QvGroup("vfixtest")) {
-    subvar::NoWrap noWrap;  // submit variant: direct, as estest
     vfixtest::Run();
   }
   if (QvGroup("shcattest")) shcattest::Run(false);  // f7 [Diag] ShaderCatalog pure parts (the hook path: QV_SHCAT_ONLY=1)

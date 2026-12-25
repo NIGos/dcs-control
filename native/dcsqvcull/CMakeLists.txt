@@ -137,44 +137,27 @@ file(MAKE_DIRECTORY ${DCSQV_TEST_DIR})
 # compiles of DCS's model sources;
 # DcsQvCullTests_s1..sN the other groups, balanced by their measured time, side by side (ctest --parallel). Together
 # they are the whole suite, each group once. The whole suite in one process: test_main.exe by hand, without --shard (QV_SHARD in
-# the environment changes only such a run). A shard and a Submit shard may run the same group at the
-# same time: the groups name their temporary files and shared blocks per process.
+# the environment changes only such a run). The groups name their temporary files and shared blocks per process.
 set(DCSQV_TEST_SHARDS 6)
-set(DCSQV_TEST_SUBMIT_SHARDS 3)
 add_test(NAME DcsQvCullTests COMMAND DcsQvCullTests --shard timing WORKING_DIRECTORY ${DCSQV_TEST_DIR})
 set_tests_properties(DcsQvCullTests PROPERTIES PASS_REGULAR_EXPRESSION "\n0 failure\\(s\\)" TIMEOUT 900)  # about 4 min idle; much longer when another game loads the PC
-# The same suite with the f7 d3d11 submission thread ([D3D] SubmitThread) on every device it creates (test_main.cpp
-# subvar): every test's context calls go through the private table, the shadow getters and the deferred releases. The
-# groups that create no such device (kOnce in test/qv_shard.h, checked on every run) are left out: the plain run above
-# has them.
-add_test(NAME DcsQvCullTestsSubmit COMMAND DcsQvCullTests --shard timing WORKING_DIRECTORY ${DCSQV_TEST_DIR})
-set_tests_properties(DcsQvCullTestsSubmit PROPERTIES ENVIRONMENT "DCSQV_TEST_SUBMIT=1"
-  PASS_REGULAR_EXPRESSION "submit variant: [1-9][0-9]* contexts ran it.*\n0 failure\\(s\\)" TIMEOUT 1200)
 # The groups on the real GPU without a wall-clock verdict (QvGpuGroup): never two GPU processes at once (RESOURCE_LOCK
 # here and on the label-alone entries below; test/gpu_lock.h for another worktree's run). No label: they also run with
 # DCSC_SKIP_TIMING_TESTS=1. TIMEOUT includes the wait for that lock (15 minutes at most).
 add_test(NAME DcsQvCullTests_gpu COMMAND DcsQvCullTests --shard gpu WORKING_DIRECTORY ${DCSQV_TEST_DIR})
 set_tests_properties(DcsQvCullTests_gpu PROPERTIES PASS_REGULAR_EXPRESSION "\n0 failure\\(s\\)" TIMEOUT 1800 RESOURCE_LOCK gpu)
-add_test(NAME DcsQvCullTestsSubmit_gpu COMMAND DcsQvCullTests --shard gpu WORKING_DIRECTORY ${DCSQV_TEST_DIR})
-set_tests_properties(DcsQvCullTestsSubmit_gpu PROPERTIES ENVIRONMENT "DCSQV_TEST_SUBMIT=1"
-  PASS_REGULAR_EXPRESSION "submit variant: [1-9][0-9]* contexts ran it.*\n0 failure\\(s\\)" TIMEOUT 1800 RESOURCE_LOCK gpu)
-set_tests_properties(DcsQvCullTests DcsQvCullTestsSubmit PROPERTIES RESOURCE_LOCK gpu)
+set_tests_properties(DcsQvCullTests PROPERTIES RESOURCE_LOCK gpu)
 # The long compiles of DCS's model sources, whose result a hardware device creates at the end (QvSourcesGroup): beside
 # the GPU processes (no RESOURCE_LOCK), it takes the machine's GPU lock for that moment only.
 add_test(NAME DcsQvCullTests_sources COMMAND DcsQvCullTests --shard sources WORKING_DIRECTORY ${DCSQV_TEST_DIR})
 set_tests_properties(DcsQvCullTests_sources PROPERTIES PASS_REGULAR_EXPRESSION "\n0 failure\\(s\\)" TIMEOUT 1800)
-# A first run (ctest has no times yet) starts the longest chain first: the two GPU processes one after the other, then the
-# sources process, which waits for them at its end.
+# A first run (ctest has no times yet) starts the longest chain first: the GPU process, then the sources process, which
+# waits for it at its end.
 set_property(TEST DcsQvCullTests_gpu PROPERTY COST 300)
-set_property(TEST DcsQvCullTestsSubmit_gpu DcsQvCullTests_sources PROPERTY COST 200)
+set_property(TEST DcsQvCullTests_sources PROPERTY COST 200)
 foreach(k RANGE 1 ${DCSQV_TEST_SHARDS})
   add_test(NAME DcsQvCullTests_s${k} COMMAND DcsQvCullTests --shard ${k}/${DCSQV_TEST_SHARDS} WORKING_DIRECTORY ${DCSQV_TEST_DIR})
   set_tests_properties(DcsQvCullTests_s${k} PROPERTIES PASS_REGULAR_EXPRESSION "\n0 failure\\(s\\)" TIMEOUT 900)
-endforeach()
-foreach(k RANGE 1 ${DCSQV_TEST_SUBMIT_SHARDS})
-  add_test(NAME DcsQvCullTestsSubmit_s${k} COMMAND DcsQvCullTests --shard ${k}/${DCSQV_TEST_SUBMIT_SHARDS} WORKING_DIRECTORY ${DCSQV_TEST_DIR})
-  set_tests_properties(DcsQvCullTestsSubmit_s${k} PROPERTIES ENVIRONMENT "DCSQV_TEST_SUBMIT=1"
-    PASS_REGULAR_EXPRESSION "submit variant: [1-9][0-9]* contexts ran it.*\n0 failure\\(s\\)" TIMEOUT 1200)
 endforeach()
 
 # Binaural audio end to end: the payload's audio module on the fake ed_sound image with the real BinauralCore and the
@@ -190,11 +173,11 @@ add_test(NAME DcsQvCullAudioE2ETests COMMAND DcsQvCullAudioE2ETests --functional
 add_test(NAME DcsQvCullAudioE2EClock COMMAND DcsQvCullAudioE2ETests --clock WORKING_DIRECTORY ${DCSQV_TEST_DIR})
 set_tests_properties(DcsQvCullAudioE2ETests DcsQvCullAudioE2EClock PROPERTIES PASS_REGULAR_EXPRESSION "\n0 failure\\(s\\)" TIMEOUT 600)
 # Wall-clock verdicts: label alone, so msvc.cmd's ctest gate runs them under the exclusive quiet lock and
-# scripts/build-dcsqvcull.ps1 leaves them out while the pilot uses the PC. DcsQvCullTests (and its Submit variant)
+# scripts/build-dcsqvcull.ps1 leaves them out while the pilot uses the PC. DcsQvCullTests
 # runs the suite's groups with ungated time checks (QvTimingGroup in test_main.cpp), among them (ownship matcher < 5 ms, OVL idle end < 50 us, R90 log p99 < 50 us, frame A/B
 # ON < OFF per pair, prefetch spin 0.5-2 ms, log writer kick < 100 ms, shadow plan wait < 10 ms, R97 cost < full/4);
 # DcsQvCullAudioE2EClock: the module's wall-clock p99 <= 2.5 ms, the room's <= 0.5 ms, no budget back-off.
-set_tests_properties(DcsQvCullTests DcsQvCullTestsSubmit DcsQvCullAudioE2EClock PROPERTIES LABELS alone)
+set_tests_properties(DcsQvCullTests DcsQvCullAudioE2EClock PROPERTIES LABELS alone)
 # The payload's own copy of kernels_avx2.cpp (DcsQvBinauralCore, compiled here, not native/binaural's object): it must
 # define no function outside binaural::kernels, or the linker may keep an AVX2 COMDAT for SSE2 code (the same check as
 # native/binaural's ctest binaural_avx2_object).
@@ -231,17 +214,6 @@ target_compile_definitions(DcsQvCullDetourTests PRIVATE UNICODE _UNICODE NOMINMA
 target_link_libraries(DcsQvCullDetourTests PRIVATE user32 kernel32)
 add_test(NAME DcsQvCullDetourTests COMMAND DcsQvCullDetourTests WORKING_DIRECTORY ${DCSQV_TEST_DIR})
 set_tests_properties(DcsQvCullDetourTests PROPERTIES PASS_REGULAR_EXPRESSION "\n0 failure\\(s\\)" TIMEOUT 300)
-
-# d3d11 submission thread (src/d3d11_submit.h; artifacts/fable-audit-2026-12-07/D3D11-SUBMIT-DESIGN.md): slot map,
-# vptr kept across d3d11's table rewrites, shadow getters field by field against d3d11's, deferred final releases, the
-# replayed scene byte-identical to the direct one (kill switch, foreign thread, mutations caught) on WARP and on the
-# hardware device. "D3d11SubmitTests --bench" is a CPU timing bench (quiet machine), not run by ctest.
-add_executable(D3d11SubmitTests test/d3d11_submit_test.cpp)
-target_compile_options(D3d11SubmitTests PRIVATE ${DCSQV_OPTS})
-target_compile_definitions(D3d11SubmitTests PRIVATE ${DCSQV_DEFS})
-add_test(NAME D3d11SubmitTests COMMAND D3d11SubmitTests WORKING_DIRECTORY ${DCSQV_TEST_DIR})
-set_tests_properties(D3d11SubmitTests PROPERTIES PASS_REGULAR_EXPRESSION "PASS d3d11 submit" TIMEOUT 1500 LABELS alone RESOURCE_LOCK gpu)
-# alone: its hardware check read a wrong texture value once while another build drove the GPU (2026-12-12); under the quiet lock.
 
 # Signature scanner and relocation of the hook sites after a DCS patch ([General] SigScan), checked offline.
 add_executable(DcsQvCullSigscanTests test/sigscan_test_main.cpp)

@@ -150,10 +150,6 @@ that dot-source `quiet-lock.ps1` find it with `DCSC_QUIET_LOCK_SCRIPT`.
     hardware device, no wall-clock verdict), `QvGpuGroup` to the one process on the real GPU, `QvSourcesGroup` to the
     process with the long shader compiles, `QvTimingGroup` to the timing run under the exclusive lock. Split a group
     that mixes a wall-clock check with functional ones, and keep only the clock part in a timing group.
-  - The submit variant (`DCSQV_TEST_SUBMIT=1`) runs the suite again with the d3d11 submission thread on every device the
-    tests create. A group that creates no such device would be the same run twice: those worth it are in `kOnce` and run
-    in the plain variant only. Every run proves the list: a `kOnce` group that creates a device fails. A new long group
-    without a device belongs there.
   - The pupil shift harness: `--part <k>/<n>` (the scenarios on the scripted clock, side by side) and `--part clock` (those
     judged by the real clock, alone). `PUPIL_HARNESS_CHECK_LIST=<file>` writes the checks a process evaluated, to compare
     a split with the whole run.

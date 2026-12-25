@@ -327,6 +327,26 @@ void LiveDrain() {
   dev->Release();
 }
 
+// The OpenXR hooks out (as InstallXr leaves them, on a table of our own): every original back; an entry another hook has
+// taken since is left alone, one that was never hooked is not touched. A group of its own (test_main.cpp): no device.
+void XrOut() {
+  using namespace fstart;
+  static void* table[40] = {};
+  static int fn[kXrSlots + 1] = {};
+  for (int i = 0; i < kXrSlots; ++i) {
+    g_xrOrig[i] = &fn[i];
+    if (i == kWaitImage) continue;
+    table[kDispIndex[i]] = kXrHook[i];
+    g_xrSlotPtr[i] = &table[kDispIndex[i]];
+  }
+  table[kDispIndex[kAcquire]] = &fn[kXrSlots];
+  UninstallXr();
+  bool out = true;
+  for (int i = 0; i < kXrSlots; ++i) out = out && !g_xrSlotPtr[i], g_xrOrig[i] = nullptr;
+  Check(out && table[33] == &fn[kWaitFrame] && table[34] == &fn[kBeginFrame] && table[27] == &fn[kXrSlots] && !table[28],
+        "frame start: the OpenXR hooks out: the originals back, another hook's entry and an unhooked one left alone");
+}
+
 void Run() {
   Classes();
   Frames();

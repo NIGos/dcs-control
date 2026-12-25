@@ -14,10 +14,6 @@
 //   only:<name>    that one group (by hand; a group that needs another one's state: not with this).
 // A process runs its groups in main()'s order; the statements between groups (the suite's setup) run in every process.
 // Every group belongs to exactly one shard of a split: k/n for k = 1..n plus gpu, sources and timing is the whole suite.
-// The submit variant (DCSQV_TEST_SUBMIT=1) runs the suite a second time with the submission thread on every device the
-// tests create. A group that creates no such device is the same run twice: the groups of kOnce below run in the plain
-// variant only. The list is proved on every run: a kOnce group that creates a device the variant would put the thread
-// on (any device outside subvar::NoWrap) fails (gpuguard::Create in test_main.cpp), in either variant.
 // QV_GROUP_TIMES=1 prints each group's wall time (the costs below were measured that way); a split prints it always.
 // The switches that run a part of the suite and return (QV_*_ONLY, QV_*_PERF ...; Subset() below) are for runs by hand:
 // with --shard on the command line they fail the run, and a run they shorten says so in its last lines, never
@@ -47,34 +43,13 @@ const Cost kCosts[] = {
     {"peptest", 410}, {"shelvedtest", 18}, {"vfxtest", 4000}, {"tptest", 920}, {"ftltest", 230}, {"r59stop", 1}, {"r59map", 290}, {"r59helmet", 1},
     {"r59tls", 0}, {"r59xr", 480}, {"r59pflog", 7}, {"r62dev", 21}, {"r62log", 19}, {"r62gbl", 0}, {"r62fx", 31}, {"r62nt", 0}, {"r63scene", 4},
     {"r63sr", 0}, {"r63tick", 0}, {"r63big", 18}, {"r63lua", 81}, {"r63env", 1}, {"r77", 4800}, {"r79", 1}, {"agltest", 0}, {"r83", 3600},
-    {"r10xr", 21}, {"regress07test", 6}, {"r94", 210}, {"r95test", 162000}, {"r101test", 7900}, {"r64test", 0}, {"r144test", 45}, {"mktest", 0},
+    {"regress07test", 6}, {"r94", 210}, {"r95test", 162000}, {"r101test", 7900}, {"r64test", 0}, {"r144test", 45}, {"mktest", 0},
     {"bsgate", 0}, {"pctest", 330}, {"gatest", 0}, {"gaptest", 95}, {"estest", 2200}, {"vfixtest", 4500}, {"vbsptest", 610}, {"vbpintest", 4300},
     {"vbpinhw", 0}, {"eskiptest", 150}, {"eskiplivetest", 8}, {"sx2test", 1700}, {"bbpktest", 10000}, {"bbflattest", 1600}, {"eotest", 32000},
     {"shcattest", 9}, {"rtmtest", 92}, {"invtest", 880}, {"suite", 7900}, {"tculltest small", 200000}, {"tculltest lever", 182000}, {"tculltest", 17000}, {"eiskiptest", 19000},
     {"tholdtest", 12000}, {"towntest", 6300}, {"startest", 3600}, {"verttest", 3400}, {"scopetest", 2300}, {"trectest", 1600}, {"tslotstest", 1400},
     {"zerotiles", 1400}, {"cliptiles", 520}, {"trecq23", 440}, {"clipwatch", 120}, {"grtex", 13}, {"cbsharetest", 2}, {"tcentest", 2},
 };
-// No device for the submission thread, and worth leaving out of the second run (about 50 ms or more); checked as above.
-// The NoWrap groups (their devices run direct in both variants) are here too.
-const char* const kOnce[] = {
-    // the shards
-    "frame heap", "iktest", "audiotest", "audiotest stress", "benchmark", "sitest 1", "sitest cache", "sitest prewarm",
-    "sttest", "dutest", "ctxguardtest", "d2933test", "rs1test", "rs2test", "s3test", "rs45test", "rw1btest", "rw2test",
-    "rwmtest", "rs6test", "rs7test", "fxstest", "govtest", "extest", "writerstest", "grtex", "sctest", "cktest", "potest", "diagtest", "cculltest", "alltest", "spsttest",
-    "contracttest", "tptest", "r59map", "r59xr", "r77", "r101test", "estest", "vfixtest", "vbpintest", "eskiptest", "eotest", "invtest", "suite",
-    // the sources and GPU groups (their device only creates shaders, or they check d3d11's own tables)
-    "sitest model", "gbtest sources", "r146test",
-    // the timing groups
-    "audiotest clock", "pose sweep", "pacer mwaitx", "profiler", "timer cache", "pfxtest", "cktest clock", "r126test",
-    "ohtest", "phygtest", "fabtest", "r59pre", "r93", "eskip2test", "r97test clock",
-};
-bool IsOnce(const char* name) {
-  for (const char* o : kOnce)
-    if (strcmp(o, name) == 0) return true;
-  return false;
-}
-bool g_submit = false;  // the submit variant: the kOnce groups are left out
-int g_left = 0;         // ... how many this process would have run
 int g_k = 0, g_n = 0;  // 0 / 0: no split
 bool g_timingOnly = false, g_gpuOnly = false, g_sourcesOnly = false, g_times = false, g_bad = false;
 bool g_explicit = false;  // --shard on the command line
@@ -112,7 +87,7 @@ std::string Subset() {
 // every process of the split.
 void Balance() {
   const int n = static_cast<int>(sizeof(kCosts) / sizeof(kCosts[0]));
-  auto cost = [](int i) { return g_submit && IsOnce(kCosts[i].name) ? 0 : kCosts[i].ms; };  // the submit variant's own balance
+  auto cost = [](int i) { return kCosts[i].ms; };
   std::vector<int> order(n);
   for (int i = 0; i < n; ++i) order[i] = i;
   std::stable_sort(order.begin(), order.end(), [&](int a, int b) { return cost(a) > cost(b); });
@@ -134,7 +109,6 @@ int ShardOf(const char* name) {
 }
 void Init(int argc, char** argv) {
   g_times = getenv("QV_GROUP_TIMES") != nullptr;
-  g_submit = getenv("DCSQV_TEST_SUBMIT") != nullptr;
   const char* spec = nullptr;
   for (int i = 1; !spec && i < argc; ++i)
     if (strcmp(argv[i], "--shard") == 0) spec = i + 1 < argc ? argv[i + 1] : "(missing)";
@@ -199,14 +173,6 @@ bool Group(const char* name, Kind kind, const char* with = nullptr) {
   else if (g_gpuOnly) run = kind == kGpu;
   else if (g_sourcesOnly) run = kind == kSources;
   else if (g_n) run = kind == kAny && ShardOf(with ? with : name) == g_k;
-  if (g_submit && with && IsOnce(with) && !IsOnce(name)) {
-    printf("FAIL shard: group '%s' needs '%s', which the submit variant leaves out (kOnce)\n", name, with);
-    ++g_fail;
-  }
-  if (run && g_submit && g_only.empty() && IsOnce(name)) {
-    ++g_left;
-    run = false;
-  }
   if (!run) return false;
   ++g_ran;
   g_cur = name;
@@ -216,12 +182,8 @@ bool Group(const char* name, Kind kind, const char* with = nullptr) {
 void Report() {
   Finish();
   if (!g_only.empty() && !g_ran) printf("FAIL shard: no group is named '%s'\n", g_only.c_str()), ++g_fail;
-  // Every kOnce name is a group of main(): a renamed group never falls off the list unnoticed.
-  for (const char* o : kOnce)
-    if (std::find(g_seen.begin(), g_seen.end(), o) == g_seen.end()) printf("FAIL shard: kOnce names no group: '%s'\n", o), ++g_fail;
   if (g_spec != "all") printf("shard %s: %d of %d groups ran", g_spec.c_str(), g_ran, g_total);
   else printf("%d of %d groups ran", g_ran, g_total);
-  if (g_left) printf(" (submit variant: %d without a device of their own run in the plain variant only)", g_left);
   printf("\n");
 }
 }  // namespace qvshard
