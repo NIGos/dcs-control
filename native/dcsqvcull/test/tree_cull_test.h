@@ -10,6 +10,7 @@
 
 #include <set>
 #include <filesystem>
+#include <regex>
 #include <sstream>
 
 namespace tculltest {
@@ -879,6 +880,57 @@ void Price(Forest& f) {
   printf("  %s\n", LeverLine(g_acc, "test", 3, 1, 0, 1e9).c_str());
 }
 
+// The live A/B's clock ([D3D] BillboardVbSpreadTiming bits 1 and 5): the cull's own dispatches and second draw between the trees' two
+// timestamps, or not. Judged by the order of the calls, not by the times: |, c: such a timestamp, c while the cull has its second draw to do; D: the
+// shader of one of its dispatches set (d3d11 writes the dispatches' own entries of its table anew at every GetData).
+struct CallOrder {
+  static inline std::string calls;
+  static inline void* was[2] = {};
+  void** const vt;
+  const int slot[2] = {DcsQv_ContextSlot("End"), DcsQv_ContextSlot("CSSetShader")};
+  static void STDMETHODCALLTYPE End(ID3D11DeviceContext* c, ID3D11Asynchronous* q) {
+    for (const vbsp::Slot& s : vbsp::g_ring)
+      for (ID3D11Query* t : s.ts)
+        if (t && t == q) calls += g_cut ? 'c' : '|';
+    reinterpret_cast<decltype(&End)>(was[0])(c, q);
+  }
+  static void STDMETHODCALLTYPE CSSetShader(ID3D11DeviceContext* c, ID3D11ComputeShader* cs, ID3D11ClassInstance* const* i, UINT n) {
+    for (const auto& set : g_gpu.cs)
+      for (ID3D11ComputeShader* k : set)
+        if (k && k == cs) calls += 'D';
+    reinterpret_cast<decltype(&CSSetShader)>(was[1])(c, cs, i, n);
+  }
+  explicit CallOrder(ID3D11DeviceContext* c) : vt(*reinterpret_cast<void***>(c)) {
+    void* const ours[2] = {reinterpret_cast<void*>(&End), reinterpret_cast<void*>(&CSSetShader)};
+    calls.clear();
+    for (int k = 0; k < 2; ++k) was[k] = vt[slot[k]], d3ds::WriteTablePointer(&vt[slot[k]], ours[k]);
+  }
+  ~CallOrder() {
+    for (int k = 0; k < 2; ++k) d3ds::WriteTablePointer(&vt[slot[k]], was[k]);
+  }
+};
+bool ClockAround(Forest& f) {
+  const int every = g_checkEvery.exchange(0);  // no comparison of its own between the draws
+  bool ok = true;
+  for (const int bits : {2, 34}) {
+    vbsp::g_timing = bits;
+    f.Run(8);  // those of the other setting read back
+    std::string calls;
+    {
+      CallOrder order(f.Ctx());
+      f.Run(1);
+      calls = order.calls;
+    }
+    vbsp::c_drawNs = 0, vbsp::c_gpuFrames = 0;
+    for (int i = 0; i < 1000 && !(vbsp::c_gpuFrames && vbsp::c_drawNs); ++i) f.Run(1);
+    printf("  the trees' timestamps (|, c before the cull's second draw) and the cull's dispatches (D), timing %d: %s; %.4f ms a frame\n", bits, calls.c_str(),
+           static_cast<double>(vbsp::c_drawNs) / 1e6 / static_cast<double>(std::max<uint64_t>(1, vbsp::c_gpuFrames)));
+    ok = ok && calls.find('D') != std::string::npos && vbsp::c_drawNs > 0 && std::regex_match(calls, std::regex(bits == 2 ? "(\\|\\||D+cc)+" : "(\\|\\||\\|D+\\|)+"));
+  }
+  vbsp::g_timing = 0, g_checkEvery = every;
+  return ok;
+}
+
 void GatePure() {
   Gate g;
   int at = 0;
@@ -1141,21 +1193,7 @@ void Lever(const char* dev, bool large, const Recorded* real = nullptr, int mesh
   see(Differ(f.Run(3), ref) == 0 && f.Cuts() == 3 * std::min(big, f.Worth(1)), "mode 2, the gate open: culls");
   g_mode = 3, g_gateOpen = false;
 
-  // the live A/B's clock ([D3D] BillboardVbSpreadTiming bits 1 and 5): the cull's own dispatches and second draw in the trees' time, or not
-  // WARP's time is CPU time: the two settings in turn, the quickest round of each, so that work beside the test does not decide it.
-  double ms[2] = {1e9, 1e9};
-  // The cull is 16 to 20 % of WARP's draws; beside all other shards ten rounds were once not enough (2026-12-23), so up to 60.
-  for (int r = 0; r < 60 && (r < 10 || (r & 1) || ms[1] <= ms[0] * 1.02); ++r) {
-    const int k = r & 1;
-    vbsp::g_timing = k ? 34 : 2;
-    f.Run(8);  // those of the other setting read back
-    vbsp::c_drawNs = 0, vbsp::c_drawN = 0, vbsp::c_gpuFrames = 0;
-    for (int i = 0; i < 20 && vbsp::c_gpuFrames < 3; ++i) f.Run(1), Sleep(2);
-    if (vbsp::c_gpuFrames) ms[k] = (std::min)(ms[k], static_cast<double>(vbsp::c_drawNs) / 1e6 / static_cast<double>(vbsp::c_gpuFrames));
-  }
-  vbsp::g_timing = 0;
-  printf("  the trees' GPU time a frame, culled: the draws %.4f ms, with the cull around them %.4f ms\n", ms[0], ms[1]);
-  see(ms[0] > 0 && ms[1] < 1e9 && ms[1] > ms[0] * 1.02 && f.stateKept, "the A/B's clock takes in what the cull itself costs");
+  see(ClockAround(f) && f.stateKept, "the A/B's clock takes in the cull's dispatches and second draw with bit 5, not without it");
 
   Reset();  // a mission's
   see(g_boxes.empty() && f.Serve() && Differ(f.Run(1), ref) == 0, "a mission's reset: everything of the old scene dropped, then it culls again");
