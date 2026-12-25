@@ -66,8 +66,10 @@ static partial class SettingsMatrixTests
           setTimeout:() => 0, clearTimeout() {}, setInterval:() => 0, matchMedia:() => node(), Event:class {}, addEventListener() {}, requestAnimationFrame() {}, console});
         vm.runInContext(fs.readFileSync(partsPath, 'utf8'), page); vm.runInContext(fs.readFileSync(uiPath + '/catalog.js', 'utf8'), page);
         page.cases = JSON.parse(fs.readFileSync(casesPath, 'utf8'));
-        vm.runInContext([...fs.readFileSync(uiPath + '/index.html', 'utf8').matchAll(/<script src="([^"]+)" defer>/g)].map(m => m[1]).filter(f => !['catalog.js','setup.js','snow.js'].includes(f)).map(f => fs.readFileSync(uiPath + '/' + f, 'utf8')).join('\n;') + `
-        ;globalThis.result = (async () => { ${fs.readFileSync(questionPath, 'utf8')} })();`, page);
+        // One after the other, as the browser loads them: a script that uses a later one's name while it loads fails here too.
+        for (const f of [...fs.readFileSync(uiPath + '/index.html', 'utf8').matchAll(/<script src="([^"]+)" defer>/g)].map(m => m[1]).filter(f => !['catalog.js','setup.js','snow.js'].includes(f)))
+          vm.runInContext(fs.readFileSync(uiPath + '/' + f, 'utf8'), page, f);
+        vm.runInContext(`globalThis.result = (async () => { ${fs.readFileSync(questionPath, 'utf8')} })();`, page);
         page.result.then(answer => fs.writeFileSync(casesPath + '.out', JSON.stringify(answer)), error => { console.error(error); process.exitCode = 1; });
         """;
 
@@ -227,7 +229,7 @@ static partial class SettingsMatrixTests
     {
         var folder = "route-live-" + (part + 1); var neural = MakePc(workspace, Path.Combine(root, folder), "plans", live: true).NeuralDll;
         if (Claims(workspace, root, neural, folder, part, LiveParts) is not { } claims) { skip("node is not on PATH"); return; }
-        var wrong = new System.Collections.Concurrent.ConcurrentBag<(string, string)>(); var tagged = 0; var numbers = 0;
+        var wrong = new System.Collections.Concurrent.ConcurrentBag<(string, string)>(); var tagged = 0; var compared = 0; var numbers = 0;
         Parallel.ForEach(claims, new ParallelOptions { MaxDegreeOfParallelism = 3 }, c =>
         {
             var pc = MakePc(workspace, Path.Combine(root, folder), "live" + Interlocked.Increment(ref numbers), live: true); var p = c.P with { NeuralRuntimePath = pc.NeuralDll };
@@ -241,7 +243,7 @@ static partial class SettingsMatrixTests
                 var draft = ProfileValidation.ResolveFeatures(other);
                 pc.Service.ApplyLive(p, pc.Inventory);
                 var result = pc.Service.ApplyLive(draft, pc.Inventory); var tag = live.Contains(shown.Prop);
-                if (tag) Interlocked.Increment(ref tagged);
+                Interlocked.Increment(ref compared); if (tag) Interlocked.Increment(ref tagged);
                 if (tag && (!result.Applied.Contains(shown.Prop) || result.Waiting.Contains(shown.Prop))) wrong.Add((shown.Path + " tagged Live, waits", c.Name));
                 else if (tag && result.Written.Count == 0) wrong.Add((shown.Path + " tagged Live, nothing written", c.Name));
                 // A part of a feature that cannot run here ("Needs eye tracking."): written or not, the page claims nothing.
@@ -251,6 +253,7 @@ static partial class SettingsMatrixTests
             }
             pc.Service.RestoreOriginals();
         });
+        Console.WriteLine($"Route claims Live: {compared} settings on {claims.Count} profiles in part {part + 1} of {LiveParts}, {tagged} of them tagged");
         require(tagged * LiveParts > 1000, "only " + tagged + " tagged settings compared in this part");
         require(wrong.IsEmpty, "The Live tags and Live mode disagree:\n" + Report(wrong));
     }
