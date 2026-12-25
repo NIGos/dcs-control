@@ -1,4 +1,5 @@
 #include "vulkan_observer.hpp"
+#include "dcs_quad_focus_env.hpp"
 #include "ngx_frame_contract.hpp"
 #include "exposure_diagnostics.hpp"
 #include "debug_exposure.hpp"
@@ -4110,6 +4111,31 @@ NgxResult evaluate_d3d11_impl(const D3D11RuntimeCallbacks& runtime,
             reinterpret_cast<std::uintptr_t>(handle)
         ));
     }
+    bool dcs_reset_original{};
+    ID3D11Resource* dcs_output{};
+    if (parameters) parameters->Get("Output", &dcs_output);
+    if (!dcs_quad_focus_processing_allowed(reinterpret_cast<DlssViewId>(handle), dcs_output,
+            get_ui(parameters, "DLSS.Output.Subrect.Base.X"), get_ui(parameters, "DLSS.Output.Subrect.Base.Y"),
+            get_ui(parameters, "OutWidth"), get_ui(parameters, "OutHeight"), dcs_reset_original)) {
+        release_d3d11_transport_view(handle);
+        skip_dlss_nr_history(reinterpret_cast<DlssViewId>(handle));
+        struct ResetScope {
+            NgxParameters* bag{}; unsigned saved{};
+            ResetScope(const NgxParameters* p, bool reset) {
+                if (reset && p && ngx_succeeded(p->Get("Reset", &saved))) {
+                    bag = const_cast<NgxParameters*>(p); bag->Set("Reset", 1U);
+                }
+            }
+            ~ResetScope() { if (bag) bag->Set("Reset", saved); }
+        } reset_scope(parameters, dcs_reset_original);
+        diagnostic_note_d3d11_execution_path(D3D11ExecutionPath::game_fallback);
+        static std::atomic<std::uint64_t> skipped{};
+        const auto n = ++skipped;
+        if (n <= 8 || (n & (n - 1)) == 0)
+            trace_event("DCS quad focus: preserving unmapped/peripheral view handle=%p count=%llu", handle,
+                static_cast<unsigned long long>(n));
+        return original(context, handle, parameters, callback);
+    }
     const auto settings = current_settings();
 
     if (!settings.enabled &&
@@ -4252,6 +4278,31 @@ NgxResult evaluate_d3d11_c_impl(const D3D11RuntimeCallbacks& runtime,
         register_stereo_view(static_cast<DlssViewId>(
             reinterpret_cast<std::uintptr_t>(handle)
         ));
+    }
+    bool dcs_reset_original{};
+    ID3D11Resource* dcs_output{};
+    if (parameters) parameters->Get("Output", &dcs_output);
+    if (!dcs_quad_focus_processing_allowed(reinterpret_cast<DlssViewId>(handle), dcs_output,
+            get_ui(parameters, "DLSS.Output.Subrect.Base.X"), get_ui(parameters, "DLSS.Output.Subrect.Base.Y"),
+            get_ui(parameters, "OutWidth"), get_ui(parameters, "OutHeight"), dcs_reset_original)) {
+        release_d3d11_transport_view(handle);
+        skip_dlss_nr_history(reinterpret_cast<DlssViewId>(handle));
+        struct ResetScope {
+            NgxParameters* bag{}; unsigned saved{};
+            ResetScope(const NgxParameters* p, bool reset) {
+                if (reset && p && ngx_succeeded(p->Get("Reset", &saved))) {
+                    bag = const_cast<NgxParameters*>(p); bag->Set("Reset", 1U);
+                }
+            }
+            ~ResetScope() { if (bag) bag->Set("Reset", saved); }
+        } reset_scope(parameters, dcs_reset_original);
+        diagnostic_note_d3d11_execution_path(D3D11ExecutionPath::game_fallback);
+        static std::atomic<std::uint64_t> skipped{};
+        const auto n = ++skipped;
+        if (n <= 8 || (n & (n - 1)) == 0)
+            trace_event("DCS quad focus: preserving unmapped/peripheral view handle=%p count=%llu", handle,
+                static_cast<unsigned long long>(n));
+        return original(context, handle, parameters, callback);
     }
     const auto settings = current_settings();
 

@@ -1,4 +1,5 @@
 #include "gaze_foveation.hpp"
+#include "dcs_quad_focus_policy.hpp"
 
 #include "cheeky_gaze_abi.h"
 #include "runtime.hpp"
@@ -38,6 +39,7 @@ struct AfwGazeState {
 };
 
 struct ViewState {
+    DcsQuadFocusTransition dcs_quad_focus_transition{};
     DlssViewId view_id{};
     GazeMappingPolicyState mapping{};
     GazeTemporalPolicyState temporal{};
@@ -425,6 +427,8 @@ ScopedCoordinatedCrop::ScopedCoordinatedCrop(DlssViewId view, const CropGeometry
     center(resolved_center ? *resolved_center : FoveationCenter{}), has_center(resolved_center != nullptr),
     previous(coordinated_crop_override) { coordinated_crop_override = this; }
 ScopedCoordinatedCrop::~ScopedCoordinatedCrop() { coordinated_crop_override = previous; }
+
+#include "dcs_quad_focus_gate.inc"
 
 bool calculate_coordinated_crop(
     const Settings& settings,

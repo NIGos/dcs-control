@@ -87,6 +87,8 @@ struct ScopedCoordinatedCrop {
     std::uint64_t native_resource_identity = 0
 ) noexcept;
 
+bool dcs_quad_focus_processing_allowed(DlssViewId view_id, IUnknown* output, unsigned x, unsigned y, unsigned width, unsigned height, bool& reset_original) noexcept;
+
 void apply_next_jump_preview(Settings& settings, DlssViewId view_id) noexcept;
 // Placement only: does not require enabled SR or run a DLSS evaluation.
 // When SR already resolved a center, reuse it instead of advancing gaze twice.

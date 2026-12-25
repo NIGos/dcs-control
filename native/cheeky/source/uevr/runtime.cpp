@@ -19,6 +19,7 @@
 #include "d3d12_ngx_dispatch.hpp"
 #include "afw_compatibility.hpp"
 #include "version.h"
+#include "dcs_quad_focus_env.hpp"
 #include <atomic>
 #include <array>
 #include <cstdarg>
@@ -403,7 +404,10 @@ extern "C" __declspec(dllexport) bool CheekyRuntime_Start(const CheekyRuntimeSta
         *input->attachment = s.attachment_sequence;
         adapter_attached = true;
         allow_afw_stereo_projection(s.host == CheekyRuntimeHost::uevr);
-        eye_calibration_enable(true);
+        {
+            wchar_t quad_focus[2]{};
+            eye_calibration_enable(!(GetEnvironmentVariableW(L"DCSVR_QUAD_FOCUS", quad_focus, 2) == 1 && quad_focus[0] == L'1'));
+        }
         s.cadence.reset();
         set_processing_allowed(s.graphics_ready);
         request_save(s);

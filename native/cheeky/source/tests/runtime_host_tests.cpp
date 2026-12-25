@@ -596,6 +596,8 @@ void verify_transport(CheekyRuntimeCommandFn command, CheekyRuntimeSnapshotFn ge
 }
 
 int main(int argc, char** argv) {
+    // The scenarios change DCSVR_QUAD_FOCUS inside this process: read it on every call (dcs_quad_focus_env.hpp).
+    SetEnvironmentVariableW(L"DCSVR_QUAD_FOCUS_UNCACHED_FOR_TESTS", L"1");
     try {
         bool ota_transport{}, ota_only{};
         bool uevr{}, dx11{}, conflict{}, optiscaler{}, transport{}, forwarded_transport{},depth24{},backpressure{},init_failure{},release_drain{};

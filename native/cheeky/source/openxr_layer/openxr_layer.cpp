@@ -18,6 +18,7 @@
 #include "gaze_math.hpp"
 #include "eye_calibration.hpp"
 #include "projection_selection.hpp"
+#include "../src/dcs_quad_focus_policy.hpp"
 #include "../shared/openxr_menu_bridge.hpp"
 #include "menu_geometry.hpp"
 #include "../src/realvr_runtime.hpp"
@@ -39,6 +40,19 @@
 #include <vector>
 
 namespace {
+
+// DCS VR Control: opt-in focus-pair adapter; stereo behavior stays upstream.
+bool dcs_quad_focus_enabled() noexcept {
+    return cheeky::dcsvr::dcs_quad_focus_env(); // read once per process (dcs_quad_focus_env.hpp)
+}
+bool dcs_supported_view_configuration(XrViewConfigurationType type) noexcept {
+    return type == XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO ||
+        (dcs_quad_focus_enabled() && type == XR_VIEW_CONFIGURATION_TYPE_PRIMARY_QUAD_VARJO);
+}
+// Last submitted VARJO layout (views 0/1 peripheral, 2/3 focus) for the NGX gate.
+std::mutex dcs_quad_layout_mutex;
+cheeky::foveated_dlss::DcsQuadLayoutV1 dcs_quad_layout{};
+std::uint64_t dcs_quad_layout_sequence{};
 
 constexpr char layer_name[] = "XR_APILAYER_CHEEKY_foveated_dlss";
 
@@ -1039,6 +1053,8 @@ void publish_snapshot_locked(const SessionState* const session) noexcept {
     if (session != nullptr) {
         if (session->simulated) snapshot.status_flags |= CHEEKY_GAZE_STATUS_SIMULATED;
         snapshot.session_generation = session->generation;
+        if (dcs_quad_focus_enabled() && session->view_configuration == XR_VIEW_CONFIGURATION_TYPE_PRIMARY_QUAD_VARJO)
+            snapshot.status_flags |= 1U << 12U;
         snapshot.predicted_display_time = session->predicted_display_time;
         snapshot.sample_time = session->sample_time;
         snapshot.view_count = CHEEKY_GAZE_MAX_VIEWS;
@@ -1083,6 +1099,9 @@ void publish_snapshot_locked(const SessionState* const session) noexcept {
             if (session->next_jump_valid) target.flags |= CHEEKY_GAZE_VIEW_NEXT_JUMP_VALID;
             target.next_jump_u = session->next_jump_u[index];
             target.next_jump_v = session->next_jump_v[index];
+            const auto focus_chain = swapchains.find(source.swapchain);
+            if (dcs_quad_focus_enabled() && focus_chain != swapchains.end() && focus_chain->second.create_info.mipCount == 1)
+                target.flags |= cheeky::foveated_dlss::dcs_quad_focus_single_mip;
             target.array_index = source.array_index;
             target.image_rect_x = source.rect.offset.x;
             target.image_rect_y = source.rect.offset.y;
@@ -1472,6 +1491,14 @@ void update_view_resource_locked(
 
 }  // namespace
 
+extern "C" __declspec(dllexport) std::uint32_t __cdecl
+CheekyOpenXR_GetDcsQuadLayout(void* const output, const std::uint32_t output_size) {
+    if (output == nullptr || output_size < sizeof(cheeky::foveated_dlss::DcsQuadLayoutV1)) return 0U;
+    std::lock_guard lock(dcs_quad_layout_mutex);
+    std::memcpy(output, &dcs_quad_layout, sizeof(dcs_quad_layout));
+    return dcs_quad_layout.structure_size != 0U ? 1U : 0U;
+}
+
 extern "C" __declspec(dllexport) void __cdecl
 CheekyOpenXR_SetSimulationPattern(const std::uint32_t pattern) {
     simulation_pattern.store((std::min)(pattern, 5U), std::memory_order_release);
@@ -1697,7 +1724,7 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrCreateApiLayerInstance(
         }
     }
     const auto gaze_availability = already_enabled ? ExtensionAvailability::present :
-        extension_availability(next_gipa);
+        (dcs_quad_focus_enabled() ? ExtensionAvailability::absent : extension_availability(next_gipa));
     bool inject_extension = !already_enabled && gaze_availability != ExtensionAvailability::absent;
     if (already_enabled) log_startup("probe extension=%s availability=application_requested\n", XR_EXT_EYE_GAZE_INTERACTION_EXTENSION_NAME);
     if (gaze_availability == ExtensionAvailability::unknown) {
@@ -1707,7 +1734,7 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrCreateApiLayerInstance(
     for (std::uint32_t i{}; i < info->enabledExtensionCount; ++i)
         cylinder_enabled |= std::strcmp(info->enabledExtensionNames[i], XR_KHR_COMPOSITION_LAYER_CYLINDER_EXTENSION_NAME) == 0;
     const auto cylinder_availability = cylinder_enabled ? ExtensionAvailability::present :
-        extension_availability(next_gipa, XR_KHR_COMPOSITION_LAYER_CYLINDER_EXTENSION_NAME);
+        (dcs_quad_focus_enabled() ? ExtensionAvailability::absent : extension_availability(next_gipa, XR_KHR_COMPOSITION_LAYER_CYLINDER_EXTENSION_NAME));
     bool inject_cylinder = !cylinder_enabled && cylinder_availability != ExtensionAvailability::absent;
     if (cylinder_enabled) log_startup("probe extension=%s availability=application_requested\n", XR_KHR_COMPOSITION_LAYER_CYLINDER_EXTENSION_NAME);
     if (cylinder_availability == ExtensionAvailability::unknown) {
@@ -2087,8 +2114,7 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrBeginSession(
             iterator->second.view_configuration =
                 info->primaryViewConfigurationType;
             iterator->second.unsupported_view_configuration =
-                info->primaryViewConfigurationType !=
-                XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
+                !dcs_supported_view_configuration(info->primaryViewConfigurationType);
             publish_snapshot_locked(&iterator->second);
         }
     }
@@ -2357,32 +2383,38 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrLocateViews(
     const auto result = next(
         session, locate_info, view_state, capacity, count, views
     );
+    const bool quad_focus = locate_info && dcs_quad_focus_enabled() &&
+        locate_info->viewConfigurationType == XR_VIEW_CONFIGURATION_TYPE_PRIMARY_QUAD_VARJO;
+    const unsigned expected_views = quad_focus ? 4U : 2U;
     if (XR_FAILED(result) || locate_info == nullptr || count == nullptr ||
-        views == nullptr || capacity < CHEEKY_GAZE_MAX_VIEWS ||
-        *count != CHEEKY_GAZE_MAX_VIEWS) {
+        views == nullptr || capacity < expected_views || *count != expected_views) {
         return result;
     }
+
+    const auto* focus_views = views + (quad_focus ? 2U : 0U);
 
     // App views may be head-relative. Query a stationary space for motion,
     // using the downstream entry point without changing the application's views.
     XrViewState motion_state{XR_TYPE_VIEW_STATE};
-    std::array<XrView, 2> motion_views{{{XR_TYPE_VIEW}, {XR_TYPE_VIEW}}};
+    std::array<XrView, 4> motion_storage{{{XR_TYPE_VIEW}, {XR_TYPE_VIEW}, {XR_TYPE_VIEW}, {XR_TYPE_VIEW}}};
+    auto* motion_views = motion_storage.data() + (quad_focus ? 2U : 0U);
     std::uint32_t motion_count{};
     bool motion_valid{};
-    if (calibration_local_space != XR_NULL_HANDLE) {
+    if (!quad_focus && calibration_local_space != XR_NULL_HANDLE) {
         XrViewLocateInfo motion_info{XR_TYPE_VIEW_LOCATE_INFO};
+        motion_info.next = locate_info->next;
         motion_info.viewConfigurationType = locate_info->viewConfigurationType;
         motion_info.displayTime = locate_info->displayTime;
         motion_info.space = calibration_local_space;
         motion_valid = XR_SUCCEEDED(next(session, &motion_info, &motion_state,
-            2, &motion_count, motion_views.data())) && motion_count == 2 &&
+            expected_views, &motion_count, motion_storage.data())) && motion_count == expected_views &&
             (motion_state.viewStateFlags & XR_VIEW_STATE_ORIENTATION_VALID_BIT);
     }
 
     // The runtime's recommended optics can differ from the application's
     // submitted projection. Apply the last submitted FOV and relative eye
     // rotation to the current tracked poses; never reuse an old absolute pose.
-    std::array<XrView, 2> effective_views{views[0], views[1]};
+    std::array<XrView, 2> effective_views{focus_views[0], focus_views[1]};
     bool submitted_projection{};
     {
         std::lock_guard lock(state_mutex);
@@ -2399,14 +2431,14 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrLocateViews(
             }
             located.time = locate_info->displayTime;
             located.space = locate_info->space;
-            located.poses = {views[0].pose, views[1].pose};
+            located.poses = {focus_views[0].pose, focus_views[1].pose};
             located.valid = view_state && (view_state->viewStateFlags & XR_VIEW_STATE_ORIENTATION_VALID_BIT);
             submitted_projection = state.submitted_projection_valid &&
                 locate_info->displayTime >= state.submitted_projection_time &&
                 locate_info->displayTime - state.submitted_projection_time <= 250000000;
             if (submitted_projection) for (unsigned eye = 0; eye < 2; ++eye) {
                 effective_views[eye].fov = state.submitted_fov[eye];
-                effective_views[eye].pose.orientation = multiply_rotation(views[eye].pose.orientation,
+                effective_views[eye].pose.orientation = multiply_rotation(focus_views[eye].pose.orientation,
                     state.submitted_rotation_delta[eye]);
             }
         }
@@ -2415,7 +2447,7 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrLocateViews(
     std::array<float, 2> forward_u{}, forward_v{};
     bool forward_valid = view_state != nullptr &&
         (view_state->viewStateFlags & XR_VIEW_STATE_ORIENTATION_VALID_BIT) != 0 &&
-        cheeky::gaze_math::stereo_forward_pose(convert_pose(views[0].pose), convert_pose(views[1].pose), forward_pose);
+        cheeky::gaze_math::stereo_forward_pose(convert_pose(focus_views[0].pose), convert_pose(focus_views[1].pose), forward_pose);
     if (forward_valid) {
         for (unsigned i = 0; i < 2; ++i) {
             const auto& f = effective_views[i].fov;
@@ -2467,8 +2499,8 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrLocateViews(
             elapsed = static_cast<double>(locate_info->displayTime - state.simulation_start) * 1e-9;
         }
         // Average the eye orientations (same hemisphere) for a head-relative pose.
-        auto head = convert_pose(views[0].pose);
-        auto right = convert_pose(views[1].pose).orientation;
+        auto head = convert_pose(focus_views[0].pose);
+        auto right = convert_pose(focus_views[1].pose).orientation;
         auto& q = head.orientation;
         const float dot = q.x*right.x + q.y*right.y + q.z*right.z + q.w*right.w;
         const float sign = dot < 0.0F ? -1.0F : 1.0F;
@@ -2524,8 +2556,7 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrLocateViews(
         if (iterator != sessions.end()) {
             auto& state = iterator->second;
             state.unsupported_view_configuration =
-                locate_info->viewConfigurationType !=
-                XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
+                !dcs_supported_view_configuration(locate_info->viewConfigurationType);
             state.predicted_display_time = locate_info->displayTime;
             state.eye_fov_valid = !state.unsupported_view_configuration;
             state.forward_valid = forward_valid && !state.unsupported_view_configuration;
@@ -2849,7 +2880,7 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrEndFrame(
         return it != swapchains.end() && it->second.session == session &&
             it->second.create_info.width == 4 && it->second.create_info.height == 4 &&
             it->second.create_info.arraySize == 1;
-    });
+    }, dcs_quad_focus_enabled());
     {
         auto owner = sessions.find(session);
         if (owner != sessions.end()) {
@@ -2879,8 +2910,8 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrEndFrame(
             if (valid) valid = normalize_rotation(space_rotation);
             for (unsigned eye = 0; valid && eye < 2; ++eye) {
                 auto tracked = located.poses[eye].orientation;
-                auto submitted = projection->views[eye].pose.orientation;
-                const auto& fov = projection->views[eye].fov;
+                auto submitted = projection->views[eye + selected.first_view].pose.orientation;
+                const auto& fov = projection->views[eye + selected.first_view].fov;
                 const float width = std::tan(fov.angleRight) - std::tan(fov.angleLeft);
                 const float height = std::tan(fov.angleUp) - std::tan(fov.angleDown);
                 valid = normalize_rotation(tracked) && normalize_rotation(submitted) &&
@@ -2906,11 +2937,11 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrEndFrame(
             std::array<cheeky::openxr_calibration::Region, 2> regions{};
             std::array<std::uint32_t, 2> released{};
             bool valid = XR_SUCCEEDED(result) && selected.projection &&
-                owner->second.view_configuration == XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
+                dcs_supported_view_configuration(owner->second.view_configuration);
             if (valid) {
                 const auto* projection = selected.projection;
                 for (unsigned eye = 0; eye < 2; ++eye) {
-                    const auto& image = projection->views[eye].subImage;
+                    const auto& image = projection->views[eye + selected.first_view].subImage;
                     regions[eye] = {reinterpret_cast<std::uint64_t>(image.swapchain), image.imageArrayIndex,
                         image.imageRect.offset.x, image.imageRect.offset.y, image.imageRect.extent.width, image.imageRect.extent.height};
                     auto chain = swapchains.find(image.swapchain);
@@ -2935,23 +2966,62 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrEndFrame(
             auto& state = session_it->second;
             state.ambiguous_resource = selected.ambiguous;
             state.unsupported_view_configuration = selected.unsupported ||
-                state.view_configuration != XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
+                !dcs_supported_view_configuration(state.view_configuration);
             if (const auto* projection = selected.projection) {
                 for (std::uint32_t view_index{};
                      view_index < CHEEKY_GAZE_MAX_VIEWS; ++view_index) {
                     const auto& sub_image =
-                        projection->views[view_index].subImage;
+                        projection->views[view_index + selected.first_view].subImage;
                     auto& submitted = state.submitted_views[view_index];
                     submitted.swapchain = sub_image.swapchain;
                     submitted.rect = sub_image.imageRect;
                     submitted.array_index = sub_image.imageArrayIndex;
-                    if (sub_image.imageArrayIndex != 0U) {
+                    if (selected.first_view == 2U) {
+                        const auto focus_chain = swapchains.find(sub_image.swapchain);
+                        if (focus_chain == swapchains.end() || focus_chain->second.session != session ||
+                            !cheeky::foveated_dlss::dcs_quad_focus_subimage_valid(
+                                focus_chain->second.create_info.width, focus_chain->second.create_info.height,
+                                focus_chain->second.create_info.arraySize, focus_chain->second.create_info.mipCount,
+                                sub_image.imageArrayIndex, sub_image.imageRect.offset.x, sub_image.imageRect.offset.y,
+                                sub_image.imageRect.extent.width, sub_image.imageRect.extent.height))
+                            state.ambiguous_resource = true;
+                    } else if (sub_image.imageArrayIndex != 0U) {
                         state.ambiguous_resource = true;
                     }
                     submitted.resource_identity = 0U;
                     submitted.valid = false;
                     update_view_resource_locked(state, sub_image.swapchain);
                 }
+            }
+            if (dcs_quad_focus_enabled()) {
+                cheeky::foveated_dlss::DcsQuadLayoutV1 layout{};
+                layout.structure_size = sizeof(layout);
+                layout.session_generation = state.generation;
+                if (const auto* quad = selected.projection; quad && selected.first_view == 2U && !state.ambiguous_resource) {
+                    layout.valid = 1U;
+                    for (unsigned view = 0; view < 4U; ++view) {
+                        const auto& image = quad->views[view].subImage;
+                        layout.width[view] = image.imageRect.extent.width > 0 ? static_cast<std::uint32_t>(image.imageRect.extent.width) : 0U;
+                        layout.height[view] = image.imageRect.extent.height > 0 ? static_cast<std::uint32_t>(image.imageRect.extent.height) : 0U;
+                        layout.array_index[view] = image.imageArrayIndex;
+                        layout.swapchain[view] = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(image.swapchain));
+                    }
+                }
+                std::lock_guard layout_lock(dcs_quad_layout_mutex);
+                const bool changed = layout.valid != dcs_quad_layout.valid || layout.width != dcs_quad_layout.width ||
+                    layout.height != dcs_quad_layout.height || layout.array_index != dcs_quad_layout.array_index ||
+                    layout.session_generation != dcs_quad_layout.session_generation;
+                layout.sequence = ++dcs_quad_layout_sequence;
+                layout.publication_qpc = query_qpc();
+                dcs_quad_layout = layout;
+                if (changed)
+                    log_startup("dcs_quad_layout valid=%u generation=%llu peripheral=%ux%u,%ux%u focus=%ux%u,%ux%u arrays=%u,%u,%u,%u selected=%u first_view=%u selection_ambiguous=%u selection_unsupported=%u ambiguous_resource=%u\n",
+                        layout.valid, static_cast<unsigned long long>(layout.session_generation),
+                        layout.width[0], layout.height[0], layout.width[1], layout.height[1],
+                        layout.width[2], layout.height[2], layout.width[3], layout.height[3],
+                        layout.array_index[0], layout.array_index[1], layout.array_index[2], layout.array_index[3],
+                        selected.projection ? 1U : 0U, selected.first_view, selected.ambiguous ? 1U : 0U,
+                        selected.unsupported ? 1U : 0U, state.ambiguous_resource ? 1U : 0U);
             }
             if (!selected.projection) {
                 for (auto& view : state.submitted_views) view = {};

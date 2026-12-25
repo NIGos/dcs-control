@@ -6,6 +6,7 @@ struct ProjectionSelection {
     const XrCompositionLayerProjection* projection{};
     bool ambiguous{};
     bool unsupported{};
+    unsigned first_view{};
 };
 
 // UEVR's Virtual Desktop timewarp workaround submits an alpha-blended
@@ -31,20 +32,21 @@ bool is_dummy_projection(const XrCompositionLayerProjection& projection,
 
 // Shared by gaze publication and calibration. Never guess between real scenes.
 template <class IsDummySwapchain>
-ProjectionSelection select_projection(const XrFrameEndInfo* info, IsDummySwapchain is_dummy_swapchain) {
+ProjectionSelection select_projection(const XrFrameEndInfo* info, IsDummySwapchain is_dummy_swapchain, bool quad_focus = false) {
     ProjectionSelection selected;
     if (!info || !info->layers) return selected;
     for (unsigned index = 0; index < info->layerCount; ++index) {
         const auto* layer = info->layers[index];
         if (!layer || layer->type != XR_TYPE_COMPOSITION_LAYER_PROJECTION) continue;
         const auto* projection = reinterpret_cast<const XrCompositionLayerProjection*>(layer);
-        if (projection->viewCount != 2 || !projection->views) {
+        if ((projection->viewCount != 2 && !(quad_focus && projection->viewCount == 4)) || !projection->views) {
             selected.unsupported = true;
             continue;
         }
         if (is_dummy_projection(*projection, is_dummy_swapchain)) continue;
         if (selected.projection) selected.ambiguous = true;
         selected.projection = projection;
+        selected.first_view = projection->viewCount == 4 ? 2U : 0U;
     }
     if (selected.ambiguous || selected.unsupported) selected.projection = nullptr;
     return selected;

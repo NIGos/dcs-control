@@ -2684,7 +2684,12 @@ int run_d3d12_safety_tests();
 int run_vulkan_tests(bool real=false, bool integration=false);
 int run_d3d11_binding_tests();
 int run_debug_exposure_tests();
+int run_dcs_quad_focus_layer_tests();
 int main(int argc, char** argv) {
+    if (argc == 2 && std::strcmp(argv[1], "--dcs-quad-focus-env") == 0) { int run_dcs_quad_focus_env_tests(); return run_dcs_quad_focus_env_tests(); }
+    // The tests below change DCSVR_QUAD_FOCUS inside this process: read it on every call (dcs_quad_focus_env.hpp).
+    SetEnvironmentVariableW(L"DCSVR_QUAD_FOCUS_UNCACHED_FOR_TESTS", L"1");
+    if (argc == 2 && std::strcmp(argv[1], "--dcs-quad-focus") == 0) return run_dcs_quad_focus_layer_tests();
     if (argc == 2 && std::strcmp(argv[1], "--transport-geometry") == 0) {
         test_transport_guide_capacity();
         return failures ? 1 : 0;

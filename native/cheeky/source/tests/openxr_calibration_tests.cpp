@@ -292,6 +292,8 @@ struct XRLayer {
             FreeLibrary(module);
     }
 };
+#include "dcs_quad_focus_layer_tests.inc"
+
 void layer_policy() {
     using namespace cheeky::openxr_calibration;
     CheekyEyeCalibrationBridgeV1 api;
@@ -2029,10 +2031,35 @@ int run_openxr_calibration_format_tests() {
         return 1;
     }
 }
+int run_dcs_quad_focus_env_tests() {
+    // Production mode (the uncached switch is not set in this mode): the first call reads the variable, a later change of
+    // it is not seen, and the helper the OpenXR layer uses agrees.
+    try {
+        require(GetEnvironmentVariableW(L"DCSVR_QUAD_FOCUS_UNCACHED_FOR_TESTS", nullptr, 0) == 0, "the uncached switch is not set");
+        SetEnvironmentVariableW(L"DCSVR_QUAD_FOCUS", L"1");
+        require(cheeky::dcsvr::dcs_quad_focus_env(), "DCSVR_QUAD_FOCUS=1 is read");
+        SetEnvironmentVariableW(L"DCSVR_QUAD_FOCUS", nullptr);
+        require(cheeky::dcsvr::dcs_quad_focus_env_read() == false, "the variable is now gone");
+        require(cheeky::dcsvr::dcs_quad_focus_env(), "the value is read once: a later change is not seen");
+        return 0;
+    } catch (const std::exception& e) {
+        std::cerr << "DCS quad focus env: " << e.what() << '\n';
+        return 1;
+    }
+}
+int run_dcs_quad_focus_layer_tests() {
+    try { dcs_quad_focus_layer_test(); return 0; }
+    catch (const std::exception& e) {
+        SetEnvironmentVariableW(L"DCSVR_QUAD_FOCUS", nullptr);
+        std::cerr << "DCS quad focus adapter: " << e.what() << '\n';
+        return 1;
+    }
+}
 int run_openxr_calibration_tests() {
     try {
         layer_policy();
         projection_policy();
+        dcs_quad_focus_layer_test();
         openxr11();
         openxr11_pipeline(false);
         openxr11_pipeline(true);
