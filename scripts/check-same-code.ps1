@@ -59,7 +59,7 @@ function Build-Tree([string]$keep) {
     if ($LASTEXITCODE -ne 0) { Select-String -LiteralPath $log -Pattern 'error' | Select-Object -First 20 -ExpandProperty Line; throw "The build failed ($log)." }
     Clear-Folder $keep
     foreach ($o in $outputs) { Copy-Item -LiteralPath (Join-Path $buildDir $o) -Destination $keep }
-    foreach ($o in Get-ChildItem -LiteralPath $buildDir -Recurse -Filter '*.obj' | Where-Object FullName -NotMatch 'CompilerId|TryCompile') {
+    foreach ($o in Get-ChildItem -LiteralPath $buildDir -Recurse -Filter '*.obj' | Where-Object FullName -Match '\.dir\\') {
         $to = Join-Path $keep "objects/$([IO.Path]::GetRelativePath($buildDir, $o.FullName))"
         New-Item -ItemType Directory -Force -Path (Split-Path -Parent $to) | Out-Null
         Move-Item -LiteralPath $o.FullName -Destination $to
@@ -72,10 +72,10 @@ function Get-Hashes([string]$folder) {
 }
 
 $commit = (& git -C $root rev-parse --verify "$Base^{commit}"); if ($LASTEXITCODE -ne 0) { throw "No commit '$Base'." }
-# The base's build is known by its sources (their git tree ids) and the compiler.
+# The base's result is known by its sources (their git tree ids), the compiler and this script.
 $trees = foreach ($f in $folders) { & git -C $root rev-parse "${commit}:$f"; if ($LASTEXITCODE -ne 0) { throw "$f is not in $Base." } }
 $compiler = @(& $wrapper where cl)[0]
-$key = (@($trees) + $compiler + "tests=$([bool]$Tests) build=$([bool]$Build)") -join "`n"
+$key = (@($trees) + $compiler + "tests=$([bool]$Tests) build=$([bool]$Build)" + (Get-FileHash -LiteralPath $PSCommandPath).Hash) -join "`n"
 $baseDir = Join-Path $work 'base'; $keyFile = Join-Path $work 'base.key'
 if ($Fresh -or -not (Test-Path -LiteralPath $keyFile) -or (Get-Content -LiteralPath $keyFile -Raw).Trim() -ne $key) {
     New-Item -ItemType Directory -Force -Path $work | Out-Null
@@ -101,7 +101,7 @@ foreach ($f in $files) {
 $hereDir = Join-Path $work 'here'
 Build-Tree $hereDir
 
-$name = "$Base ($($commit.Substring(0, 8)))"
+$name = if ($commit.StartsWith($Base)) { $commit.Substring(0, 8) } else { "$Base ($($commit.Substring(0, 8)))" }
 if (-not $Build) {
     $different = 0
     foreach ($u in $units) {
