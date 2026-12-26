@@ -416,7 +416,7 @@ Adds frames between those of DCS. **Frame rate with these settings** shows what 
 - **Keep the buffer in 3×** (off): the Smoothness buffer stays full after a late frame. Only with Generated frames at 3× and Smoothness buffer on, and not through SteamVR.
 - **Foveated frame generation** (off by default) generates the focus area and the periphery separately. It can halve the graphics card time of frame generation with a small focus area, and saves video memory. A very large focus area can cost more. It needs the bundled Quad Views and an NVIDIA RTX card. The loading screen pauses for a moment.
 - **Faster return from the F10 map** (off): also after other view changes.
-- **Motion resolution** and **Motion quality** (NVIDIA): finer takes more graphics card time.
+- **Motion resolution** and **Motion quality** (NVIDIA): finer takes more graphics card time. RTX 20 cards take smaller pictures than later ones: when yours cannot do the Motion resolution you chose, the next lower one is used.
 
 When the graphics card is still busy as the next frame comes in, that frame waits a few milliseconds so the picture keeps moving.
 

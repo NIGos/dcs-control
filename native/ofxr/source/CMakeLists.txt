@@ -713,6 +713,7 @@ if(WIN32 AND XRFG_BUILD_LAYER)
         src/d3d11/d3d11_bridge.cpp
         src/d3d11/frame_gpu_timer.cpp
         src/vulkan/vulkan_d3d12_interop.cpp
+        src/d3d12/adapter_vendor.cpp
         src/d3d12/d3d12_history.cpp
         src/d3d12/d3d12_frame_synthesizer.cpp
         src/d3d12/smooth_cursor_templates.cpp
@@ -3083,6 +3084,21 @@ if(WIN32 AND XRFG_BUILD_LAYER)
             target_compile_options(xrfg_flow_input_tests PRIVATE /W4 /permissive- /EHsc)
             target_compile_definitions(xrfg_flow_input_tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
         endif()
+        # A stand-in for NVIDIA's driver with the input limits the test sets
+        # (tests/flow_size_limit.inc), away from the other programs.
+        add_library(xrfg_fake_nvofapi SHARED tests/fake_nvofapi.cpp)
+        set_target_properties(xrfg_fake_nvofapi PROPERTIES OUTPUT_NAME nvofapi64
+            RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/fake_nvofapi")
+        target_include_directories(xrfg_fake_nvofapi PRIVATE "${XRFG_NVIDIA_OPTICAL_FLOW_INCLUDE_DIR}")
+        target_link_libraries(xrfg_fake_nvofapi PRIVATE d3d12)
+        target_compile_features(xrfg_fake_nvofapi PRIVATE cxx_std_20)
+        if(MSVC)
+            target_compile_options(xrfg_fake_nvofapi PRIVATE /W4 /permissive- /EHsc)
+            target_compile_definitions(xrfg_fake_nvofapi PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+        endif()
+        add_dependencies(xrfg_flow_input_tests xrfg_fake_nvofapi)
+        add_test(NAME xrfg_flow_size_limit_tests COMMAND xrfg_flow_input_tests
+            "-DFAKE_NVOFAPI=$<TARGET_FILE:xrfg_fake_nvofapi>")
         add_test(NAME xrfg_flow_input_tests COMMAND xrfg_flow_input_tests)
         set_tests_properties(xrfg_flow_input_tests PROPERTIES TIMEOUT 300)
         add_executable(xrfg_synthetic_marker_tests tests/synthetic_marker_tests.cpp)
