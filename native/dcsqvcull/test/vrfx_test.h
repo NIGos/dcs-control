@@ -521,6 +521,23 @@ inline void GVisionR58() {
   StepG(s, false, 0, 1 / 90.0, p);
   Check(nanIn && std::isfinite(s.loss) && std::isfinite(s.red) && Neutral(ShapeOf(s.loss, s.red, 1, 2)),
         "vrfx G (R58): a NaN G sample or state does not latch the field (finite, recovers)");
+  {
+    const auto fly = [&](GState& g, GClock& c, double gz, double from, double step, bool samples = true) {
+      for (int i = 0; i < 90 * 6; ++i) StepGFrame(g, c, samples, gz, from + i * step, 1 / 90.0, p);
+      return g.loss;
+    };
+    GState flown, paused, outside, off;
+    GClock cf, cp, co, cn;
+    const double turn = fly(flown, cf, 8, 100, 1 / 90.0), pause = fly(paused, cp, 8, 100, 0), still = fly(flown, cf, 8, cf.at, 0);
+    const double ext = fly(outside, co, 8, -101, -1 / 90.0), extPause = fly(outside, co, 1, co.at, 0), old = fly(off, cn, 8, -1, 0);
+    const double gone = fly(flown, cf, 8, 0, 0, false);  // no sample at all any more: off, as without the pause
+    Check(turn > 1 && pause < 0.13 && std::abs(still - turn) < 0.1 && ext == turn && std::abs(extPause - ext) < 0.15 && old == turn && gone < 0.2,
+          "vrfx G: a pause (samples with a model time that stands still) holds the state, in an external view too; flight and samples without a time go on");
+    GState slow;
+    GClock cs;
+    for (int i = 0; i < 90 * 6; ++i) StepGFrame(slow, cs, true, 8, 100 + i / 6 * (1 / 15.0), 1 / 90.0, p);
+    Check(std::abs(slow.loss - turn) < 1e-9, "vrfx G: frames without a simulation step between them are no pause");
+  }
   const uint64_t q0 = g_gSeq.load();
   NoteG(0, std::nanf(""), 0, 1.0);
   const bool dropped = g_gSeq.load() == q0;

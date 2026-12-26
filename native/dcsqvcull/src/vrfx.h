@@ -275,6 +275,20 @@ inline void StepG(GState& s, bool haveG, double gz, double dt, const Params& p) 
   if (s.loss < 1e-4 && tl == 0) s.loss = 0;
   if (s.red < 1e-4 && tr == 0) s.red = 0;
 }
+// DCS sends samples while it is paused too: the last G again and again. The state stands still while they come with a model time that does. Not from the
+// first such frame: DCS also draws frames without a simulation step. Model time 0 and -1 (an external view then) say nothing: no pause is taken from them.
+constexpr double kGPausedS = 0.25;
+struct GClock {
+  double at = 0, still = 0;  // the last sample's model time, s it has been the same
+};
+inline void StepGFrame(GState& s, GClock& c, bool haveG, double gz, double modelTime, double dt, const Params& p) {
+  if (!std::isfinite(dt)) dt = 0;
+  if (haveG && (modelTime != c.at || modelTime == 0 || modelTime == -1)) c.at = modelTime, c.still = 0;
+  else c.still += std::clamp(dt, 0.0, 0.25);
+  if (c.still > kGPausedS && haveG) s.gAge = 0;
+  else if (c.still > kGPausedS && s.gAge + dt < kGStaleS) s.gAge += dt;
+  else StepG(s, haveG, gz, dt, p);
+}
 inline double SmoothStep(double a, double b, double x) {
   const double t = std::clamp((x - a) / (b - a), 0.0, 1.0);
   return t * t * (3 - 2 * t);
@@ -756,7 +770,7 @@ inline std::atomic<float> g_adapted{0};  // DCS's adapted luminance (readback)
 inline bool Wanted() { return g_wantDof.load(std::memory_order_relaxed) || g_wantGv.load(std::memory_order_relaxed); }
 
 // From the loader's Lua callback (any thread): body-axis acceleration in G (y = normal load, 1 in level flight).
-// R58: modelTime < 0: the camera is not the cockpit's (the sample still counts). A non-finite gy is dropped (not new).
+// R58: modelTime < 0: the camera is not the cockpit's (the sample still counts); it is -1 - the model time then, so that a pause shows there too. A non-finite gy is dropped (not new).
 inline void NoteG(float gx, float gy, float gz, double modelTime) {
   g_gExternal.store(modelTime < 0, std::memory_order_relaxed);
   if (!std::isfinite(gy)) return;

@@ -197,9 +197,9 @@ if ok then
         local okA, a = pcall(Export.LoGetAccelerationUnits)
         if okA and type(a) == 'table' and a.y then
           local t = DCS.getModelTime and DCS.getModelTime() or 0
-          -- R58: an external camera draws no G field (a negative model time tells the payload).
+          -- R58: an external camera draws no G field (a negative model time tells the payload; it still moves, so a pause is seen there too).
           local okV, inside = pcall(inCockpit, t)
-          pcall(gload, a.x or 0, a.y, a.z or 0, (inside or not okV) and t or -1)
+          pcall(gload, a.x or 0, a.y, a.z or 0, (inside or not okV) and t or -1 - t)
         end
       end
     end

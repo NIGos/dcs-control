@@ -272,6 +272,7 @@ struct FxRt {
   uint32_t ver = ~0u;
   vrfx::DofState dof;
   vrfx::GState g;
+  vrfx::GClock gClock;
   vrfx::Shape shape;
   bool dofOn = false, gvOn = false;
   int gvMode = 1;
@@ -343,7 +344,7 @@ inline void FxFrame(bool sunValid, float sunY) {
     const uint64_t sq = vrfx::g_gSeq.load(std::memory_order_acquire);
     const bool have = sq != f.gSeq;
     f.gSeq = sq;
-    vrfx::StepG(f.g, have, vrfx::g_gy.load(std::memory_order_relaxed), dt, f.p);
+    vrfx::StepGFrame(f.g, f.gClock, have, vrfx::g_gy.load(std::memory_order_relaxed), vrfx::g_gTime.load(std::memory_order_relaxed), dt, f.p);
     f.gvMode = vrfx::EffectiveGvMode(f.p.gvMode, vrfx::g_dcsGEffect.load(std::memory_order_relaxed));
     // R58: no field while the camera is not the cockpit's (the state keeps stepping for the return).
     f.shape = vrfx::g_gExternal.load(std::memory_order_relaxed) ? vrfx::Shape{}
