@@ -19,7 +19,7 @@ window.UI = (() => {
   const sections = [
     {id:'home', name:'Home', tabs:[]},
     {id:'performance', name:'Performance', tabs:['engine','boost','helpers']},
-    {id:'picture', name:'Picture', tabs:['quad','framegen','dlss','dlss5','fsr']},
+    {id:'picture', name:'Picture', tabs:['quad','framegen','edges','dlss','dlss5','fsr']},
     {id:'vision', name:'Color and vision', tabs:['color','lights','night','gvision','dof']},
     {id:'depth', name:'Depth', tabs:['far','depthboost','eyedist','pupil']},
     {id:'sound', name:'Sound', tabs:['audio']},
@@ -58,6 +58,8 @@ window.UI = (() => {
       main:['frameGenHelmetSymbols','frameGenHudSymbology','smoothCursor'], adv:[], dev:['frameGenSkyOcclusion','frameGenCover','frameGenHudGuard','frameGenEdgeChoice','frameGenMaskBand']},
     limit: {name:'DCS frame limit', line:'Applied at launch. Back to stock DCS restores the original limit.', vr:true,
       main:['fpsLimit','renderedFpsCap','refreshFromHeadset','headsetRefreshHz'], adv:['disableDcsVSync'], dev:[]},
+    edges: {name:'Clear edges', line:'Keeps black strips away when you turn your head fast.', get:'Less black at the sides when you look around fast.', cost:'The outermost edge can look soft.', picture:'Same', feature:'clearEdges', vr:true,
+      main:['clearEdges'], adv:[], dev:[]},
     dlss: {name:'DLSS', line:'Upscaling presets, and fewer trails in motion.', get:'Far fewer trails behind canopy frames and aircraft.', cost:'About 0.3 ms per frame on an RTX 5090.', picture:'Cleaner', needs:'DLSS or DLAA on in DCS.', feature:'dlssImprovements',
       main:['dlssImprovements','focusDlssPreset','peripheryDlssPreset'], adv:['dlssEdgeRepair','dlssEdgeRepairLight','dlssLightMotion','dlssEdgeRepairEffects','dlssEdgeRepairGlass','dlssAutoExposure'], dev:[]},
     dlss5: {name:'DLSS 5', line:'NVIDIA neural rendering of light and materials.', get:'A more natural look of light and materials.', cost:'GPU time and about 1.5 GB of video memory.', picture:'Different look', needs:'An RTX card and your own nvngx_dlssnr.dll.', key:'neuralToggleKey', feature:'neuralRendering', vr:true,
@@ -199,6 +201,8 @@ window.UI = (() => {
     quadRoundFocus: {name:'Round focus area', lead:'Off: a rounded rectangle.', more:'The central DLSS 5 area has the same shape.'},
     quadSharpenTaper: {name:'Less sharpening near the edge', was:'Reduce sharpening near the edge'},
     quadViewsLayerDirectory: {name:'Alternative Quad Views', was:'Alternative Quad Views provider', lead:'The folder of another Quad Views build.', more:'Empty: the bundled one, which DLSS 5 needs.'},
+
+    clearEdges: {name:'Clear edges', needs:[], words:'black strip strips bar bars border side flicker fast head turn look rotation'},
 
     peripheryStability: {name:'Periphery stability', words:'shimmer flicker shaking lines aliasing'},
     peripheryStabilityStrength: {name:'Periphery stability strength', lead:'0.5 is a good start.', cost:'High values leave faint trails.'},
@@ -423,7 +427,7 @@ window.UI = (() => {
   const groupOf = {};
   for (const [id, g] of Object.entries(groups)) { g.id = id; for (const level of ['main','adv','dev']) g[level].forEach((path, i) => groupOf[path] = {group:id, level, order:i}); }
   /* The section of the user manual about each page, for its ? (the pages of the sections: manual/pages.json). */
-  const manual = {home:'3.1', engine:'4.2', boost:'4.5', helpers:'4.7', quad:'5.1', framegen:'5.4', dlss:'5.6', dlss5:'5.8', fsr:'5.7', color:'6.1', lights:'6.1', night:'6.2', gvision:'6.3', dof:'6.4',
+  const manual = {home:'3.1', engine:'4.2', boost:'4.5', helpers:'4.7', quad:'5.1', framegen:'5.4', edges:'5.4', dlss:'5.6', dlss5:'5.8', fsr:'5.7', color:'6.1', lights:'6.1', night:'6.2', gvision:'6.3', dof:'6.4',
     far:'6.5', depthboost:'6.5', eyedist:'6.6', pupil:'6.6', audio:'7.1', keys:'8.4', panel:'8.3', live:'8.2', flight:'8.5', presets:'3.3', dcs:'2.7', addons:'2.7', help:'9.2'};
 
   /* The one new feature worth a look of its own: shown once, at the first start after an update, with `bug` (what DCS did wrong, or left out) and the Compare pictures

@@ -358,7 +358,7 @@ internal static partial class WebVerification
             var screenshots = new List<object>(); var index = 0;
             // Every page of the rail, in a fixed order (the first ten as before); a page added to the rail without being
             // listed here fails the run, so no page goes without screenshots.
-            string[] shotPages = ["home","engine","boost","helpers","quad","framegen","dlss","dlss5","fsr","color","lights","night","gvision","dof","far","depthboost","eyedist","pupil","audio","keys","panel","live","flight","presets","dcs","addons","help"];
+            string[] shotPages = ["home","engine","boost","helpers","quad","framegen","edges","dlss","dlss5","fsr","color","lights","night","gvision","dof","far","depthboost","eyedist","pupil","audio","keys","panel","live","flight","presets","dcs","addons","help"];
             var railPages = JsonSerializer.Deserialize<string[]>(JsonSerializer.Deserialize<string>(await core.ExecuteScriptAsync("JSON.stringify(window.UI.sections.flatMap(s => s.tabs.length ? s.tabs : [s.id]))"))!)!;
             if (railPages.Except(shotPages).ToArray() is { Length: > 0 } unlisted) throw new IOException("Pages without screenshots: " + string.Join(", ", unlisted));
             await core.ExecuteScriptAsync("window.screenshotDraft=window.dcsUi.draft();");

@@ -13,9 +13,9 @@ function renderLive() {
   const on = liveMode(), set = liveSet();
   document.body.classList.toggle('live-mode', on);
   fields.forEach(f => f.element.classList.toggle('live-field', set.has(f.prop)));
-  // While DCS flies with these settings each one says whether it changes at once.
+  // While DCS flies with these settings each one says whether it changes at once, or a part of it only (state.livePartly).
   const flying = Boolean(state?.dcsRunning && state.launchReady);
-  fields.forEach(f => { const tag = $('live-'+f.path); if (!tag) return; const now = set.has(f.prop) && liveOn; tag.hidden = !flying || f.path === 'dcs' || f.path === 'options'; tag.textContent = now ? 'Live' : 'Next launch'; tag.classList.toggle('now', now); });
+  fields.forEach(f => { const tag = $('live-'+f.path); if (!tag) return; const now = set.has(f.prop) && liveOn; tag.hidden = !flying || f.path === 'dcs' || f.path === 'options'; tag.textContent = !now ? 'Next launch' : state.livePartly?.includes(f.prop) ? 'Partly live' : 'Live'; tag.classList.toggle('now', now); });
   const sw = $('liveSwitch'); if (sw) { sw.hidden = !(state?.dcsRunning && state.launchReady); $('liveToggle').checked = liveOn; }
 }
 /** The settings (profile properties) that differ between two profiles, as the backend's ChangedSettings names them. */
