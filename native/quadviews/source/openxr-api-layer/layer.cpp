@@ -1481,7 +1481,7 @@ namespace openxr_api_layer {
                     TraceLocalActivity(local);
 
                     TraceLoggingWriteStart(local, "xrDestroySwapchain_AsyncWaitNow");
-                    m_asyncWaitPromise.wait();
+                    dcsvrTurboSettled();
                     TraceLoggingWriteStop(local, "xrDestroySwapchain_AsyncWaitNow");
                 }
             }
@@ -5903,12 +5903,19 @@ namespace openxr_api_layer {
                 std::unique_lock lock(m_asyncWaitMutex);
                 m_dcsvrTimeBefore = m_lastPredictedDisplayTime;
             }
-            m_asyncWaitPromise = std::async(std::launch::async, [this, session, frame] {
+            m_dcsvrTurboStuck = false;
+            m_dcsvrTurboThread = std::make_shared<DcsvrTurboThread>();
+            m_asyncWaitPromise = std::async(std::launch::async, [this, session, frame, own = m_dcsvrTurboThread] {
                 TraceLocalActivity(local);
 
                 XrFrameState frameState{XR_TYPE_FRAME_STATE};
                 TraceLoggingWriteStart(local, "AsyncWaitFrame");
-                CHECK_XRCMD(OpenXrApi::xrWaitFrame(session, nullptr, &frameState));
+                const XrResult result = OpenXrApi::xrWaitFrame(session, nullptr, &frameState);
+                std::unique_lock lock(own->mutex);
+                if (own->left) {
+                    return;
+                }
+                CHECK_XRCMD(result);
                 TraceLoggingWriteStop(local,
                                       "AsyncWaitFrame",
                                       TLArg(!!frameState.shouldRender, "ShouldRender"),
@@ -5949,6 +5956,14 @@ namespace openxr_api_layer {
             frameState.shouldRender = m_lastShouldRender ? XR_TRUE : XR_FALSE;
         }
 
+        // Under m_frameMutex: Turbo's wait is over, or the headset software hangs in it. Five seconds for that, once: DCS
+        // destroys its swapchains one by one, then the session, and must come to its end.
+        bool dcsvrTurboSettled() {
+            const bool over = m_asyncWaitPromise.wait_for(m_dcsvrTurboStuck ? 0s : 5s) == std::future_status::ready;
+            m_dcsvrTurboStuck = !over;
+            return over;
+        }
+
         // The frame Turbo waits for ends with its session: no background wait stays, every count starts over.
         void dcsvrTurboReset(XrSession session) {
             std::unique_lock lock(m_frameMutex);
@@ -5960,9 +5975,22 @@ namespace openxr_api_layer {
                     OpenXrApi::xrBeginFrame(session, nullptr);
                 }
                 TraceLoggingWriteStart(local, "TurboReset_AsyncWaitNow");
-                m_asyncWaitPromise.wait_for(5s);
-                TraceLoggingWriteStop(local, "TurboReset_AsyncWaitNow");
+                const bool over = dcsvrTurboSettled();
+                TraceLoggingWriteStop(local, "TurboReset_AsyncWaitNow", TLArg(over, "Over"));
 
+                if (!over) {
+                    // The thread is left in the headset software. It touches nothing here when it comes back, the DLL stays
+                    // for it, and so does a reference to its future: the last one to go would wait for it after all.
+                    {
+                        std::unique_lock threadLock(m_dcsvrTurboThread->mutex);
+                        m_dcsvrTurboThread->left = true;
+                    }
+                    new std::shared_future<void>(m_asyncWaitPromise);
+                    HMODULE self{};
+                    GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
+                                       reinterpret_cast<LPCWSTR>(&dcsvrBeepThread), &self);
+                    Log("Turbo: the headset software did not return from xrWaitFrame, its thread is left behind\n");
+                }
                 m_asyncWaitPromise = {};
             }
             m_dcsvrPredictedFrame = m_dcsvrAppFrame = m_dcsvrRuntimeFrame = 0;
@@ -6233,6 +6261,13 @@ namespace openxr_api_layer {
         XrTime m_waitedFrameTime{0};
         std::mutex m_asyncWaitMutex;  // the last prediction: the background wait writes it without m_frameMutex
         std::shared_future<void> m_asyncWaitPromise;
+        // Turbo's background wait and the session it belongs to: left once the session is gone and the wait is not over.
+        struct DcsvrTurboThread {
+            std::mutex mutex;
+            bool left{false};
+        };
+        std::shared_ptr<DcsvrTurboThread> m_dcsvrTurboThread;
+        bool m_dcsvrTurboStuck{false};  // the wait has had its five seconds
         XrTime m_lastPredictedDisplayTime{0};
         XrTime m_lastPredictedDisplayPeriod{0};
         bool m_lastShouldRender{true};
