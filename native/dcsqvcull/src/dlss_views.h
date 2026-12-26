@@ -27,12 +27,13 @@
 //
 // View identification. Quad Views (QVFR) logs "Recommended peripheral resolution: WxH" and "Recommended focus
 // resolution: WxH" in %LOCALAPPDATA%\Quad-Views-Foveated\Quad-Views-Foveated.log when DCS's OpenXR session starts.
-// DCS's DLSS output size is the view size, so a feature whose output matches the periphery size (within 2 px) is
-// periphery and one matching the focus size is focus. The sizes are used only when the QVFR layer is loaded in this
-// process and the log was written since this process started; anything else (no QVFR, stereo VR, 2D, a size that
-// matches neither, sizes that do not make sense) leaves the feature untouched and is logged. A headset whose two eyes
-// have images of different sizes (GitHub #78): the bundled Quad Views (patch 0044) adds ", right eye WxH" to both lines,
-// and each class takes either eye's size. Without that text the right eye has the left one's sizes.
+// DCS's DLSS output size is the view size (times DCS's own pixel density: [DLSS] DcsPixelDensity, default 1, AtDensity), so
+// a feature whose output matches the periphery size (within 2 px) is periphery and one matching the focus size is focus.
+// The sizes are used only when the QVFR layer is loaded in this process and the log was written since this process
+// started; anything else (no QVFR, stereo VR, 2D, a size that matches neither, sizes that do not make sense) leaves the
+// feature untouched and is logged. A headset whose two eyes have images of different sizes (GitHub #78): the bundled
+// Quad Views (patch 0044) adds ", right eye WxH" to both lines, and each class takes either eye's size. Without that
+// text the right eye has the left one's sizes.
 //
 // When it applies. DCS never releases its DLSS features (R82), so a change applies at the NEXT MISSION LOAD (when DCS
 // creates its four features). The kill input (Tick's `killed`: toggle_dlss.flag, worker.inc TickDlssParts; since 0.7.4
@@ -188,10 +189,14 @@ inline void TickPresets(int periph, int focus, bool ignore, bool killed, bool in
 // Worker tick (about once per second). killed: the DLSS parts' own kill input (worker.inc TickDlssParts, toggle_dlss.flag),
 // never the engine kill switch. periph / focus: the parsed keys (-1 = a value we cannot use). instrument: R130
 // [DLSS] Instrument (read-only lifetime counters). release / releaseAfter: R132 [DLSS] ReleaseIdleSets /
-// ReleaseAfterEvals. Nothing is installed while PeripheryPreset, FocusPreset, Instrument, ReleaseIdleSets, ForceAutoExposure,
-// EdgeRepair, EdgeRepairLightMotion, EdgeRepairParticles and EdgeRepairGlass are 0.
+// ReleaseAfterEvals. density: [DLSS] DcsPixelDensity. Nothing is installed while PeripheryPreset, FocusPreset,
+// Instrument, ReleaseIdleSets, ForceAutoExposure, EdgeRepair, EdgeRepairLightMotion, EdgeRepairParticles and
+// EdgeRepairGlass are 0.
 void Tick(int periph, int focus, bool ignore, bool killed, bool instrument = false, bool release = false,
-          int releaseAfter = static_cast<int>(life::kRuleMinEvals), bool autoExposure = false, const RepairConfig& rc = RepairConfig{}) {
+          int releaseAfter = static_cast<int>(life::kRuleMinEvals), bool autoExposure = false, const RepairConfig& rc = RepairConfig{},
+          double density = 1) {
+  if (const double d = UsableDensity(density); d != g_density.exchange(d))
+    Log("dlss views: DCS's pixel density %.2f: its DLSS sizes are Quad Views' times that", d);
   TickRepair(rc, killed, instrument);
   TickAutoExposure(autoExposure, killed);
   TickPresets(periph, focus, ignore, killed, instrument, release, releaseAfter);

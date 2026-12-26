@@ -177,7 +177,7 @@ const NotParts kNotParts[] = {
     {"DLSS part (fixes for DCS's own DLSS: per-view presets, edge repair, light / effect / glass motion, auto exposure, "
      "idle-set release): not an engine optimization since 0.7.4, ticked in PerceptionOnly too and outside the kill "
      "switch, with its own kill input (worker.inc TickDlssParts, toggle_dlss.flag)",
-     "dlssPeripheryPreset dlssFocusPreset dlssIgnoreDriverPreset dlssReleaseIdleSets dlssReleaseAfterEvals "
+     "dlssPeripheryPreset dlssFocusPreset dlssDcsPixelDensity dlssIgnoreDriverPreset dlssReleaseIdleSets dlssReleaseAfterEvals "
      "dlssForceAutoExposure dlss"},
     {"infrastructure: the mode latch, the keys, lossless patch / log / safety paths",
      "perceptionOnly toggleVk toggleMods developerKeys proxyGuard patchMode asyncLog"},
@@ -748,6 +748,7 @@ const KeyRow kKeys[] = {
     {L"Governor", L"Enabled", kNum, L"1", IV(g_cfg.govEnabled)},
     {L"DLSS", L"PeripheryPreset", kPreset, L"0", IV(dlssv::ParsePreset(g_cfg.dlssPeripheryPreset.c_str()))},
     {L"DLSS", L"FocusPreset", kPreset, L"0", IV(dlssv::ParsePreset(g_cfg.dlssFocusPreset.c_str()))},
+    {L"DLSS", L"DcsPixelDensity", kNum, L"1", IV(g_cfg.dlssDcsPixelDensity)},
     {L"DLSS", L"IgnoreDriverPreset", kNum, L"0", IV(g_cfg.dlssIgnoreDriverPreset)},
     {L"DLSS", L"ReleaseIdleSets", kNum, L"0", IV(g_cfg.dlssReleaseIdleSets)},
     {L"DLSS", L"ForceAutoExposure", kNum, L"0", IV(g_cfg.dlssForceAutoExposure ? 1 : 0)},

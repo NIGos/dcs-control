@@ -41,7 +41,7 @@ int __cdecl CreateHook(void* ctx, int feature, NgxParam* params, void** handle) 
   } catch (...) {
   }
   const int driverPreset = HiddenThisSession() ? NameableForced() : 0;
-  Decide(params, periph, focus, killed, driverPreset, CurrentSizes(), &d);
+  Decide(params, periph, focus, killed, driverPreset, AtDensity(CurrentSizes(), g_density.load(std::memory_order_relaxed)), &d);
   char flagsNote[96] = {};
   // [DLSS] EdgeRepair: the flags DLSS was created with (default: depth inverted, as DCS creates it).
   uint32_t createFlags = life::drep::kNgxCreateDepthInverted;

@@ -263,7 +263,8 @@ void TickDlssParts() {
               g_cfg.dlssIgnoreDriverPreset, g_dlssOff.load(), g_cfg.dlssInstrument,  // R130: + Instrument
               g_cfg.dlssReleaseIdleSets, g_cfg.dlssReleaseAfterEvals,  // R132: + ReleaseIdleSets
               g_cfg.dlssForceAutoExposure,
-              g_cfg.dlss);  // fg-ghosting: + ForceAutoExposure and the [DLSS] repair / injection values
+              g_cfg.dlss,  // fg-ghosting: + ForceAutoExposure and the [DLSS] repair / injection values
+              g_cfg.dlssDcsPixelDensity);
 }
 
 DWORD WINAPI WorkerThread(void*);
