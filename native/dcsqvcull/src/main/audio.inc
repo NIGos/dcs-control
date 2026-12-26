@@ -577,6 +577,12 @@ void LogOff(const std::string& why) {
   Log("audio: off (%s)", why.c_str());
 }
 void LogOn() { g_offText.clear(); }
+// ... and the one that holds for the session: said again when 3D audio is switched on again in the settings, whose own "off" line came after it.
+std::string g_offForGood;
+void LogOffForGood(const std::string& why) {
+  g_offForGood = why;
+  LogOff(why);
+}
 
 // The binaural stop for DCS's overruns is for the session, unless the pilot asks for it again (kill switch back on, or
 // Binaural back to 1 in the settings). The pan-law stop stays (the output does not follow the pan law it measures).
@@ -593,7 +599,7 @@ bool Install() {
   audhk::Resolved r;
   if (!audhk::Resolve(base, g_testTable ? *g_testTable : audhk::Generated(), g_testImports ? g_testImports : &audhk::DefaultImport, &r)) {
     g_hookState = -1;
-    LogOff(r.why);
+    LogOffForGood(r.why);
     return false;
   }
   // ed_sound's engine not started yet (state 0: its mutex and globals may not be set up): nothing is locked or patched
@@ -605,7 +611,7 @@ bool Install() {
   uint8_t* page = audhk::MakeThunks(r.base, r.expected, wrappers, &thunkWhy);
   if (!page) {
     g_hookState = -1;
-    LogOff(thunkWhy ? thunkWhy : "no memory within reach of ed_sound.dll");
+    LogOffForGood(thunkWhy ? thunkWhy : "no memory within reach of ed_sound.dll");
     return false;
   }
   g_res = r;
@@ -638,7 +644,7 @@ bool Install() {
     audhk::WriteCall(r.site[audhk::kP4], r.expected[audhk::kP4], false);
     g_installed.store(false, std::memory_order_release);
     g_hookState = -1;
-    LogOff("could not write ed_sound.dll's call sites");
+    LogOffForGood("could not write ed_sound.dll's call sites");
     return false;
   }
   g_hookState = 1;
@@ -1122,7 +1128,8 @@ void ReadConfig(bool force) {
     Log("audio: kill switch (%s): binaural ON", again ? "switched on in the settings" : "its key was taken away");
   if (again) {
     RearmOverruns();
-    LogOnAgain("re-enabled in the settings");
+    if (g_hookState.load() < 0 || g_offReason.load() != kOffNone) LogOff(g_offForGood);
+    else LogOnAgain("re-enabled in the settings");
   }
 }
 
@@ -1161,7 +1168,7 @@ void HandleEvents() {
         g_offReason.compare_exchange_strong(none, kOffPanLaw);
         char b[160];
         snprintf(b, sizeof(b), "pan law mismatch: %u of %u voices in 10 s; binaural off for this DCS session", e.a, e.b);
-        LogOff(b);
+        LogOffForGood(b);
         break;
       }
       default:
