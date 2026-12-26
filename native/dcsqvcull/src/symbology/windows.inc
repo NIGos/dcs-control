@@ -588,6 +588,7 @@ struct Field {
   Cone col;              // the collimated field (R101: the long aging field's current extent)
   Cone rec;              // R101: the recent aging field's current extent (the fallback's)
   AgedCone colAge, recAge;
+  int moved = 0;         // observations in a row that do not touch the long field (kMoved: the HUD is elsewhere now)
   bool recent = false;   // R101: the window comes from the recent field (the long one overflowed, even the HUD alone)
   int recFit = 0;        // frames in a row the long field's HUD fitted while recent
   // R101: the sides the frame's window / view showed (SideMask), long and recent, for the read-back's aging
@@ -914,6 +915,10 @@ inline void NoteObs(StatMeta& m, const Field& L) {
 struct LearnCount {
   uint64_t col = 0, hel = 0, edges = 0;
 };
+// DCS centred anew (or the headset) puts the HUD elsewhere in the tracking space. Joined with the old place the field
+// grew past the window's capacity, for the mission. This many observations in a row beside the field, each asking for the
+// next scan, and it starts again from where the HUD is.
+constexpr int kMoved = 4;
 // Learning from a read-back view (pure). Returns the view's alpha verdict (AlphaViewVerdict, 0 without a window).
 inline int LearnStats(Field& L, const StatMeta& m, const uint32_t* s, LearnCount& n) {
   // R101: every observation goes into both aging fields (the accumulation's with the window's sides, the scan's with the
@@ -921,16 +926,36 @@ inline int LearnStats(Field& L, const StatMeta& m, const uint32_t* s, LearnCount
   // n.col counts the observations that changed the long field.
   bool obs = false;
   double about = (L.col.az0 + L.col.az1) / 2;
+  AngBox boxes[2];
+  bool touches = !L.col.ok;
   for (int i = 0; i < 2; ++i) {
-    AngBox b = m.angOk ? DecodeAng(s + (i ? kStScanAng1 : kStAng1))
-                       : BoxAng(m.pose, m.W, m.H, DecodeBox(s + (i ? kStScan1 : kStBox1)));  // R95's pixel box
+    AngBox& b = boxes[i];
+    b = m.angOk ? DecodeAng(s + (i ? kStScanAng1 : kStAng1))
+                : BoxAng(m.pose, m.W, m.H, DecodeBox(s + (i ? kStScan1 : kStBox1)));  // R95's pixel box
     if (!b.ok) continue;
     if (m.angOk) b.az0 += m.yaw, b.az1 += m.yaw;
     if (L.col.ok || obs) NearBox(b, about);
     about = (b.az0 + b.az1) / 2;
+    obs = true;
+    touches = touches || (b.az0 <= L.col.az1 && b.az1 >= L.col.az0 && b.el0 <= L.col.el1 && b.el1 >= L.col.el0);
+  }
+  if (obs && touches) {
+    L.moved = 0;
+  } else if (obs && ++L.moved < kMoved) {
+    obs = false;
+    L.scanReq = true;
+  } else if (obs) {
+    L.moved = 0;
+    L.colAge = L.recAge = AgedCone{};
+    L.col = L.rec = Cone{};
+    L.recent = false, L.recFit = 0;
+    for (int a = 0; a < 2; ++a) L.lean[a] = 0, L.covLo[a] = L.covHi[a] = false;
+  }
+  for (int i = 0; obs && i < 2; ++i) {
+    const AngBox& b = boxes[i];
+    if (!b.ok) continue;
     AgeObserve(L.colAge, b, m.frame, kColBucket, kColBuckets, i ? m.obsViewL : m.obsWinL);
     AgeObserve(L.recAge, b, m.frame, kRecBucket, kRecBuckets, i ? m.obsViewR : m.obsWinR);
-    obs = true;
   }
   if (obs) {
     const Cone c = AgedField(L.colAge, kColBuckets), r = AgedField(L.recAge, kRecBuckets);

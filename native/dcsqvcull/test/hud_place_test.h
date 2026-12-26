@@ -89,9 +89,43 @@ inline void Behind() {
   }
 }
 
+// Centred anew in DCS with the head turned: the HUD jumps to where the head looks.
+inline void Recentred() {
+  for (const double by : {30.0, 60.0, 90.0, -120.0, 180.0}) {
+    Sim s;
+    for (int i = 0; i < 600; ++i) s.Frame(0, 0);
+    for (int i = 0; i < 90; ++i) s.Frame(by, 0);  // looking there, the HUD still at its old place
+    int first = -1, bad = 0;
+    for (int i = 0; i < 900; ++i) {
+      const bool ok = s.Frame(by + (i < 200 ? 0 : 14 * std::sin(i * 0.02)), by);
+      if (ok && first < 0) first = i;
+      if (first >= 0) bad += !ok;
+    }
+    const double wide = (s.L.col.az1 - s.L.col.az0) / kDeg;
+    char what[200];
+    sprintf_s(what, "sharp HUD, DCS centred %.0f deg to the side: whole again (frame %d), %.1f deg wide, never cut after (%d frames)", by, first, wide, bad);
+    Check(first >= 0 && first < 120 && wide > 17 && wide < 20 && bad == 0, what);
+  }
+  // Three stray observations beside the HUD (something else for a moment) do not move the field.
+  Sim s;
+  for (int i = 0; i < 600; ++i) s.Frame(0, 0);
+  sy::StatMeta m;
+  m.angOk = true, m.obsWinL = m.obsViewL = m.obsWinR = m.obsViewR = 15, m.frame = s.frame;
+  uint32_t w[sy::kStatU] = {};
+  const double at[4] = {40 * kDeg, 0, 45 * kDeg, 5 * kDeg};
+  for (int i = 0; i < 2; ++i) w[sy::kStScanAng1 + i] = 0xffffffffu - sy::EncAng(at[i]), w[sy::kStScanAng1 + i + 2] = sy::EncAng(at[i + 2]);
+  const Cone was = s.L.col;
+  for (int i = 0; i < sy::kMoved - 1; ++i) {
+    sy::LearnCount n;
+    sy::LearnStats(s.L, m, w, n);
+  }
+  Check(was.ok && sy::SameCone(was, s.L.col), "sharp HUD: a few stray observations elsewhere leave the learnt field alone");
+}
+
 inline void Run() {
   printf("-- Sharp HUD: where the HUD is --\n");
   Behind();
+  Recentred();
 }
 
 }  // namespace hudplace
