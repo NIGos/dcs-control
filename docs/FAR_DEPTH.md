@@ -89,6 +89,8 @@ focus density (29.5 px/deg) that is 0.39-0.49 px between 100 m and 1 km.
   diff against the submitted swapchain image does not work (CopyToHMDPass converts UNORM to sRGB), hence the pair.
   By default Quad Views treats depth without the copies as no depth (`dcsvr_far_depth_allow_unmasked=1` lifts this,
   for A/B only). Canopy glass is not pinned: the terrain seen through it moves, the canopy frame (stencil) does not.
+  Not covered: the symbols DCS draws after the tone map (the late helmet displays, in its LDR overlay pass). The copies
+  end before that pass, so over far terrain these symbols shift with it by up to the warp's own amount.
 - **The composition (`ProjectionPS`, `dcsvr_depthwarp_ps.hlsli`).** It subtracts b from the focus sample position and
   `b * J` from the periphery sample position. J is the ratio of the focus field of view to the periphery's. Both
   layers of an eye move alike, so no seam can show in the blend band, and there is no extra resample and no extra
