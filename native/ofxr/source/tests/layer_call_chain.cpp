@@ -5233,11 +5233,19 @@ int call_chain_main(int argc, char** argv) {
         return EXIT_FAILURE;
     }
 
-    const HANDLE execution_mutex =
-        CreateMutexA(nullptr, FALSE, "Local\\XRFGLayerCallChainFakeRuntimeTest");
+    // One scenario at a time per build folder: another build's tests have their
+    // own. As long as the holder lives; ctest's timeout ends one that hangs.
+    std::wstring build_folder(32'768, L'\0');
+    build_folder.resize(GetModuleFileNameW(
+        nullptr, build_folder.data(), static_cast<DWORD>(build_folder.size())));
+    build_folder = std::filesystem::path(build_folder).parent_path().wstring();
+    CharLowerW(build_folder.data());
+    const std::wstring mutex_name = L"Local\\XRFGLayerCallChainFakeRuntimeTest-" +
+        std::to_wstring(std::hash<std::wstring>{}(build_folder));
+    const HANDLE execution_mutex = CreateMutexW(nullptr, FALSE, mutex_name.c_str());
     const DWORD mutex_wait = execution_mutex == nullptr
                                  ? WAIT_FAILED
-                                 : WaitForSingleObject(execution_mutex, 120'000);
+                                 : WaitForSingleObject(execution_mutex, INFINITE);
     if (execution_mutex == nullptr ||
         (mutex_wait != WAIT_OBJECT_0 && mutex_wait != WAIT_ABANDONED_0)) {
         if (execution_mutex != nullptr) {

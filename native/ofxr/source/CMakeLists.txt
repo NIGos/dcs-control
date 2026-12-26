@@ -2064,7 +2064,7 @@ if(WIN32 AND XRFG_BUILD_LAYER)
                     ${two_layer_define}
                     "-DEXTRA_KEYS=${two_layer_extra}"
                     -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/layer_two_layers.cmake")
-            # The scenarios wait up to 120 s for each other (a machine-wide mutex).
+            # The scenarios of a build folder wait for each other (a mutex of the test's).
             set_tests_properties(${two_layer_test} PROPERTIES TIMEOUT 360)
         endforeach()
         # DCS Control (0277): `[ofxr] composed_ring_textures`: the same judge without
@@ -3123,7 +3123,13 @@ set(XRFG_DCS_PACING_TESTS
         xrfg_layer_presenter_stall
         xrfg_layer_presenter_stall_end
         # An adaptive cadence with a panel (0291): under load it held 3X for 31 of 81 judged frames; alone it passes.
-        xrfg_layer_adaptive_cadence_panel_hold)
+        xrfg_layer_adaptive_cadence_panel_hold
+        # And its five others: the level each settles at is judged, too.
+        xrfg_layer_adaptive_cadence_panel
+        xrfg_layer_adaptive_cadence_panel_off
+        xrfg_layer_adaptive_cadence_panel_limit
+        xrfg_layer_adaptive_cadence_panel_limit_off
+        xrfg_layer_adaptive_cadence_panel_single)
 set(XRFG_DCS_ALONE_ONLY_TESTS
         xrfg_layer_dcs_pipelined_wait
         xrfg_layer_adaptive_frame_gen
