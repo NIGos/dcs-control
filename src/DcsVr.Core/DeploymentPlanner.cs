@@ -18,6 +18,9 @@ public sealed record ComponentLocations(string? OfxrDirectory, string? CheekyDir
 public sealed class DeploymentPlanner(ComponentLocations components)
 {
     public const string DcsSteamAppId = "223750";
+    /// <summary>DCS lies in a Steam library, also when it was chosen through a junction or symbolic link to it.</summary>
+    public static bool SteamEdition(string exe) =>
+        new[] { exe, SystemPaths.Canonical(exe) }.Any(p => p.Contains(@"\steamapps\", StringComparison.OrdinalIgnoreCase));
     /// <summary>16:9 as DCS writes it to options.lua (graphics.aspect = 1.7777777777778).</summary>
     public const double SmallWindowAspect = 1.7777777777778;
     /// <param name="savedProfile">Written to profile.json instead of <paramref name="profile"/>: the user's own draft when
@@ -99,7 +102,7 @@ public sealed class DeploymentPlanner(ComponentLocations components)
         // The Steam edition restarts itself through Steam when started directly, and the new process loses this
         // environment (verified with DCS 2.9.30: the restarted process had no layers). Steam's own launch variables
         // tell the game it was already started by Steam, so the original process keeps the profile environment.
-        if (exe.Contains(@"\steamapps\", StringComparison.OrdinalIgnoreCase)) { environment["SteamAppId"] = DcsSteamAppId; environment["SteamGameId"] = DcsSteamAppId; }
+        if (SteamEdition(exe)) { environment["SteamAppId"] = DcsSteamAppId; environment["SteamGameId"] = DcsSteamAppId; }
 
         var optionsPath = Path.GetFullPath(inventory.OptionsPath!);
         // Saved Games\DCS*\Scripts, next to Config: where the DCS engine optimizations' Lua hook and module go.

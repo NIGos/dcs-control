@@ -333,6 +333,16 @@ static class DeploymentTests
             var runtime = Make("steam-env/runtime.json", "{\"runtime\":{\"library_path\":\"runtime.dll\"}}"); Make("steam-env/runtime.dll", "fixture");
             var steam = new DeploymentPlanner(new(null, null, null)).Build(new VrProfile(), new() { DcsExecutable = steamExe, OptionsPath = options, PimaxRuntime = runtime }, Path.Combine(root, "steam-env/managed"));
             Require(steam.LaunchEnvironment["SteamAppId"] == "223750" && steam.LaunchEnvironment["SteamGameId"] == "223750");
+            // Chosen through a junction to the Steam library: the same DCS, which would restart itself without the profile.
+            var link = Path.Combine(root, "steam-env/My DCS");
+            using (var mklink = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("cmd.exe") { ArgumentList = { "/c", "mklink", "/J", link, Path.GetFullPath(Path.Combine(Path.GetDirectoryName(steamExe)!, "..")) }, UseShellExecute = false, RedirectStandardOutput = true, CreateNoWindow = true })!)
+            { mklink.StandardOutput.ReadToEnd(); mklink.WaitForExit(); }
+            try
+            {
+                var linked = new DeploymentPlanner(new(null, null, null)).Build(new VrProfile(), new() { DcsExecutable = Path.Combine(link, "bin", "DCS.exe"), OptionsPath = options, PimaxRuntime = runtime }, Path.Combine(root, "steam-env/managed"));
+                Require(linked.LaunchEnvironment.GetValueOrDefault("SteamAppId") == "223750" && linked.LaunchEnvironment.GetValueOrDefault("SteamGameId") == "223750", "through a link");
+            }
+            finally { if (Directory.Exists(link)) Directory.Delete(link); }
             var standaloneExe = Make("standalone-env/DCS World/bin/DCS.exe", "fixture"); var standaloneOptions = Make("standalone-env/options.lua", Lua);
             var standalone = new DeploymentPlanner(new(null, null, null)).Build(new VrProfile(), new() { DcsExecutable = standaloneExe, OptionsPath = standaloneOptions, PimaxRuntime = runtime }, Path.Combine(root, "standalone-env/managed"));
             Require(!standalone.LaunchEnvironment.ContainsKey("SteamAppId"));

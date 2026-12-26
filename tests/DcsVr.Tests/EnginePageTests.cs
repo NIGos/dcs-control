@@ -366,6 +366,28 @@ static class EnginePageTests
             var status2 = EngineOptimizations.Read(options, null, false);
             Require(status2.VersionWarnings.Count == 1 && status2.VersionWarnings[0].Contains("CPU optimizations", StringComparison.Ordinal), "an unverified part is the one version warning");
         });
+        Test("Engine page: a part that went off early in a long flight is still named hours later, and one that came back is not", () =>
+        {
+            var dir = Path.Combine(root, "long-flight"); var module = Path.Combine(dir, "Scripts", "DcsQvCull");
+            var options = Make("long-flight/Config/options.lua", "options = {}"); Make("long-flight/Scripts/Hooks/DcsQvCull.lua", "-- hook"); Make("long-flight/Scripts/DcsQvCull/DcsQvCull.dll", "MZ");
+            var log = Path.Combine(module, "DcsQvCull.log");
+            void Append(string text) => File.AppendAllText(log, text);
+            // About 1.5 MB of what the module writes all the time: longer than the head and the tail kept.
+            string Statistics() => string.Concat(Enumerable.Range(0, 5000).Select(i => $"10:10:{i % 60:00}.000 shadow recorder 30 s: {i} frames, faults contained 0, latched 0; off frames 0; skipped: big 0, late 0, {new string('x', 200)}\n"));
+            File.WriteAllText(log, "10:00:00.000 loader: starting payload active.dll (generation 1)\n10:00:01.000 chain fast status: on\n" + Statistics());
+            Append("10:20:00.000 water skip status: off (safety: a fault)\n10:20:01.000 early shaders status: off (safety: a fault)\n10:20:02.000 cascade cache: latched after a mismatch\n");
+            File.SetLastWriteTimeUtc(Path.Combine(module, "DcsQvCull.dll"), DateTime.UtcNow.AddHours(-5));
+            string Warnings() => string.Join(" | ", EngineOptimizations.Read(options, null, true).Warnings);
+            var early = Warnings();
+            Require(early.Contains("Skip hidden water turned itself off") && early.Contains("Skip unused effects turned itself off") && early.Contains("Cache distant shadows turned itself off"), early);
+            Append(Statistics() + "12:00:00.000 early shaders status: on\n"); Require(Warnings() is var later && later.Contains("Skip hidden water") && !later.Contains("Skip unused effects"), later);
+            for (var i = 0; i < 3; i++) { Append(Statistics()); Warnings(); }
+            Require(Warnings() is var hours && hours.Contains("Skip hidden water turned itself off") && hours.Contains("Cache distant shadows turned itself off") && !hours.Contains("Skip unused effects"), hours);
+            Require(EngineOptimizations.CachedLineCount(log) < 7000, "the statistics between are not kept: " + EngineOptimizations.CachedLineCount(log));
+            // A log that says it again and again stays bounded.
+            for (var i = 0; i < 3; i++) { Append(string.Concat(Enumerable.Range(0, 20000).Select(n => $"13:00:00.000 water skip status: partial ({n})\n"))); Warnings(); }
+            Append(Statistics()); Require(!Warnings().Contains("Skip hidden water") && EngineOptimizations.CachedLineCount(log) < 9000, "bounded: " + EngineOptimizations.CachedLineCount(log));
+        });
         Test("Engine page log reading: a long log read as it grows gives the head and tail a whole read gives, from a bounded cache", () =>
         {
             var path = Path.Combine(root, "long-log", "DcsQvCull.log"); Directory.CreateDirectory(Path.GetDirectoryName(path)!);

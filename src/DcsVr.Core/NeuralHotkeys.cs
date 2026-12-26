@@ -130,6 +130,7 @@ public static class NeuralHotkeys
         >= 0x70 and <= 0x87 => "F" + (vk - 0x6F).ToString(CultureInfo.InvariantCulture),
         >= 0x30 and <= 0x39 or >= 0x41 and <= 0x5A => ((char)vk).ToString(),
         >= 0x60 and <= 0x69 => "Num " + (vk - 0x60).ToString(CultureInfo.InvariantCulture),
+        _ when LayoutNames().TryGetValue(vk, out var printed) => printed,
         _ => Names.TryGetValue(vk, out var name) ? name : "Key " + vk.ToString(CultureInfo.InvariantCulture)
     };
 
@@ -141,6 +142,34 @@ public static class NeuralHotkeys
         [0x90] = "Num Lock", [0x91] = "Scroll Lock", [0xBA] = ";", [0xBB] = "=", [0xBC] = ",", [0xBD] = "-", [0xBE] = ".", [0xBF] = "/", [0xC0] = "`",
         [0xDB] = "[", [0xDC] = "\\", [0xDD] = "]", [0xDE] = "'", [0xE2] = "\\ (102nd key)",
     };
+
+    /// <summary>The punctuation keys of the keyboard layout in use, by what is printed on them: virtual key 0xBA is ";" on a
+    /// US keyboard, "è" on an Italian one and "ü" on a German one. The page shows the same names.</summary>
+    public static IReadOnlyDictionary<int, string> LayoutNames()
+    {
+        try
+        {
+            var layout = GetKeyboardLayout(0);
+            if (layout == IntPtr.Zero) return Names;
+            if (_layoutNames is { } cached && cached.Layout == layout) return cached.Names;
+            var names = LayoutNames(vk => MapVirtualKeyEx((uint)vk, 2 /* MAPVK_VK_TO_CHAR */, layout));
+            _layoutNames = new(layout, names);
+            return names;
+        }
+        catch (Exception e) when (e is DllNotFoundException or EntryPointNotFoundException) { return Names; }
+    }
+    private sealed record LayoutNameList(IntPtr Layout, IReadOnlyDictionary<int, string> Names);
+    private static volatile LayoutNameList? _layoutNames;
+    /// <summary><see cref="LayoutNames()"/> from Windows' answer per key: the character in the low word (the top bit marks a
+    /// dead key), 0 for a key the layout does not have.</summary>
+    internal static IReadOnlyDictionary<int, string> LayoutNames(Func<int, uint> character)
+    {
+        var names = new Dictionary<int, string>();
+        foreach (var vk in new[] { 0xBA, 0xBB, 0xBC, 0xBD, 0xBE, 0xBF, 0xC0, 0xDB, 0xDC, 0xDD, 0xDE, 0xDF, 0xE2 })
+            if ((char)(character(vk) & 0xFFFF) is var c && c > ' ' && !char.IsControl(c) && !char.IsSurrogate(c))
+                names[vk] = vk == 0xE2 && c == '\\' ? Names[vk] : char.ToUpperInvariant(c).ToString();
+        return names;
+    }
 
     /// <summary>Keys that work on their own; every other key needs Ctrl, Alt or Shift so typing never triggers it.</summary>
     public static bool WorksAlone(int vk) => vk is >= 0x70 and <= 0x87 or 0x13 or 0x91 or 0x2D or 0x24 or 0x23 or 0x21 or 0x22;

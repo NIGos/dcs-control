@@ -29,7 +29,8 @@ function heldModifiers(e, held) {
 /** AltGr works both keys at once: the same key, one with Alt and one with Ctrl and Alt (NeuralHotkeys.AltGrWorksBoth). */
 const altGrWorksBoth = (a, b) => Boolean(a?.[0] && b && a[0] === b[0] && (a[1] ^ b[1]) === 1 && (a[1] & 2));
 // </uses-rules>
-const keyName = vk => vk >= 0x70 && vk <= 0x87 ? 'F'+(vk-0x6F) : (vk >= 48 && vk <= 57) || (vk >= 65 && vk <= 90) ? String.fromCharCode(vk) : vk >= 96 && vk <= 105 ? 'Num '+(vk-96) : KEY_NAMES[vk] || 'Key '+vk;
+/** Punctuation as the pilot's keyboard prints it (state.keyNames, NeuralHotkeys.LayoutNames). */
+const keyName = vk => state?.keyNames?.[vk] ?? (vk >= 0x70 && vk <= 0x87 ? 'F'+(vk-0x6F) : (vk >= 48 && vk <= 57) || (vk >= 65 && vk <= 90) ? String.fromCharCode(vk) : vk >= 96 && vk <= 105 ? 'Num '+(vk-96) : KEY_NAMES[vk] || 'Key '+vk);
 const modifierNames = mods => [mods & 1 ? 'Ctrl' : null, mods & 2 ? 'Alt' : null, mods & 4 ? 'Shift' : null].filter(Boolean);
 const keyLabel = k => !k || !k[0] ? 'Off' : [...modifierNames(k[1]), keyName(k[0])].join('+');
 const keyCode = k => k[0]+':'+k[1];

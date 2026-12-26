@@ -404,6 +404,11 @@ static class FrameGenTests
             // Layout-independent keys (F-keys, navigation, numpad) stay as they are; unmapped keys are dropped.
             Require(fr.Contains("112:0") && fr.Contains("33:1") && fr.Contains("96:0") && fr.All(c => int.Parse(c.Split(':')[0]) < 0xFF));
             Require(NeuralHotkeys.DcsDefaultsForCurrentLayout().Contains("112:0"), "The current layout's list keeps F1");
+            // The punctuation keys are named as the pilot's keyboard prints them (Italian here; the top bit marks a dead key).
+            var italian = NeuralHotkeys.LayoutNames(vk => vk switch { 0xBA => 'è', 0xBB => '+', 0xC0 => 'ò', 0xDC => '\\', 0xDD => 0x80000000 | '^', 0xE2 => '<', _ => 0 });
+            Require(italian[0xBA] == "È" && italian[0xC0] == "Ò" && italian[0xDD] == "^" && italian[0xE2] == "<" && italian[0xDC] == "\\" && !italian.ContainsKey(0xDF) && italian.Count == 6, string.Join(" ", italian));
+            Require(NeuralHotkeys.LayoutNames(vk => vk == 0xE2 ? '\\' : 0u)[0xE2] == "\\ (102nd key)", "the key beside left Shift keeps its name where it prints the same as another");
+            Require(NeuralHotkeys.LayoutNames().TryGetValue(0xBC, out var comma) && NeuralHotkeys.Label(new Hotkey(0xBC, 3)) == "Ctrl+Alt+" + comma && NeuralHotkeys.Label(new Hotkey(0x7B, 5)) == "Ctrl+Shift+F12", "this PC's layout");
             var dcsKey = new VrProfile { NeuralRendering = true, QuadViews = QuadProvider.QuadViewsFoveated, NeuralToggleKey = "112:0" };
             Require(ProfileValidation.Validate(dcsKey).Any(i => i.Code == "neural-hotkey-dcs" && i.Severity == IssueSeverity.Warning && i.Message.StartsWith("F1 ")));
             Require(ProfileValidation.Validate(dcsKey with { NeuralRendering = false }).All(i => i.Code != "neural-hotkey-dcs"));

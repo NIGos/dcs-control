@@ -326,6 +326,10 @@ public sealed class VramCensusCache(Func<VramCensus?> provider, Func<DateTime>? 
         }
     }
 
+    /// <summary>Reads again, at most every <see cref="MaxAge"/>, while the last census gives a line: once the pilot closes the
+    /// programs it names, the line goes. Without a line the page's poll reads nothing.</summary>
+    public void RefreshWhileShown() { if (VramCensusReader.Line(Census) is not null) _ = Refresh(); }
+
     /// <summary>DCS runs: no census and no line; the next scan with DCS closed reads again.</summary>
     public void Clear() { lock (gate) { census = null; takenAt = null; running = null; generation++; } }
 }
