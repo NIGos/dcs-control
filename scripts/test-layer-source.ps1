@@ -123,6 +123,7 @@ try {
         Check "$($real.Name): a full pin, sources, and the function its message names" ($real.Pin -match '^[0-9a-f]{40}$' -and $files.Count -gt 10 -and (& $real.Function).Name -eq $real.Name)
     }
     $flat = @(Get-ChildItem -LiteralPath (Join-Path $PSScriptRoot '../native/quadviews') -File -Filter 'dcsvr_*' | ForEach-Object { "openxr-api-layer/$($_.Name)" } | Sort-Object)
+    Check 'every layer answers for its whole checkout' (-not @(Get-SourceLayers | Where-Object Scope -ne '.').Count)
     Check 'Quad Views: every file of ours in native/quadviews goes into the checkout' (($flat -join ',') -eq (@((Get-QuadViewsLayer).Own.Keys | Sort-Object) -join ','))
 } finally { Remove-Item -LiteralPath $scratch -Recurse -Force -ErrorAction SilentlyContinue }
 if ($failed) { Write-Host "layer source: $failed check(s) failed"; exit 1 }

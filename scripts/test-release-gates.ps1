@@ -151,7 +151,7 @@ Intro text | not a table.
         function Get-BuildStamp([string]$Name) { [pscustomobject]@{ Skipped = $skipText[$Name] } }
         $workspaceRoot = Join-Path $scratch 'signgate'; $lists = Join-Path $workspaceRoot 'artifacts/native'
         $Sign = $true; $AcceptDcsSkips = ''; $releaseWaivers = [Collections.Generic.List[object]]::new()
-        function Reset-Lists { Remove-Item -LiteralPath $workspaceRoot -Recurse -Force -ErrorAction SilentlyContinue; foreach ($n in $NativeSkipLists) { Write-File (Join-Path $lists "$n/test-skips.txt") '' }; $skipText.ofxr = 'none'; $skipText.quadviews = 'none' }
+        function Reset-Lists { Remove-Item -LiteralPath $workspaceRoot -Recurse -Force -ErrorAction SilentlyContinue; foreach ($n in $NativeSkipLists) { Write-File (Join-Path $lists "$n/test-skips.txt") '' }; $skipText.ofxr = 'none'; $skipText.quadviews = 'none'; $skipText.cheeky = 'none' }
         function Get-Refusal { try { . $block 3>$null 6>$null | Out-Null; '' } catch { $_.Exception.Message } }
         Reset-Lists
         Check 'sign gate: nothing skipped, nothing missing: passes' ((Get-Refusal) -ceq '') (Get-Refusal)
@@ -247,6 +247,20 @@ Intro text | not a table.
     Write-File $dll 'dll one'
     . (Join-Path $ws 'scripts/build-stamp.ps1')
     function Get-BuildToolset { 'test toolset' }  # no compiler in the scratch checkout
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'layer-source.ps1') -Destination (Join-Path $ws 'scripts')
+    Check 'stamp: none without Start-BuildStamp' (Throws { Save-BuildStamp 'ofxr' -Retries 'none' } 'did not call Start-BuildStamp')
+    Start-BuildStamp 'ofxr'
+    Check 'stamp: no full one without the pinned checkout' (Throws { Save-BuildStamp 'ofxr' -Retries 'none' } 'no OFXR checkout')
+    $drift = @(); function Get-BuildStampDrift { $drift }  # from here on the checkout says what the test wants
+    $drift = @('different: src/a.cpp')
+    Check 'stamp: no full one when the checkout differs from the sources' ((Throws { Save-BuildStamp 'ofxr' -Retries 'none' } 'different: src/a.cpp') -and -not (Test-Path -LiteralPath (Get-BuildStampPath 'ofxr')))
+    Save-BuildStamp 'ofxr' -LocalOnly 'a try' 6>$null
+    Check 'stamp: a local-only one says so and is written' ((Get-BuildStamp 'ofxr').LocalOnly -like '*a try')
+    $drift = @()
+    Write-File (Join-Path $ws 'native/ofxr/source/a.cpp') 'changed while the build ran'
+    Save-BuildStamp 'ofxr' -Retries 'none'
+    Check 'stamp: a source changed during the build leaves an old stamp' (Throws { Assert-BuildStampCurrent 'ofxr' } 'older than its sources')
+    Start-BuildStamp 'ofxr'
     Save-BuildStamp 'ofxr' -Retries 'none'
     $stamp = Get-BuildStamp 'ofxr'
     Check 'stamp: the DLL hash is recorded' ($stamp.Outputs['artifacts/native/ofxr-djules75/XR_APILAYER_XRFrameBridge_diagnostic.dll'] -eq (Get-FileHash -LiteralPath $dll -Algorithm SHA256).Hash.ToLowerInvariant())
@@ -265,6 +279,23 @@ Intro text | not a table.
     Check 'stamp: without -Skipped the stamp does not say (the release refuses it)' ($null -eq (Get-BuildStamp 'ofxr').Skipped)
     Save-BuildStamp 'ofxr' -Retries 'none' -Skipped 'SKIP a (ctest: skipped); SKIP b'
     Check 'stamp: the skipped tests are listed, and the stamp stays readable' ((Get-BuildStamp 'ofxr').Skipped -eq 'SKIP a (ctest: skipped); SKIP b' -and -not (Get-BuildStamp 'ofxr').LocalOnly)
+    # Cheeky: what its tests skipped is asked for as for the other two.
+    foreach ($one in $BuildStampInputs.cheeky) { Write-File (Join-Path $ws $(if ($one -match '\.\w+$') { $one } else { "$one/a.cpp" })) 'fake' }
+    Start-BuildStamp 'cheeky'; Save-BuildStamp 'cheeky' 3>$null
+    $cheekySkips = { Join-SkipProblems @(Get-StampSkipProblems ([ordered]@{ cheeky = (Get-BuildStamp 'cheeky').Skipped })) }
+    Check 'cheeky: a stamp that does not say what was skipped is a problem' (@(& $cheekySkips).Count -eq 1 -and "$(& $cheekySkips)" -match 'not recorded')
+    Save-BuildStamp 'cheeky' -Skipped 'SKIP DcsObserver-near-block-low (ctest: skipped); SKIP CheekyOverlay-dx12-hdr10 (excluded)' 3>$null
+    Check 'cheeky: a skipped test is a problem, the overlay tests are allowed' ((@(& $cheekySkips) -join '|') -eq 'cheeky: SKIP DcsObserver-near-block-low (ctest: skipped)') (@(& $cheekySkips) -join '|')
+    foreach ($asks in 'build-release.ps1', 'release-preflight.ps1') {
+        $asked = [regex]::Match((Get-Content -LiteralPath (Join-Path $PSScriptRoot $asks) -Raw), 'Get-StampSkipProblems \(\[ordered\]@\{([^}]*)\}').Groups[1].Value
+        Check "${asks}: asks for the skips of every component built from a checkout" (-not @($BuildStampLayers.Keys | Where-Object { $asked -notmatch "$_ = \(Get-BuildStamp '$_'\)\.Skipped" }).Count) $asked
+    }
+    $cheekyText = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'build-upstream.ps1') -Raw
+    Check 'cheeky: the build stamps its skips, a cached pass those of that pass' ($cheekyText.Contains("Save-BuildStamp 'cheeky' -Skipped `$notRun") -and $cheekyText.Contains("Save-BuildStamp 'cheeky' -Skipped (Get-Content -LiteralPath `$skipRecord -Raw).Trim()") -and ([regex]::Matches($cheekyText, "Save-BuildStamp 'cheeky'")).Count -eq 2)
+    foreach ($builds in $BuildStampScripts.Values) {
+        $buildText = Get-Content -LiteralPath (Join-Path (Split-Path $PSScriptRoot) ($builds -split ' ')[0]) -Raw
+        Check "${builds}: takes the fingerprint before it compiles" ($buildText.IndexOf('Start-BuildStamp ') -gt 0 -and $buildText.IndexOf('Start-BuildStamp ') -lt [regex]::Match($buildText, 'cmake --build \$(nativeBuild|forkBuild|build)|\) msbuild ').Index)
+    }
     # Quad Views: a test added after the build makes its stamp old.
     foreach ($one in $BuildStampInputs.quadviews) { if ($one -like '*.ps1') { Write-File (Join-Path $ws $one) '# fake' } else { Write-File (Join-Path $ws "$one/a.cpp") 'fake' } }
     $quadBefore = Get-BuildInputsFingerprint 'quadviews'
@@ -287,7 +318,7 @@ Intro text | not a table.
     Add-Content -LiteralPath $stampPath -Value 'something else' -Encoding ascii
     Check 'stamp: an unknown line still makes it unreadable (local-only)' ((Get-BuildStamp 'ofxr').LocalOnly -eq 'unreadable line in the stamp')
     Remove-Item -LiteralPath $dll
-    Save-BuildStamp 'ofxr' -Retries 'none' 3>$null
+    Start-BuildStamp 'ofxr'; Save-BuildStamp 'ofxr' -Retries 'none' 3>$null
     Check 'stamp: a DLL missing at stamp time is not vouched for' (Throws { Assert-BuildStampCurrent 'ofxr' -RequireOutputHashes } 'rebuild needed')
     Check 'stamp: the real Cheeky inputs line is unchanged' ((Get-Content -LiteralPath (Join-Path $PSScriptRoot 'build-stamp.ps1') -Raw).Contains("cheeky    = @('scripts/build-upstream.ps1', 'scripts/cheeky-source.ps1', 'scripts/layer-source.ps1', 'scripts/cheeky-stereo-runtime.py', 'native/cheeky/source')"))
 

@@ -32,7 +32,8 @@ function Get-QuadViewsLayer {
         Name = 'Quad Views'; Function = 'Get-QuadViewsLayer'; Pin = '957ff0327185ea29acc41fc86c4cdc3caf428fb9'  # tag 1.1.3
         Source = Join-Path $root 'native/quadviews/source'; Checkout = Join-Path $root 'external/quadviews'
         # The project's pre-build step rewrites version.h and resource.rc with the same text: no change, nothing to ignore.
-        Own = $own; Scope = 'openxr-api-layer'; Ignore = @(); LineEnd = "`r`n"
+        # The whole checkout: settings.cfg and the licence texts beside the layer's folder ship too.
+        Own = $own; Scope = '.'; Ignore = @(); LineEnd = "`r`n"
     }
 }
 function Get-CheekyLayer {

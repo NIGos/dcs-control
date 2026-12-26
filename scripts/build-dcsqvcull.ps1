@@ -26,6 +26,8 @@ if ($LASTEXITCODE -ne 0) { throw 'A [Perception] key is dead with Engine Optimiz
 # Every key the app writes for this component must be read by it (scripts/written-keys.txt).
 & (Join-Path $PSScriptRoot 'check-written-keys.ps1')
 if ($LASTEXITCODE -ne 0) { throw 'The app writes a key this component never reads (check-written-keys.ps1).' }
+. (Join-Path $PSScriptRoot 'build-stamp.ps1')
+Start-BuildStamp 'dcsqvcull'
 $build = Join-Path $workspaceRoot 'artifacts/native/dcsqvcull'
 # Every flag passed every time: CMake keeps an option's last value in the cache. The linker maps stay beside the build (they are not part of the
 # package): a crash in the module can be read with our function names (round 20261223-0357 had none).
