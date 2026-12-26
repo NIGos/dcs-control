@@ -177,6 +177,8 @@ void verify_dcs_feature_reuse(CheekyRuntimeCommandFn command, CheekyRuntimeSnaps
         frame(second, 0U);
         require(released() == idle0 + 1U && sr_releases() == sr_r0 + 1U,
             "The new view's first evaluation gives back the finished mission's view");
+        const auto forgotten = [&] { return log_count("FEATURE_IDLE eye calibration no longer waits for"); };
+        require(forgotten() == 1U, "The finished mission's view leaves the eye calibration, the unused one stays");
         warm(second, true);
         require(released() == idle0 + 1U && sr_creates() == sr_c0 + 1U && nr_creates() == nr_c0 + 1U &&
             nr_releases() == nr_r0 + 1U, "One private SR and one DLSS-NR feature stay alive");
@@ -193,6 +195,7 @@ void verify_dcs_feature_reuse(CheekyRuntimeCommandFn command, CheekyRuntimeSnaps
         Sleep(1200U);
         frame(third, 0U);
         require(released() == idle0 + 1U, "Views evaluated since the new one was created are kept");
+        require(forgotten() == 1U, "Views in use stay in the eye calibration");
         require(counter(core, "CheekyFakeCreates") == core_creates0, "DCS's own feature never created");
         for (auto* handle : {unused, second, third, first}) require(ngx_succeeded(release(handle)), "Release");
         require(sr_creates() == sr_releases(), "Every private SR feature created was released");

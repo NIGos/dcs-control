@@ -1875,7 +1875,16 @@ void retained_calibration(bool source12, bool submit11, EyeCalibrationBackend ba
         eye_calibration_stats().recalibration_requests == before_switch.recalibration_requests,
         "Switching off validation must drain outstanding work without reopening acquisition");
     settings.eye_calibration_continuous = true; update_settings(settings);
-    cleanup(); unregister_stereo_view(9103);
+    // DCS Control: the next mission's two views, with validation on as after a learned method. DCS releases no view; the
+    // layer unregisters the finished mission's (dcs_release_views), and the new pair must get its eyes.
+    unregister_stereo_view(views[0]); unregister_stereo_view(views[1]);
+    register_stereo_view(9104); register_stereo_view(9105); views[0] = 9104; views[1] = 9105;
+    const auto pair_deadline = GetTickCount64() + 60000;
+    do { frame(); } while (!stereo_eye_assignment(9104).calibrated && GetTickCount64() < pair_deadline);
+    require(stereo_eye_assignment(9104).calibrated && stereo_eye_assignment(9105).calibrated &&
+        stereo_eye_assignment(9104).eye_index != stereo_eye_assignment(9105).eye_index,
+        "The next mission's views must get their eyes under continuous validation");
+    cleanup(); unregister_stereo_view(9104); unregister_stereo_view(9105);
     std::cout << "PASS retained calibration " << (source12 ? "DX12" : "DX11") << " -> " <<
         (submit11 ? "DX11 " : "DX12 ") << eye_calibration_backend_name(backend) << '\n';
 }
