@@ -1178,7 +1178,8 @@ public sealed class BoostRuntime
             Monitor = _displayStatus,
             Tobii = _tobiiStatus,
             Restored = restored,
-            Errors = _errors.ToArray()
+            Errors = _errors.ToArray(),
+            CpuBoost = _profile.CpuBoost
         };
         try { (_statusFile ??= new(Path.Combine(_boostDir, "status.json"))).Write(status); }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }

@@ -178,6 +178,8 @@ public sealed record BoostStatus
     public string? Tobii { get; init; }
     public int Restored { get; init; }
     public IReadOnlyList<string> Errors { get; init; } = [];
+    /// <summary>CPU Boost itself was on; the helper also runs for Free VRAM, the monitor and the desktop Tobii alone. Null in older files.</summary>
+    public bool? CpuBoost { get; init; }
 }
 
 /// <summary>status.json of the CPU Boost helper, written only when what it says changed: the helper rescans every 15 s

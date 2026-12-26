@@ -1,12 +1,15 @@
 'use strict';
 /* The last flight. */
 // ---- Last flight: read from the logs once DCS has exited --------------------------------------------------------------
-let flightTimer, flightSequence = 0;
+let flightTimer, flightSequence = 0, flightReread = null;
 function loadFlight(delay = 0) {
   clearTimeout(flightTimer);
   flightTimer = setTimeout(async () => {
     const mine = ++flightSequence;
-    try { const result = await request('lastFlight'); if (mine === flightSequence) { flight = result; renderFlight(); renderFeatures(); } } catch { }
+    try { const result = await request('lastFlight'); if (mine !== flightSequence) return;
+      flight = result; renderFlight(); renderFeatures();
+      // The CPU Boost helper puts things back 30 s after DCS closed: read once more then.
+      const f = result.flight; if (!result.running && f?.boost?.state === 'active' && flightReread !== f.start) { flightReread = f.start; loadFlight(35000); } } catch { }
   }, delay);
 }
 /** A field title without its markup (a line break or a tag), for search. */
@@ -46,7 +49,9 @@ function renderFlight() {
   }
   if (f.frameTime) rows.push(['DCS frame time',`${fmt(f.frameTime.p50Ms,1)} ms`,`typical · ${fmt(f.frameTime.p90Ms,1)} ms in the slowest 10% · the slower of CPU and GPU`]);
   if (f.dlss5) rows.push(['DLSS 5',f.dlss5.state === 'ran' ? 'Ran' : f.dlss5.state === 'failed' ? 'Failed' : 'Not started',f.dlss5.state === 'failed' ? f.dlss5.error : [f.dlss5.version ? 'runtime '+f.dlss5.version : f.dlss5.state === 'ran' ? null : 'no 3D scene reached', f.dlss5.toggles ? `toggled ${f.dlss5.toggles}×, ${f.dlss5.onAtExit ? 'on' : 'off'} at exit` : null].filter(Boolean).join(' · '),f.dlss5.state === 'failed']);
-  if (f.boost) rows.push(['CPU Boost',f.boost.state === 'restored' ? 'Restored' : f.boost.state === 'running' ? 'Running' : f.boost.state,`${f.boost.moved} apps moved, ${f.boost.restored} restored`+(f.boost.errors.length ? ` · ${f.boost.errors.length} need admin rights` : ''),f.boost.errors.length > 0]);
+  // The helper also runs for Free video memory, the monitor and the desktop Tobii: without CPU Boost only its problems count.
+  if (f.boost && f.boost.cpuBoost !== false) rows.push(['CPU Boost',{restored:'Restored',active:'Ran'}[f.boost.state] ?? f.boost.state,`${f.boost.moved} apps moved, `+(f.boost.state === 'active' ? 'not put back yet' : `${f.boost.restored} restored`)+(f.boost.problems ? ' · '+f.boost.problems : ''),f.boost.errors.length > 0]);
+  else if (f.boost?.problems) rows.push(['Before and after the flight',`${f.boost.errors.length} ${f.boost.errors.length === 1 ? 'problem' : 'problems'}`,f.boost.problems,true]);
   if (f.prefetch) rows.push(['Terrain prefetch fix',f.prefetch.averageCallsPerSecond ? `${fmt(f.prefetch.skippedPercent,1)}% skipped` : 'No calls',f.prefetch.averageCallsPerSecond ? `${fmt(f.prefetch.averageCallsPerSecond/1000,0)}k calls/s average · ${fmt(f.prefetch.peakCallsPerSecond/1000,0)}k peak` : 'Loaded; DCS made no repeated prefetch calls']);
   // Engine Optimizations: whether they really ran, from the module's log (LastFlight.ParseEngine): how many were on, any
   // that turned themselves off for safety, time off with the in-flight key, the shader warm-up. Green, amber when one

@@ -103,6 +103,7 @@ DcsVr.Tests.EngineLeverTests.Register();
 DcsVr.Tests.HeadsetTests.Register();
 DcsVr.Tests.FocusAreaTests.Register();
 DcsVr.Tests.BoostTests.Register();
+DcsVr.Tests.BoostReportTests.Register();
 DcsVr.Tests.InterfaceTests.Register();
 DcsVr.Tests.AudioTests.Register();
 DcsVr.Tests.AudioLibraryTests.Register();

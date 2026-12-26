@@ -76,7 +76,26 @@ public sealed record FrameTimes(double P50Ms, double P90Ms, int Seconds);
 /// <param name="State">"ran", "not-started" or "failed".</param>
 /// <param name="Rejected">Logged DLSS-NR frames skipped while DLSS 5 kept running (Cheeky logs the first 8, then powers of two).</param>
 public sealed record NeuralState(string State, string? Version, int Toggles, bool? OnAtExit, string? Error, int Rejected = 0);
-public sealed record BoostResult(string State, int Moved, int Restored, IReadOnlyList<string> Errors);
+/// <param name="State">The helper's last word: "active" while DCS runs and until it has put everything back, then "restored".</param>
+/// <param name="CpuBoost">False when the helper ran only for Free VRAM, the monitor or the desktop Tobii; null from an older helper.</param>
+public sealed partial record BoostResult(string State, int Moved, int Restored, IReadOnlyList<string> Errors, bool? CpuBoost = null)
+{
+    /// <summary>The errors in a few words for the last flight's row: the programs that need administrator rights by name (only
+    /// where the helper itself says so), everything else as the helper wrote it. Null without errors.</summary>
+    public string? Problems
+    {
+        get
+        {
+            var rights = Errors.Where(e => e.Contains("administrator rights", StringComparison.Ordinal)).ToList();
+            var names = rights.Select(e => ProgramName().Match(e) is { Success: true } m ? m.Groups[1].Value : null).OfType<string>().Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            var parts = Errors.Except(rights.Where(e => ProgramName().IsMatch(e))).ToList();
+            if (names.Count > 0) parts.Insert(0, $"{string.Join(", ", names)} may need administrator rights");
+            return parts.Count == 0 ? null : string.Join(" · ", parts.Select(p => p.TrimEnd('.')));
+        }
+    }
+    // "msedge (PID 12): Access is denied. (...)" and "Close msedge (PID 12): ...".
+    [System.Text.RegularExpressions.GeneratedRegex(@"^(?:Close )?(.+?) \(PID \d+\)")] private static partial System.Text.RegularExpressions.Regex ProgramName();
+}
 /// <param name="AverageCallsPerSecond">Average over the 10 s reports with any calls.</param>
 /// <param name="SkippedPercent">Share of all calls the fix skipped, weighted by calls.</param>
 /// <summary>Quad Views' "Eye tracking is supported" or "is not supported" for the last session.</summary>
