@@ -433,10 +433,11 @@ window.UI = (() => {
     far:'6.5', depthboost:'6.5', eyedist:'6.6', pupil:'6.6', audio:'7.1', keys:'8.4', panel:'8.3', live:'8.2', flight:'8.5', presets:'3.3', dcs:'2.7', addons:'2.7', help:'9.2'};
 
   /* The one new feature worth a look of its own: shown once, at the first start after an update, with `bug` (what DCS did wrong, or left out) and the Compare pictures
-   * of its settings; the release notes are a click away in it. A new id for each; null: the notes open as usual. */
-  const introduction = {id:'light-fixes', group:'lights', lead:'City lights, stars and sun glare look the same inside and outside the Quad Views focus area.',
+   * of its settings; the release notes are a click away in it. A new id for each; null: the notes open as usual. `also`: a second new feature below it, with its card's own words. */
+  const introduction = {id:'light-fixes-head-turn', group:'lights', lead:'City lights, stars and sun glare look the same inside and outside the Quad Views focus area.',
     bug:'Fixes a DCS bug: outside the focus area, city lights were too bright and stars too large, and sun glare was cut off at its edge.',
-    pictures:[['City lights','evenLightsCity'],['Stars','evenLightsStars']], where:'On by default, under Color and vision.'};
+    pictures:[['City lights','evenLightsCity'],['Stars','evenLightsStars']], where:'On by default, under Color and vision.',
+    also:{group:'edges', where:'Off by default, under Picture.'}};
 
   return {sections, groups, settings, actions, manual, groupOf, tabGroups, introduction};
 })();

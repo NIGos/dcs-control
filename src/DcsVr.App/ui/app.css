@@ -465,6 +465,8 @@ dialog::backdrop{background:#000a}
 .compare-dialog:not(.introduction) .intro{display:none}
 .introduction .dialog-head h2{flex:none}.introduction .icon-button{margin-left:auto}
 .intro-new{padding:2px 8px;border-radius:4px;font-size:12px;font-weight:700;background:var(--am);color:var(--on-am)}
+.introduction .intro-also{display:grid;grid-template-columns:1fr auto;column-gap:16px;align-items:center;margin-top:16px;padding-top:16px;border-top:1px solid var(--ln)}.introduction .intro-also[hidden]{display:none}
+.intro-also h3{display:flex;align-items:center;gap:8px;margin:0}.intro-also p{margin:4px 0 0}.intro-also button{grid-area:1/2/3/3}
 .introduction .segmented{margin:12px 0;align-self:flex-start;width:fit-content}
 .dialog h2{font-size:23px;margin-bottom:8px}
 .dialog-body{min-height:0;margin:0 -6px;padding:0 6px;overflow:auto;scrollbar-width:thin}

@@ -88,6 +88,7 @@ $('compareRange').addEventListener('input', e => slideCompare(Number(e.target.va
 $('compareDialog').addEventListener('close', () => { if (!$('compareDialog').open) for (const side of ['off','on']) $('compare-'+side).removeAttribute('src'); });
 $('introPictures').addEventListener('click', e => { const b = e.target.closest('[data-intro]'); if (!b) return; $('introPictures').querySelectorAll('button').forEach(x => x.setAttribute('aria-pressed',String(x === b))); comparePictures(b.dataset.intro); });
 $('introSettings').addEventListener('click', () => { $('compareDialog').close(); navigate(UI.introduction.group); });
+$('introAlsoOpen').addEventListener('click', () => { $('compareDialog').close(); navigate(UI.introduction.also.group); });
 $('introNotes').addEventListener('click', () => { $('compareDialog').close(); showWhatsNew(false); });
 // Keep this size: on the Coverage preview's warning and on Home's line.
 document.addEventListener('click', e => { if (e.target.closest('[data-keep-focus]')) keepLargeFocus(); });

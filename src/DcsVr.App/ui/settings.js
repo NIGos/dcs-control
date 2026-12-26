@@ -22,8 +22,10 @@ function comparePictures(path) {
 }
 /** The new feature of this version (catalog `introduction`), in the Compare dialog: what it does, its pictures, its settings and the rest of the notes. */
 function openIntroduction() {
-  const {group, lead, bug, pictures, where} = UI.introduction, dialog = $('compareDialog'); dialog.classList.add('introduction');
+  const {group, lead, bug, pictures, where, also} = UI.introduction, dialog = $('compareDialog'); dialog.classList.add('introduction');
   $('compareTitle').textContent = UI.groups[group].name; $('introLead').textContent = lead; $('introBug').textContent = bug ?? ''; $('introWhere').textContent = where;
+  const second = also && UI.groups[also.group]; $('introAlso').hidden = !second;
+  if (second) { $('introAlsoName').textContent = second.name; $('introAlsoLine').textContent = `${second.line} ${also.where}`; }
   $('introPictures').innerHTML = pictures.map(([label, path], i) => `<button type="button" data-intro="${path}" aria-pressed="${i === 0}">${label}</button>`).join('');
   comparePictures(pictures[0][1]); dialog.showModal(); $('introDone').focus();
 }

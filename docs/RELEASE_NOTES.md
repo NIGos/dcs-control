@@ -42,6 +42,7 @@ City lights and stars that look right with Quad Views, better DLSS 5 colors, and
 - Crew menus, such as George's in the AH-64D, appearing twice with Pimax native Quad Views.
 - Broken cockpit edges in the right eye with Pimax native Quad Views.
 - Blocky edges around the AH-64D's monocle in head turns.
+- Helmet symbols that point at the nose, the weapon or a target trembling in head turns.
 - The world lagging or running ahead of your head for some seconds after a hitch.
 - A one-second pause whenever a kneeboard or another overlay opened.
 - **Smoothness buffer** turning off while a kneeboard was open.

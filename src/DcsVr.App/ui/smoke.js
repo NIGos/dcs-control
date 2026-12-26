@@ -142,6 +142,8 @@ window.runWebSmoke = async function(userGuide) {
           && buttons.map(b => b.textContent).join() === pictures.map(p => p[0]).join() && first === picture(pictures[0][1]) && second === picture(pictures[1][1]) && buttons.map(b => b.getAttribute('aria-pressed')).join() === 'false,true',[shown,first,second].join(' | '));
         const start = page; $('introSettings').click(); const there = !dialog.open && !$('group-'+group).closest('[hidden]'), released = await until(() => !$('compare-off').getAttribute('src')); ui.navigate(start);
         check('Open settings goes to the new feature\'s settings, and its pictures are let go',there && released,[there,released].join());
+        openIntroduction(); $('introAlsoOpen').click(); const other = !dialog.open && !$('group-'+UI.introduction.also.group).closest('[hidden]'), named = $('introAlsoName').textContent === UI.groups[UI.introduction.also.group].name; ui.navigate(start);
+        check('The second new feature is named below the first, and its button goes to its settings',other && named && !$('introAlso').hidden,[other,named].join());
         $('introNotes').click(); }
       check("What's new opens at the first start of a new version with only this version's notes, as text",await until(() => $('whatsNewDialog').open)
         && [...notes.querySelectorAll('h3.note-section')].map(h => h.textContent).join(', ') === 'Added, Fixed'
