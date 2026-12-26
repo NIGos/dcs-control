@@ -232,7 +232,7 @@ static class ReleaseTests
                 // Overnight review 2026-12-01: the sources ZIP is required, and only a -Sign build's files are uploaded.
                 foreach (var side in new[] { "", ".sha256" }) File.WriteAllText(Path.Combine(folder, $"DcsControl-{version}-sources.zip" + side), "fixture sources" + side);
                 void Built(bool signed) => File.WriteAllText(Path.Combine(folder, $"DcsControl-{version}-build.json"),
-                    $"{{\"version\":\"{version}\",\"signedRelease\":{(signed ? "true" : "false")},\"zipSha256\":\"{Hashing.FileSha256(Path.Combine(folder, $"DcsControl-{version}-win-x64.zip")).ToLowerInvariant()}\",\"setupSha256\":\"{Hashing.FileSha256(Path.Combine(folder, $"DcsControl-{version}-Setup.exe")).ToLowerInvariant()}\"}}");
+                    $"{{\"version\":\"{version}\",\"signedRelease\":{(signed ? "true" : "false")},\"interfaceNeural\":true,\"zipSha256\":\"{Hashing.FileSha256(Path.Combine(folder, $"DcsControl-{version}-win-x64.zip")).ToLowerInvariant()}\",\"setupSha256\":\"{Hashing.FileSha256(Path.Combine(folder, $"DcsControl-{version}-Setup.exe")).ToLowerInvariant()}\"}}");
                 Built(true);
                 // The tested commit: the local tag's when this checkout has the version's tag (the script checks it), else any.
                 var tagCommit = "";

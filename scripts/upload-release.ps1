@@ -122,9 +122,11 @@ if (@($tested.suite.failed).Count) { throw "The C# suite failed in the release t
 if ($tested.suite.only) { throw "The C# suite ran only part of its tests (--only '$($tested.suite.only)'): test again with the whole suite." }
 Write-Output "Commit $($tested.commit); C# suite $($tested.suite.passed) of $($tested.suite.total) passed$(if (@($tested.suite.skipped).Count) { ", $(@($tested.suite.skipped).Count) skipped" })$(if ($tested.suite.requireAll) { ' (--require-all)' })."
 foreach ($skip in @($tested.suite.skipped)) { Write-Output "  SKIP $skip" }
-# What that test left out: a C# test skipped outside release-skip-allow.txt, or no DLSS 5 deployment case.
+# What that test left out: a C# test skipped outside release-skip-allow.txt, or no DLSS 5 deployment case; and the build,
+# whose interface check deploys the DLSS 5 file only when there is one.
 $suiteSkips = Get-SuiteSkipProblems $tested.suite
-$untested = @($suiteSkips.Problems) + @(if (-not ([int]$tested.neuralDeploymentCases -gt 0)) { 'the DLSS 5 deployment cases did not run (test-release.ps1 -Publish found no nvngx_dlssnr.dll, or is an older one)' })
+$untested = @($suiteSkips.Problems) + @(if (-not ([int]$tested.neuralDeploymentCases -gt 0)) { 'the DLSS 5 deployment cases did not run (test-release.ps1 -Publish found no nvngx_dlssnr.dll, or is an older one)' }) +
+    @(if ($built.interfaceNeural -ne $true) { 'the interface check did not deploy a DLSS 5 file (build-release.ps1 -Sign found no nvngx_dlssnr.dll: name one with -NeuralRuntime)' })
 if ($untested.Count -and $TestWaiver) {
     Write-Warning "Not tested, waived ($TestWaiver): $($untested -join '; ')"
     $uploadWaivers.Add((New-ReleaseWaiver 'release-test' $TestWaiver 'upload' ($untested -join '; ')))

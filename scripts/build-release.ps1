@@ -10,6 +10,8 @@
 # -ForceTests: run every native test again. Without it a suite is left out when nothing it reads changed since it passed
 # whole, functional and timing tests, whatever build ran it (scripts/test-cache.ps1 says what counts).
 # -NoRestore: kept for old command lines; it does nothing (the ReadyToRun publish needs its own restore, see below).
+# -NeuralRuntime: the DLSS 5 file (nvngx_dlssnr.dll) the interface check deploys; without it the copy DCS Control saved on
+# this PC. The build record says whether there was one, and scripts/upload-release.ps1 refuses a release checked without.
 # -Priority BelowNormal: the script lowers itself (compilers and tests inherit it), so no wrapper is needed to share the
 # PC; the timing tests still measure at Normal (Enter-TimingPriority, scripts/quiet-lock.ps1).
 # The result, on every path: the exit code (0 passed, 1 failed; run it with pwsh -File), the last line
@@ -29,7 +31,7 @@
 #   - every component stamp (Quad Views, OFXR, Cheeky, DcsQvCull) carries the SHA-256 of its DLL, and the packaged copy
 #     must have it (no override: a stamp without one means rebuild the component).
 param([switch]$NoRestore, [switch]$Sign, [switch]$LocalOnly, [ValidateSet('', 'Normal', 'BelowNormal')][string]$Priority = '',
-    [string]$AcceptDcsSkips, [string]$AcceptOfxrRetries, [string]$NoWindowsSignature, [switch]$ForceTests, [switch]$AllowDirty)
+    [string]$AcceptDcsSkips, [string]$AcceptOfxrRetries, [string]$NoWindowsSignature, [string]$NeuralRuntime, [switch]$ForceTests, [switch]$AllowDirty)
 $ErrorActionPreference = 'Stop'
 $windowsSignature = $Sign -and -not $NoWindowsSignature
 $releaseWaivers = [Collections.Generic.List[object]]::new()
@@ -57,6 +59,10 @@ trap {
 }
 Write-BuildStatus 'RUNNING' ''
 if ($Priority) { (Get-Process -Id $PID).PriorityClass = $Priority }
+if ($NeuralRuntime) {
+    if (-not (Test-Path -LiteralPath $NeuralRuntime -PathType Leaf)) { throw "No DLSS 5 runtime at $NeuralRuntime." }
+    $NeuralRuntime = (Resolve-Path -LiteralPath $NeuralRuntime).ProviderPath
+}
 if ($LocalOnly -and $Sign) { throw '-LocalOnly and -Sign cannot be used together: a local-only package is never signed or published.' }
 if ($NoRestore) { Write-Warning '-NoRestore does nothing: the ReadyToRun publish restores its own packs (from .cache/nuget).' }
 # A release to publish is built from a clean tree, at the commit that is then tagged: the committed sources are the
@@ -386,15 +392,16 @@ $demoRoot = Join-Path ([IO.Path]::GetPathRoot($workspaceRoot)) 'DcsVrDemo'
 if (Test-Path -LiteralPath $demoRoot) { Remove-Item -LiteralPath $demoRoot -Recurse -Force }
 New-Item -ItemType Directory -Path $demoRoot -Force | Out-Null
 $renderStart.Environment['DCSVR_SMOKE_DEMO_ROOT'] = $demoRoot
-# With the DLSS 5 file DCS Control saved on this PC, copied into the demo folder, the check also deploys it on both routes
-# (test-release.ps1 checks the installed copy of this package only shortly).
-$savedNeural = Join-Path $env:LOCALAPPDATA 'DcsControl/runtimes/nvngx_dlssnr.dll'
-if (Test-Path -LiteralPath $savedNeural -PathType Leaf) {
+# With a DLSS 5 file (-NeuralRuntime, or the one DCS Control saved on this PC), copied into the demo folder, the check also
+# deploys it on both routes (test-release.ps1 checks the installed copy of this package only shortly).
+$savedNeural = $NeuralRuntime ? $NeuralRuntime : (Join-Path $env:LOCALAPPDATA 'DcsControl/runtimes/nvngx_dlssnr.dll')
+$interfaceNeural = Test-Path -LiteralPath $savedNeural -PathType Leaf
+if ($interfaceNeural) {
     $demoNeural = Join-Path $demoRoot 'Downloads/nvngx_dlssnr.dll'
     New-Item -ItemType Directory -Path (Split-Path -Parent $demoNeural) -Force | Out-Null
     Copy-Item -LiteralPath $savedNeural -Destination $demoNeural
     $renderStart.Environment['DCSVR_TEST_NEURAL_PATH'] = $demoNeural
-} else { Write-Warning 'The interface check runs without a DLSS 5 file (none saved on this PC).' }
+} else { Write-Warning 'The interface check runs without a DLSS 5 file (none saved on this PC): upload-release.ps1 refuses this build without -TestWaiver. Name one with -NeuralRuntime.' }
 $renderStart.ArgumentList.Add('--web-smoke'); $renderStart.ArgumentList.Add((Join-Path $renderRoot 'interface'))
 # The demo folder at the drive root goes in every case; a failed render keeps its folder (interface-checks.json says why).
 try {
@@ -525,9 +532,11 @@ if ($LocalOnly) {
 }
 # What this build was, for scripts/upload-release.ps1: it uploads only a -Sign build of exactly these files (a developer
 # build signed by hand afterwards is refused). Next to the files, never in the ZIP or the setup.
+# "interfaceNeural": the interface check had a DLSS 5 file and deployed it.
 # "waivers": every gate this build lifted (-AcceptDcsSkips, -AcceptOfxrRetries), with its reason, who and when;
 # upload-release.ps1 adds its own (-MatrixWaiver, -AcceptOpenBlockers) and prints them all.
 [ordered]@{ version = $version; signedRelease = [bool]$Sign; windowsSigned = [bool]$windowsSignature; localOnly = [bool]$LocalOnly; commit = $sourceCommit
+    interfaceNeural = [bool]$interfaceNeural
     zipSha256 = (Get-FileHash -LiteralPath $releaseZip -Algorithm SHA256).Hash.ToLowerInvariant()
     setupSha256 = (Get-FileHash -LiteralPath $setup -Algorithm SHA256).Hash.ToLowerInvariant()
     waivers = @($releaseWaivers) } |

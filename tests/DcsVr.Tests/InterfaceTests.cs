@@ -59,7 +59,26 @@ static class InterfaceTests
             var empty = Directory.CreateDirectory(Path.Combine(root, "no-manual")).FullName; Require(ManualPages.Read(empty) is null);
             File.WriteAllText(Path.Combine(empty, ManualPages.FileName), "x"); File.WriteAllText(Path.Combine(empty, "pages.json"), "{ not json"); Require(ManualPages.Read(empty) is null, "a damaged list counts as no manual");
         });
-        // The rest of code review 2026-12-11 (Undo with an active preset, the close order, a refused save, a busy Live edit) is run by the interface check (ui/smoke.js).
+        // The rest of code review 2026-12-11 (Undo with an active preset, the page's own X, a refused save, a busy Live edit) is run by the interface check (ui/smoke.js).
+        Test("Window: Alt+F4 and the taskbar save the last edit first, and the window always closes; Undo leaves the preset under the draft lock", () =>
+        {
+            // The interface check has no WebWindow, and a test opens none: these lines are all that keeps an edit made just before
+            // Alt+F4 from being lost (review 2026-12-11, 02).
+            var window = File.ReadAllText(Path.Combine(workspace, "src/DcsVr.App/WebWindow.cs"));
+            int In(string from, params string[] lines)
+            {
+                var at = window.IndexOf(from, StringComparison.Ordinal); Require(at > 0, from);
+                foreach (var line in lines) { var next = window.IndexOf(line, at, StringComparison.Ordinal); Require(next > at, "in this order after " + from + ": " + line); at = next; }
+                return at;
+            }
+            In("Closing += (_, e) =>", "if (_closeFlushing || _browser.Core is not { } core) return;", "e.Cancel = true;", "_closeFlushing = true;", "_ = FlushThenClose(core);", "Closed += (_, _) =>");
+            In("private async Task FlushThenClose(CoreWebView2 core)", "if (core.IsSuspended) core.Resume();", "window.dcsUi.closeAfterFlush()", "WaitAsync(TimeSpan.FromMilliseconds(2500))", "if (asked) await Task.Delay(2500);", "if (_closed) return;", "        Close();");
+            Require(PageScript().Contains("Object.assign(window.dcsUi, {closeAfterFlush", StringComparison.Ordinal), "the page offers what the window asks for");
+            // Two saves at once would otherwise write the draft of one and the active preset of the other (05).
+            var bridge = SourceOf("DcsVr.App", "WebBridge");
+            var save = bridge.IndexOf("if (detach) presets.SetActive(null); preset = Drafts.SaveEdit(presets, _presetHeld, draft,", StringComparison.Ordinal);
+            Require(save > 0 && bridge.LastIndexOf("lock (_draftLock)", save, StringComparison.Ordinal) > bridge.LastIndexOf("private string? SaveDraftRequest", save, StringComparison.Ordinal), "saveDraft detaches the active preset under _draftLock");
+        });
         Test("Pupil shift: the restarted gaze sampler starts empty", () =>
         {
             var layer = File.ReadAllText(Path.Combine(workspace, "native/pupil_shift/pupil_shift_layer.cpp"));

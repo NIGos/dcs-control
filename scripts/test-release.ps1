@@ -60,8 +60,9 @@ $pilotState=Join-Path $fixtureRoot 'pilot-settings.json'; & (Join-Path $PSScript
 # test fails the run and each skip is listed with its reason. The result goes into result.json and, with -Publish, into
 # the record scripts/upload-release.ps1 checks. A run with neither switch leaves the suite out, as before.
 $suiteResult=Join-Path $fixtureRoot 'csharp-suite.json'; $suite=$null
-# The DLSS 5 deployment cases and the interface check run in every -Publish test, with -NeuralRuntime's file or the copy
-# DCS Control saved on this PC (NeuralRuntimeStore); upload-release.ps1 refuses a release tested without them.
+# The DLSS 5 deployment cases run in every -Publish test, with -NeuralRuntime's file or the copy DCS Control saved on this
+# PC (NeuralRuntimeStore); upload-release.ps1 refuses a release tested without them. The interface's own DLSS 5 check ran
+# in build-release.ps1, whose build record says so; the upload asks for that too.
 $neuralFile=if($NeuralRuntime){$NeuralRuntime}elseif($Publish){ Join-Path $env:LOCALAPPDATA 'DcsControl/runtimes/nvngx_dlssnr.dll' }else{$null}
 if($neuralFile -and -not (Test-Path -LiteralPath $neuralFile -PathType Leaf)){
     if($NeuralRuntime){throw "No DLSS 5 runtime at $NeuralRuntime."}
@@ -315,45 +316,51 @@ if($LASTEXITCODE -ne 0){throw 'Application uninstall fixture failed.'}
 if((Test-Path -LiteralPath (Join-Path $installRoot 'DcsControl.exe')) -or (Test-Path -LiteralPath (Join-Path $installRoot 'files/DcsControl.exe'))){throw 'Owned application executable was not removed.'}
 if([IO.File]::ReadAllText($notes) -ne 'Retain this unowned file.'){throw 'User file was changed.'}
 # The setup as a pilot's double-click or the app's updater runs it (--quiet: no window), into this fixture with scratch
-# Start menu and desktop folders and a scratch Apps & features key, over the latest published release, then
-# uninstalled the way Apps & features does it. The pilot's own installation, shortcuts and registry entry are never touched.
+# Start menu and desktop folders and a scratch Apps & features key: first where nothing is installed, as a new user has it,
+# then over the latest published release. Each is uninstalled the way Apps & features does it. The pilot's own
+# installation, shortcuts and registry entry are never touched.
 $setupExe=Join-Path $workspaceRoot "artifacts/release/DcsControl-$version-Setup.exe"
-$setupRoot=Join-Path $fixtureRoot 'setup-install'; $setupMenu=Join-Path $fixtureRoot 'setup-start-menu'; $setupDesktop=Join-Path $fixtureRoot 'setup-desktop'
 $setupKeyRoot='HKCU:\Software\DcsControl-ReleaseTest'; $setupKey="$setupKeyRoot\Uninstall\DcsControl"
 $setupTemps=@(Get-ChildItem -LiteralPath ([IO.Path]::GetTempPath()) -Directory -Filter 'DcsControl-Setup-*' -ErrorAction SilentlyContinue).Count
 try{
-    # That release is installed by its own installer, as its setup does; the setup then updates it as the app's updater asks.
-    & "$env:SystemRoot/System32/WindowsPowerShell/v1.0/powershell.exe" -NoProfile -ExecutionPolicy Bypass -File (Join-Path $latestRelease 'files/scripts/installer.ps1') -Action Install -Destination $setupRoot -DesktopShortcut -StartMenuFolder $setupMenu -DesktopFolder $setupDesktop -UninstallKey $setupKey
-    if($LASTEXITCODE -ne 0 -or (Get-Content -LiteralPath (Join-Path $setupRoot 'installation.json') -Raw | ConvertFrom-Json).version -ne $latestPublished){throw "The installer of $latestPublished did not install it for the setup's update."}
-    $setupStart=[Diagnostics.ProcessStartInfo]::new($setupExe); $setupStart.UseShellExecute=$false
-    foreach($argument in @('--update','--quiet','--no-launch','--skip-prerequisites','--destination',$setupRoot,'--start-menu',$setupMenu,'--desktop',$setupDesktop,'--uninstall-key',$setupKey)){$setupStart.ArgumentList.Add($argument)}
-    $setupProcess=[Diagnostics.Process]::Start($setupStart)
-    if(-not $setupProcess.WaitForExit(600000)){$setupProcess.Kill($true);throw 'Setup timed out.'}
-    if($setupProcess.ExitCode -ne 0){throw "Setup failed ($($setupProcess.ExitCode)): $(Get-Content -LiteralPath (Join-Path ([IO.Path]::GetTempPath()) 'DcsControl-Setup.log') -Raw)"}
-    $setupProcess.Dispose()
-    $setupFull=[IO.Path]::GetFullPath($setupRoot).TrimEnd('\')
-    $ledger=Get-Content -LiteralPath (Join-Path $setupRoot 'installation.json') -Raw | ConvertFrom-Json
-    if($ledger.version -ne $version -or -not (Test-Path -LiteralPath (Join-Path $setupRoot 'files/DcsControl.exe'))){throw 'The setup did not install this release.'}
-    $shell=New-Object -ComObject WScript.Shell
-    foreach($link in (Join-Path $setupMenu 'DCS Control.lnk'),(Join-Path $setupDesktop 'DCS Control.lnk')){
-        if(-not (Test-Path -LiteralPath $link) -or $shell.CreateShortcut($link).TargetPath -ne (Join-Path $setupFull 'DcsControl.exe')){throw "Missing or wrong shortcut: $link"}
+    foreach($setupCase in 'first','update'){
+        $setupRoot=Join-Path $fixtureRoot "setup-$setupCase"; $setupMenu="$setupRoot-start-menu"; $setupDesktop="$setupRoot-desktop"; $setupSwitches=@()
+        # The published release is installed by its own installer, as its setup does; the setup then updates it as the app's updater asks.
+        if($setupCase -eq 'update'){
+            $setupSwitches=@('--update')
+            & "$env:SystemRoot/System32/WindowsPowerShell/v1.0/powershell.exe" -NoProfile -ExecutionPolicy Bypass -File (Join-Path $latestRelease 'files/scripts/installer.ps1') -Action Install -Destination $setupRoot -DesktopShortcut -StartMenuFolder $setupMenu -DesktopFolder $setupDesktop -UninstallKey $setupKey
+            if($LASTEXITCODE -ne 0 -or (Get-Content -LiteralPath (Join-Path $setupRoot 'installation.json') -Raw | ConvertFrom-Json).version -ne $latestPublished){throw "The installer of $latestPublished did not install it for the setup's update."}
+        } elseif((Test-Path -LiteralPath $setupRoot) -or (Test-Path -LiteralPath $setupKey)){throw 'The first installation does not start from nothing.'}
+        $setupStart=[Diagnostics.ProcessStartInfo]::new($setupExe); $setupStart.UseShellExecute=$false
+        foreach($argument in $setupSwitches+@('--quiet','--no-launch','--skip-prerequisites','--destination',$setupRoot,'--start-menu',$setupMenu,'--desktop',$setupDesktop,'--uninstall-key',$setupKey)){$setupStart.ArgumentList.Add($argument)}
+        $setupProcess=[Diagnostics.Process]::Start($setupStart)
+        if(-not $setupProcess.WaitForExit(600000)){$setupProcess.Kill($true);throw "Setup timed out ($setupCase)."}
+        if($setupProcess.ExitCode -ne 0){throw "Setup failed ($setupCase, $($setupProcess.ExitCode)): $(Get-Content -LiteralPath (Join-Path ([IO.Path]::GetTempPath()) 'DcsControl-Setup.log') -Raw)"}
+        $setupProcess.Dispose()
+        $setupFull=[IO.Path]::GetFullPath($setupRoot).TrimEnd('\')
+        $ledger=Get-Content -LiteralPath (Join-Path $setupRoot 'installation.json') -Raw | ConvertFrom-Json
+        if($ledger.version -ne $version -or -not (Test-Path -LiteralPath (Join-Path $setupRoot 'files/DcsControl.exe'))){throw 'The setup did not install this release.'}
+        $shell=New-Object -ComObject WScript.Shell
+        foreach($link in (Join-Path $setupMenu 'DCS Control.lnk'),(Join-Path $setupDesktop 'DCS Control.lnk')){
+            if(-not (Test-Path -LiteralPath $link) -or $shell.CreateShortcut($link).TargetPath -ne (Join-Path $setupFull 'DcsControl.exe')){throw "Missing or wrong shortcut: $link"}
+        }
+        $entry=Get-ItemProperty -LiteralPath $setupKey
+        if($entry.DisplayName -ne 'DCS Control' -or $entry.DisplayVersion -ne $version -or $entry.Publisher -ne 'NIGos' -or $entry.InstallLocation -ne $setupFull -or $entry.NoModify -ne 1 -or $entry.NoRepair -ne 1 -or $entry.EstimatedSize -le 0 `
+            -or $entry.DisplayIcon -ne ((Join-Path $setupFull 'DcsControl.exe')+',0') -or $entry.UninstallString -ne ('"' + (Join-Path $setupFull 'Uninstall DCS Control.exe') + '" --uninstall')){throw 'Wrong Apps & features entry: ' + ($entry | Out-String)}
+        if(@(Get-ChildItem -LiteralPath ([IO.Path]::GetTempPath()) -Directory -Filter 'DcsControl-Setup-*' -ErrorAction SilentlyContinue).Count -gt $setupTemps){throw 'The setup left its temporary folder behind.'}
+        # The uninstaller the setup put into the installation is the setup without its package.
+        $uninstaller=Join-Path $setupRoot 'Uninstall DCS Control.exe'
+        if(-not (Test-Path -LiteralPath $uninstaller) -or (Get-Item -LiteralPath $uninstaller).Length -ge (Get-Item -LiteralPath $setupExe).Length/4){throw 'The setup did not write its uninstaller (or wrote it with the package).'}
+        # Uninstall as Settings > Apps runs it, from a copy outside the installation (the one inside copies itself to %TEMP% first).
+        $uninstallCopy=Join-Path $fixtureRoot 'setup-uninstaller.exe'; Copy-Item -LiteralPath $uninstaller -Destination $uninstallCopy -Force
+        $uninstallStart=[Diagnostics.ProcessStartInfo]::new($uninstallCopy); $uninstallStart.UseShellExecute=$false
+        foreach($argument in @('--uninstall','--quiet','--destination',$setupRoot,'--start-menu',$setupMenu,'--desktop',$setupDesktop,'--uninstall-key',$setupKey)){$uninstallStart.ArgumentList.Add($argument)}
+        $uninstallProcess=[Diagnostics.Process]::Start($uninstallStart)
+        if(-not $uninstallProcess.WaitForExit(300000)){$uninstallProcess.Kill($true);throw 'Uninstall timed out.'}
+        if($uninstallProcess.ExitCode -ne 0){throw "Uninstalling the setup installation failed ($($uninstallProcess.ExitCode)): $(Get-Content -LiteralPath (Join-Path ([IO.Path]::GetTempPath()) 'DcsControl-Uninstall.log') -Raw)"}
+        $uninstallProcess.Dispose(); Remove-Item -LiteralPath $uninstallCopy -Force
+        if((Test-Path -LiteralPath $setupRoot) -or (Test-Path -LiteralPath (Join-Path $setupMenu 'DCS Control.lnk')) -or (Test-Path -LiteralPath (Join-Path $setupDesktop 'DCS Control.lnk')) -or (Test-Path -LiteralPath $setupKey)){throw 'Uninstall left the installation folder, a shortcut or the Apps & features entry.'}
     }
-    $entry=Get-ItemProperty -LiteralPath $setupKey
-    if($entry.DisplayName -ne 'DCS Control' -or $entry.DisplayVersion -ne $version -or $entry.Publisher -ne 'NIGos' -or $entry.InstallLocation -ne $setupFull -or $entry.NoModify -ne 1 -or $entry.NoRepair -ne 1 -or $entry.EstimatedSize -le 0 `
-        -or $entry.DisplayIcon -ne ((Join-Path $setupFull 'DcsControl.exe')+',0') -or $entry.UninstallString -ne ('"' + (Join-Path $setupFull 'Uninstall DCS Control.exe') + '" --uninstall')){throw 'Wrong Apps & features entry: ' + ($entry | Out-String)}
-    if(@(Get-ChildItem -LiteralPath ([IO.Path]::GetTempPath()) -Directory -Filter 'DcsControl-Setup-*' -ErrorAction SilentlyContinue).Count -gt $setupTemps){throw 'The setup left its temporary folder behind.'}
-    # The uninstaller the setup put into the installation is the setup without its package.
-    $uninstaller=Join-Path $setupRoot 'Uninstall DCS Control.exe'
-    if(-not (Test-Path -LiteralPath $uninstaller) -or (Get-Item -LiteralPath $uninstaller).Length -ge (Get-Item -LiteralPath $setupExe).Length/4){throw 'The setup did not write its uninstaller (or wrote it with the package).'}
-    # Uninstall as Settings > Apps runs it, from a copy outside the installation (the one inside copies itself to %TEMP% first).
-    $uninstallCopy=Join-Path $fixtureRoot 'setup-uninstaller.exe'; Copy-Item -LiteralPath $uninstaller -Destination $uninstallCopy -Force
-    $uninstallStart=[Diagnostics.ProcessStartInfo]::new($uninstallCopy); $uninstallStart.UseShellExecute=$false
-    foreach($argument in @('--uninstall','--quiet','--destination',$setupRoot,'--start-menu',$setupMenu,'--desktop',$setupDesktop,'--uninstall-key',$setupKey)){$uninstallStart.ArgumentList.Add($argument)}
-    $uninstallProcess=[Diagnostics.Process]::Start($uninstallStart)
-    if(-not $uninstallProcess.WaitForExit(300000)){$uninstallProcess.Kill($true);throw 'Uninstall timed out.'}
-    if($uninstallProcess.ExitCode -ne 0){throw "Uninstalling the setup installation failed ($($uninstallProcess.ExitCode)): $(Get-Content -LiteralPath (Join-Path ([IO.Path]::GetTempPath()) 'DcsControl-Uninstall.log') -Raw)"}
-    $uninstallProcess.Dispose(); Remove-Item -LiteralPath $uninstallCopy -Force
-    if((Test-Path -LiteralPath $setupRoot) -or (Test-Path -LiteralPath (Join-Path $setupMenu 'DCS Control.lnk')) -or (Test-Path -LiteralPath (Join-Path $setupDesktop 'DCS Control.lnk')) -or (Test-Path -LiteralPath $setupKey)){throw 'Uninstall left the installation folder, a shortcut or the Apps & features entry.'}
 } finally { Remove-Item -LiteralPath $setupKeyRoot -Recurse -Force -ErrorAction SilentlyContinue }
 # Last, the files that get published (scripts/verify-release-archives.ps1): no private key and no user profile path in
 # the release ZIP or the sources ZIP, the setup carries exactly this ZIP, both signatures verify, and the sources ZIP
@@ -372,7 +379,7 @@ if(Test-Path -LiteralPath $buildBaseline){
     $recordedSettings=Get-Content -LiteralPath $buildBaseline -Raw | ConvertFrom-Json -AsHashtable
     foreach($file in $recordedSettings.Keys){ if(-not (Test-Path -LiteralPath $file) -or (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -ne $recordedSettings[$file]){Write-Warning "Changed since build-release.ps1 ran (by you, by DCS, or by the build): $file"} }
 }
-$result=@{passed=$true;fixtureRoot=$fixtureRoot;csharpSuite=$suite;commit=$(try{"$(& git -C $workspaceRoot rev-parse HEAD 2>$null)".Trim()}catch{$null});previousReleaseUpgradeChecked=$upgradeChecked;latestPublishedUpgradeChecked=$latestUpgradeChecked;latestPublished=$latestPublished;setupChecked=$true;archives=$archives;pilotSettingsUnchanged=@($pilot.unchanged);pilotSettingsChangedWhileDcsRan=@($pilot.changed);webViewChecks=$guiChecks.count;webViewRenders=$guiRenders.Count;neuralDeploymentCases=@($cases | Where-Object neural).Count;checks=@('release hashes','Windows PowerShell frontend','self-contained install','repeat install/update','update from the latest published release with its state, then back to stock DCS','installed CLI','actual WebView2 interaction and native bridge checks','Pimax and Sboys combined apply, apply over, back to stock DCS','optional signed NR hash and tuning deployment','installed launch contract without executing DCS','changed external runtime rejection','tampered focus adapter rejection','owned-file uninstall','unowned-file retention')}
+$result=@{passed=$true;fixtureRoot=$fixtureRoot;csharpSuite=$suite;commit=$(try{"$(& git -C $workspaceRoot rev-parse HEAD 2>$null)".Trim()}catch{$null});previousReleaseUpgradeChecked=$upgradeChecked;latestPublishedUpgradeChecked=$latestUpgradeChecked;latestPublished=$latestPublished;setupChecked=$true;archives=$archives;pilotSettingsUnchanged=@($pilot.unchanged);pilotSettingsChangedWhileDcsRan=@($pilot.changed);webViewChecks=$guiChecks.count;neuralDeploymentCases=@($cases | Where-Object neural).Count;checks=@('release hashes','Windows PowerShell frontend','self-contained install','repeat install/update','update from the latest published release with its state, then back to stock DCS','installed CLI','every page and the manual of the installed copy','setup on an empty folder, and over the latest published release','Pimax and Sboys combined apply, apply over, back to stock DCS','optional signed NR hash and tuning deployment','installed launch contract without executing DCS','changed external runtime rejection','tampered focus adapter rejection','owned-file uninstall','unowned-file retention')}
 $result | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $fixtureRoot 'result.json') -Encoding utf8
 # Every check passed: with -Publish, the hashes of the files tested are recorded for scripts/upload-release.ps1.
 if($Publish){ & (Join-Path $PSScriptRoot 'upload-release.ps1') -RecordTested -SuiteResult $suiteResult -NeuralCases $result.neuralDeploymentCases }
