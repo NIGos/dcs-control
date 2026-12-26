@@ -17,6 +17,9 @@ param(
     [string]$UninstallKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\DcsControl'
 )
 $ErrorActionPreference = 'Stop'
+# Started below PowerShell 7 (its window, or an app opened from it), Windows PowerShell finds that one's modules first and
+# cannot load them: the signature check of a downloaded runtime then fails. Its own modules go first.
+$env:PSModulePath = (Join-Path $PSHOME 'Modules') + ';' + $env:PSModulePath
 # A failure ends with its cause as one plain line. The setup shows the last line of this script's output on its failure
 # page, and Windows PowerShell's own error report ends with "+ FullyQualifiedErrorId ..." instead of the cause.
 trap { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }

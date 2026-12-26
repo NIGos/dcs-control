@@ -94,6 +94,7 @@ DcsVr.Tests.OriginalsTests.Register();
 DcsVr.Tests.ReleaseTests.Register();
 DcsVr.Tests.InstallerTests.Register();
 DcsVr.Tests.InstallerShortcutTests.Register();
+DcsVr.Tests.InstallerModulePathTests.Register();
 DcsVr.Tests.BrowserRecoveryTests.Register();
 DcsVr.Tests.ProfileTests.Register();
 DcsVr.Tests.ProfileMigrationTests.Register();
