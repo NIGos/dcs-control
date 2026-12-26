@@ -181,6 +181,7 @@ static class ProfileTests
                 vr with { EngineOptimizations = false }, vr with { PupilShift = false, DepthBoost = false, GazeDof = false, GVisionUseGaze = false }, vr with { Runtime = RuntimeKind.SboysSteamVr }, vr with { Runtime = RuntimeKind.SboysSteamVr, SteamVrHeadset = false }, vr with { Runtime = RuntimeKind.VirtualDesktop, MetaLink = false },
                 vr with { FrameGen = FrameGeneration.Off },  // Fast head-turn compensation with the soft edge Quad Views draws
                 vr with { FrameGenHudSymbology = false, FrameGenHelmetSymbologyOff = false },  // GitHub #64: the helmet's symbology alone (SymbologyHelmetOnly)
+                vr with { QuadGazeSideOffset = -.172, QuadRightSideOffset = .058 },  // Pimax Play's Fine sliders, not alike for the two eyes
                 // The keys written only for a non-default value that is not a switch (all switches on leaves them out).
                 vr with { EngineDevMode = false, PanelGamut = 1, PeripheryDlssPreset = PeripheryDlssPreset.K, EngineShaderCachePrewarm = false, EngineShaderCompileWorkers = 2, EngineFastShaderPaths = false, BinauralExcludeContexts = "1", DepthBoostMinAglM = 150, NeuralModel = NeuralModel.Original },
             };

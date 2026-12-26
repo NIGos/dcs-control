@@ -451,6 +451,7 @@ QuadViews	exe:DCS	dcsvr_head_yaw_deadzone
 QuadViews	exe:DCS	dcsvr_head_yaw_gain
 QuadViews	exe:DCS	dcsvr_lost_ease_ms
 QuadViews	exe:DCS	dcsvr_periphery_sharpen
+QuadViews	exe:DCS	dcsvr_right_horizontal_offset
 QuadViews	exe:DCS	dcsvr_saccade_end_speed
 QuadViews	exe:DCS	dcsvr_saccade_hold_ms
 QuadViews	exe:DCS	dcsvr_saccade_lead_ms
@@ -473,6 +474,7 @@ QuadViews	exe:DCS	focus_view_shape
 QuadViews	exe:DCS	force_no_eye_tracking
 QuadViews	exe:DCS	horizontal_fixed_offset
 QuadViews	exe:DCS	horizontal_fixed_section
+QuadViews	exe:DCS	horizontal_focus_offset
 QuadViews	exe:DCS	horizontal_focus_section
 QuadViews	exe:DCS	peripheral_multiplier
 QuadViews	exe:DCS	sharpen_focus_view
