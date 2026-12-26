@@ -197,6 +197,7 @@ const HIDE_PARTS = [
   [p => p.quadBandMatch > 0, p => usesFoveatedFg(p)], [p => p.quadBandMatchColor, p => usesFoveatedFg(p) && p.quadBandMatch > 0]];
 /** The focus can follow the head's angle, and does (VrProfile.SupportsHeadFocus, UsesHeadFocus). */
 const headFocus = p => !p.desktop && (noEyes(p) || metaLinkRoute(p) || steamVrHeadsetRoute(p)) && quad(p) && p.gaze === 'Fixed';
+const stereoFocus = p => noEyes(p) && headFocus(p);
 const usesHeadFocus = p => Boolean(headFocus(p) && p.quadHeadFocus);
 const usesFarDepth = p => Boolean(p.farDepth && !p.desktop && quad(p));
 /** Even lights can run (any Quad Views provider: the engine module does it), and runs (VrProfile.UsesEvenLights). */
@@ -262,6 +263,7 @@ function buildFields() {
   field('quadKeepHistoryOnSaccade', 'toggle', null, p => hiding(p) && usesPeripheryStability(p));
   field('quadBandMatch', 'number', [0,1,.05], p => hiding(p) && usesFoveatedFg(p), 'ratio');
   field('quadBandMatchColor', 'toggle', null, p => hiding(p) && usesFoveatedFg(p) && p.quadBandMatch > 0);
+  field('quadStereoFocus', 'toggle', null, stereoFocus, '', p => !stereoFocus(p));
   field('quadHeadFocus', 'toggle', null, headFocus, '', p => !headFocus(p));
   const hideHeadAngles = p => !headFocus(p) || !p.quadHeadFocus;
   field('quadHeadYawGain', 'number', [-1,1,.01], headFocus, '×', hideHeadAngles);

@@ -179,6 +179,13 @@ function updateControls() {
     f.element.classList.toggle('clamped', capped);
   });
   const e = effectiveFovea(profile), owns = coverageOwned(profile);
+  const baseWidth = e.w;
+  if (stereoFocus(profile) && profile.quadStereoFocus) {
+    // Quest 3 VD at 0.5 m, as in StereoWidth. Mirrored offsets widen the union around its center.
+    const separation = .0922, sharedWidth = .6982;
+    e.w = Math.min(baseWidth + Math.abs(separation + e.side), sharedWidth);
+    e.side = 0;
+  }
   $('focusBox').style.width = e.w*100+'%'; $('focusBox').style.height = e.h*100+'%'; $('focusBox').style.top = 50 - e.offset*50+'%'; $('focusBox').style.left = 50 - e.side*50+'%'; $('focusBox').hidden = profile.quadViews === 'None' && !owns;
   // To scale: the view takes the headset's per-eye aspect when DCS's log has it, and each area's grid is as fine as its pixel density.
   { const r = state?.pimax?.eyeResolution, view = $('coverageView'), cell = d => Math.max(4, Math.min(28, 6 / Math.max(d, .05)))+'px'; const x = v => String(Number(v.toFixed(2)));
@@ -203,7 +210,13 @@ function updateControls() {
   $('coverageDetail').textContent = quad(profile) ? (e.pimax ? `Pimax ${state.pimax.preset ? '' : 'Play '}${state.pimax.short} · focus ${focusShare(e.w,e.h)}` : `Focus width ${whole(PIMAX.quickFromShare(profile.foveaWidth))}% · height ${whole(PIMAX.quickFromShare(profile.foveaHeight))}% · resolution ${whole(PIMAX.centerFromDensity(profile.quadFocusScale))}% · periphery ${whole(PIMAX.peripheralPercent(profile.peripheralScale))}%${e.offset ? ' · vertical position '+whole(PIMAX.offsetFromStored(e.offset)) : ''}${e.side ? ' · horizontal position '+whole(PIMAX.offsetFromStored(e.side)) : ''}`)
     : owns ? `${Math.round(e.w*100)}% width · ${Math.round(e.h*100)}% height · ${Math.round(e.periphery*100)}% periphery` : profile.quadViews === 'PimaxNative' && pimaxFound ? `Pimax native · ${state.pimax.preset ? 'Pimax' : 'Pimax Play'} ${state.pimax.short}` + (state.pimax.converted?.nativeWidth > 0 && !pimaxUnreadable(state.pimax) ? ` · focus ${focusShare(state.pimax.converted.nativeWidth,state.pimax.converted.nativeHeight)}` : '') : 'Your Quad Views sets the focus area.';
   // Pixels DCS renders for the four views, against normal stereo at the same resolution (before DLSS; overlap counts twice).
-  const pixels = quad(profile) ? e.periphery**2 + e.w*e.h*e.focus**2 : null;
+  const renderWidth = Math.max(baseWidth, e.w);
+  const pixels = quad(profile) ? e.periphery**2 + renderWidth*e.h*e.focus**2 : null;
+  const original = Math.round(baseWidth * 100), extended = Math.round(renderWidth * 100);
+  $('coverageStereo').hidden = extended <= original;
+  if (extended > original) {
+    $('coverageStereo').textContent = `Stereo matching · Focus Width extended: ${original}% → ${extended}%`;
+  }
   $('coverageNote').textContent = pixels !== null ? `DCS renders about ${Math.round(pixels*100)}% of the pixels of normal stereo rendering (before DLSS upscaling).` : owns ? '' : 'Its own tool sets the focus area.';
   { const large = largeFocusNotice(profile), source = !large || !e.pimax ? 'Lower Focus width or Focus height' : state.pimax.mode === 'Fine' ? 'Raise the → Center sliders in Pimax Play' : 'Lower Horizontal and Vertical FOV in Pimax Play'; $('largeFocus').hidden = !large;
     $('largeFocusText').textContent = large ? `The focus area is very large: ${focusShare(large.w,large.h)}.` : '';

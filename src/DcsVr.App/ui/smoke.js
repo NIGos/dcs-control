@@ -65,7 +65,7 @@ window.runWebSmoke = async function(userGuide) {
   // Smoothness buffer and stays in the profile file only, as does frameGenLeaderLeadFixed (off until a flight shows a gain), and frameGenHelmetSymbologyOff (#64's A/B).
   const PROFILE_FIELDS = [
     'quadViews','gaze','quadSaccadeLead','quadSaccadeTail','quadGazeStabilize','quadLostGazeEase','quadTurbo','quadViewsLayerDirectory','foveaSource','quadFocusScale','pimaxPeripheral','pimaxHorizontalFov','pimaxVerticalFov','pimaxVerticalOffset','pimaxHorizontalOffset',
-    'quadHeadFocus','quadHeadYawGain','quadHeadPitchGain','quadHeadYawDeadzone','quadHeadPitchDeadzone',
+    'quadStereoFocus','quadHeadFocus','quadHeadYawGain','quadHeadPitchGain','quadHeadYawDeadzone','quadHeadPitchDeadzone',
     'quadHideFocusEdge','evenLightsCity','evenLightsStars','evenLightsSun','quadGazeGlideMs','quadEdgeMatch','quadFocusFadeIn','quadKeepHistoryOnSaccade','quadBandMatch','quadBandMatchColor','quadEdgeBlend','quadRoundFocus','quadSharpening','quadPeripheryContrast','quadSharpenTaper',
     'neuralRendering','neuralRuntimePath','neuralModel','keepOtherDxgi','neuralFocusArea','neuralWorkingScale','neuralIntensity','neuralStyle','quadNeuralEdgeFade','neuralBeforeUpscaling',
     'focusDlssPreset','peripheryDlssPreset','dlssImprovements','dlssEdgeRepair','dlssLightMotion','dlssEdgeRepairEffects','dlssEdgeRepairGlass','dlssAutoExposure','dlssEdgeRepairLight','foveatedDlss','foveatedDlssCenterPreset','foveatedDlssPeripheryPreset','foveatedDlssPeripheralScale','foveaWidth','foveaHeight','neuralLocalTone','neuralLocalStructure','neuralSkinStructure','neuralAutomaticMask','neuralUiCorrection','neuralColorStrength',
@@ -312,6 +312,18 @@ window.runWebSmoke = async function(userGuide) {
       edit('neuralRendering',true); check('Quest 3 VD leaves DLSS 5 available, as on the other routes',ui.profile.neuralRendering && !$('input-neuralRendering').disabled && !$('featureCheck-dlss5').disabled);
       check('Switching to Virtual Desktop loads the Quest 3 focus values with a fixed focus',p.runtime === 'VirtualDesktop' && p.quadViews === 'QuadViewsFoveated' && p.gaze === 'Fixed' && p.foveaSource === 'Profile' && p.foveaWidth === .55 && p.foveaHeight === .75 && p.peripheralScale === .4 && p.quadFocusScale === 1);
       check('Virtual Desktop hides eye tracking, the Pimax Play source and the Sboys card',$('setting-gaze').hidden && $('setting-foveaSource').hidden && $('setting-refreshFromHeadset').hidden && $('sboysCard').hidden && p.name.startsWith('Quest 3 VD · '));
+      const originalDetail = $('coverageDetail').textContent;
+      edit('quadStereoFocus',true);
+      check('Matching widens the Quest 3 preview without changing the configured width', p.foveaWidth === .55 &&
+        Math.abs(parseFloat($('focusBox').style.width) - 64.22) < .01 && $('coverageDetail').textContent === originalDetail &&
+        !$('coverageStereo').hidden && $('coverageStereo').textContent.endsWith('55% → 64%'));
+      edit('pimaxHorizontalOffset',20);
+      check('Mirrored offsets widen the shared view up to its limit', $('focusBox').style.left === '50%' && Math.abs(parseFloat($('focusBox').style.width) - 69.82) < .01);
+      edit('pimaxHorizontalOffset',-18);
+      check('No extension label for equal rounded widths', $('coverageStereo').hidden);
+      edit('quadStereoFocus',false);
+      check('Without matching the preview follows the left eye again', $('focusBox').style.left === '54.5%');
+      edit('pimaxHorizontalOffset',0);
       edit('quadHeadFocus',true);
       check('Head angle under Advanced enables both axes', [...document.querySelectorAll('.rows-head')].some(h => h.textContent === 'Head angle' && !h.hidden) && $('more-quad').contains($('setting-quadHeadFocus')) && !$('setting-quadHeadFocus').hidden && !$('setting-quadHeadYawGain').hidden && !$('setting-quadHeadPitchDeadzone').hidden);
       check('The preview says a head-angle focus follows the head',$('coverageGaze').textContent === 'Follows your head');

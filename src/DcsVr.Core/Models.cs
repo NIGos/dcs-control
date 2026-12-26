@@ -362,12 +362,14 @@ public sealed record VrProfile
     [JsonIgnore] public double? QuadRightSideOffset { get; init; }
 
     /// <summary>Move the fixed focus with head rotation using DCS view centering for yaw. Dead zones are in degrees.</summary>
+    [WrittenWhenChanged] public bool QuadStereoFocus { get; init; }
     [WrittenWhenChanged] public bool QuadHeadFocus { get; init; }
     [WrittenWhenChanged] public double QuadHeadYawGain { get; init; } = .15;
     [WrittenWhenChanged] public double QuadHeadPitchGain { get; init; } = .15;
     [WrittenWhenChanged] public double QuadHeadYawDeadzone { get; init; } = 5;
     [WrittenWhenChanged] public double QuadHeadPitchDeadzone { get; init; } = 5;
     [JsonIgnore] public bool SupportsHeadFocus => (HeadsetWithoutGaze || OnSteamVrHeadset || OnMetaLink) && !Desktop && UsesBundledQuadViews && Gaze == GazeMode.Fixed;
+    [JsonIgnore] public bool UsesStereoFocus => HeadsetWithoutGaze && SupportsHeadFocus && QuadStereoFocus;
     [JsonIgnore] public bool UsesHeadFocus => SupportsHeadFocus && QuadHeadFocus;
 
     /// <summary>How far from the focus area's centre, left or right, the image is still fully the focus view's, in the units
