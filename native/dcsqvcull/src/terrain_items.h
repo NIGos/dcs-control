@@ -20,8 +20,8 @@
 // with exactly four G-buffer depth textures in the QV shape (two periphery widths, then two larger focus widths, or, from a
 // run of such frames, two smaller ones; the eyes equal, or, with a lens offset or a field of view set per eye, in the same
 // ratio in both pairs, GitHub #78: 1826 / 1700 and 1960 / 1824; DCS renders periphery L, periphery R, focus L, focus R) and
-// keeps it while later frames skip, add (MFD sensor views in F1) or reorder views; a texture it does not know is view 4 "other" (not counted as focus). A new clean
-// four-target frame with other textures (a resize, a new mission) relearns.
+// keeps it while later frames skip, add (MFD sensor views in F1) or reorder views; a texture it does not know is view 4
+// "other" (not counted as focus). A new clean four-target frame with other textures (a resize, a new mission) relearns.
 // Empty items: on every TerrainItemsEmptyEvery-th frame each indirect draw an Instancer2 item issues gets its
 // InstanceCount (4 bytes at args offset + 4) copied into a buffer of ours (CopySubresourceRegion on DCS's immediate
 // context, no binding changed), read back later without waiting; an item whose indirect draws all had 0 instances is
@@ -61,8 +61,10 @@ struct ViewMap {
   const void* tex[4] = {};
   uint32_t w[4] = {};
   bool learnt = false;
+  int agreed = 0;  // frames that showed the learnt order again: kNarrowFrames of them make it final
   uint64_t learns = 0;
-  // a narrow frame's textures, the frames that showed them in this order, and g_quadFrame at the last of them
+  // the textures of a frame that proves nothing alone, the frames that showed them in this order, and g_quadFrame at the
+  // last of them
   const void* next[4] = {};
   int nextSeen = 0;
   uint64_t nextQuad = 0;
@@ -84,7 +86,8 @@ struct ViewMap {
   }
   // A frame's G-buffer depth textures (distinct, first-bind order) and their widths: learnt when it has the QV shape. The
   // narrow one could also be a wide frame cut between its views, or stereo with two sensor pages behind the eyes: learnt
-  // from kNarrowFrames of them running in the same order, each with a new frame of Quad Views culled.
+  // from kNarrowFrames of them running in the same order, each with a new frame of Quad Views culled. The same puts right
+  // an order that a cut frame taught, while it is not final.
   bool Learn(const void* const* t, const uint32_t* wd, int n) {
     const int shape = n == 4 ? Shape(wd) : 0;
     if (!shape) return false;
@@ -93,11 +96,12 @@ struct ViewMap {
     bool same = learnt;
     for (int i = 0; i < 4; ++i) same = same && tex[i] == t[i];
     if (same) {
-      nextSeen = 0;
+      nextSeen = 0, agreed += agreed < kNarrowFrames;
       return true;
     }
-    if (Exchanged(t, wd)) return false;
-    if (shape < 0) {
+    const bool exchanged = Exchanged(t, wd);
+    if (exchanged && agreed == kNarrowFrames) return false;
+    if (shape < 0 || exchanged) {
       const uint64_t quad = g_quadFrame.load(std::memory_order_relaxed);
       if (!std::equal(t, t + 4, next)) std::copy(t, t + 4, next), nextSeen = 0;
       else if (quad != nextQuad) ++nextSeen;
@@ -106,7 +110,7 @@ struct ViewMap {
     }
     for (int i = 0; i < 4; ++i) tex[i] = t[i], w[i] = wd[i];
     nextSeen = 0;
-    learnt = true;
+    learnt = true, agreed = 0;
     ++learns;
     return true;
   }
