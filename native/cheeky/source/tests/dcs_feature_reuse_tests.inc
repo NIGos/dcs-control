@@ -173,12 +173,21 @@ void verify_dcs_feature_reuse(CheekyRuntimeCommandFn command, CheekyRuntimeSnaps
         NgxHandle* unused = new_feature(); // DCS makes two sets per load and evaluates the second
         NgxHandle* second = new_feature();
         require(released() == idle0 && sr_releases() == sr_r0, "A restart's creates come too early for the idle release");
+        // The views the eye calibration knows, from the snapshot.
+        const auto known = [&] {
+            const auto text = snapshot(get);
+            const auto at = text.find("\"views\":");
+            require(at != std::string::npos, "The snapshot names the eye calibration's views");
+            return std::stoul(text.substr(at + 8U));
+        };
+        const auto known0 = known();
         Sleep(1200U);
         frame(second, 0U);
         require(released() == idle0 + 1U && sr_releases() == sr_r0 + 1U,
             "The new view's first evaluation gives back the finished mission's view");
         const auto forgotten = [&] { return log_count("FEATURE_IDLE eye calibration no longer waits for"); };
         require(forgotten() == 1U, "The finished mission's view leaves the eye calibration, the unused one stays");
+        require(known() + 1U == known0, "The eye calibration knows one view less");
         warm(second, true);
         require(released() == idle0 + 1U && sr_creates() == sr_c0 + 1U && nr_creates() == nr_c0 + 1U &&
             nr_releases() == nr_r0 + 1U, "One private SR and one DLSS-NR feature stay alive");
@@ -186,6 +195,7 @@ void verify_dcs_feature_reuse(CheekyRuntimeCommandFn command, CheekyRuntimeSnaps
         // DCS's old handle evaluated again (never happens in DCS) builds its own features again.
         warm(first, true);
         for (unsigned c = 0; c < 8U; ++c) require(frame(first, c) == reference[c], "Old handle: same output");
+        require(known() == known0, "An old view that is drawn again is known again");
         // Both views still in use after a third one was created: nothing is given back.
         frame(second, 0U);
         NgxHandle* third = new_feature();
