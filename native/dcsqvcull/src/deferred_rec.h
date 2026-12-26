@@ -607,15 +607,13 @@ class CbRing {
   // kUpdatePlain: buffers ready without a CreateBuffer in a list (this worker's and the shared stock's).
   UINT PlainReady() const { return stock_ ? plainHeld_ + stock_->Ready() : 0; }
 
-  // After a job, its done event set (Pool::RunJob): what its longest list did not need goes back to the stock, which
-  // is topped up if it runs low (`nextJob`: this worker has its next one, stop).
+  // After a job, its done event set (Pool::RunJob): its buffers go back to the stock, which is topped up if it runs low
+  // (`nextJob`: this worker has its next one, stop).
   template <class NextJob>
   void AfterJob(const NextJob& nextJob) {
     if (!stock_) return;
     Reset();
-    const UINT keep = (plainLongest_ + PlainBuffers::kBatch - 1) / PlainBuffers::kBatch * PlainBuffers::kBatch;
-    plainLongest_ = 0;
-    GiveBack(keep);
+    GiveBack();
     created += stock_->TopUp(nextJob);
   }
 
@@ -625,7 +623,7 @@ class CbRing {
     for (auto& bk : bufs_)
       for (auto*& b : bk) SafeRelease(b);
     if (stock_) {
-      GiveBack(0);
+      GiveBack();
       stock_->Unreserve(cfg_.plainReserve);
       stock_->Close();
       stock_ = nullptr;
@@ -634,7 +632,7 @@ class CbRing {
     plain_ = nullptr;
     if (plainMem_) _aligned_free(plainMem_);
     plainMem_ = nullptr;
-    plainCap_ = plainUsed_ = plainDirtyFrom_ = plainLongest_ = 0;
+    plainCap_ = plainUsed_ = plainDirtyFrom_ = 0;
     SafeRelease(dc1_);
     dc_ = nullptr;
     dev_ = nullptr;
@@ -648,7 +646,6 @@ class CbRing {
     off_ = 0;
     chunkOpen_ = false;
     chunkMappedInList_ = false;
-    if (plainUsed_ > plainLongest_) plainLongest_ = plainUsed_;
     plainUsed_ = plainDirtyFrom_ = 0;
     memset(rr_, 0, sizeof(rr_));
     memset(open_, 0, sizeof(open_));
@@ -758,11 +755,11 @@ class CbRing {
     ++created;
     return true;
   }
-  // Every buffer past the first `keep` goes back to the stock (between lists).
-  void GiveBack(UINT keep) {
-    if (plainHeld_ <= keep) return;
-    stock_->Give(plain_ + keep, plainHeld_ - keep);
-    plainHeld_ = keep;
+  // Every buffer goes back to the stock (between jobs).
+  void GiveBack() {
+    const UINT n = plainHeld_;
+    plainHeld_ = 0;
+    if (n) stock_->Give(plain_, n);
   }
 
   CbSlice AllocPlain(UINT bytes) {
@@ -863,11 +860,11 @@ class CbRing {
   bool chunkMappedInList_ = false;
   uint8_t* chunkBase_ = nullptr;
   // kUpdatePlain: CPU copies (PlainBuffers::kBytes each), the buffers held (plainHeld_ of them), used in this list,
-  // first not yet uploaded, the job's longest list so far
+  // first not yet uploaded
   PlainBuffers* stock_ = nullptr;
   uint8_t* plainMem_ = nullptr;
   ID3D11Buffer** plain_ = nullptr;
-  UINT plainCap_ = 0, plainHeld_ = 0, plainUsed_ = 0, plainDirtyFrom_ = 0, plainLongest_ = 0;
+  UINT plainCap_ = 0, plainHeld_ = 0, plainUsed_ = 0, plainDirtyFrom_ = 0;
   // kDiscard
   int buckets_ = 0;
   UINT bucketSize_[kMaxBuckets] = {};
