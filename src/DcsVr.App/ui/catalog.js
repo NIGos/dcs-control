@@ -54,7 +54,7 @@ window.UI = (() => {
     framegen: {name:'Frame generation', line:'Adds frames between those of DCS.', get:'Smooth motion when DCS cannot hold the refresh rate.', cost:'A little latency, more in 3×.', picture:'Slightly softer', key:'frameGenModeKey', feature:'frameGen', on:'Nvidia', vr:true,
       main:['frameGen','frameGenFactor','frameGenAdaptiveCadence','frameGenFoveated'], adv:['frameGenPassThrough','frameGenDeepPipeline','frameGenTripleDepthKeep','frameGenAsyncArm','nvidiaFlowScale','flowPreset','showOverlay','diagnosticRecorder','diagnosticFrameRecords'], dev:['frameGenParallelEyes','bidirectionalFlow'],
       heads:{nvidiaFlowScale:'Motion analysis', showOverlay:'Diagnostics'}},
-    fgimage: {name:'Generated picture', line:'Symbols and edges in generated frames. Helmet symbols and Sharp HUD need Color Grading and MSAA off in DCS.', vr:true,
+    fgimage: {name:'Generated picture', line:'Symbols and edges. Helmet symbols and Sharp HUD need Color Grading and MSAA off in DCS.', vr:true,
       main:['frameGenHelmetSymbols','frameGenHudSymbology','smoothCursor'], adv:[], dev:['frameGenSkyOcclusion','frameGenCover','frameGenHudGuard','frameGenEdgeChoice','frameGenMaskBand']},
     limit: {name:'DCS frame limit', line:'Applied at launch. Back to stock DCS restores the original limit.', vr:true,
       main:['fpsLimit','renderedFpsCap','refreshFromHeadset','headsetRefreshHz'], adv:['disableDcsVSync'], dev:[]},
