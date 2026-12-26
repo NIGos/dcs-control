@@ -1,7 +1,8 @@
 # Clear edges: views turned ahead
 
-State: 2026-12-26, branch `feat/clear-edges`. The forecast, the contract between the layers, OFXR's part and the soft rim of
-its composed picture are here and tested without a headset. Nothing has flown.
+State: 2026-12-26, branch `feat/clear-edges`. Every part is here (OFXR, Quad Views, the pupil shift, the engine's dual camera, 3D
+audio, the app) and they pass their tests together, without a headset. Nothing has flown. Next:
+[the edge probe, then a flight](MEASUREMENTS.md#q-new-feat-clear-edges).
 
 ## What it is for
 
@@ -183,6 +184,8 @@ the option off their hooks cost one load each.
 - `qv_rim_test`: whole frames at a Crystal Super's size. The picture keeps its bytes (99.99 %, the rest one step of 255),
   the rim has its colours and no steps.
 - `edge_views`: the built pupil shift layer with each of its four gaze sources, and what the engine and 3D audio read from it.
+- `edge_chain`: the three built layers at once, as DCS loads them, with whole frames and OFXR's own forecast. Everything above
+  holds in the real chain; with the option off it can compare every byte with DLLs from before it (`tests/edge-lead/chain_test.cpp`).
 - `DcsQvCullTests`, "eye line": the cockpit's cameras on the runtime's eyes to 0.05 mm, records in step, early or always one ahead.
 - `xrfg_layer_edge_lead_off`: the layer with frame generation and this option off changes nothing.
 - `xrfg_layer_edge_lead_on`, `_log`: the built layer over a fake runtime with a turning head. Every pose DCS gets, 10,000 calls
@@ -197,7 +200,8 @@ the option off their hooks cost one load each.
 
 Nothing here is proven in DCS yet.
 
-- Whether the Pimax takes a picture that is both wider than the display and turned: decides the rim. A headset probe.
+- Whether the Pimax takes a picture that is both wider than the display and turned: decides the rim. A headset probe, ready:
+  [tools/runtime-probe/EDGE.md](../tools/runtime-probe/EDGE.md).
 - What NVIDIA's optical flow makes of the larger steps between two frames. The offline test has known motion.
 - `xrLocateSpaces` (OpenXR 1.1), hand joints and `xrGetEyeGazesFB` are not turned.
 - When the panel really lights up after the hand-over (0 to 24 ms). Decides how good the forecast is, not whether it is
@@ -205,7 +209,8 @@ Nothing here is proven in DCS yet.
 - How DLSS, DLSS 5 and optical flow take the larger steps of the drawn view.
 - Whether DCS keeps the given eye places to the bit. Its own IPD option must be off, or the eyes move with the forecast.
 - A runtime's own quad views (Quad Views not in use): it places the focus on the view it gave, OFXR turns that view, and the
-  focus then lies beside the gaze by the turn.
+  focus then lies beside the gaze by the turn: a few degrees in a fast look, never at rest. Moving it back would hand the runtime
+  a focus field of view it did not give; whether it takes that nobody has tried.
 - Layers above OFXR that ask for the head at the display time (Ultraleap's hands, for one) get the turned head. In the
   drawn picture that is right; not tried.
 - VectorXR sits between Quad Views and OFXR and turns the views in the world. Undoing `eyeTurn` still gives its view of the
