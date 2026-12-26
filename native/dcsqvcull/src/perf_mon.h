@@ -1374,6 +1374,22 @@ void Start() {
   g_lastEnvT = 0;
 }
 
+// Fell back to the first adapter: DCS's device tried again every 5 s, so the GPU verdict and the VRAM line move to
+// DCS's adapter once a feature exposes it (a hybrid or multi-GPU PC: the first adapter may not be DCS's).
+void TryDcsAdapter(double t) {
+  if (g_ad.fromDcs || t - g_dcsAdapterRetryT < 5) return;
+  g_dcsAdapterRetryT = t;
+  const LUID was = g_ad.desc.AdapterLuid;
+  if (!OpenDcsAdapter()) return;
+  const LUID now = g_ad.desc.AdapterLuid;
+  if (now.LowPart != was.LowPart || now.HighPart != was.HighPart) {
+    if (KmtOpen(now)) g_gpuSource = 1;
+    Log("perf: GPU statistics moved to DCS's adapter (LUID %08lx:%08lx -> %08lx:%08lx)",
+        static_cast<unsigned long>(was.HighPart), was.LowPart, static_cast<unsigned long>(now.HighPart), now.LowPart);
+  }
+  LogGpuEnv();  // the gpu line again, now naming DCS's device
+}
+
 void Tick() {
   const double t = Now();
   if (t - g_lastSecT < 1.0) return;
@@ -1391,22 +1407,7 @@ void Tick() {
       return;
     }
   }
-  // Fell back to the first adapter: DCS's device tried again every 5 s, so the GPU verdict and the VRAM line move to
-  // DCS's adapter once a feature exposes it (a hybrid or multi-GPU PC: the first adapter may not be DCS's).
-  if (g_gpuLogged && !g_ad.fromDcs && t - g_dcsAdapterRetryT >= 5) {
-    g_dcsAdapterRetryT = t;
-    const LUID was = g_ad.desc.AdapterLuid;
-    if (OpenDcsAdapter()) {
-      const LUID now = g_ad.desc.AdapterLuid;
-      if (now.LowPart != was.LowPart || now.HighPart != was.HighPart) {
-        if (KmtOpen(now)) g_gpuSource = 1;
-        Log("perf: GPU statistics moved to DCS's adapter (LUID %08lx:%08lx -> %08lx:%08lx)",
-            static_cast<unsigned long>(was.HighPart), was.LowPart, static_cast<unsigned long>(now.HighPart),
-            now.LowPart);
-      }
-      LogGpuEnv();  // the gpu line again, now naming DCS's device
-    }
-  }
+  if (g_gpuLogged) TryDcsAdapter(t);
   SampleSecond(t);
   WarmTick(t);
   ToggleTick(t);
