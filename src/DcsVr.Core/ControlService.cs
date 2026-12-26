@@ -166,13 +166,12 @@ public sealed partial class ControlService(string distributionRoot, string state
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return null; }
     }
 
-    /// <summary>This app's DLSS 5 loader, or the file the applied profile installed at <paramref name="path"/>.</summary>
-    private bool IsOurLoader(string path, string hash)
-    {
-        var ours = Path.Combine(DistributionRoot, "components/cheeky-focus/dxgi.dll");
-        var installed = ReadAppliedProfile()?.Journal.Entries.Any(e => string.Equals(e.Path, path, StringComparison.OrdinalIgnoreCase) && e.InstalledSha256 == hash) == true;
-        return installed || File.Exists(ours) && Hashing.FileSha256Cached(ours).Equals(hash, StringComparison.OrdinalIgnoreCase);
-    }
+    /// <summary>The file the applied profile installed at <paramref name="path"/>, or a component of this version or an earlier
+    /// one (its loader outlives a lost record). Not Cheeky's own release loader, ours up to 0.7.8: without a record it may be a
+    /// Cheeky the pilot installed by hand.</summary>
+    private bool IsOurLoader(string path, string hash) =>
+        ReadAppliedProfile()?.Journal.Entries.Any(e => string.Equals(e.Path, path, StringComparison.OrdinalIgnoreCase) && e.InstalledSha256 == hash) == true
+        || !Leftovers.UpstreamHashes.Contains(hash) && OwnHashes().Contains(hash);
 
     /// <summary>ReShade or another program that wraps DCS's graphics from DCS's bin folder (GitHub #50), whatever the
     /// profile: this app's own loader is not one, the pilot's dxgi.dll it chained as dxgi2.dll is. Null when none.</summary>

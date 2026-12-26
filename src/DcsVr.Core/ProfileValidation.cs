@@ -415,6 +415,19 @@ public static class ProfileValidation
                 || (profile.UsesFarDepth && NeuralHotkeys.Same(color, profile.FarDepthToggleKey ?? NeuralHotkeys.FarDepthDefault)))
                 Error("hotkey-conflict", "The color mode key needs a key of its own: another in-flight switch uses it.");
         }
+        // The same key saved once with Alt and once with Ctrl and Alt: AltGr works both (dcsvr_keys.h). Each message starts with
+        // the key Checks opens (conflictInfo, live.js).
+        var keysInUse = new (bool Used, string? Value, string Fallback, string What)[]
+        {
+            (profile.UsesNeuralToggleKey, profile.NeuralToggleKey, NeuralHotkeys.Default, "DLSS 5 toggle"), (profile.EngineOptimizations, profile.EngineToggleKey, NeuralHotkeys.EngineDefault, "Engine Optimizations switch"),
+            (profile.UsesPupilShift, profile.PupilShiftToggleKey, NeuralHotkeys.PupilDefault, "Pupil shift switch"), (profile.UsesDepthBoost, profile.DepthBoostToggleKey, NeuralHotkeys.DepthBoostDefault, "Depth boost switch"),
+            (profile.UsesFarDepth, profile.FarDepthToggleKey, NeuralHotkeys.FarDepthDefault, "Far depth switch"), (profile.UsesColorModeKey, profile.ColorModeKey, NeuralHotkeys.ColorModeDefault, "color mode key"),
+            (profile.UsesAudioToggleKey, profile.AudioToggleKey, NeuralHotkeys.AudioDefault, "3D audio switch"), (profile.UsesFrameGenModeKey, profile.FrameGenModeKey, NeuralHotkeys.FrameGenModeDefault, "frame generation key"),
+            (profile.UsesHeadsetPanel, profile.DiagnosticOverlayKey, NeuralHotkeys.DiagnosticDefault, "headset panel"),
+        }.Where(k => k.Used).Select(k => (Key: NeuralHotkeys.TryParse(k.Value ?? k.Fallback, out var key) ? key : default, k.What)).ToArray();
+        for (var i = 0; i < keysInUse.Length; i++)
+            foreach (var other in keysInUse.Skip(i + 1).Where(k => NeuralHotkeys.AltGrWorksBoth(keysInUse[i].Key, k.Key)))
+                issues.Add(new("hotkey-conflict", IssueSeverity.Warning, $"The {keysInUse[i].What} ({NeuralHotkeys.Label(keysInUse[i].Key)}) and the {other.What} ({NeuralHotkeys.Label(other.Key)}) both react to AltGr+{NeuralHotkeys.Label(other.Key with { Modifiers = other.Key.Modifiers & 4 })}. Choose another key for one of them."));
         // 3D headphone audio: the values the module takes (binaural_config.h), its key, and DCS's sound output.
         if (profile.UsesBinauralAudio)
         {

@@ -364,7 +364,7 @@ static class InterfaceTests
             ProcessStartInfo start = new("node") { UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true, CreateNoWindow = true };
             start.ArgumentList.Add("-e"); start.ArgumentList.Add(setup + "\n" + UsesRulesRegions(PageScript()) + "\nprocess.stdout.write(JSON.stringify(" + expression + "));");
             Process node;
-            try { node = Process.Start(start)!; } catch (System.ComponentModel.Win32Exception) { return null; }
+            try { node = Process.Start(start)!; } catch (System.ComponentModel.Win32Exception e) when (e.NativeErrorCode == 2) { return null; } // not found; a command line too long fails
             using (node)
             {
                 var output = node.StandardOutput.ReadToEndAsync(); var error = node.StandardError.ReadToEndAsync();
@@ -398,6 +398,17 @@ static class InterfaceTests
             if (output is null) { Skip("node is not on PATH"); return; }
             var got = System.Text.Json.JsonDocument.Parse(output).RootElement.EnumerateArray().Select(e => e.GetString()).ToArray();
             Require(got.SequenceEqual(["offered, faster", "offered, faster", "offered", "hidden", "hidden", "offered", "offered"]), string.Join(" / ", got));
+        });
+        Test("Two keys that AltGr works at once: the page and the app name the same pairs (Node)", () =>
+        {
+            Hotkey[] keys = [default, .. from vk in new[] { 75, 120 } from modifiers in Enumerable.Range(0, 8) select new Hotkey(vk, modifiers)];
+            var list = "[" + string.Join(",", keys.Select(k => $"[{k.VirtualKey},{k.Modifiers}]")) + "]";
+            if (InPageRules("let state, profile;", $"{{none:[altGrWorksBoth(null,[75,3]),altGrWorksBoth([75,2],null)],pairs:{list}.map(a => {list}.map(b => altGrWorksBoth(a,b)))}}") is not { } output) { Skip("node is not on PATH"); return; }
+            var page = System.Text.Json.JsonDocument.Parse(output).RootElement;
+            Require(page.GetProperty("none").EnumerateArray().All(e => !e.GetBoolean()), "no key, no pair");
+            var pairs = keys.SelectMany((a, i) => keys.Select((b, j) => (A: a, B: b, Page: page.GetProperty("pairs")[i][j].GetBoolean()))).ToArray();
+            var wrong = pairs.Where(p => p.Page != NeuralHotkeys.AltGrWorksBoth(p.A, p.B)).Select(p => $"{p.A.Code} and {p.B.Code}").ToArray();
+            Require(pairs.Count(p => p.Page) == 8 && wrong.Length == 0, string.Join("; ", wrong));
         });
         Test("Far depth's help says it grows with Depth boost's eye distance (FAR_DEPTH.md section 1: the rendered IPD, Depth boost included)", () =>
         {

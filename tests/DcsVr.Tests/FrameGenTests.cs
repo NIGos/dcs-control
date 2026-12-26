@@ -411,6 +411,30 @@ static class FrameGenTests
             Require(ProfileValidation.Validate(new VrProfile { NeuralRendering = true, QuadViews = QuadProvider.QuadViewsFoveated, FrameGen = FrameGeneration.Nvidia, NeuralToggleKey = "123:6" }).Any(i => i.Code == "hotkey-conflict"));
             Require(ProfileValidation.Validate(new VrProfile { NeuralRendering = true, FrameGen = FrameGeneration.Nvidia, NeuralToggleKey = "Off", DiagnosticOverlayKey = "Off" }).All(i => i.Code != "hotkey-conflict"));
         });
+        Test("Two in-flight keys that AltGr works at once are a warning: the same key, one with Alt and one with Ctrl and Alt", () =>
+        {
+            Require(NeuralHotkeys.AltGrWorksBoth(new(75, 2), new(75, 3)) && NeuralHotkeys.AltGrWorksBoth(new(75, 7), new(75, 6)), "with and without Shift, in either order");
+            foreach (var (a, b) in new[] { ("75:2", "75:2"), ("75:2", "76:3"), ("75:2", "75:7"), ("75:0", "75:1"), ("75:4", "75:5"), ("75:1", "75:3"), ("0:0", "0:0") })
+                Require(NeuralHotkeys.TryParse(a, out var x) && NeuralHotkeys.TryParse(b, out var y) && !NeuralHotkeys.AltGrWorksBoth(x, y), a + " and " + b);
+            string[] Warnings(VrProfile p) => [.. ProfileValidation.Validate(p).Where(i => i.Code == "hotkey-conflict" && i.Severity == IssueSeverity.Warning).Select(i => i.Message)];
+            var two = new VrProfile { NeuralRendering = true, QuadViews = QuadProvider.QuadViewsFoveated, FrameGen = FrameGeneration.Nvidia, NeuralToggleKey = "75:7", DiagnosticOverlayKey = "75:6" };
+            Require(Warnings(two).SequenceEqual(["The DLSS 5 toggle (Ctrl+Alt+Shift+K) and the headset panel (Alt+Shift+K) both react to AltGr+Shift+K. Choose another key for one of them."]), string.Join("; ", Warnings(two)));
+            // One of the menu's labels in earlier versions against the headset panel's default key, without the engine module, whose keys are its own.
+            Require(Warnings(two with { EngineOptimizations = false, NeuralToggleKey = "Ctrl+Alt+Shift+F12", DiagnosticOverlayKey = NeuralHotkeys.DiagnosticDefault }).Single().Contains("AltGr+Shift+F12"), "a label of an earlier version");
+            Require(Warnings(two with { NeuralRendering = false }).Length == 0 && Warnings(two with { DiagnosticOverlayKey = "joy:044F:0402:5" }).Length == 0 && Warnings(two with { NeuralToggleKey = "Off" }).Length == 0, "only two keys in use");
+            // Each in-flight key is compared with each other one, and its message starts with the key that Checks then opens (conflictInfo in live.js).
+            var all = two with { EngineOptimizations = true, PupilShift = true, DepthBoost = true, FarDepth = true, BinauralAudio = true, NeuralToggleKey = "Off", DiagnosticOverlayKey = "Off" };
+            var keys = new (string Name, Func<VrProfile, string, VrProfile> Set)[]
+            {
+                ("DLSS 5 toggle", (p, k) => p with { NeuralToggleKey = k }), ("Engine Optimizations switch", (p, k) => p with { EngineToggleKey = k }), ("Pupil shift switch", (p, k) => p with { PupilShiftToggleKey = k }),
+                ("Depth boost switch", (p, k) => p with { DepthBoostToggleKey = k }), ("Far depth switch", (p, k) => p with { FarDepthToggleKey = k }), ("color mode key", (p, k) => p with { ColorModeKey = k }),
+                ("3D audio switch", (p, k) => p with { AudioToggleKey = k }), ("frame generation key", (p, k) => p with { FrameGenModeKey = k }), ("headset panel", (p, k) => p with { DiagnosticOverlayKey = k }),
+            };
+            Require(Warnings(all).Length == 0, "the defaults: " + string.Join("; ", Warnings(all)));
+            for (var i = 0; i < keys.Length; i++)
+                for (var j = i + 1; j < keys.Length; j++)
+                    Require(Warnings(keys[j].Set(keys[i].Set(all, "75:7"), "75:6")) is [var message] && message.StartsWith($"The {keys[i].Name} (Ctrl+Alt+Shift+K) and the {keys[j].Name} (Alt+Shift+K) ", StringComparison.Ordinal), keys[i].Name + " and " + keys[j].Name);
+        });
         Test("OFXR's lead at a fixed 2X (leader_lead_fixed, patch 0133) is written 0 by default, as 0.7.2 behaved, and 1 only from the profile file", () =>
         {
             // Review of the 0.7.3 candidate, layers finding 1: off until a flight shows a gain; no control in the app.
