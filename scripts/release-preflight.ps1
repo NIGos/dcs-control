@@ -19,6 +19,7 @@
 # -Checkout: another checkout to check (default: the one this script is in), for example the worktree that will sign.
 # -AcceptOfxrRetries "<why>": as build-release.ps1's (OFXR pacing retries in its stamp warn instead of failing).
 # -AcceptDcsSkips "<why>": as build-release.ps1's (the tests the OFXR and Quad Views stamps name as not run).
+# -NoWindowsSignature "<why>": as build-release.ps1's (the missing code signing certificate warns instead of failing).
 # -AcceptOpenBlockers "Q48, Q49": as upload-release.ps1's (those open Retest queue blockers warn instead of failing).
 # build-release.ps1 runs the Build stage itself as its first step; the others are run by hand (docs/DEVELOPING.md,
 # "Releases").
