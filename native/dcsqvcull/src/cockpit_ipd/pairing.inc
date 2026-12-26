@@ -9,6 +9,11 @@ struct Rec {
   int64_t displayTime = 0;
   uint32_t flags = 0, frame = 0;
   float scale = 1, base = 0, rendered = 0;
+  float line[3] = {};  // BoostOut.eyeLine; 0: the views are the runtime's, the engine learns the line (Axis)
+  float seen[3] = {};  // and the line between the places DCS draws from (placesLine)
+  bool HasLine() const {
+    return std::fabs(line[0] * line[0] + line[1] * line[1] + line[2] * line[2] - 1.0f) < 0.01f;  // (false for NaN)
+  }
 };
 inline Rec FromBoost(const psh::BoostOut& b) {
   Rec r;
@@ -18,6 +23,9 @@ inline Rec FromBoost(const psh::BoostOut& b) {
   r.scale = b.scale;
   r.base = b.baseIpdM;
   r.rendered = b.renderedIpdM;
+  for (int i = 0; i < 3; ++i) r.line[i] = b.eyeLine[i];
+  r.seen[1] = b.placesLine[0], r.seen[2] = b.placesLine[1];
+  r.seen[0] = std::sqrt(std::max(0.0f, 1 - r.seen[1] * r.seen[1] - r.seen[2] * r.seen[2]));
   return r;
 }
 // Per-eye shift (metres) the record's views carry; 0 when nothing was applied.

@@ -261,6 +261,7 @@ namespace psh = ::dcsvr_perception;
 #include "cockpit_ipd/config.inc"  // Configuration (config thread writes, render thread reads)
 #include "cockpit_ipd/patch_math.inc"  // cPerView's layout and patch, the eye axis: maths, and the log line for a view left alone
 #include "cockpit_ipd/pairing.inc"  // The layer's records paired with the frame DCS renders (pure)
+#include "cockpit_ipd/eye_line.inc"  // The line between the eyes as the layer sends it, and the record it belongs to (pure)
 #include "cockpit_ipd/shared.inc"  // Shared memory: BoostOut, the gaze ring, the StereoAck block; the statistics
 #include "cockpit_ipd/state.inc"  // The render thread's state, what an upload buffer holds and how it is put back
 #include "cockpit_ipd/frame.inc"  // A frame's camera latched and checked, the previous frame's matrices

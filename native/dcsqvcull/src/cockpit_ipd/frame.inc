@@ -110,9 +110,12 @@ bool InertNow(const char** why) {
 std::atomic<uint64_t> g_cullSeq{0};
 std::atomic<double> g_cullSep{0.0};
 uint64_t g_cullSeqLatched = 0;
-void NoteCullSep(double sep) {
+// eyes: the same as a vector, from one of the two apexes to the other, whichever way round.
+std::atomic<double> g_cullEyes[3]{};
+void NoteCullSep(double sep, const double* eyes = nullptr) {
   if (!(sep > 0) || !std::isfinite(sep)) return;
   g_cullSep.store(sep, std::memory_order_relaxed);
+  for (int i = 0; i < 3; ++i) g_cullEyes[i].store(eyes ? eyes[i] : 0.0, std::memory_order_relaxed);
   g_cullSeq.fetch_add(1, std::memory_order_release);
 }
 // A latch without a new BoostOut record (carried) keeps the last record's h. The layer writes nothing at all once
@@ -139,6 +142,13 @@ double g_cullDevEma = 0, g_cullDevMax = 0;
 uint64_t g_cullDevN = 0;
 std::atomic<uint64_t> g_pickMeas{0}, g_pickChanged{0}, g_pickNone{0};
 inline bool CullPrecise() { return g_cullDevN >= static_cast<uint64_t>(kCullPreciseN) && g_cullDevEma < kCullPreciseM; }  // at view 1: the sample vs |C1 - C0| within 0.3 mm
+// "Clear edges": how far the culling call's line lies from view 1's |C1 - C0| of the same frame (radians, an EMA); it
+// names the frame's record only once that is established. And how many records the frame's own is behind the one the
+// matcher takes, as view 1 saw it: for frames without a sample.
+double g_cullLineEma = 0;
+uint64_t g_cullLineN = 0;
+int g_lineBehind = 0;
+inline bool CullLinePrecise() { return g_cullLineN >= static_cast<uint64_t>(kCullPreciseN) && g_cullLineEma < 1e-3; }
 int g_carriedUnboostedLogs = 0;
 void DormantDecide();  // R128 (below, after the frame dump's state it reads)
 
@@ -150,6 +160,7 @@ void LatchFrame(const uint8_t* s0) {
   const bool oneSample = cullSeq == g_cullSeqLatched + 1;
   g_cullSeqLatched = cullSeq;
   f.cullSep = oneSample ? g_cullSep.load(std::memory_order_relaxed) : 0.0;
+  for (int i = 0; i < 3 && oneSample; ++i) f.cullEyes[i] = g_cullEyes[i].load(std::memory_order_relaxed);
   f.observe = Observe();
   f.lighting = g_cfgLighting.load(std::memory_order_relaxed);
   if (ForeignTableHooks()) {
@@ -175,6 +186,7 @@ void LatchFrame(const uint8_t* s0) {
   f.lo = g_match.Latch(g_frame, g_gaze.n ? &g_gaze : nullptr, fovOk ? fov : nullptr);
   f.path = f.lo.path;
   double h = f.lo.stale ? 0.0 : f.lo.h;  // ambiguous: the smallest plausible shift (Matcher::Latch)
+  int back = f.lo.pick;  // the record the frame gets, counted from the newest
   {
     if (!f.lo.stale && f.lo.carried && h != 0) {
       if (!oneSample) {
@@ -219,9 +231,21 @@ void LatchFrame(const uint8_t* s0) {
       h = hm;
       f.lo.rec = g_match.At(b);
       f.lo.ambiguous = false;  // (views 1-3 keep this h: the frame's own separation decided it)
+      back = b;
       g_pickMeas++;
     } else {
       g_pickNone++;
+    }
+  }
+  if (!f.lo.stale) f.line.Take(g_match, back);
+  if (f.line.Has()) {
+    // "Clear edges": which record's line, also while the eye distance is the same in all of them.
+    g_st.lineFrames++;
+    if (NonZero(f.cullEyes) && CullLinePrecise()) {
+      const int b = f.line.Better(f.v[0].R, f.cullEyes, h);
+      if (b >= 0) f.line.used = b, g_st.linePicked++;
+    } else if (const int b = std::clamp(f.line.used + g_lineBehind, 0, f.line.n - 1); f.line.rec[b].HasLine()) {
+      f.line.used = b;
     }
   }
   // R77: the boost DCS renders with, before the gates below (an ambiguity not decided here: views 1-3's
@@ -297,7 +321,9 @@ void ComputeDw(int t) {
   if (g_f.h == 0) return;
   vf.h = g_f.h;  // every class of this view uses this Dw (an ambiguous frame's later f.h change is not seen here)
   double u[3] = {vf.R[0][0], vf.R[0][1], vf.R[0][2]};
-  if (!(g_axis.Learned() && g_f.v[0].haveOrig && g_axis.World(g_f.v[0].R, u))) {
+  if (g_f.line.Has() && g_f.v[0].haveOrig) {
+    LineWorld(g_f.line.Used().line, g_f.v[0].R, u);
+  } else if (!(g_axis.Learned() && g_f.v[0].haveOrig && g_axis.World(g_f.v[0].R, u))) {
     const double l = std::sqrt(u[0] * u[0] + u[1] * u[1] + u[2] * u[2]);
     if (!(l > 0.5)) return;
     for (double& x : u) x /= l;
@@ -315,9 +341,29 @@ void VerifyFrame() {
   const ViewFrame& b = f.v[1];
   const double d[3] = {b.C[0] - a.C[0], b.C[1] - a.C[1], b.C[2] - a.C[2]};
   const double sep = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
-  g_axis.Add(a.R, d);
   double u[3] = {a.R[0][0], a.R[0][1], a.R[0][2]};
-  if (g_axis.Learned()) {
+  if (f.line.Has() || (g_match.count && g_match.At(0).HasLine())) {
+    // Nothing to learn: the line stands otherwise in the next frame. Views 1-3 take the record this frame's eyes name,
+    // and the next frame starts from there if it has no measurement of its own.
+    if (f.line.Has()) {
+      if (const int b2 = f.line.Better(a.R, d, f.h); b2 >= 0) {
+        g_lineBehind = std::clamp(g_lineBehind + b2 - f.line.used, 1 - LinePick::kN, LinePick::kN - 1);
+        f.line.used = b2;
+        g_st.lineLate++;
+      }
+      LineWorld(f.line.Used().line, a.R, u);
+    }
+    if (const double l = Norm3(f.cullEyes); l > 1e-4 && sep > 1e-4) {
+      const double sg = f.cullEyes[0] * d[0] + f.cullEyes[1] * d[1] + f.cullEyes[2] * d[2] < 0 ? -1.0 : 1.0;
+      double e[3];
+      for (int i = 0; i < 3; ++i) e[i] = sg * f.cullEyes[i] / l - d[i] / sep;
+      const double w = 1.0 / static_cast<double>(std::min<uint64_t>(++g_cullLineN, 64));
+      g_cullLineEma = g_cullLineEma * (1 - w) + std::min(Norm3(e), 0.1) * w;
+    }
+  } else {
+    g_axis.Add(a.R, d);
+  }
+  if (!f.line.Has() && g_axis.Learned()) {
     g_axis.World(a.R, u);
     if (!g_loggedAxis) {
       g_loggedAxis = true;
