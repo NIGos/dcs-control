@@ -7,6 +7,7 @@ what the sources do not say themselves is written out here.
 |---|---|
 | Quad Views focus pair | `src/dcs_quad_focus_*`, `openxr_layer/openxr_layer.cpp`, `src/hooks.cpp` |
 | Status block, logs | `src/dcs_status_block.hpp`, `src/dcs_trace_ring.hpp`, `src/dcs_log_roll.hpp`, `uevr/runtime.cpp` |
+| Cheeky's own menu and keys off | `src/dcs_menu_env.hpp`, `standalone/host.cpp`, `uevr/runtime.cpp`, `openxr_layer/openxr_layer.cpp` |
 | DLSS 5 key, live settings | `standalone/dcs_nr_hotkey.hpp`, `uevr/dcs_session_settings.hpp`, `uevr/dcs_live_reload*` |
 | DCS's own focus feature not created | `src/dcs_deferred_feature.inc`, `src/dcs_feature_ledger.inc`, `src/dcs_hold_upscale.hpp` |
 | Transport textures | `src/d3d11_d3d12_transport.cpp`, `src/dcs_vram_probe.hpp` |
@@ -21,6 +22,14 @@ what the sources do not say themselves is written out here.
 | Loader | `bootstrap/dxgi_proxy.cpp`, `bootstrap/loader.cpp` |
 | OpenXR spaces | `openxr_layer/openxr_layer.cpp` |
 | Tests on a busy PC | `tests/`, the label `alone` in `CMakeLists.txt` and `cmake/Standalone.cmake` |
+
+## Cheeky's own menu and keys
+
+- F8 is DCS's radio menu item 8 and Alt+Shift+F8 is DCS Control's Far depth: both opened the menu, which takes the mouse.
+  Pilots bind Alt+Shift+/ and Alt+Shift+. too, and what these switch is saved. `DCSVR_CHEEKY_MENU=1` in DCS's environment
+  brings all of it back.
+- The layer still shows a menu in the headset when a host opens one: Foveated Super Resolution without DLSS 5 ships upstream's
+  host, and without the picture the mouse would be gone for no visible reason. That menu has no controller pointer.
 
 ## Transport textures
 
