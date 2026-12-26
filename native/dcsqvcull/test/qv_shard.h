@@ -1,19 +1,19 @@
-// Shards: the suite split over processes that ctest runs side by side (CMakeLists.txt, DcsQvCullTests_s<k>).
-// Every block of main() after the *_ONLY switches is a group (QvGroup). The shard comes from the command line (--shard
+// Shards: a part of the suite (part_<name>.cpp, one program each) split over processes that ctest runs side by side
+// (CMakeLists.txt, DcsQvCullTests_<part>). Every block of the part's Groups() is a group (QvGroup). The shard comes from the command line (--shard
 // <spec>, how ctest names it), else from QV_SHARD in the environment (by hand: it never changes what a ctest entry runs):
-//   (none) or all  every group, in main()'s order (the suite as it always ran);
+//   (none) or all  every group, in Groups()' order;
 //   k/n            the groups without a wall-clock verdict that the balance below puts in shard k of n;
 //   gpu            only the groups marked kGpu: they open a device on the real GPU, without a wall-clock verdict. One
 //                  process at a time (ctest RESOURCE_LOCK gpu; gpu_lock.h across worktrees), beside the shards. A
-//                  hardware device opened in a k/n shard is refused and fails the run (test_main.cpp gpuguard);
+//                  hardware device opened in a k/n shard is refused and fails the run (qv_test.h gpuguard);
 //   sources        only the groups marked kSources: long shader compiles, then for a moment a device on the real GPU that
 //                  creates the results. It runs beside everything, the gpu process too: it takes the machine's GPU lock
 //                  for that moment only (gpuguard::Done gives it back);
 //   timing         only the groups marked kTiming (wall-clock verdicts, the real GPU's timestamps or completion):
 //                  they keep the machine to themselves (ctest label alone, run after the shards);
 //   only:<name>    that one group (by hand; a group that needs another one's state: not with this).
-// A process runs its groups in main()'s order; the statements between groups (the suite's setup) run in every process.
-// Every group belongs to exactly one shard of a split: k/n for k = 1..n plus gpu, sources and timing is the whole suite.
+// A process runs its groups in Groups()' order; the statements between groups (the suite's setup) run in every process.
+// Every group belongs to exactly one shard of a split: k/n for k = 1..n plus gpu, sources and timing is the whole part.
 // QV_GROUP_TIMES=1 prints each group's wall time (the costs below were measured that way); a split prints it always.
 // The switches that run a part of the suite and return (QV_*_ONLY, QV_*_PERF ...; Subset() below) are for runs by hand:
 // with --shard on the command line they fail the run, and a run they shorten says so in its last lines, never
@@ -24,44 +24,21 @@ struct Cost {
   const char* name;
   int ms;
 };
-// Wall time per group in ms, from two split runs of 2026-12-25 (the "(group ...)" lines in ctest's LastTest.log). Only the
-// balance reads it: a group missing here (a new one) is placed by its name's hash, so a long new group belongs here.
-// The timing and gpu groups are not here (each kind has its own process).
-const Cost kCosts[] = {
-    {"lptest", 1500}, {"fnvtest", 0}, {"iktest", 2300}, {"scdtest", 29}, {"r142test", 1500}, {"frustum", 0}, {"frame heap", 120},
-    {"allocator slabs", 39}, {"saccade", 0}, {"scene dll", 0}, {"shadow tex pure", 11}, {"gbbtest build", 15},
-    {"shadow tex ngmodel", 11}, {"sitest 1", 73000}, {"sitest cache", 212000}, {"sitest prewarm", 125000}, {"sttest", 16000}, {"sbtest", 15},
-    {"audiotest", 26000}, {"audiotest stress", 11000}, {"benchmark", 13000}, {"cktest", 18000}, {"cmtest", 21000}, {"r97test", 12000},
-    {"vbsptest", 610}, {"gbbtest", 33}, {"ctxguardtest", 520}, {"d2933test", 97}, {"rstest", 3100}, {"rs1test", 540},
-    {"rs2test", 920}, {"s3test", 100}, {"rs45test", 200}, {"rw1btest", 240}, {"rw2test", 260}, {"rs6test", 740}, {"rs7test", 1800},
-    {"rreport", 59}, {"swtest", 240}, {"plodtest", 29}, {"rbtest", 3500}, {"govtest", 630},
-    {"extest", 50}, {"writerstest", 6300}, {"fdtest", 1100}, {"sctest", 98}, {"fartest", 1600}, {"mask65test", 12000},
-    {"cktest::r128t", 3900}, {"potest", 380}, {"cctest", 1000}, {"cdtest", 9}, {"asubtest", 2900}, {"nttest", 2}, {"cgtest", 0}, {"r122test", 45},
-    {"r130test", 9}, {"r132test", 29}, {"dlsspartstest", 0}, {"dlssbench", 10000}, {"drqtest", 5300}, {"dlsscosttest", 4400}, {"dlsslifetest", 9600},
-    {"dlssval", 39000}, {"rtlean", 6100}, {"srt2test", 1100}, {"pleantest", 6300}, {"treestest", 13}, {"ipdsparsetest", 0}, {"diagtest", 380},
-    {"cculltest", 60000}, {"cculltest state", 60000}, {"ccoretest", 30000}, {"clevertest", 60000},
-    {"alltest", 100000}, {"alltest planted", 70000}, {"alltest refused", 70000}, {"fbtest", 1}, {"contracttest", 1500}, {"dlssperf", 34000}, {"r133test", 63},
-    {"vfxtest", 4000}, {"tptest", 920}, {"ftltest", 230}, {"r59stop", 1}, {"r59map", 290}, {"r59helmet", 1},
-    {"r59tls", 0}, {"r59xr", 480}, {"r59pflog", 7}, {"r62dev", 21}, {"r62log", 19}, {"r62gbl", 0}, {"r62fx", 31}, {"r62nt", 0}, {"r63scene", 4},
-    {"r63sr", 0}, {"r63tick", 0}, {"r63big", 18}, {"r63lua", 81}, {"r63env", 1}, {"r77", 4800}, {"r79", 1}, {"agltest", 0}, {"r83", 3600},
-    {"regress07test", 6}, {"r94", 210}, {"r95test", 162000}, {"r101test", 7900}, {"r64test", 0}, {"r144test", 45}, {"mktest", 0},
-    {"bsgate", 0}, {"gatest", 0}, {"gaptest", 95}, {"estest", 2200}, {"vfixtest", 4500}, {"vbsptest", 610}, {"vbpintest", 4300},
-    {"vbpinhw", 0}, {"eskiptest", 150}, {"eskiplivetest", 8}, {"sx2test", 1700}, {"bbpktest", 10000}, {"bbflattest", 1600}, {"eotest", 32000},
-    {"shcattest", 9}, {"rtmtest", 92}, {"invtest", 880}, {"suite", 7900},
-    {"tculltest small", 67000}, {"tculltest small 2", 67000}, {"tculltest small 3", 67000}, {"tculltest lever", 62000}, {"tculltest eight", 60000},
-    {"tculltest two", 60000}, {"tculltest", 17000}, {"eiskiptest", 19000},
-    {"tholdtest", 12000}, {"towntest", 6300}, {"startest", 3600}, {"verttest", 3400}, {"scopetest", 2300}, {"tslotstest", 1400},
-    {"zerotiles", 1400}, {"cliptiles", 520}, {"clipwatch", 120}, {"grtex", 13}, {"cbsharetest", 2}, {"tplantest", 2},
-};
+// Wall time per group in ms: each part's own table (part_<name>.cpp), from two split runs of 2026-12-25 (the "(group ...)"
+// lines in ctest's LastTest.log). Only the balance reads it: a group missing there (a new one) is placed by its name's
+// hash, so a long new group belongs there. The timing and gpu groups are not in it (each kind has its own process).
+const Cost* g_costs = nullptr;
+int g_nCosts = 0;
 int g_k = 0, g_n = 0;  // 0 / 0: no split
 bool g_timingOnly = false, g_gpuOnly = false, g_sourcesOnly = false, g_times = false, g_bad = false;
+bool g_list = false;      // --list
 bool g_explicit = false;  // --shard on the command line
 std::string g_spec = "all", g_only, g_subset;
 int g_ran = 0, g_total = 0;
 const char* g_cur = nullptr;
 LARGE_INTEGER g_t0 = {};
 std::vector<std::string> g_seen;
-std::vector<int> g_shardOfCost;  // per kCosts entry: its shard (1..n)
+std::vector<int> g_shardOfCost;  // per g_costs entry: its shard (1..n)
 
 uint64_t NameHash(const char* s) {
   uint64_t h = 1469598103934665603ull;
@@ -89,8 +66,8 @@ std::string Subset() {
 // Longest processing time first: the costliest group to the least loaded shard (ties: the lower shard), the same in
 // every process of the split.
 void Balance() {
-  const int n = static_cast<int>(sizeof(kCosts) / sizeof(kCosts[0]));
-  auto cost = [](int i) { return kCosts[i].ms; };
+  const int n = g_nCosts;
+  auto cost = [](int i) { return g_costs[i].ms; };
   std::vector<int> order(n);
   for (int i = 0; i < n; ++i) order[i] = i;
   std::stable_sort(order.begin(), order.end(), [&](int a, int b) { return cost(a) > cost(b); });
@@ -105,9 +82,9 @@ void Balance() {
   }
 }
 int ShardOf(const char* name) {
-  const int n = static_cast<int>(sizeof(kCosts) / sizeof(kCosts[0]));
+  const int n = g_nCosts;
   for (int i = 0; i < n; ++i)
-    if (strcmp(kCosts[i].name, name) == 0) return g_shardOfCost[i];
+    if (strcmp(g_costs[i].name, name) == 0) return g_shardOfCost[i];
   return static_cast<int>(NameHash(name) % static_cast<uint64_t>(g_n)) + 1;
 }
 void Init(int argc, char** argv) {
@@ -161,6 +138,11 @@ void Finish() {
 }
 // with: the group whose process this one needs (state that group leaves behind): the same shard, run after it.
 bool Group(const char* name, Kind kind, const char* with = nullptr) {
+  if (g_list) {  // --list: the part's groups, nothing runs (groups.cmake compares them with groups.txt)
+    static const char* const kKinds[] = {"any", "timing", "gpu", "sources"};
+    printf("group\t%s\t%s\n", kKinds[kind], name);
+    return false;
+  }
   Finish();
   ++g_total;
   for (const std::string& s : g_seen)
@@ -185,6 +167,10 @@ bool Group(const char* name, Kind kind, const char* with = nullptr) {
 void Report() {
   Finish();
   if (!g_only.empty() && !g_ran) printf("FAIL shard: no group is named '%s'\n", g_only.c_str()), ++g_fail;
+  // Every name of the cost table is a group of this part: a renamed group never falls off it unnoticed.
+  auto named = [](const char* n) { return std::find(g_seen.begin(), g_seen.end(), n) != g_seen.end(); };
+  for (int i = 0; i < g_nCosts; ++i)
+    if (!named(g_costs[i].name)) printf("FAIL shard: kCosts names no group: '%s'\n", g_costs[i].name), ++g_fail;
   if (g_spec != "all") printf("shard %s: %d of %d groups ran", g_spec.c_str(), g_ran, g_total);
   else printf("%d of %d groups ran", g_ran, g_total);
   printf("\n");

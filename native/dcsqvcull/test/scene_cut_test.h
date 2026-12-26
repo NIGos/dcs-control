@@ -11,7 +11,7 @@ std::atomic<int> g_staleCalls{0};  // calls through a stale (cached) function po
 }  // namespace sctest
 
 // Stands in for the layer's DcsVr_QuadViewsTemporalReset: found by name in
-// this executable's export table (scenecut::g_moduleName = test_main.exe).
+// this executable's export table (scenecut::g_moduleName = ExeName()).
 extern "C" __declspec(dllexport) void DcsQvCullTest_SceneCutReset() { sctest::g_fakeResets++; }
 
 namespace sctest {
@@ -487,7 +487,7 @@ void Run() {
               scenecut::g_resolveState.load() == 1,
           "scene cut: the export is resolved once the module is loaded");
     // Call on a cut (this executable's export stands in for the layer).
-    scenecut::g_moduleName = L"test_main.exe";
+    scenecut::g_moduleName = ExeName();
     scenecut::g_exportName = "DcsQvCullTest_SceneCutReset";
     scenecut::g_reset = nullptr;
     scenecut::g_resolveState = 0;
@@ -523,7 +523,7 @@ void Run() {
           "scene cut: a layer unloaded mid-session -> the stale pointer is not called (cut only counted)");
     // Reloaded (another copy, another address): the current export is called,
     // never the previous copy's.
-    scenecut::g_moduleName = L"test_main.exe";
+    scenecut::g_moduleName = ExeName();
     scenecut::g_reset = &StaleReset;
     Sleep(15);
     scenecut::OnCamera(a, f);
