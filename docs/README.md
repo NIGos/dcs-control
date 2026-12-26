@@ -23,6 +23,8 @@ Every document in the repository, grouped by who reads it. One line each. The pr
 - [FAR_DEPTH.md](FAR_DEPTH.md): far depth, the disparity warp that separates distant objects from the terrain.
 - [FOCUS_MOTION.md](FOCUS_MOTION.md): the focus views' motion vectors and per-pixel depth exported to frame generation
   (motion contract revision 4).
+- [EDGE_LEAD.md](EDGE_LEAD.md): Clear edges: views turned ahead against black strips in fast looks, and what each layer
+  must do with them.
 - [QUAD_FOCUS_ADAPTER.md](QUAD_FOCUS_ADAPTER.md): the Cheeky focus-pair adapter that runs DLSS 5 on the Quad Views
   focus views.
 - [BINAURAL_AUDIO.md](BINAURAL_AUDIO.md): 3D headphone audio (HRTF) for DCS.
