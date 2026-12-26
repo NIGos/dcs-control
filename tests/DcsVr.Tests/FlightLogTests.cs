@@ -512,6 +512,20 @@ static class FlightLogTests
             var text = Diagnostics.FormatRanTable(rows);
             Require(text.Split('\n').Any(l => l.StartsWith("!! Quad Views", StringComparison.Ordinal)) && text.Split('\n').Any(l => l.StartsWith("   Engine Optimizations", StringComparison.Ordinal)), text);
         });
+        Test("Configured vs ran: a Quad Views or pupil shift log from before this DCS start says nothing about it", () =>
+        {
+            // DCS started from Steam after an earlier flight with Launch DCS: the layers were not loaded, their logs stayed.
+            var start = new DateTimeOffset(2026, 12, 16, 15, 44, 0, TimeSpan.Zero);
+            var profile = ProfilePresets.All[1] with { QuadViews = QuadProvider.QuadViewsFoveated, QuadViewsLayerDirectory = null, PupilShift = true, DepthBoost = true, Desktop = false };
+            Require(profile.ForLaunch() is { UsesPupilShift: true, UsesDepthBoost: true }, "the profile has all three");
+            var flight = new FlightSummary(start, start.AddMinutes(30), true, 1, null, null, null, null, null, null);
+            RanRow[] Rows(DateTime written) => [.. Diagnostics.ConfiguredVsRan(profile, flight, null,
+                new PupilShiftStatus("working", "Worked.", false, "PupilShift.log", written, null, null, null, 1, 60, 60, null, null, [], new("working", "Worked.", null, 1.2, 60, 0, 0, 60, null)),
+                new QuadViewsRun("ran", "DCS World (DCS.exe)", "Pimax OpenXR 0.1.0", true, written), new LaunchEvidence("other", null, start)).Where(r => r.Part is "Quad Views" or "Pupil shift" or "Depth boost")];
+            var old = Rows(start.LocalDateTime.AddHours(-12)); var now = Rows(start.LocalDateTime.AddMinutes(20));
+            Require(old.Length == 3 && old.All(r => r.Mismatch && r.Ran.Contains("from this DCS start", StringComparison.Ordinal) && r.Shown().Ran == "No log from this flight"), string.Join(" | ", old.Select(r => r + " " + r.Shown())));
+            Require(now.All(r => !r.Mismatch) && now[0].Ran.StartsWith("ran on Pimax OpenXR", StringComparison.Ordinal) && now[1].Ran.StartsWith("working", StringComparison.Ordinal) && now[2].Ran.StartsWith("working", StringComparison.Ordinal), string.Join(" | ", now.Select(r => r.ToString())));
+        });
         Test("Last flight reads the module's DLSS summary lines; Configured vs ran has a DLSS improvements row", () =>
         {
             const string S = "dlss repair: summary (mission change): ";
