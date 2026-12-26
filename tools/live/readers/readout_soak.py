@@ -29,6 +29,13 @@ AMENDMENT 2026-12-14 (test audit Codex A6 / A7, Claude A1; labelled; the limits 
   legs, worker: readout_rcsmoke's amendment of the same day (marks of legs 1-3 and "end"; evaluations to the end of every leg);
   perf (new required row): "perf: fps=" lines over every leg without a 60 s hole. no_fault also reads Cheeky's crash log, as the
   text above always said. The old slopes stay in the notes as REPORT.
+
+ADDITION 2026-12-16 (before the soak of cand-r12p; a report, no rule, pattern or limit above is changed): the flight sets
+  [Log] RecorderDetail=1 (release default 0), and one row "texture tables" says what the two recorders' texture tables did: per
+  leg the highest number of live entries, evictions and wipes (G-buffer recorder; the shadow recorder prints neither), "table
+  full" and faults summed over the 10 s blocks, and the times of the wipes in mid-leg (a block that begins 60 s or more after the
+  leg's start and ends before its restart; the others belong to a mission start). Without the lines: NO DATA. The row is never
+  judged. The log's size is printed beside it: the module stops logging at about 32 MB.
 """
 import argparse
 import csv
@@ -61,6 +68,49 @@ def slope(pts):
     mx, my = statistics.fmean(xs), statistics.fmean(ys)
     d = sum((x - mx) ** 2 for x in xs)
     return sum((x - mx) * (y - my) for x, y in zip(xs, ys)) / d if d else None
+
+
+TEX_RX = re.compile(r'(gbuffer|shadow) recorder 10 s texture table: (\d+) entries live\b')
+TEX_N = {k: re.compile(r'(\d+) ' + k + r'\b') for k in ('evicted', 'wipes', 'table full')}
+TEX_FAULT_RX = re.compile(r', fault (\d+)')
+TABLE, MID_S = 8192, 60
+
+
+def tables(arm, qt, lb):
+    """REPORT (ADDITION 2026-12-16): (state, text) of the recorders' texture tables; never judged."""
+    def num(rx, x):
+        m = rx.search(x)
+        return int(m.group(1)) if m else None
+    ev = [(t, m.group(1), int(m.group(2)), {k: num(r, x) for k, r in TEX_N.items()}, num(TEX_FAULT_RX, x) or 0)
+          for t, x in qt for m in [TEX_RX.search(x)] if m]
+    log = rb.qvlog(arm)
+    size = f'log {os.path.getsize(log) / 1e6:.1f} MB (the module stops at about 32)' if log and os.path.exists(log) else 'no log'
+    if not ev:
+        return 'NO DATA', f'no "texture table" lines; {size}'
+    out, was = [], None
+    wiped = []   # (time, how many): the counter runs on; a smaller value is a new count
+    for t, who, _, n, _ in ev:
+        if who == 'gbuffer' and n['wipes'] is not None:
+            d = n['wipes'] - (was or 0) if was is None or n['wipes'] >= was else n['wipes']
+            was = n['wipes']
+            if d:
+                wiped.append((t, d))
+    for n, s, e in lb:
+        le = rc.leg_end(arm, s, e)
+        v = [x for x in ev if s <= x[0] < e]
+        g = [x for x in v if x[1] == 'gbuffer']
+        if not v:
+            out.append(f'leg {n}: NO DATA'); continue
+        top = {w: max([x[2] for x in v if x[1] == w], default=None) for w in ('gbuffer', 'shadow')}
+        mine = [x for x in wiped if s <= x[0] < e]
+        mid = [x for x in mine if (x[0] - s).total_seconds() - 10 >= MID_S and x[0] <= le]
+        evi = f'evicted {g[0][3]["evicted"]} -> {g[-1][3]["evicted"]}, ' if g else ''
+        out.append(f'leg {n}: most live {top["gbuffer"]} G-buffer / {top["shadow"]} shadow of {TABLE}, {evi}wipes {sum(d for _, d in mine)}, in mid-leg {sum(d for _, d in mid)}'
+                   + (' (' + ', '.join(f'{t:%H:%M:%S}' for t, _ in mid[:8]) + ')' if mid else '')
+                   + f', table full {sum(x[3]["table full"] or 0 for x in v)}, faults {sum(x[4] for x in v)}')
+    if not lb:
+        out.append(f'no legs; most live {max(x[2] for x in ev)} of {TABLE}')
+    return 'REPORT', '; '.join(out) + f'; {size}'
 
 
 WIN_RX = re.compile(r'(F[12]) leg (\d+)b? (\d+)$')
@@ -205,6 +255,9 @@ def main(argv=None):
             if not vbad and (not tight or min(tight)[0] < ROOM_MB):
                 rows['vram_flat'] = ('NOT RESOLVED', "DCS came close to its GPU budget beside the pilot's programs: a leak could hide")
         rows['handles_flat'] = ('NOT RESOLVED', 'no soak-proc.tsv') if not proc else (('FAIL', '; '.join(hbad)) if hbad else ('PASS', '; '.join(hn)))
+        rows['texture tables'] = tables(arm, qt, lb)
+        if rows['texture tables'][0] == 'REPORT':
+            notes.append('[Log] RecorderDetail=1 in this flight, the release default is 0: more log text than a user has, its cost not measured. No frame time of this flight proves a gain.')
         rows['exit'], en = v33.exit_row(arm, a.run, a.dcs_logs)
         notes += en
         req = ['flying', 'legs', 'perf', 'no_refusal', 'no_fault', 'worker', 'exit', 'vram_flat', 'handles_flat']

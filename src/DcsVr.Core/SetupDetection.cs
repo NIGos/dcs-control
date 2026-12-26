@@ -9,7 +9,7 @@ public sealed record DetectedSetting(string Field, string Label, string Value, s
 /// <param name="MetaLink">The route is the one of <see cref="VrProfile.MetaLink"/>.</param>
 public sealed record ActiveRouteState(RuntimeKind? Route, string Summary, TrackingKind Tracking, bool SteamVrHeadset = false, bool MetaLink = false)
 {
-    /// <summary>The route as the page's headset menu knows it (app.js HEADSETS).</summary>
+    /// <summary>The route as the page's headset menu knows it (ui/features.js HEADSETS).</summary>
     public string? Id => SteamVrHeadset ? "SteamVr" : MetaLink ? "MetaLink" : Route?.ToString();
     /// <summary>What runs is the headset software of <paramref name="profile"/>'s route.</summary>
     public bool Runs(VrProfile profile) => Route == profile.Runtime && SteamVrHeadset == profile.OnSteamVrHeadset && MetaLink == profile.OnMetaLink;
@@ -334,7 +334,7 @@ public static class SetupDetection
     {
         try
         {
-            using var stream = new FileStream(log, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using var stream = SharedFile.Open(log);
             // The line is written once per SteamVR start, so a long session can push it out of a tail window:
             // read the tail first, then the whole log.
             const string marker = "Active HMD set to ";

@@ -91,7 +91,7 @@ public static class EngineShaderCache
         try
         {
             if (!File.Exists(log)) return null;
-            using var stream = new FileStream(log, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using var stream = SharedFile.Open(log);
             using var reader = new StreamReader(stream);
             // The line is written once at payload start: the first 256 KB hold it.
             var head = new char[256 * 1024];

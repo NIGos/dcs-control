@@ -1,8 +1,25 @@
 #Requires -Version 7
 # night-lib.ps1 (2026-12-15): what fly-night-1215.ps1 and fly-res1-queue.ps1 share. Dot-sourced.
 
-# New driver events (the GPU driver and Windows' display driver resets) and blue screens since a moment, as lines; throws when the log is unreadable.
-function Get-BadEvents([datetime]$Since, [string]$TestEvents = '') {
+# Was this restart (Kernel-Power 41) a plain loss of power? '' = yes; else why not. Only then: the event says bug check 0, nobody held the power button (that is how a hang
+# ends), and no dump was written since the last look. Anything missing or unreadable: not plain.
+function Get-CutDoubt($Data, [datetime]$Since, [string[]]$Dumps = @((Join-Path $env:SystemRoot 'Minidump'), (Join-Path $env:SystemRoot 'MEMORY.DMP'))) {
+  if ([string]$Data.BugcheckCode -ne '0') { return "bug check '$($Data.BugcheckCode)'" }
+  if ([string]$Data.PowerButtonTimestamp -ne '0' -or [string]$Data.LongPowerButtonPressDetected -eq 'true') { return 'the power button was held' }
+  foreach ($d in $Dumps) {
+    if (-not (Test-Path -LiteralPath $d)) { continue }
+    try { $n = @(Get-ChildItem -LiteralPath $d -File -Force -ErrorAction Stop | Where-Object { $_.Extension -eq '.dmp' -and ($_.LastWriteTime -gt $Since -or $_.CreationTime -gt $Since) }) } catch { return "$d cannot be read" }
+    if ($n.Count) { return "a dump, $($n[0].Name)" }
+  }
+  ''
+}
+$PlainCut = ' restart without a shutdown, a power cut'
+# The one plain power cut since $Since, as a line, or '' (2026-12-16, 19:04: no blue screen, and the sequence would have stopped on it). The queue names it in its log and goes
+# on, and its look at the events then lies behind it: named once. Two since one look are no accident any more: Get-BadEvents has them.
+function Get-PowerCut([datetime]$Since, [string]$TestEvents = '') { $c = @(@(Read-PcEvents $Since $TestEvents) -match $PlainCut); if ($c.Count -eq 1) { "$($c[0]): looked at once, going on" } else { '' } }
+# New driver events (the GPU driver and Windows' display driver resets), blue screens and restarts without a shutdown since a moment, as lines; throws when the log is unreadable.
+function Get-BadEvents([datetime]$Since, [string]$TestEvents = '') { $e = @(Read-PcEvents $Since $TestEvents); if (@($e -match $PlainCut).Count -eq 1) { $e = @($e -notmatch $PlainCut) }; $e }
+function Read-PcEvents([datetime]$Since, [string]$TestEvents = '') {
   if ($TestEvents) { return @(Get-Content -LiteralPath $TestEvents -ErrorAction Stop | Where-Object { $_ -and [datetime]($_ -split ' ', 2)[0] -gt $Since }) }
   $out = @()
   foreach ($f in @(@('driver event', @('nvlddmkm', 'Display'), $null), @('blue screen', @('Microsoft-Windows-WER-SystemErrorReporting'), 1001), @('restart without a shutdown', @('Microsoft-Windows-Kernel-Power'), 41))) {
@@ -10,9 +27,12 @@ function Get-BadEvents([datetime]$Since, [string]$TestEvents = '') {
     try { $ev = @(Get-WinEvent -FilterHashtable $h -ErrorAction Stop | Where-Object { $_.TimeCreated -gt $Since }) }
     catch { if ($_.FullyQualifiedErrorId -match 'NoMatchingEventsFound|NoMatchingProvidersFound|ProviderNotFound') { continue }; throw }
     # 'Display' also writes notes (4107 a display mode call, 4127 an Auto HDR tip: level Information); only its warnings and errors count
-    $out += @($ev | Where-Object { $_.ProviderName -ne 'Display' -or $_.Level -in 1, 2, 3 } | ForEach-Object { "$($_.TimeCreated.ToString('s')) $($f[0]), $($_.ProviderName) $($_.Id)" })
+    $out += @($ev | Where-Object { $_.ProviderName -ne 'Display' -or $_.Level -in 1, 2, 3 } | ForEach-Object {
+          $w = $f[0]
+          if ($f[2] -eq 41) { $x = @{}; foreach ($n in ([xml]$_.ToXml()).Event.EventData.Data) { $x[$n.Name] = $n.'#text' }; $no = Get-CutDoubt $x $Since; $w += $(if ($no) { " ($no)" } else { ', a power cut (bug check 0, no dump)' }) }
+          "$($_.TimeCreated.ToString('s')) $w, $($_.ProviderName) $($_.Id)" })
   }
-  , @($out)
+  $out
 }
 
 # Up to when somebody, or a queue that found nothing new, has looked at those events: ONE moment for the night and every queue that stops on them (2026-12-16: a blue
@@ -24,6 +44,52 @@ function Get-EventLook([string]$Live) {
 function Set-EventLook([string]$Live, [datetime]$At) {
   $f = Join-Path $Live 'events-looked-at.txt'
   if (-not (Test-Path -LiteralPath $f) -or (Get-EventLook $Live) -lt $At) { [IO.File]::WriteAllText($f, $At.ToString('o')) }
+}
+
+# What would end a night of flights before it began, one line each (the pilot still stands at the PC when he starts it, so it is said before the first part and not after an hour).
+# Looks only. $Test: a file with the lines instead (the tests).
+function Get-NotReady([string]$Lane, [string]$Runs, [string]$Test = '', [string[]]$Dcs = @('DCS', 'DcsControl')) {
+  if ($Test) { return @(Get-Content -LiteralPath $Test -ErrorAction SilentlyContinue | Where-Object { $_ }) }
+  if (Test-Path -LiteralPath (Join-Path $Lane 'pilot-busy.flag')) { 'pilot-busy.flag is there: the pilot is at the PC' }
+  if (Get-Process LogonUI -ErrorAction SilentlyContinue) { 'the screen is locked: sign in and leave it open' }
+  $t = [int](Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System' -ErrorAction SilentlyContinue).InactivityTimeoutSecs
+  if ($t) { "Windows locks the screen after $([int]($t / 60)) min without input (InactivityTimeoutSecs)" }
+  if (-not @(Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue | Where-Object { $_.InstanceId -like 'USB\VID_34A4&PID_0040*' }).Count) { 'the headset is not seen on USB: plug it in or switch it on' }
+  foreach ($n in $Dcs) { if (Get-Process $n -ErrorAction SilentlyContinue) { "$n is running: close it" } }
+  $d = @(Get-Process @($(if ($env:DCSC_DISTURBERS) { $env:DCSC_DISTURBERS -split ',' } else { 'TobiiGameHub', 'TeamViewer_Desktop' })) -ErrorAction SilentlyContinue | ForEach-Object ProcessName | Sort-Object -Unique); if ($d.Count) { "$($d -join ', ') is running: close it (no script does)" }
+  $gb = [int]([IO.DriveInfo]::new('E').AvailableFreeSpace / 1GB); if ($gb -lt 40) { "only $gb GB free on E: (40 wanted)" }
+  $r = Get-ChildItem -LiteralPath $Runs -Directory -ErrorAction SilentlyContinue | Where-Object Name -match '^\d{8}-\d{4}(-\d+)?$' | Sort-Object CreationTime | Select-Object -Last 1
+  if ($r -and (Test-Path -LiteralPath (Join-Path $r.FullName 'as-found.json')) -and -not (Select-String -LiteralPath (Join-Path $r.FullName 'steps-agent.log') -SimpleMatch 'FINISH DONE' -Quiet -ErrorAction SilentlyContinue)) { "the last round $($r.Name) did not put the PC back (no FINISH DONE): its finish.ps1 first" }
+}
+# The PC does not sleep and its screen does not go off or lock by a screen saver while this process lives. A request of this process, no setting. $false: Windows refused.
+function Start-KeepAwake {
+  if (-not ('NightAwake' -as [type])) {
+    Add-Type -TypeDefinition 'using System.Runtime.InteropServices; using System.Threading; public static class NightAwake { [DllImport("kernel32.dll")] static extern uint SetThreadExecutionState(uint f); static int state;
+      public static bool Start() { if (state == 0) { var t = new Thread(() => { state = SetThreadExecutionState(0x80000003) != 0 ? 1 : -1; Thread.Sleep(Timeout.Infinite); }); t.IsBackground = true; t.Start(); for (int i = 0; i < 100 && state == 0; i++) Thread.Sleep(20); } return state == 1; } }'
+  }
+  [NightAwake]::Start()
+}
+# -StopAt: 'HH:mm' is the next time the clock shows it, a full date and time is itself; '' = $null. Throws on anything else.
+function Get-StopTime([string]$At) {
+  if (-not $At) { return $null }
+  if ($At -notmatch '^\d{1,2}:\d{2}$') { return [datetime]::Parse($At, [Globalization.CultureInfo]::InvariantCulture) }
+  $t = (Get-Date).Date + [timespan]::Parse($At); if ($t -le (Get-Date)) { $t = $t.AddDays(1) }; $t
+}
+# Why these rounds have no data, when the rig itself is the reason: the headset slept or did not come up, the lane, a lock, the memory gate. '' for everything else: a crash, a
+# freeze, a kill, a check of the reader (watchdog) and whatever the package could have caused. With it a part may fly once more; a read verdict never does (the coordinator, 2026-12-16).
+function Get-RigCause($Rounds) {
+  foreach ($r in @($Rounds)) {
+    foreach ($f in @(Get-ChildItem -Path (Join-Path $r.FullName 'rig\*\run.json') -File -ErrorAction SilentlyContinue)) {
+      try { $j = Get-Content -LiteralPath $f.FullName -Raw | ConvertFrom-Json } catch { continue }
+      if ($j.crash -or $j.exitKilled -or $j.cleanupKilled -or $j.exitCode) { return '' }
+      if ([string]$j.error -match '^(headset not awake|headset fell asleep|restart: not awake|VR start failed|Pimax runtime not ready|pi_server is not running|headset not tracked|VRAM gate|idle gate|quiet\.lock still held|a build or test still runs)') { return ([string]$j.error).Substring(0, [Math]::Min(160, ([string]$j.error).Length)) }
+      if ($j.error) { return '' }
+    }
+    $i = $(try { @(Get-Content -LiteralPath (Join-Path $r.FullName 'items.json') -Raw -ErrorAction Stop | ConvertFrom-Json) } catch { @() }); if (@($i | Where-Object crash).Count) { return '' }
+    $m = @(Select-String -LiteralPath (Join-Path $r.FullName 'steps-agent.log') -Pattern 'not flying: after .*|quiet lock not taken: .*|round FAILED: (the Pimax runtime did not come up|the headset display stayed asleep).*' -ErrorAction SilentlyContinue)
+    if ($m.Count) { return $m[-1].Matches[0].Value }
+  }
+  ''
 }
 
 # '' = open; else what another flight of this payload has to say first. The gates of TEST-METHOD.md 4.

@@ -151,7 +151,8 @@ set_property(TEST DcsQvCullTests_gpu PROPERTY COST 300)
 set_property(TEST DcsQvCullTests_sources PROPERTY COST 200)
 foreach(k RANGE 1 ${DCSQV_TEST_SHARDS})
   add_test(NAME DcsQvCullTests_s${k} COMMAND DcsQvCullTests --shard ${k}/${DCSQV_TEST_SHARDS} WORKING_DIRECTORY ${DCSQV_TEST_DIR})
-  set_tests_properties(DcsQvCullTests_s${k} PROPERTIES PASS_REGULAR_EXPRESSION "\n0 failure\\(s\\)" TIMEOUT 900)
+  # Two to four minutes on an idle PC; the limit is for one that hangs: beside other builds a shard was cut off at 900 s, none failed.
+  set_tests_properties(DcsQvCullTests_s${k} PROPERTIES PASS_REGULAR_EXPRESSION "\n0 failure\\(s\\)" TIMEOUT 1800)
 endforeach()
 
 # Binaural audio end to end: the payload's audio module on the fake ed_sound image with the real BinauralCore and the

@@ -1,0 +1,103 @@
+# What is over a limit of tools/ratchet.py today: it may shrink, not grow. Written by --update and --accept.
+# With a reason: accepted. Without: from the start (2026-12-25), to be paid off.
+# rule	item	value	reason
+rejected	Busy frame primed on private swapchains	1	no verdict yet: W-21
+rejected	Busy pair bounded wait	1	no verdict yet: W-21
+rejected	Empty bucket skip	1
+rejected	Empty terrain items of the third class	1
+rejected	Free cadence	1
+rejected	Free cadence slots	1
+rejected	G-buffer batching	1
+rejected	Generate both eyes in parallel	1
+rejected	Generated-frame Fine-tune	1
+rejected	Keep distant aircraft whole	1
+rejected	Leader lead at fixed 2X	1
+rejected	Own terrain renderer census	1	to be flown again
+rejected	Presenter thread priority	1
+rejected	Release idle DLSS sets	1
+rejected	The tree levers on the smaller far meshes	1
+size	native/binaural/src/room.cpp	1902
+size	native/binaural/test/core_test.cpp	1544
+size	native/binaural/test/room_test.cpp	1645
+size	native/cheeky/source/openxr_layer/openxr_layer.cpp	3091	whole upstream file with our changes, or its tests: kept in one piece so that a new upstream version merges (docs/DEVELOPING.md, the three patched layers)
+size	native/cheeky/source/src/addon.cpp	2182	whole upstream file with our changes, or its tests: kept in one piece so that a new upstream version merges (docs/DEVELOPING.md, the three patched layers)
+size	native/cheeky/source/src/d3d11_backend.cpp	1564	whole upstream file with our changes, or its tests: kept in one piece so that a new upstream version merges (docs/DEVELOPING.md, the three patched layers)
+size	native/cheeky/source/src/d3d11_d3d12_transport.cpp	2736	whole upstream file with our changes, or its tests: kept in one piece so that a new upstream version merges (docs/DEVELOPING.md, the three patched layers)
+size	native/cheeky/source/src/d3d11_peripheral_dlaa.cpp	1600	whole upstream file with our changes, or its tests: kept in one piece so that a new upstream version merges (docs/DEVELOPING.md, the three patched layers)
+size	native/cheeky/source/src/d3d12_backend.cpp	2016	whole upstream file with our changes, or its tests: kept in one piece so that a new upstream version merges (docs/DEVELOPING.md, the three patched layers)
+size	native/cheeky/source/src/dlss_nr.cpp	1864	whole upstream file with our changes, or its tests: kept in one piece so that a new upstream version merges (docs/DEVELOPING.md, the three patched layers)
+size	native/cheeky/source/src/hooks.cpp	7077	whole upstream file with our changes, or its tests: kept in one piece so that a new upstream version merges (docs/DEVELOPING.md, the three patched layers)
+size	native/cheeky/source/tests/dcs_nr_codec_tests.cpp	1611	whole upstream file with our changes, or its tests: kept in one piece so that a new upstream version merges (docs/DEVELOPING.md, the three patched layers)
+size	native/cheeky/source/tests/gaze_tests.cpp	2853	whole upstream file with our changes, or its tests: kept in one piece so that a new upstream version merges (docs/DEVELOPING.md, the three patched layers)
+size	native/cheeky/source/tests/openxr_calibration_tests.cpp	2209	whole upstream file with our changes, or its tests: kept in one piece so that a new upstream version merges (docs/DEVELOPING.md, the three patched layers)
+size	native/dcs-cpu-opt/src/lib.rs	4543
+size	native/dcsqvcull/src/asub_grid.h	2100
+size	native/dcsqvcull/src/bb_pack.h	2582
+size	native/dcsqvcull/src/cascade_cache.h	1605
+size	native/dcsqvcull/src/chain_fast.h	2123
+size	native/dcsqvcull/src/compute_cull_observe.h	1790
+size	native/dcsqvcull/src/early_shaders.h	2495
+size	native/dcsqvcull/src/empty_item_skip.h	2818
+size	native/dcsqvcull/src/empty_live.h	2729
+size	native/dcsqvcull/src/gb_batch.h	2285
+size	native/dcsqvcull/src/gb_rec_count.h	1897
+size	native/dcsqvcull/src/gpu_pass_timing.h	1570
+size	native/dcsqvcull/src/main/audio.inc	1894
+size	native/dcsqvcull/src/ovl_cpu.h	2258
+size	native/dcsqvcull/src/vb_spread.h	1683
+size	native/dcsqvcull/src/w1_water.h	1632
+size	native/dcsqvcull/test/audio_test.h	2379
+size	native/dcsqvcull/test/bb_pack_test.h	1937
+size	native/dcsqvcull/test/cockpit_ipd_test.h	6701
+size	native/dcsqvcull/test/cockpit_mask_test.h	4254
+size	native/dcsqvcull/test/color_mode_test.h	1878
+size	native/dcsqvcull/test/dlss_validate_test.h	2794
+size	native/dcsqvcull/test/empty_item_skip_test.h	3539
+size	native/dcsqvcull/test/empty_oracle_test.h	2524
+size	native/dcsqvcull/test/empty_skip2_test.h	1802
+size	native/dcsqvcull/test/far_depth_test.h	2367
+size	native/dcsqvcull/test/gb_rec_test.h	3578
+size	native/dcsqvcull/test/gov_test.h	2189
+size	native/dcsqvcull/test/ovl_cpu_test.h	2809
+size	native/dcsqvcull/test/shadow_inst_test.h	1721
+size	native/dcsqvcull/test/shadow_rec_test.h	2429
+size	native/dcsqvcull/test/test_main.cpp	2704
+size	native/dcsqvcull/test/tree_cull_test.h	1712
+size	native/dcsqvcull/tools/gen_resolve_manifest.py	3024
+size	native/dcsqvcull/tools/vb_pin_bench/bench.cpp	1979
+size	native/ofxr/source/include/xrfg/latency_control.hpp	3074	whole upstream file with our changes, or its tests: kept in one piece so that a new upstream version merges (docs/DEVELOPING.md, the three patched layers)
+size	native/ofxr/source/src/core/latency_control.cpp	1591	whole upstream file with our changes, or its tests: kept in one piece so that a new upstream version merges (docs/DEVELOPING.md, the three patched layers)
+size	native/ofxr/source/src/d3d12/cockpit_mask.cpp	2885	whole upstream file with our changes, or its tests: kept in one piece so that a new upstream version merges (docs/DEVELOPING.md, the three patched layers)
+size	native/ofxr/source/src/d3d12/d3d12_frame_synthesizer.cpp	13396	whole upstream file with our changes, or its tests: kept in one piece so that a new upstream version merges (docs/DEVELOPING.md, the three patched layers)
+size	native/ofxr/source/src/d3d12/frame_synthesis.hlsl	3253	whole upstream file with our changes, or its tests: kept in one piece so that a new upstream version merges (docs/DEVELOPING.md, the three patched layers)
+size	native/ofxr/source/src/d3d12/smooth_cursor.hlsl	2263	whole upstream file with our changes, or its tests: kept in one piece so that a new upstream version merges (docs/DEVELOPING.md, the three patched layers)
+size	native/ofxr/source/src/layer/openxr_layer.cpp	26119	whole upstream file with our changes, or its tests: kept in one piece so that a new upstream version merges (docs/DEVELOPING.md, the three patched layers)
+size	native/ofxr/source/tests/cockpit_mask_tests.cpp	3130	whole upstream file with our changes, or its tests: kept in one piece so that a new upstream version merges (docs/DEVELOPING.md, the three patched layers)
+size	native/ofxr/source/tests/d3d12_history_tests.cpp	7642	whole upstream file with our changes, or its tests: kept in one piece so that a new upstream version merges (docs/DEVELOPING.md, the three patched layers)
+size	native/ofxr/source/tests/foveated_quality.inc	1616	whole upstream file with our changes, or its tests: kept in one piece so that a new upstream version merges (docs/DEVELOPING.md, the three patched layers)
+size	native/ofxr/source/tests/hud_symbology_tests.inc	3691	whole upstream file with our changes, or its tests: kept in one piece so that a new upstream version merges (docs/DEVELOPING.md, the three patched layers)
+size	native/ofxr/source/tests/latency_control_tests.cpp	6210	whole upstream file with our changes, or its tests: kept in one piece so that a new upstream version merges (docs/DEVELOPING.md, the three patched layers)
+size	native/ofxr/source/tests/layer_call_chain.cpp	10469	whole upstream file with our changes, or its tests: kept in one piece so that a new upstream version merges (docs/DEVELOPING.md, the three patched layers)
+size	native/ofxr/source/tests/nvidia_fast_patterns.inc	2542	whole upstream file with our changes, or its tests: kept in one piece so that a new upstream version merges (docs/DEVELOPING.md, the three patched layers)
+size	native/ofxr/source/tests/vertical_fov_tests.cpp	2424	whole upstream file with our changes, or its tests: kept in one piece so that a new upstream version merges (docs/DEVELOPING.md, the three patched layers)
+size	native/pupil_shift/pupil_shift_harness.cpp	3385
+size	native/pupil_shift/pupil_shift_layer.cpp	2706
+size	native/pupil_shift/pupil_shift_tests.cpp	1821
+size	native/quadviews/source/openxr-api-layer/layer.cpp	6347	whole upstream file with our changes, or its tests: kept in one piece so that a new upstream version merges (docs/DEVELOPING.md, the three patched layers)
+size	src/DcsVr.App/WebBridge.cs	1717
+size	src/DcsVr.App/ui/app.js	3116
+size	src/DcsVr.App/ui/smoke.js	1554
+size	src/DcsVr.Core/ControlService.cs	1754
+size	src/DcsVr.Core/Models.cs	1610
+size	tests/DcsVr.Tests/Program.cs	14723
+size	tests/depthwarp/depthwarp_test.cpp	3472
+size	tools/check_levers_doc.py	1507
+unbuilt	native/dcsqvcull/src/helmet_colour.h	1
+unbuilt	native/dcsqvcull/src/helmet_isolation.h	1
+unbuilt	native/dcsqvcull/src/helmet_raster.h	1
+unused	native/dcsqvcull/tools/own_renderer/budget.py	1
+unused	native/dcsqvcull/tools/own_renderer/gbuffer_merge.py	1
+unused	native/dcsqvcull/tools/own_renderer/run_restore.ps1	1
+unused	native/dcsqvcull/tools/shader_exact/run_ssao_proof.ps1	1
+unused	native/dcsqvcull/tools/vb_pin_stress/meter_test.cpp	1
+unused	tools/rig/build-panel-layer.ps1	1

@@ -1060,7 +1060,7 @@ void Run() {
     timercache::g_orig = [] { return 2.0; };
     HANDLE t = CreateThread(nullptr, 0, timercache::Updater, nullptr, 0, nullptr);
     const uint64_t r0 = timercache::g_refreshes.load();
-    for (int i = 0; i < 200 && timercache::g_refreshes.load() == r0; ++i) Sleep(5);
+    for (int i = 0; i < 6000 && timercache::g_refreshes.load() == r0; ++i) Sleep(5);
     const bool ran = timercache::g_refreshes.load() > r0;
     const bool ended = timercache::AbandonInstall(t);
     const uint64_t r1 = timercache::g_refreshes.load();

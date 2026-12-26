@@ -2375,7 +2375,7 @@ void StaleRedo(Dev& d, World& w, Job& j, defrec::Pool& pool, TexTable& tt, std::
       if (j.redoState[k].load() != kRedoWant) continue;
       j.redoArg[k] = {&j, static_cast<uint8_t>(k), 0};
       j.redoState[k].store(kRedoRun);
-      for (int t = 0; t < 200 && !pool.Submit(0, &RedoMain, &j.redoArg[k], nullptr); ++t) Sleep(10);
+      for (int t = 0; t < 6000 && !pool.Submit(0, &RedoMain, &j.redoArg[k], nullptr); ++t) Sleep(10);
       pool.Wait(60000);
       done += j.redoState[k].load() == kRedoOk && j.redoCl[k];
     }

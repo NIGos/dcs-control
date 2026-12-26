@@ -34,5 +34,6 @@ $verdict = $(if (Test-Path -LiteralPath $vj) { [string](Get-Content -LiteralPath
 $last = Join-Path $PSScriptRoot "$($j.item)\last-$($j.item).json"
 $now = $(try { (Get-Content -LiteralPath $last -Raw | ConvertFrom-Json).round } catch { '' })
 if (-not $now -or $now -eq $Round) { Write-Last $last $j.item $Round $verdict $j.trial $j.payload } else { L 'a later flight of this part has its receipt already: left alone' }
+$gn = Get-GpuNote $Round; if ($gn) { L $gn }; $verdict = Get-GpuVerdict $Round $j.item $verdict
 L "VERDICT $($j.item): $verdict (reader exit $($p.ExitCode))"
 exit $p.ExitCode

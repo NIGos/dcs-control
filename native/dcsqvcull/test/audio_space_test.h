@@ -420,17 +420,19 @@ void Budget() {
   Frames(r, 4);
   audiofake::g_spinUs = 400;
   std::vector<float> a(960), b(960);
-  ULONGLONG t0 = GetTickCount64();
-  while (GetTickCount64() - t0 < 1300) {
+  auto& binding = *audio::g_binding.load();
+  // Until the first second over budget has closed (a minute at most), then one block that shows it.
+  for (const ULONGLONG t0 = GetTickCount64(); !binding.earlyOff && GetTickCount64() - t0 < 60000;) {
     SimFrame(r);
     Block(r, a.data(), b.data(), 480);
   }
   audiofake::g_spinUs = 0;
+  SimFrame(r);
+  Block(r, a.data(), b.data(), 480);
   Tick();
   const bool earlyOff = !audiofake::g_roomLastFrame.early && audio::g_cnt.limitNow.load() == binaural::kMaxSources;
   // Drive ten complete quiet windows with the budget meter's normal inputs. Scheduling
   // delays on the build PC must not turn the simulated recovery into another overload.
-  auto& binding = *audio::g_binding.load();
   constexpr int64_t freq = 1000000;
   binding.secStart = 1;
   binding.secBlocks = binding.secHalf = binding.secOver = 0;

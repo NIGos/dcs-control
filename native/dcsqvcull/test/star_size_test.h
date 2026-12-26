@@ -392,7 +392,7 @@ void HookTests(Rig& r, const char* name) {
   ID3D11ShaderResourceView* none = nullptr;
   r.c->GSSetShaderResources(kSrvSlot, 1, &none);
   Tick(true);
-  for (int i = 0; i < 20 && !g_nIdent.load(); ++i) frame(nullptr), r.c->Flush(), Tick(true), Sleep(10);
+  for (int i = 0; i < 20 && !g_nIdent.load(); ++i) frame(nullptr), gpttest::WaitGpuIdle(r.d, r.c), Tick(true), Sleep(10);
   Check(g_nIdent.load() == 1 && IsStarGs(r.gs), "stars: DCS's geometry shader identified by its output, through the pass hook");
   Check(back, "stars: the shader, our two slots and the context table are DCS's after each pass");
   if (g_nIdent.load() == 1) {
@@ -457,7 +457,7 @@ void HookTests(Rig& r, const char* name) {
     IdJob j;
     const bool rec = SUCCEEDED(r.d->CreateGeometryShader(other2.gs.data(), other2.gs.size(), nullptr, &g)) && RecordJob(r.d, r.b, g, &j);
     g_job = rec ? &j : nullptr;
-    for (int i = 0; i < 500 && rec && j.state.load() < 3; ++i) JobStep(r.c), r.c->Flush(), Sleep(1);
+    for (int i = 0; i < 500 && rec && j.state.load() < 3; ++i) JobStep(r.c), gpttest::WaitGpuIdle(r.d, r.c);
     g_job = nullptr;
     Check(rec && JobVerdict(j.data) == 0, "stars: a geometry shader with other numbers is not taken");
     j.Release();

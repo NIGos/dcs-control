@@ -73,43 +73,6 @@ class Tails(unittest.TestCase):
         self.assertIn('no memory', d)
         self.assertTrue(ro.srv_rule([])[0].startswith('R3 NOT RESOLVED'))
 
-    JOIN = ('  join tail: render chunk ends after the last worker chunk in 41.0% of joins; tail per join mean 0.050 ms, p50 0.040, '
-            'p95 0.120, max 0.400 ms; per frame {p} ms (R15 F3 gate mean >= 0.2 ms: below)')
-
-    def test_join(self):
-        self.assertTrue(ro.join_rule([self.JOIN.format(p='0.250')])[0].startswith('F3 OPEN'))
-        self.assertTrue(ro.join_rule([self.JOIN.format(p='0.050')])[0].startswith('F3 CLOSED'))
-        self.assertTrue(ro.join_rule([self.JOIN.format(p='0.150')])[0].startswith('F3 SMALL'))
-        self.assertTrue(ro.join_rule([])[0].startswith('F3 NOT RESOLVED'))
-
-
-class Lock(unittest.TestCase):
-    L = ("d3d submit: mtlock probe: {n} probes in 2.0 s (window closed, d3d11's protection on): enter+leave pair, cold median {c} ns "
-         "(p90 of probe medians 30.0, slowest single pair {s}), hot (1024 back to back) median 14.0 ns; timer overhead 9.0 ns removed; "
-         "per protected call the lock costs about one pair")
-
-    def lines(self, c, s, k=6, n=90):
-        return ro.lock_lines([self.L.format(n=n, c=c, s=s)] * k)
-
-    def test_parse_and_zero_probes(self):
-        self.assertEqual(len(self.lines(20.0, 300.0)), 6)
-        self.assertEqual(len(self.lines(20.0, 300.0, n=0)), 0)
-
-    def test_raise_by_cold(self):
-        self.assertTrue(ro.lock_rule(self.lines(24.0, 300.0), fg_share=0.9)[0].startswith('RAISE'))
-
-    def test_raise_by_slowest(self):
-        self.assertTrue(ro.lock_rule(self.lines(20.5, 1500.0), fg_share=0.9)[0].startswith('RAISE'))
-
-    def test_no_change_never_closes(self):
-        st = ro.lock_rule(self.lines(21.0, 300.0), fg_share=0.9)[0]
-        self.assertTrue(st.startswith('NO CHANGE'))
-        self.assertNotIn('CLOSE', st.split('(')[0])
-
-    def test_instrument_and_regime(self):
-        self.assertTrue(ro.lock_rule(self.lines(30.0, 300.0, k=3), fg_share=0.9)[0].startswith('NOT RESOLVED (instrument)'))
-        self.assertTrue(ro.lock_rule(self.lines(30.0, 300.0), fg_share=0.2)[0].startswith('NOT RESOLVED (not the FG'))
-
 
 class Tables(unittest.TestCase):
     def test_levers_registered(self):

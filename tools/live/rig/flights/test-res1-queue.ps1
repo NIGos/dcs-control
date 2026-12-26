@@ -22,7 +22,7 @@ if ($env:RES1_EVENT -eq $i) { Start-Sleep -Milliseconds 50; Add-Content (Join-Pa
 if ($env:RES1_FAIL -eq $i) { exit 3 }
 Write-Last (Join-Path $PSScriptRoot "$i\last-$i.json") $i 'r' 'REPORT' $Trial
 '@
-  foreach ($i in 'fgkeys', 'ccull', 'tcull', 'towncensus', 'fiq', 'tprefetch', 'thold', 'fgoffset', 'fgcpu') { $stub.Replace('@@', $i) | Set-Content (Join-Path $live "fly-r12-$i.ps1") }
+  foreach ($i in 'fgkeys', 'ccull', 'tcull', 'towncensus', 'fiq', 'thold', 'fgoffset', 'fgcpu') { $stub.Replace('@@', $i) | Set-Content (Join-Path $live "fly-r12-$i.ps1") }
   function Invoke-Queue([string[]]$More = @(), [string]$Event_ = '', [string]$Fail = '', [string]$Commit = 'aaaa', [string]$Events = $ev) {
     Set-Content $ran ''; $env:RES1_EVENT = $Event_; $env:RES1_FAIL = $Fail
     & pwsh -NoProfile -NonInteractive -File (Join-Path $live 'fly-res1-queue.ps1') -Trial $pkg -Commit $Commit -TestEvents $Events @More *>&1 | Out-Null
@@ -30,15 +30,15 @@ Write-Last (Join-Path $PSScriptRoot "$i\last-$i.json") $i 'r' 'REPORT' $Trial
   }
   Set-Content $ev "$((Get-Date).AddHours(-1).ToString('o')) blue screen, old"
   . (Join-Path $live 'candidate.ps1')
-  $cand = Get-Candidate $pkg; $keys = 'own', 'tcull', 'plean', 'ccull', 'tprefetch', 'thold'
+  $cand = Get-Candidate $pkg; $keys = 'own', 'tcull', 'plean', 'ccull', 'thold'
   function Set-Smoke([hashtable]$But = @{}, [string]$Payload = $cand.payload) {   # every key WORKS but these
     Remove-Item -LiteralPath (Get-SmokeFile $live) -ErrorAction SilentlyContinue
     foreach ($k in $keys) { $v = $(if ($But.ContainsKey($k)) { $But[$k] } else { 'WORKS' }); if ($v) { Add-Smoke $live $k $v $Payload 'r' } }
   }
   Set-Smoke
-  $all = 'towncensus tcull-ramp plean ccull-low ccull-heavy tprefetch thold fgoffset fgcpu'
+  $all = 'towncensus tcull-ramp plean ccull-low ccull-heavy thold fgoffset fgcpu'
   $r = Invoke-Queue; Check ($r -eq "0 $all") 'every part in order, an old blue screen is no new one' $r
-  $r = Invoke-Queue @('-From', 'tprefetch'); Check ($r -eq '0 tprefetch thold fgoffset fgcpu') '-From' $r
+  $r = Invoke-Queue @('-From', 'thold'); Check ($r -eq '0 thold fgoffset fgcpu') '-From' $r
   $r = Invoke-Queue @('-Only', 'thold,tcull-low,ccull-low,fgoffset-nodlss,fgkeys'); Check ($r -eq '1 thold fgkeys+gpu') 'parts that wait for another one''s answer are refused without it' $r
   Write-Last (Join-Path $live 'tcull-ramp\last-tcull-ramp.json') 'tcull-ramp' 'r' 'PASS' $pkg; Write-Last (Join-Path $live 'ccull-heavy\last-ccull-heavy.json') 'ccull-heavy' 'r' 'PASS' $pkg; Write-Last (Join-Path $live 'fgoffset\last-fgoffset.json') 'fgoffset' 'r' 'NOT RESOLVED (GO with DLSS 5 on, no valid start with it off)' $pkg
   $r = Invoke-Queue @('-Only', 'thold,tcull-low,ccull-low,fgoffset-nodlss,fgkeys'); Check ($r -eq '0 thold tcull-low ccull-low fgoffset fgkeys+gpu') 'and fly after it' $r
@@ -46,7 +46,7 @@ Write-Last (Join-Path $PSScriptRoot "$i\last-$i.json") $i 'r' 'REPORT' $Trial
   $r = Invoke-Queue -Commit 'bbbb'; Check ($r -eq '1 ') 'another package''s commit flies nothing' $r
   $r = Invoke-Queue -Fail 'ccull-low'; Check ($r -eq "1 $all") 'a failed part: the others fly, the queue ends 1' $r
   $r = Invoke-Queue -Event_ 'ccull-heavy'; Check ($r -eq '2 towncensus tcull-ramp plean ccull-low ccull-heavy') 'a driver event during a part stops the queue' $r
-  $r = Invoke-Queue @('-From', 'tprefetch'); Check ($r -eq '2 ') 'started again, the same event still stops it' $r
+  $r = Invoke-Queue @('-From', 'thold'); Check ($r -eq '2 ') 'started again, the same event still stops it' $r
   $r = Invoke-Queue @('-From', 'thold', '-Acknowledge'); Check ($r -eq '0 thold fgoffset fgcpu') '-Acknowledge goes on' $r
   $r = Invoke-Queue @('-Only', 'thold'); Check ($r -eq '0 thold') 'and the event is then old' $r
   Add-Content $ev "$((Get-Date).ToString('o')) blue screen, WER 1001"
@@ -59,7 +59,7 @@ Write-Last (Join-Path $PSScriptRoot "$i\last-$i.json") $i 'r' 'REPORT' $Trial
   $owe = { param([int]$N) [ordered]@{ item = 'fgcpu'; args = @('-3', '-I', (Join-Path $live 'slow.py'), $rd, "$N"); verdictJson = 'v.json'; trial = $pkg; payload = '' } | ConvertTo-Json | Set-Content (Join-Path $rd 'read-later.json'); Remove-Item "$rd\v.json", "$rd\tick", "$rd\read-later.log" -ErrorAction SilentlyContinue }
   & $owe 60
   ($stub.Replace('@@', 'fgcpu') -replace "Write-Last .*", "if (`$ReadLater) { Write-Last (Join-Path `$PSScriptRoot 'fgcpu\last-fgcpu.json') 'fgcpu' '$rd' 'READ LATER' `$Trial }") | Set-Content (Join-Path $live 'fly-r12-fgcpu.ps1')
-  $sw = [Diagnostics.Stopwatch]::StartNew(); $r = Invoke-Queue @('-Only', 'fgcpu,thold', '-Acknowledge'); $tail = @(Get-Content (Get-ChildItem $live -Filter 'session-*-res1.log')[0].FullName | Select-Object -Last 3)
+  $sw = [Diagnostics.Stopwatch]::StartNew(); $r = Invoke-Queue @('-Only', 'fgcpu,thold', '-Acknowledge'); $tail = @(Get-Content (Get-ChildItem $live -Filter 'session-*-res1.log')[-1].FullName | Select-Object -Last 3)
   Check ($r -eq '0 fgcpu thold' -and -not (Test-Path "$rd\v.json") -and $tail[0] -match 'FLIGHTS OVER' -and $tail[1] -match 'runs behind the queue' -and $tail[2] -match 'QUEUE DONE') 'the queue flies on, says FLIGHTS OVER and ends before the read-out' "$r $tail"
   Check ((Get-Receipt $live 'fgcpu' ([datetime]'2026-01-01') $cand).verdict -eq 'READ LATER') 'until then the receipt says READ LATER'
   # the waits are upper bounds, wide enough for a PC busy with other work
@@ -110,7 +110,7 @@ Write-Last (Join-Path $PSScriptRoot "$i\last-$i.json") $i 'r' 'REPORT' $Trial
   Set-Smoke -Payload ('0' * 64)
   $r = Invoke-Queue; Check ($r -eq '1 fgoffset fgcpu') 'the smoke flight of another payload does not count' $r
   Set-Smoke @{ own = 'DOES NOT READ'; tcull = 'DOES NOT READ'; thold = ''; plean = 'FAULT' }
-  $r = Invoke-Queue; Check ($r -eq '1 ccull-low ccull-heavy tprefetch fgoffset fgcpu') 'only the parts whose key WORKS fly' $r
+  $r = Invoke-Queue; Check ($r -eq '1 ccull-low ccull-heavy fgoffset fgcpu') 'only the parts whose key WORKS fly' $r
   $r = Invoke-Queue @('-Only', 'tcull-low'); Check ($r -eq '1 ') '-Only does not get around it' $r
   Add-Smoke $live 'own' 'WORKS' $cand.payload 'r2'; Add-Smoke $live 'ccull' 'FAULT' $cand.payload 'r2'
   $r = Invoke-Queue @('-Only', 'towncensus,ccull-low'); Check ($r -eq '1 towncensus') 'the newest word on a key counts' $r

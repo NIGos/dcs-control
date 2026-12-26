@@ -865,13 +865,13 @@ void SwitchesAndFallbacks() {
     OwnedRig(r, "[Audio]\r\nBinaural=1\r\nMaxObjects=16\r\nLateHeadTracking=0\r\nCpuBudgetPercent=5\r\n");
     audiofake::g_spinUs = 400;  // 3 voices x 0.4 ms against 5 % of a 10 ms block
     std::vector<float> a(2 * 480), b(2 * 480);
-    // Blocks until the back-off acts (the first one-second window with the slow core closes: about 1 s), at most 5 s.
+    // Blocks until the back-off acts (the first one-second window with the slow core closes: about 1 s), at most a minute.
     // A fixed 1.3 s left 0.3 s for a window to close, which a thread starved by other work on the PC can miss (this
     // check failed once under a loaded PC, 2026-12-21, and passed alone). The window's rules are the synthetic-clock
     // check's above; the time it took is printed.
     const uint32_t cap0 = audio::g_cnt.limitNow.load();
     const ULONGLONG t0 = GetTickCount64();
-    while (GetTickCount64() - t0 < 5000 && audio::g_cnt.limitNow.load() == cap0) {
+    while (GetTickCount64() - t0 < 60000 && audio::g_cnt.limitNow.load() == cap0) {
       SimFrame(r);
       Block(r, a.data(), b.data(), 480);
     }

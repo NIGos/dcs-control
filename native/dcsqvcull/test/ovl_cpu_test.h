@@ -1303,7 +1303,7 @@ MidUninstall g_mid;
 void MidCb() {
   SetEvent(g_mid.reached);
   // Wait until the replay slot is DCS's again (the uninstall has begun), then give it time to go on.
-  for (int i = 0; i < 400 && g_handlerVt[3] == reinterpret_cast<void*>(&oc::ReplayHook); ++i) Sleep(5);
+  for (int i = 0; i < 6000 && g_handlerVt[3] == reinterpret_cast<void*>(&oc::ReplayHook); ++i) Sleep(5);
   Sleep(40);
 }
 // The replay held until the test releases it (past the uninstall's 1 s drain).

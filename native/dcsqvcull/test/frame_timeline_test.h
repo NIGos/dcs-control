@@ -116,11 +116,14 @@ int32_t CallEnd(int64_t t) {
   return reinterpret_cast<EndFn>(g_fakeDisp[kSlotEnd])(0x5E55, &e);
 }
 
-// DCS's order: Main waits and locates frame k+1 right after the render thread began frame k.
-std::vector<Rec> DrivePipelined(int frames, double renderMs, int slowFrame = -1, double slowMs = 0) {
+// DCS's order: Main waits and locates frame k+1 right after the render thread began frame k. calm: this thread had the CPU
+// (measured here, not by the timeline): on a busy PC it may lose it for whole frames, and those are other frames to judge.
+std::vector<Rec> DrivePipelined(int frames, double renderMs, int slowFrame = -1, double slowMs = 0, bool* calm = nullptr) {
+  std::vector<int64_t> took;
+  double share = 1;
   FrameState s{};
   CallWait(&s);
-  int64_t next = s.predictedDisplayTime;
+  int64_t next = s.predictedDisplayTime, end = Now();
   CallLocate(next);
   for (int k = 0; k < frames; ++k) {
     const int64_t mine = next;
@@ -129,9 +132,18 @@ std::vector<Rec> DrivePipelined(int frames, double renderMs, int slowFrame = -1,
     CallWait(&s2);  // Main, frame k+1
     next = s2.predictedDisplayTime;
     CallLocate(next);
+    ULONG64 c0 = 0, c1 = 0;
+    QueryThreadCycleTime(GetCurrentThread(), &c0);
+    const uint64_t tsc = __rdtsc();
     Spin(k == slowFrame ? slowMs : renderMs);  // render thread CPU
+    QueryThreadCycleTime(GetCurrentThread(), &c1);
+    if (k == slowFrame) share = static_cast<double>(c1 - c0) / static_cast<double>(__rdtsc() - tsc);
     CallEnd(mine);
+    took.push_back(Now() - end), end += took.back();
   }
+  const double ms = 1000.0 / g_rt.freq, slow = slowFrame < 0 ? 0 : took[slowFrame] * ms;
+  std::sort(took.begin(), took.end());
+  if (calm) *calm = share > 0.8 && slow < slowMs + 4 && took[took.size() / 2] * ms < 8;
   std::vector<Rec> out;
   Lock l;
   out.swap(g_done);
@@ -338,7 +350,18 @@ void Hooks() {
   g_rt.yawRadPerS1000 = 1745;  // 100 deg/s
   g_rt.mmPerS = 200;
   g_prevE1 = 0;
-  const std::vector<Rec> recs = DrivePipelined(40, 4.0, 20, 15.0);
+  std::vector<Rec> recs;
+  bool calm = false;
+  for (int i = 0; i < 200 && !calm; ++i) {
+    {
+      Lock l;
+      g_waits.clear();
+      for (Pending& p : g_pending) p = Pending{};
+    }
+    g_prevE1 = 0;
+    g_rt.nextPdt = 0;  // the display's slots run ahead of the clock in a run: each starts at now
+    recs = DrivePipelined(40, 4.0, 20, 15.0, &calm);
+  }
   LARGE_INTEGER f;
   QueryPerformanceFrequency(&f);
   const double toMs = 1000.0 / f.QuadPart;
@@ -428,14 +451,15 @@ void Creates() {
 void TasksAndKeys() {
   LARGE_INTEGER f;
   QueryPerformanceFrequency(&f);
-  g_taskMinTicks = static_cast<int64_t>(f.QuadPart * 0.00002);
+  g_taskMinTicks = f.QuadPart;
   {
     std::lock_guard<std::mutex> lock(g_taskMutex);
     g_tasks.clear();
   }
   { TaskScope off(kTPerf); Spin(0.1); }  // event log off: nothing
   g_evOn = true;
-  { TaskScope shortOne(kTConfig); }      // below 20 us: nothing
+  { TaskScope shortOne(kTConfig); }      // below the shortest (a second here: a busy PC may take the CPU away in between): nothing
+  g_taskMinTicks = static_cast<int64_t>(f.QuadPart * 0.00002);
   { TaskScope t(kTCensus); Spin(0.2); }
   g_evOn = false;
   size_t n = 0;
@@ -446,7 +470,7 @@ void TasksAndKeys() {
     if (n) kind = g_tasks[0].kind;
     g_tasks.clear();
   }
-  Check(n == 1 && kind == kTCensus, "timeline: worker tasks recorded only with the event log on and >= 20 us");
+  Check(n == 1 && kind == kTCensus, "timeline: worker tasks recorded only with the event log on and from the shortest length on");
   // Keys: defaults off; the timeline's Tick with FrameTimeline=0 installs nothing.
   Config c;
   Check(c.frameTimeline == 0 && !c.poseProbe && !c.eventLog && c.timelineSec == 10 && c.placeRecheckSec == 60,

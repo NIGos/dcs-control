@@ -8,7 +8,7 @@
  *   reason line with its button, its place in the search, in Undo and in the preset comparison. `shown: 'dev'` keeps it
  *   under Developer options until it is on. Its `gain` and `for` (who gets it) stand under its name.
  *   (The profile property, its writer and LiveSettings are C#; an engine part also belongs in ENGINE_PARTS or
- *   GPU_SAVINGS in app.js, and a test names it when it is missing there.)
+ *   GPU_SAVINGS in page.js, and a test names it when it is missing there.)
  * `compare` puts Compare beside its text: two pictures of the same moment in a dialog, compare/<pictures>-off.webp and
  *   -on.webp, with one line about them. Real captures only, both treated the same.
  * `introduction` (at the end) is the new feature the first start after an update presents.
@@ -369,7 +369,7 @@ window.UI = (() => {
     keepVectorXrHeadRotation: {name:'Keep VectorXR head rotation', lead:'VectorXR’s Pivot keeps turning your view further than your head.', more:'Turn off the other modules of VectorXR for DCS: DCS Control does their work. Its Quadviews can stay on when Quad Views is off here.'}
   };
 
-  /* What else can be done, for the search and the Help page. at: the place that holds it; run: its handler in app.js. */
+  /* What else can be done, for the search and the Help page. at: the place that holds it; run: its handler in the page's scripts. */
   const actions = {
     route: {name:'Headset', words:'route sboys quest pimax steamvr virtual desktop link rift bigscreen beyond index vive reverb psvr'},
     desktop: {name:'Optimizations only', line:'Any headset or monitor. DCS keeps its own VR settings.', words:'monitor screen flat 2d desktop trackir other headset varjo reverb bigscreen vive index'},

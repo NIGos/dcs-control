@@ -1,10 +1,13 @@
 """readout_reopen.py: read-out of the reopened weak closures (audit-2026-12-10\\reopen\\PLAN.md), flown by fly-r10-reopen.ps1.
 
-  py -3 -I readout_reopen.py --run <round> --item sfilt|mtlock [--heavy-mission <name>] [--ref <FG-off arm folder>]
-  py -3 -I readout_reopen.py --early --arm <run>\\early --item sfilt|mtlock --arm-name <arm>      (the rig's watchdog step)
+  py -3 -I readout_reopen.py --run <round> --item sfilt [--heavy-mission <name>]
+  py -3 -I readout_reopen.py --early --arm <run>\\early --item sfilt --arm-name <arm>      (the rig's watchdog step)
 
 Writes <round>\\readout-reopen-<item>.md and <round>\\readout-reopen-<item>.json ({"item", "verdict", "tails"}). Exit 0 with any
 verdict, 2 on bad arguments.
+
+CHANGED 2026-12-25: the item mtlock and the join tail (R15 F3) are gone with their levers. The reader that reads their rounds is in the tag
+archive/2026-12-25/live-closed.
 
 PRE-REGISTERED (written 2026-12-10 before any of these starts flew; not to be changed after a flight):
 
@@ -36,39 +39,21 @@ sfilt (W3, "the split filter's net saving was never measured"; it costs 0.33 ms 
   headroom per pair as refly a1fg (render-thread ms, busy %, DCS GPU busy ms, ft p95, cadence). REPORT only; it confirms or
   not the sign of sfv (cpu.md a.1: a dropped call is worth ~3x more under FG).
   Tails of sfv (REPORT, after the blocks, key back to 1 = the pilot's state), one suite run with [Suite] SrvSpanCount=1,
-  JoinTailCount=1, BenchEngine=0, GpuPassTiming=0, FrameStartGap=0:
+  BenchEngine=0, GpuPassTiming=0, FrameStartGap=0:
     R3 / N5 SRV span: share = identical tail / slots bound (the "srv span: slots bound" line).
       share >= 0.30 -> "R3 OPEN: build the SrvTailTrim research payload (DCSQV_DEV_SRVTRIM=1) and fly its verify + ABBA";
       share <  0.10 -> "R3 CLOSED with evidence"; between -> "R3 SMALL (report the per-frame tail; rank against the rest)";
       no line, or a "srv span counter:" refusal -> "R3 NOT RESOLVED (instrument)".
-    R15 F3 join tail: per frame ms from the "render chunk ends after the last worker chunk" line.
-      >= 0.20 ms (the module's own R15 F3 gate) -> "F3 OPEN"; < 0.10 -> "F3 CLOSED with evidence"; between -> "F3 SMALL";
-      missing -> "F3 NOT RESOLVED (instrument)". B7 (more culling threads) stays closed on CLOSURES 2026-12-05 §2 either way.
-
-mtlock (cpu.md b.1 biased context lock, step L1 "the lock in DCS"): REPORT that can RAISE the item, never close it.
-  Arm lkfg: F-4E ramp in F1, pilot FG regime, [D3D] SubmitThread=1 (start only), SubmitThreadPause=1 (the window never opens:
-  calls go direct, d3d11's protection on), MtLockBench=1: the render thread times one Enter+Leave pair at its frame boundary.
-  Window: mark "lock fg" + SETTLE_S to the next mark. Lines "d3d submit: mtlock probe: N probes ...".
-  NOT RESOLVED (instrument) when fewer than MIN_LOCK_LINES lines with probes, or the FG cadence (2X + 3X) < 0.50 of the
-  window's OFXR seconds (not the FG regime).
-  RAISE (build the b.1 bench step before anything else in the CPU list) when, against the FG-off reference (--ref <arm folder>
-  of a MtLockBench start with FG off; else REF_COLD_NS from 20261209-1038, 20 ns): the median cold pair under FG >= ref + 3 ns
-  (>= ~0.9 ms per frame at the 300k protected calls of cpu.md a.1), or the median "slowest single pair" >= 1000 ns
-  (the presenter holding the lock at the frame boundary).
-  else "NO CHANGE": the item stays where PLAN.md ranks it; this probe samples only the frame boundary, so it cannot show
-  mid-frame contention and cannot close the lever.
 
 --early ABORTs (exit 3): sfilt arms: readout_refly's early check with the levers above (FLY, fps, capped / disagreeing /
 not CPU-bound A/A for sfv, switch confirmations, engagement of the closed blocks), plus no "split filter: ... checked" line
-(the filter refused on this DCS build: nothing to measure). mtlock: early.common, and no mtlock line with probes yet after
-the mark.
+(the filter refused on this DCS build: nothing to measure).
 """
 import argparse
 import datetime as dt
 import json
 import os
 import re
-import statistics
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -76,15 +61,8 @@ sys.path.insert(0, HERE)
 import readout_block1 as rb     # noqa: E402
 import readout_refly as rr      # noqa: E402
 
-SETTLE_S = rr.SETTLE_S
-MIN_LOCK_LINES = 5
-REF_COLD_NS = 20.0              # [M] 20261209-1038 readout-block5.r2.md: MtLockBench, FG off, heavy mission
-RAISE_COLD_NS = 3.0
-RAISE_SLOW_NS = 1000.0
-FG_SHARE_MIN = 0.50
 SRV_OPEN, SRV_CLOSED = 0.30, 0.10
-JOIN_OPEN, JOIN_CLOSED = 0.20, 0.10
-ITEMS = ('sfilt', 'mtlock')
+ITEMS = ('sfilt',)
 
 # ---- the sfilt lever in readout_refly's tables (the ABBA engine is reused unchanged) ------------------------------------
 rr.LEVERS['sfv'] = dict(item='sfilt', section='D3D', key='SplitFilter', on='1', off='0', ini='engine', default='1', verdict=True, cpu=True)
@@ -104,10 +82,6 @@ LATCH_RX = re.compile(r'split filter: off for this session')
 CHECKED_RX = re.compile(r'split filter: \d+ call sites and \d+ FX call-table entries checked')
 SRV_RX = re.compile(r'srv span: slots bound ([\d.]+)/frame .*?identical tail ([\d.]+)/frame')
 SRV_REFUSE_RX = re.compile(r'srv span counter: (.*)$')
-JOIN_RX = re.compile(r'join tail: render chunk ends after the last worker chunk in ([\d.]+)% of joins; .*?per frame ([\d.]+) ms')
-JOINWIN_RX = re.compile(r'join tail: collect window mean ([\d.]+) ms')
-LOCK_RX = re.compile(r'mtlock probe: (\d+) probes in ([\d.]+) s .*?cold median ([\d.]+) ns \(p90 of probe medians ([\d.]+), '
-                     r'slowest single pair ([\d.]+)\), hot \(1024 back to back\) median ([\d.]+) ns')
 
 
 # ---------------------------------------------------------------------------------------------------- sfilt engagement
@@ -210,29 +184,13 @@ def srv_rule(ls):
     return 'R3 SMALL (rank by the per-frame tail)', d
 
 
-def join_rule(ls):
-    v = [(float(m.group(1)), float(m.group(2))) for l in ls for m in [JOIN_RX.search(l)] if m]
-    w = [float(m.group(1)) for l in ls for m in [JOINWIN_RX.search(l)] if m]
-    if not v:
-        return 'F3 NOT RESOLVED (instrument)', 'no "join tail: render chunk ends after ..." line in the suite window'
-    pct, per = v[-1]
-    d = f'render chunk last in {pct:.1f} % of joins, tail {per:.3f} ms/frame' + (f', collect window mean {w[-1]:.3f} ms' if w else '') + \
-        f' (open >= {JOIN_OPEN}, closed < {JOIN_CLOSED})'
-    if per >= JOIN_OPEN:
-        return 'F3 OPEN (design a join-tail lever)', d
-    if per < JOIN_CLOSED:
-        return 'F3 CLOSED with evidence', d
-    return 'F3 SMALL', d
-
-
 def sfilt_tails(arm):
     tl = rb.timed(arm, rb.lines(rb.qvlog(arm)))
     s, e = after_mark(arm, 'tail suite')
     if s is None:
-        return dict(srv=('R3 NOT RESOLVED (instrument)', 'no "tail suite" mark: the suite did not run'),
-                    join=('F3 NOT RESOLVED (instrument)', 'no "tail suite" mark')), tl
+        return dict(srv=('R3 NOT RESOLVED (instrument)', 'no "tail suite" mark: the suite did not run')), tl
     ls = [l for _, l in in_win(tl, s, e)]
-    return dict(srv=srv_rule(ls), join=join_rule(ls)), tl
+    return dict(srv=srv_rule(ls)), tl
 
 
 def latch_in_blocks(arm, tl):
@@ -241,57 +199,6 @@ def latch_in_blocks(arm, tl):
         return None
     s0, e0 = bl[0][4], max(b[3] for b in bl)
     return next(((t, l.strip()) for t, l in tl if s0 <= t <= e0 and LATCH_RX.search(l)), None)
-
-
-# ---------------------------------------------------------------------------------------------------- mtlock
-def lock_lines(ls):
-    return [dict(n=int(m.group(1)), cold=float(m.group(3)), p90=float(m.group(4)), slow=float(m.group(5)), hot=float(m.group(6)))
-            for l in ls for m in [LOCK_RX.search(l)] if m and int(m.group(1)) > 0]
-
-
-def lock_rule(fg, ref_cold=REF_COLD_NS, ref_note='REF_COLD_NS (20261209-1038, FG off)', fg_share=None):
-    """-> (status, notes)."""
-    notes = []
-    if fg_share is not None and fg_share < FG_SHARE_MIN:
-        return 'NOT RESOLVED (not the FG regime)', [f'2X + 3X share {fg_share:.2f} < {FG_SHARE_MIN}']
-    if len(fg) < MIN_LOCK_LINES:
-        return 'NOT RESOLVED (instrument)', [f'{len(fg)} mtlock lines with probes (need {MIN_LOCK_LINES})']
-    cold = statistics.median(x['cold'] for x in fg)
-    p90 = statistics.median(x['p90'] for x in fg)
-    slow = statistics.median(x['slow'] for x in fg)
-    hot = statistics.median(x['hot'] for x in fg)
-    notes.append(f'FG: {len(fg)} lines, cold pair median {cold:.1f} ns, p90 of probe medians {p90:.1f}, slowest single pair (median of lines) '
-                 f'{slow:.1f} ns, hot median {hot:.1f} ns; reference cold {ref_cold:.1f} ns ({ref_note})')
-    notes.append(f'ceiling if the whole difference were per call: ({cold:.1f} - {ref_cold:.1f}) ns x 300-430k calls = '
-                 f'{(cold - ref_cold) * 0.3:.2f}..{(cold - ref_cold) * 0.43:.2f} ms/frame [D]')
-    if cold >= ref_cold + RAISE_COLD_NS or slow >= RAISE_SLOW_NS:
-        return 'RAISE (build the b.1 biased-lock bench first)', notes
-    return 'NO CHANGE (the probe samples the frame boundary only: it cannot close the lever)', notes
-
-
-def mtlock_read(arm, ref=None):
-    tl = rb.timed(arm, rb.lines(rb.qvlog(arm)))
-    s, e = after_mark(arm, 'lock fg')
-    if s is None:
-        return 'NOT RESOLVED (instrument)', ['no "lock fg" mark: the schedule did not run']
-    s = s + dt.timedelta(seconds=SETTLE_S)
-    fg = lock_lines([l for _, l in in_win(tl, s, e)])
-    share = None
-    try:
-        import capcheck as cc
-        c = cc.cadence_share(arm, [(s, e or tl[-1][0])], rb.cadence_seconds(arm))
-        if c:
-            share = c['2X'] + c['3X']
-    except Exception as x:  # the cadence read is a regime check; its failure is said, not hidden
-        return 'NOT RESOLVED (cadence unreadable)', [f'{type(x).__name__}: {x}']
-    ref_cold, ref_note = REF_COLD_NS, 'REF_COLD_NS (20261209-1038, FG off)'
-    if ref:
-        rl = lock_lines(rb.lines(rb.qvlog(ref)))
-        if len(rl) >= MIN_LOCK_LINES:
-            ref_cold, ref_note = statistics.median(x['cold'] for x in rl), f'{os.path.basename(ref)}, {len(rl)} lines'
-    st, notes = lock_rule(fg, ref_cold, ref_note, share)
-    notes.append('FG cadence share (2X + 3X) ' + (f'{share:.2f}' if share is not None else 'n/a (no OFXR seconds)'))
-    return st, notes
 
 
 # ---------------------------------------------------------------------------------------------------- main
@@ -312,54 +219,38 @@ def main(argv=None):
     ap.add_argument('--item', required=True, choices=ITEMS)
     ap.add_argument('--repo', default=r'E:\Storage\Code Projects\DCSControl\.claude\worktrees\r12-integ')
     ap.add_argument('--heavy-mission', default='')
-    ap.add_argument('--ref', default='')
     ap.add_argument('--dcs-logs', default=os.path.join(os.path.expanduser('~'), 'Saved Games', 'DCS', 'Logs'))
     a, _ = ap.parse_known_args(argv)
     out = os.path.join(a.run, f'readout-reopen-{a.item}.md')
     tails = {}
-    if a.item == 'sfilt':
-        base = os.path.join(a.run, 'readout-reopen-sfilt.base.md')
-        rr.main(['--run', a.run, '--item', 'sfilt', '--repo', a.repo, '--dcs-logs', a.dcs_logs, '--out', base]
-                + (['--heavy-mission', a.heavy_mission] if a.heavy_mission else []))
-        with open(os.path.join(a.run, 'readout-refly-sfilt.json'), encoding='utf-8') as fh:
-            st = json.load(fh)['verdict']
-        with open(base, encoding='utf-8') as fh:
-            md = fh.read().replace('# Read-out refly sfilt', '# Read-out reopen sfilt (W3, ABBA engine of readout_refly.py)').split('\n')
-        extra = []
-        v = arm_dir(a.run, 'sfilt', 'sfv')
-        if v:
-            t, tl = sfilt_tails(v)
-            tails = {k: dict(status=x[0], detail=x[1]) for k, x in t.items()}
-            lt = latch_in_blocks(v, tl)
-            if lt and not st.startswith('KILL'):
-                extra.append(f'KILL: the split filter latched off inside the blocks ({lt[0]:%H:%M:%S} {lt[1][:160]}); the ABBA alone said {st}')
-                st = 'KILL'
-            if not any(CHECKED_RX.search(l) for _, l in tl):
-                extra.append('note: no "split filter: ... checked" line in sfv: the filter may have refused on this build')
-            extra += ['', '## Tails of sfv (REPORT)', f'- {t["srv"][0]}: {t["srv"][1]}', f'- {t["join"][0]}: {t["join"][1]}']
-        fgarm = arm_dir(a.run, 'sfilt', 'sffg')
-        if fgarm:
-            notes = []
-            try:
-                rr.report_headroom(fgarm, 'sffg', notes)
-            except Exception as x:
-                notes.append(f'{type(x).__name__}: {x}')
-            extra += ['', '## sffg (REPORT, pilot FG regime on the ramp: headroom only)'] + [f'- {n}' for n in notes if n]
-        md = [(f'**Verdict: {st}**' if l.startswith('**Verdict:') else l) for l in md] + extra
-    else:
-        v = arm_dir(a.run, 'mtlock', 'lkfg')
-        if not v:
-            st, notes = 'NO DATA', ['no mtlock_lkfg arm folder']
-        else:
-            errs = rb.arm_errors([v])
-            st, notes = mtlock_read(v, a.ref or None)
-            if errs:
-                notes.insert(0, f'the rig reports: {errs[0][1][:200]}')
-                if st.startswith('NOT RESOLVED'):
-                    st = 'NO DATA'
-        md = [f'# Read-out reopen mtlock: {os.path.basename(os.path.normpath(a.run))}', '',
-              f'Written {dt.datetime.now():%Y-%m-%d %H:%M} by readout_reopen.py (criteria pre-registered in its docstring).', '',
-              f'**Verdict: {st}**', ''] + [f'- {n}' for n in notes]
+    base = os.path.join(a.run, 'readout-reopen-sfilt.base.md')
+    rr.main(['--run', a.run, '--item', 'sfilt', '--repo', a.repo, '--dcs-logs', a.dcs_logs, '--out', base]
+            + (['--heavy-mission', a.heavy_mission] if a.heavy_mission else []))
+    with open(os.path.join(a.run, 'readout-refly-sfilt.json'), encoding='utf-8') as fh:
+        st = json.load(fh)['verdict']
+    with open(base, encoding='utf-8') as fh:
+        md = fh.read().replace('# Read-out refly sfilt', '# Read-out reopen sfilt (W3, ABBA engine of readout_refly.py)').split('\n')
+    extra = []
+    v = arm_dir(a.run, 'sfilt', 'sfv')
+    if v:
+        t, tl = sfilt_tails(v)
+        tails = {k: dict(status=x[0], detail=x[1]) for k, x in t.items()}
+        lt = latch_in_blocks(v, tl)
+        if lt and not st.startswith('KILL'):
+            extra.append(f'KILL: the split filter latched off inside the blocks ({lt[0]:%H:%M:%S} {lt[1][:160]}); the ABBA alone said {st}')
+            st = 'KILL'
+        if not any(CHECKED_RX.search(l) for _, l in tl):
+            extra.append('note: no "split filter: ... checked" line in sfv: the filter may have refused on this build')
+        extra += ['', '## Tails of sfv (REPORT)', f'- {t["srv"][0]}: {t["srv"][1]}']
+    fgarm = arm_dir(a.run, 'sfilt', 'sffg')
+    if fgarm:
+        notes = []
+        try:
+            rr.report_headroom(fgarm, 'sffg', notes)
+        except Exception as x:
+            notes.append(f'{type(x).__name__}: {x}')
+        extra += ['', '## sffg (REPORT, pilot FG regime on the ramp: headroom only)'] + [f'- {n}' for n in notes if n]
+    md = [(f'**Verdict: {st}**' if l.startswith('**Verdict:') else l) for l in md] + extra
     with open(out, 'w', encoding='utf-8') as fh:
         fh.write('\n'.join(md) + '\n')
     with open(os.path.join(a.run, f'readout-reopen-{a.item}.json'), 'w', encoding='utf-8') as fh:
@@ -372,21 +263,10 @@ def main(argv=None):
 def early_check(argv):
     import early
     a = early.args(argv)
-    if a.item == 'sfilt':
-        tl = rb.timed(a.arm, rb.lines(rb.qvlog(a.arm)))
-        if not any(CHECKED_RX.search(l) for _, l in tl):
-            return early.finish(['no "split filter: ... checked" line: the filter refused on this DCS build (nothing to measure)'], [])
-        a2 = [x for x in argv]
-        return rr.early_check(a2)
-    probs, info = early.common(a.arm, a.min_fps)
     tl = rb.timed(a.arm, rb.lines(rb.qvlog(a.arm)))
-    s, _ = after_mark(a.arm, 'lock fg')
-    got = lock_lines([l for t, l in tl if s is None or t >= s])
-    if not got:
-        probs.append('no "mtlock probe" line with probes since the mark "lock fg" (SubmitThread / MtLockBench not in effect)')
-    else:
-        info.append(f'{len(got)} mtlock line(s) with probes')
-    return early.finish(probs, info)
+    if not any(CHECKED_RX.search(l) for _, l in tl):
+        return early.finish(['no "split filter: ... checked" line: the filter refused on this DCS build (nothing to measure)'], [])
+    return rr.early_check(list(argv))
 
 
 if __name__ == '__main__':

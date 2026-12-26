@@ -18,7 +18,7 @@
 #              guard (Q45 PASS) on a package built before it (cand-r12d): without the guard SplitFilter=0 also drops the
 #              ChainFast / ShaderFast re-arm, and F vs OFF mixes them in.
 #   -Scene census|heavy (2026-12-12 evening, after rounds 0816 / 0825 / 0840 and before any flight with it; the verdict
-#              rule is unchanged): the mission. heavy_germany_f4 stayed CPU-bound at rungs 1 and 2 (render thread 97 % busy,
+#              rule is unchanged): the mission. heavy_germany_f4 stayed CPU-bound (at "rungs 1 and 2", which changed nothing: see $rungs; render thread 97 % busy,
 #              GPU share 0.00-0.01 of the A/A seconds), so the regime gate could never pass there; census_f4_germany_f2
 #              (the 12-06 flat A/B's mission) gave GPU-limited perf lines at focus 1.125 already (round 20261212-0628:
 #              46 GPU, 94 mixed, 16 CPU). Default census; the regime gate still decides each start.
@@ -46,7 +46,9 @@ function Sw([string]$W) {
   $script:key = $nk; $script:ops = $no
   if ($set.Count) { KeyStep 'D3D' $set }
 }
-$rungs = @{ 1 = @{ quadFocusScale = 1.5 }; 2 = @{ quadFocusScale = 1.75 }; 3 = @{ quadFocusScale = 1.75; peripheralScale = 0.30 } }
+# 2026-12-16: the rungs were profile keys (quadFocusScale, peripheralScale), which do nothing while the profile takes its focus area from Pimax Play: every start
+# before this date flew the pilot's own resolution. Now they are written into the run's own copy of Quad Views' settings.cfg.
+$rungs = @{ 1 = [ordered]@{ focus_multiplier = '1.5' }; 2 = [ordered]@{ focus_multiplier = '1.75' }; 3 = [ordered]@{ focus_multiplier = '1.75'; peripheral_multiplier = '0.30' } }
 
 $st = @(Lead) + @(Mark 'settle' 20)
 if ($Arm -eq 'sgx') {
@@ -88,9 +90,10 @@ if ($Arm -eq 'sgx') {
     }
   }
   $st += @(Sw 'f') + @(Step 'mark' @{ label = 'end' })
-  $prof = @{ frameGen = 'Off'; neuralRendering = $false; foveatedDlss = $false } + $rungs[[int]$Rung]
+  $prof = @{ frameGen = 'Off'; neuralRendering = $false; foveatedDlss = $false }
 }
 $armObj = New-Arm $Arm $Scene_ $st $prof $(if ($Arm -eq 'sgx') { 400 } else { 60 })
+if ($Arm -ne 'sgx') { $armObj | Add-Member -NotePropertyName quadviews -NotePropertyValue ([pscustomobject]$rungs[[int]$Rung]) -Force }
 $cum = Get-Content -LiteralPath (Join-Path $Live 'block5\cum_heavy.json') -Raw | ConvertFrom-Json
 $d3d = [ordered]@{}; foreach ($p in $cum.engineIniPre.D3D.PSObject.Properties) { $d3d[$p.Name] = [string]$p.Value }
 $d3d['SplitFilter'] = '1'; $d3d['SplitFilterOps'] = '0x4ff'

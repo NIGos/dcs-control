@@ -5,7 +5,7 @@
 #           open by then, fgoffset-nodlss and tcull-low. TEST-METHOD.md 4, 2026-12-16
 #   rel     rcsmoke, verify, defprofile, stock, soak: the gates of fly-r12k-queue.ps1 (smoke PASS and check_treeswait, then verify PASS).
 #           -Release last (default), first (before the research), after:<part>, none
-#   only with -With: smoke-census, towncensus, tprefetch, plean, fgoffset, thold
+#   only with -With: smoke-census, towncensus, plean, fgoffset, thold
 #   second pass, one time only: a part that the A/A, a window in front of DCS or user input spoiled; then a part whose gate is open only now
 # A start that fails its first three minutes or loses the view is flown once more at once, then the next question comes.
 # Headset: it stays awake between the rounds (DCSC_HEADSET_FILE, go-fgdiag.ps1); headset-back.ps1 puts it back at the end and after a part that failed.
@@ -48,7 +48,7 @@ function New-Part([string]$Name, [string]$Kind, [string]$Item, [double]$Extra) {
 }
 $Research = @((New-Part 'smoke-ramp' 'res' 'keysmoke' 6), (New-Part 'owncockpit' 'res' 'owncockpit' 15), (New-Part 'rampfg' 'res' 'fgoffset' 6), (New-Part 'scope' 'res' 'scope' 6),
   (New-Part 'fgcpu' 'res' 'fgcpu' 16), (New-Part 'ccull-heavy' 'res' 'ccull-heavy' 6), (New-Part 'ccull-low' 'res' 'ccull-low' 6), (New-Part 'fgoffset-nodlss' 'res' 'fgoffset' 6), (New-Part 'tcull-low' 'res' 'tcull-low' 6))
-$More = @((New-Part 'smoke-census' 'res' 'keysmoke' 6), (New-Part 'towncensus' 'res' 'towncensus' 8), (New-Part 'tprefetch' 'res' 'tprefetch' 6), (New-Part 'plean' 'res' 'plean' 6), (New-Part 'thold' 'res' 'thold' 6), (New-Part 'fgoffset' 'res' 'fgoffset' 6))
+$More = @((New-Part 'smoke-census' 'res' 'keysmoke' 6), (New-Part 'towncensus' 'res' 'towncensus' 8), (New-Part 'plean' 'res' 'plean' 6), (New-Part 'thold' 'res' 'thold' 6), (New-Part 'fgoffset' 'res' 'fgoffset' 6))
 $Rel = @((New-Part 'rcsmoke' 'r12k' 'rcsmoke' 6), (New-Part 'verify' 'r12k' 'verifyr12' 8), (New-Part 'defprofile' 'r12k' 'defprofile' 6), (New-Part 'stock' 'r12k' 'stockall' 6), (New-Part 'soak' 'r12k' 'soak' 6))
 $Needs = @{ towncensus = 'smoke-census'; scope = 'smoke-ramp'; 'ccull-heavy' = 'smoke-ramp'; 'ccull-low' = 'ccull-heavy'; 'fgoffset-nodlss' = 'rampfg'; 'tcull-low' = 'rampfg'; verify = 'rcsmoke'; defprofile = 'verify'; stock = 'verify'; soak = 'verify' }
 $IfAsked = 'ccull-low', 'fgoffset-nodlss', 'tcull-low'   # another part's answer decides whether their question exists: not flown for that reason is not "not done"
@@ -209,7 +209,7 @@ function Wait-Idle([string]$What) {
 }
 function Test-Events([string]$When) {   # '' or why to stop
   $now = Get-Date; try { $e = @((Get-BadEvents $script:since $TestEvents) | Where-Object { $_ }) } catch { return "${When}: the event log cannot be read ($($_.Exception.Message))" }
-  if ($e.Count) { return "${When}: a new driver event or blue screen ($($e -join '; '))" }; $script:since = $now; ''
+  if ($e.Count) { return "${When}: a new driver event or blue screen ($($e -join '; '))" }; $x = Get-PowerCut $script:since $TestEvents; if ($x) { Say "    $x" }; $script:since = $now; ''
 }
 function Test-Done([string]$Name) { @($rows | Where-Object { $_.part -eq $Name -and $_.done }).Count -gt 0 }
 # The gates of the release parts, as in fly-r12k-queue.ps1; the research gates are the queue's.
@@ -267,7 +267,7 @@ function Invoke-Part($Part, [int]$Try) {
   # stand-stills of DCS that the flight went on after (run-scenario-fgdiag.ps1): named, the reader's own checks judge them
   $hit = @($rounds | ForEach-Object { Get-ChildItem -LiteralPath (Join-Path $_.FullName 'rig') -Recurse -Filter 'run.json' -File -ErrorAction SilentlyContinue } | ForEach-Object { try { (Read-Text $_.FullName | ConvertFrom-Json).hitches } catch { } } | Where-Object { $_ })
   if ($hit.Count) { $r.verdict += "; DCS stood still $($hit.Count) time(s): $(($hit | ForEach-Object { $_.longest }) -join '; ')" }
-  $sn = $(if ($rounds.Count) { Get-StallNote @($rounds.FullName) } else { '' }); if ($sn) { $r.verdict += "; $sn" }; $dn = $(if ($rounds.Count) { Get-StartNote @($rounds.FullName) } else { '' }); if ($dn) { $r.verdict += "; $dn" }   # a report only
+  $sn = $(if ($rounds.Count) { Get-StallNote @($rounds.FullName) } else { '' }); if ($sn) { $r.verdict += "; $sn" }; $dn = $(if ($rounds.Count) { Get-StartNote @($rounds.FullName) } else { '' }); if ($dn) { $r.verdict += "; $dn" }; $gn = $(if ($rounds.Count) { Get-GpuNote @($rounds.FullName) } else { '' }); if ($gn) { $r.verdict += "; $gn" }   # a report only
   # a rig that died in its round left the PC as the flight had it
   foreach ($q in $rounds) { $q1 = Read-Text (Join-Path $q.FullName 'steps-agent.log')
     if ($q1 -match 'quiet: no build or test' -and $q1 -notmatch 'FINISH DONE' -and (Test-Held)) { $x.back = $false

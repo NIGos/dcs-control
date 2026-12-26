@@ -13,6 +13,7 @@ foreach ($n in 'Get-MissionViews', 'Get-ViewSeen', 'Test-ViewByMission', 'Stop-F
 $tmp = Join-Path ([IO.Path]::GetTempPath()) "view-$PID"; New-Item -ItemType Directory -Force $tmp | Out-Null
 function Note([string]$m) { $script:notes += "$m`n" }
 function Assert-NotFrozen($r) { }
+function Wait-Frames($r) { $false }   # DCS draws all the time here
 # The stand-in: 10 rows a second. $Own "15:air,20:cockpit" = the mission's own views by its time; $Deaf: so many commands it does not obey.
 $dcs = {
   param($Dir, $From, $Own, $Deaf)

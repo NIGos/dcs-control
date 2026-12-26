@@ -243,7 +243,10 @@ internal static class SharedFile
     /// <summary>The whole file as text (a byte order mark is left out).</summary>
     public static string ReadText(string path) { using var reader = new StreamReader(Open(path)); return reader.ReadToEnd(); }
 
-    private static FileStream Open(string path) => new(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+    /// <summary>The stream itself, for a reader that needs more than the head, the tail or the whole text. The defaults are
+    /// those of <see cref="FileStream"/>.</summary>
+    internal static FileStream Open(string path, int buffer = 4096, FileOptions options = FileOptions.None) =>
+        new(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, buffer, options);
 }
 
 public static class FileProblem

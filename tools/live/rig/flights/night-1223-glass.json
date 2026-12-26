@@ -1,0 +1,69 @@
+{
+ "how": "2026-12-23, written before the flight. rule net: the user's rule, readout_levers.py; defaults shipped: what a user of 0.8 has, fly-r12-levers.ps1. I9, what our own picture options cost one by one in a scene where the GPU is the limit: ON minus OFF of the frame interval with bounds, no verdict (nothing is switched off for users by it). colour: off against Enhanced; glare, blur: on top of Enhanced; night: G vision and night tone together (by day and without g both should cost nothing). FOCUS 1.5 (added 2026-12-23 behind round 20261223-0137, which sat at the headset limit of 90 fps, 11.1 ms): Quad Views renders the focus views with focus_multiplier 1.5 instead of the user 1.2 (2440 instead of 1952 wide, 56 % more pixels) in the whole start, so in both arms alike; expected 13 to 15 ms from the GPU map 20261222-0506. The periphery and every engine key stay as users have them. early_limit.py ends a start within 3 % of the headset interval (INVALID). What an option costs per focus pixel is so 56 % more than at the user size.",
+ "rule": "net",
+ "focus": "1.5",
+ "defaults": "shipped",
+ "levers": [
+  {
+   "name": "colour",
+   "scene": "glass",
+   "off": {
+    "Color/Mode": "0"
+   },
+   "on": {
+    "Color/Mode": "2"
+   },
+   "minutes": 5.4,
+   "warmSec": 0,
+   "judge": "cost",
+   "start": {
+    "D3D/ComputeCull": "0"
+   }
+  },
+  {
+   "name": "glare",
+   "scene": "glass",
+   "off": {
+    "Color/Mode": "2",
+    "ColorEnhanced/Glare": "0"
+   },
+   "on": {
+    "Color/Mode": "2",
+    "ColorEnhanced/Glare": "1"
+   },
+   "minutes": 5.4,
+   "warmSec": 0,
+   "judge": "cost"
+  },
+  {
+   "name": "blur",
+   "scene": "glass",
+   "off": {
+    "VrFx/GazeDof": "0"
+   },
+   "on": {
+    "VrFx/GazeDof": "1"
+   },
+   "minutes": 5.4,
+   "warmSec": 0,
+   "judge": "cost"
+  },
+  {
+   "name": "night",
+   "scene": "glass",
+   "off": {
+    "Color/Mode": "2",
+    "ColorEnhanced/NightVision": "0",
+    "VrFx/GVision": "0"
+   },
+   "on": {
+    "Color/Mode": "2",
+    "ColorEnhanced/NightVision": "1",
+    "VrFx/GVision": "1"
+   },
+   "minutes": 5.4,
+   "warmSec": 0,
+   "judge": "cost"
+  }
+ ]
+}

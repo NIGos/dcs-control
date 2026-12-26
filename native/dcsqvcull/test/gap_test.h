@@ -339,8 +339,7 @@ void Draws() {
         std::lock_guard<std::mutex> lock(gap::g_w2Mu);
         if (gap::g_w2Agg.frames >= frames) return true;
       }
-      r.ctx->Flush();
-      Sleep(1);
+      gpttest::WaitGpuIdle(r.dev, r.ctx);
       gap::W2Frame();
     }
     return false;

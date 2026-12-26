@@ -41,6 +41,7 @@ RUN = re.compile(r'empty items skip: run frames=(\d+) .*?interval_ms=([\d.]+) .*
 KILL = re.compile(r'empty items skip: KILLED: (.*)')
 OUTSIDE = re.compile(r'a vtable slot|took too long|StreamDedupe is off')  # not the lever's own: no verdict from it
 LEVER = re.compile(r'empty items lever: (on, |off)')
+LEVER_ON = re.compile(r'empty items lever: on, ')
 REFUSED = re.compile(r'empty items lever: (not started: .*|no list from.*|no recording.*|the list goes.*|recordings ended.*|a mission event.*)')
 CHECK = re.compile(r'empty items skip: (?:check|control) phase=')
 DONE = re.compile(r'empty items skip: check done .*left_out=(\d+)')
@@ -83,10 +84,13 @@ def state(tl, rx, t):
 
 
 def runs(tl):
-    """[(start, end, items, left out, frames)] of the lever's run windows that left items out."""
-    out = []
+    """[(start, end, items, left out, frames)] of the lever's run windows that left items out. 2026-12-23: not those stamped as the lever goes on (within 0.1 s):
+    they are the rest of the window that the 'off' before cut, printed late, so their time is wrong (round 20261223-0230, block 5)."""
+    out, on = [], [t for t, l in tl if LEVER_ON.search(l)]
     for t, l in tl:
         m = RUN.search(l)
+        if m and any(abs((t - x).total_seconds()) <= 0.1 for x in on):
+            continue
         if m and float(m.group(4)) > 0:
             out.append((t - S(int(m.group(1)) * float(m.group(2)) / 1000), t, float(m.group(3)), float(m.group(4)), int(m.group(1))))
     return out

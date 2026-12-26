@@ -3,8 +3,8 @@
 #   pwsh -NoProfile -File tools\live\run-reader-tests.ps1 [-Filter smoke]
 param([string]$Filter = '')
 # These read scenario files, plans or rounds that live only under artifacts (copy the readers next to them to run them), or need arguments.
-$elsewhere = 'test_a2v2.py', 'test_gen_cheekyini.py', 'test_readout_block3.py', 'test_readout_block4.py', 'test_readout_block5.py', 'test_readout_factorial.py',
-  'test_readout_water.py', 'test_stacks_xb.py', 'test_callreplay_min_frames.py', 'test_callreplay_own_wait.py'
+$elsewhere = 'test_readout_block3.py', 'test_readout_block4.py', 'test_readout_block5.py', 'test_readout_factorial.py',
+  'test_stacks_xb.py', 'test_callreplay_min_frames.py', 'test_callreplay_own_wait.py'
 (Get-Process -Id $PID).PriorityClass = 'BelowNormal'
 $py = $(if ($env:DCSC_PYTHON) { $env:DCSC_PYTHON } else { (Get-Command py, python -ErrorAction SilentlyContinue | Select-Object -First 1).Source })
 $files = @(Get-ChildItem (Join-Path $PSScriptRoot 'readers'), (Join-Path (Split-Path $PSScriptRoot) 'fgpace') -Filter 'test_*.py') + @(Get-Item (Join-Path $PSScriptRoot 'rig\flights\test-queue.ps1'), (Join-Path $PSScriptRoot 'rig\flights\test-mix.ps1'))

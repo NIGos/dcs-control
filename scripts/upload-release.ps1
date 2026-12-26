@@ -64,9 +64,9 @@ function Get-SourceCommit {
     if ($changes.Count) { "$head-dirty" } else { $head }
 }
 # The updater's version rules (ReleaseVersion): a tag the app ignores is never uploaded, and "newer" is what it means
-# by newer (0.7.4-preview.2 above 0.7.4-preview.1, a release above its previews).
+# by newer (0.7.4-preview.2 above 0.7.4-preview.1, a release above its previews): Select-NotOlder.
 . (Join-Path $PSScriptRoot 'release-version.ps1')
-function Test-Newer([string]$a, [string]$b) { (Compare-ReleaseVersion $a $b) -gt 0 }
+. (Join-Path $PSScriptRoot 'source-commit.ps1')  # Get-OriginTagCommit
 
 if ($RecordTested) {
     if (-not $Commit) { $Commit = Get-SourceCommit }
@@ -244,10 +244,7 @@ function Get-LocalTagCommit {
 }
 function Get-RemoteTagCommit {
     if ($fixture) { return [string]$(if ($fixture.remoteTags) { $fixture.remoteTags[$Tag] }) }
-    $lines = @(& git -C $workspaceRoot ls-remote origin "refs/tags/$Tag" "refs/tags/$Tag^{}" 2>$null)
-    if ($LASTEXITCODE -ne 0) { throw "git ls-remote origin failed ($LASTEXITCODE): the tag $Tag on origin could not be read." }
-    $refs = @{}; foreach ($line in $lines) { $sha, $ref = "$line" -split '\s+', 2; if ($ref) { $refs[$ref.Trim()] = $sha.Trim() } }
-    if ($refs.Contains("refs/tags/$Tag^{}")) { $refs["refs/tags/$Tag^{}"] } elseif ($refs.Contains("refs/tags/$Tag")) { $refs["refs/tags/$Tag"] } else { '' }
+    Get-OriginTagCommit $workspaceRoot $Tag
 }
 $tagCommit = Get-LocalTagCommit; $remoteTagCommit = Get-RemoteTagCommit
 if ($tagCommit -and $tagCommit -ne $tested.commit) { throw "The local tag $Tag points at $tagCommit, not at the tested commit $($tested.commit)." }
@@ -262,8 +259,8 @@ $releases = if ($fixture) { @($fixture.releases) } else {
     if ($LASTEXITCODE -ne 0) { throw "gh release list failed ($LASTEXITCODE)." }
     @($listed | ConvertFrom-Json -AsHashtable)
 }
-$newer = @($releases | Where-Object { -not $_.isDraft -and $_.tagName -ne $Tag -and (ConvertTo-ReleaseVersion $_.tagName) -and -not (Test-Newer $version ($_.tagName -replace '^v', '')) })
-if ($newer.Count) { throw "$version is not newer than the published release$(if ($newer.Count -gt 1) { 's' }) $(($newer | ForEach-Object { $_.tagName }) -join ', '). Raise the version in Directory.Build.props." }
+$newer = @(Select-NotOlder $version $Tag @($releases | Where-Object { -not $_.isDraft } | ForEach-Object { $_.tagName }))
+if ($newer.Count) { throw "$version is not newer than the published release$(if ($newer.Count -gt 1) { 's' }) $($newer -join ', '). Raise the version in Directory.Build.props." }
 # This release's files and whether it is still a draft, through the same seam (the fixture's release entry, or gh).
 if ($fixture) {
     $assets = @(@($fixture.assets[$Tag]) | Where-Object { $_ })

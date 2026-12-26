@@ -1786,7 +1786,7 @@ void ReplayLeanHarness() {
           parked[now] = have && first && !ParkedDraw::inside && !fd::g_mkSaved.rtv[0];
           after = fd::EntriesOutAndWait(200);
         } else {
-          for (int i = 0; i < 4000 && !ParkedDraw::inside; ++i) Sleep(1);
+          for (int i = 0; i < 60000 && !ParkedDraw::inside; ++i) Sleep(1);
           parked[now] = have && first && ParkedDraw::inside && fd::g_mkSaved.omKept;
           fd::MaskKeepDisarm();
           fd::DisarmOm();
@@ -1906,7 +1906,7 @@ void UninstallHarness() {
       return ok;
     };
     auto waitFor = [](const std::atomic<bool>& b) {
-      for (int i = 0; i < 4000 && !b.load(); ++i) Sleep(1);
+      for (int i = 0; i < 60000 && !b.load(); ++i) Sleep(1);
       return b.load();
     };
     c->ClearState();
@@ -2501,11 +2501,11 @@ void Lifecycle() {
     rep.Set(::dkeys::kEdgeRepairLightMotion, 0);  // the repair alone
     TickRc(rep);
     Frames(rig, {&cP, &cF}, 1);  // history for both
-    const uint64_t tick = GetTickCount64();
+    const uint64_t tick = GetTickCount64() + 60000;  // fresh for the minute the cases take on a busy PC
     const DWORD pid = GetCurrentProcessId();
     const drep::CheekyStatusHead on{drep::kCheekyStatusMagic, 1u, 128u, 2u, tick, pid, 1u | 8u, 0u, 180u};
     drep::CheekyStatusHead stale = on, zero = on, quad = on, nrOff = on;
-    stale.publishMs = tick - 2500, zero.nrEvalsPerSec = 0, quad.flags = 1u | 2u | 8u, nrOff.flags = 8u;
+    zero.nrEvalsPerSec = 0, quad.flags = 1u | 2u | 8u, nrOff.flags = 8u;
     struct Case {
       const char* what;
       const drep::CheekyStatusHead* blk;

@@ -201,7 +201,7 @@ void Live() {
 // R48: a thread id that one of our threads had and a foreign thread (kernel32 code) has now.
 void IdReuse() {
   ResolveOurs();
-  HANDLE t = CreateThread(nullptr, 0, reinterpret_cast<LPTHREAD_START_ROUTINE>(&SleepEx), reinterpret_cast<void*>(3000),
+  HANDLE t = CreateThread(nullptr, 0, reinterpret_cast<LPTHREAD_START_ROUTINE>(&SleepEx), reinterpret_cast<void*>(600000),
                           0, nullptr);
   if (!t) return;
   const DWORD tid = GetThreadId(t);
@@ -225,8 +225,7 @@ void IdReuse() {
   const ThreadInfo after = Query(tid);
   Check(!visited && after.ok && after.affinity == static_cast<uint64_t>(proc),
         "R48 threads: a reused thread id (now a foreign thread) is neither placed nor restored");
-  TerminateThread(t, 0);
-  CloseHandle(t);
+  CloseHandle(t);  // left asleep: ended by force before it has started (a busy PC) it keeps a lock of the loader, and the process never ends
   g_startOf.clear();
 }
 

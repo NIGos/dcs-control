@@ -26,6 +26,52 @@ function Get-StartNote([string[]]$Round) {
           "$(Split-Path $f.DirectoryName -Leaf): D3D12Core.dll at $($j.d3d12core.base), $($j.d3d12core.action); the fix's lines: $(if ($x.Count) { $x -join ', ' } else { 'none' })" } } })
   $(if ($n.Count) { "STARTS WITH D3D12Core.dll OUTSIDE 7FF: $($n -join '; ')" } else { '' })
 }
+# The GPU's state as the rounds wrote it (gpu.json, go-fgdiag.ps1). What differs between two looks, in words; '' = the same.
+$GpuFields = [ordered]@{ driver = 'driver'; powerLimitW = 'power limit (W)'; defaultLimitW = 'default limit (W)'; maxGraphicsMhz = 'maximum graphics clock (MHz)'; maxMemoryMhz = 'maximum memory clock (MHz)' }
+$GpuWantW = 480   # the pilot's own power limit, wanted (2026-12-16). Looked at, never set
+function Get-LimitWord($W) { $(if ([double]$W -eq $GpuWantW) { "as expected" } else { "NOT THE $GpuWantW W EXPECTED" }) }
+# The limit as it reads now, said before the first flight. A word, no stop. $Smi: tests.
+function Get-LimitNow([string]$Smi = $(if ($env:DCSC_TEST_SMI) { $env:DCSC_TEST_SMI } else { Join-Path $env:WINDIR 'System32\nvidia-smi.exe' })) {
+  $v = $(try { ([string](& $Smi --query-gpu=power.limit --format=csv,noheader,nounits 2>$null | Select-Object -First 1)).Trim() } catch { '' })
+  if ($v -notmatch '^[\d.]+$') { return "GPU power limit: cannot be read ($GpuWantW W expected)" }; "GPU power limit: $v W, $(Get-LimitWord $v)"
+}
+function Read-Gpu([string]$Round) { try { @(Get-Content -LiteralPath (Join-Path $Round 'gpu.json') -Raw -ErrorAction Stop | ConvertFrom-Json) } catch { } }
+function Compare-Gpu($A, $B) { @(foreach ($f in $GpuFields.Keys) { if ([string]$A.$f -ne [string]$B.$f) { "$($GpuFields[$f]) $($A.$f) -> $($B.$f)" } }) -join ', ' }
+# What changed within one round, from each look to the next; '' = nothing, or not known.
+function Get-GpuChange([string]$Round) {
+  $p = @(Read-Gpu $Round | Where-Object { -not $_.error }); @(for ($i = 1; $i -lt $p.Count; $i++) { $d = Compare-Gpu $p[$i - 1] $p[$i]; if ($d) { "$d ($($p[$i - 1].when) $(([datetime]$p[$i - 1].at).ToString('HH:mm')) to $($p[$i].when) $(([datetime]$p[$i].at).ToString('HH:mm')))" } }) -join '; '
+}
+# One sentence beside the verdict of these rounds. '' = rounds from before 2026-12-16 19:30, which did not write it down.
+function Get-GpuNote([string[]]$Round) {
+  @(foreach ($r in $Round) {
+      $p = @(Read-Gpu $r); if (-not $p.Count) { continue }; $ok = @($p | Where-Object { -not $_.error }); $c = Get-GpuChange $r; $n = Split-Path $r -Leaf
+      if ($c) { "GPU LIMITS CHANGED WITHIN THE ROUND ${n}: $c. ITS GPU FIGURES ARE INVALID" }
+      elseif (-not $ok.Count) { "GPU state of ${n}: not known ($($p[0].error))" }
+      else { "GPU state of ${n}: power limit $($ok[-1].powerLimitW) W, $(Get-LimitWord $ok[-1].powerLimitW) (default $($ok[-1].defaultLimitW) W), driver $($ok[-1].driver), maximum clocks $($ok[-1].maxGraphicsMhz) / $($ok[-1].maxMemoryMhz) MHz$(if ($p[0].error -or $p[-1].error -or $p[-1].when -ne 'end') { ', not read at both its start and its end' } else { ', the same at its start and its end' })" }
+    }) -join '; '
+}
+# The same from round to round, oldest first: each change named, or one line that there was none.
+function Get-GpuBetween([string[]]$Round) {
+  $last = $null; $n = 0; $said = $false
+  foreach ($r in $Round) {
+    $ok = @(Read-Gpu $r | Where-Object { -not $_.error }); if (-not $ok.Count) { "GPU state of $(Split-Path $r -Leaf): not known"; $said = $true; continue }
+    if ($last) { $d = Compare-Gpu $last.gpu $ok[0]; if ($d) { $said = $true; "GPU LIMITS CHANGED BETWEEN $(Split-Path $last.round -Leaf) AND $(Split-Path $r -Leaf): $d. Their GPU figures do not compare" } }
+    $c = Get-GpuChange $r; if ($c) { $said = $true; "GPU LIMITS CHANGED WITHIN $(Split-Path $r -Leaf): $c" }; $last = @{ round = $r; gpu = $ok[-1] }; $n++
+  }
+  if ($last -and -not $said) { "GPU state: power limit $($last.gpu.powerLimitW) W, $(Get-LimitWord $last.gpu.powerLimitW) (default $($last.gpu.defaultLimitW) W), driver $($last.gpu.driver), the same in all $n round(s)" }
+}
+# A verdict that rests on times is none when the GPU's limits changed under it. A smoke, the verify and the soak judge lines, legs and the exit: theirs stands, the note says the rest.
+function Get-GpuVerdict([string]$Round, [string]$Item, [string]$Verdict) {
+  if ($Item -in 'rcsmoke', 'verifyr12', 'soak', 'defprofile', 'keysmoke' -or $Verdict -cmatch '^(INVALID|NO DATA|NO READ-OUT|READ LATER|$)') { return $Verdict }
+  $c = Get-GpuChange $Round; if ($c) { "INVALID (the GPU's limits changed within the round: $c); the reader said: $Verdict" } else { $Verdict }
+}
+# The DLLs of other programs that the runner saw in DCS (run.json modules, dcs-modules.ps1; a scenario with listModules, the smoke). A report. '' = not looked.
+function Get-ModuleNote([string[]]$Round) {
+  $all = @(foreach ($q in $Round) { foreach ($f in @(Get-ChildItem -Path (Join-Path $q 'rig\*\run.json') -File -ErrorAction SilentlyContinue)) { try { (Get-Content -LiteralPath $f.FullName -Raw | ConvertFrom-Json).modules | Where-Object { $_ } } catch { } } })
+  if (-not $all.Count) { return '' }; $ok = @($all | Where-Object { -not $_.error }); if (-not $ok.Count) { return "modules in DCS: not read ($($all[0].error))" }
+  $o = @($ok | ForEach-Object { $_.others } | Where-Object { $_ } | Sort-Object -Unique); $g = @($ok | ForEach-Object { $_.gpuTweak } | Where-Object { $_ } | Sort-Object -Unique)
+  "modules in DCS: GPU Tweak III $(if ($g.Count) { "IS IN IT: $($g -join ', ')" } else { 'none' }) ($($ok.Count) look(s)$(if ($ok[-1].gpuTweakRuns) { ", its programs run: $($ok[-1].gpuTweakRuns -join ', ')" } else { ', it does not run' })); of other programs: $(if ($o.Count) { $o -join ', ' } else { 'none' })"
+}
 function Get-Candidate([string]$Trial) {
   $man = Join-Path $Trial 'release-manifest.json'; $pay = Join-Path $Trial 'files\components\dcsqvcull\DcsQvCullPayload.dll'
   $c = ''; try { $c = [string](Get-Content -LiteralPath $man -Raw -ErrorAction Stop | ConvertFrom-Json).commit } catch { }
@@ -33,7 +79,7 @@ function Get-Candidate([string]$Trial) {
   [pscustomobject]@{ commit = $c; payload = $h; trial = $Trial }
 }
 function Write-Last([string]$File, [string]$Item, [string]$Round, [string]$Verdict, [string]$Trial, [string]$FlownPayload) {
-  $c = Get-Candidate $Trial
+  $c = Get-Candidate $Trial; if ($Round -and (Test-Path -LiteralPath $Round)) { $Verdict = Get-GpuVerdict $Round $Item $Verdict }
   if ($FlownPayload -and (Test-Path -LiteralPath $FlownPayload)) { $c.payload = (Get-FileHash -LiteralPath $FlownPayload -Algorithm SHA256).Hash.ToLowerInvariant() }
   New-Item -ItemType Directory -Force (Split-Path $File) | Out-Null
   $r = [ordered]@{ item = $Item; round = $Round; verdict = $Verdict; at = (Get-Date).ToString('s'); commit = $c.commit; payload = $c.payload }

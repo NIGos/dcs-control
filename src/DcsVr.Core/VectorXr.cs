@@ -23,9 +23,6 @@ public static class VectorXr
     public const string DisableVariable = "DISABLE_XR_APILAYER_DIENERTECH_VECTORXR";
     /// <summary>VectorXR's own override of its settings file; DCS started by DCS Control inherits the app's value.</summary>
     public const string ConfigVariable = "VECTORXR_CONFIG_PATH";
-    /// <summary>The settings layout this reader knows (VectorXR 0.21, "version": 3). Another version is still read when
-    /// the parts used here are where they were; otherwise the check asks the pilot to look in VectorXR.</summary>
-    public const int KnownVersion = 3;
 
     public static bool Is(LayerFact layer) => string.Equals(layer.Name, LayerName, StringComparison.OrdinalIgnoreCase);
 
@@ -62,7 +59,7 @@ public static class VectorXr
         {
             if (!File.Exists(path)) return VectorXrSettings.Unreadable(path, "the settings file is missing");
             // Shared read: VectorXR's app may be writing it.
-            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using var stream = SharedFile.Open(path);
             using var reader = new StreamReader(stream);
             return ParseSettings(reader.ReadToEnd(), path, exe);
         }
@@ -70,7 +67,8 @@ public static class VectorXr
         { return VectorXrSettings.Unreadable(path, "the settings file cannot be read"); }
     }
 
-    /// <summary>The modules VectorXR runs for <paramref name="exe"/>, following how its layer resolves them (0.21): the
+    /// <summary>The modules VectorXR runs for <paramref name="exe"/>, following how its layer resolves them (0.21,
+    /// settings "version": 3; another version is read too when the parts used here are where they were): the
     /// game is the first entry of "applications" whose match.exe has the same file name (any case); a module runs when
     /// its "enabled" is true, or when one of its "profiles" that is not disabled lists that application's id in
     /// "applicationIds". For Pivot, a module-wide "enabled" is its default profile, which applies to every game.</summary>

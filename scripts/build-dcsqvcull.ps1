@@ -3,10 +3,12 @@
 # -BuildOnly: the two DLLs only, no tests and no stamp (build-release.ps1 -Sign reads their hashes before the long tests).
 # -FunctionalOnly -RunId <id>, then -RunId <id>: the same work in two calls, as build-pupil-shift.ps1 (build-release.ps1
 # runs the first beside its other builds and the app's publish, the second once they have all ended): the first builds
-# and runs the functional tests; the second leaves them out only when the first passed them under the same id with the
-# same inputs (the GPU groups included), else it runs everything; only the second runs the timing tests (label alone)
-# and records a pass. The exclusive quiet lock keeps other builds' tests away from the timing run, but not work outside
-# the lane (the app's publish, cargo): the timing verdicts failed with those beside them (2026-12-20/21).
+# and runs the functional tests; the second runs the timing tests (label alone) and records a pass. The exclusive quiet
+# lock keeps other builds' tests away from the timing run, but not work outside the lane (the app's publish, cargo): the
+# timing verdicts failed with those beside them (2026-12-20/21).
+# In every call the functional tests are left out when they passed with the same inputs, the GPU groups included
+# (scripts/test-cache.ps1, functional-passed.stamp; with DCSC_FORCE_TESTS=1 only when they did under the same -RunId): a
+# timing test that failed is tried again without them.
 param([switch]$BuildOnly, [switch]$FunctionalOnly, [string]$RunId)
 $ErrorActionPreference = 'Stop'
 if ($FunctionalOnly -and -not $RunId) { throw '-FunctionalOnly needs -RunId: the second call names the same one.' }
@@ -90,18 +92,20 @@ if ($stockFxo -and (Test-Path -LiteralPath $stockFxo) -and (Get-Command py -Erro
     }
 }
 try {
-    $testSources = @((Join-Path $workspaceRoot 'native/dcsqvcull/test'), (Join-Path $workspaceRoot 'native/dcsqvcull/lua'), (Join-Path $workspaceRoot 'native/dcsqvcull/CMakeLists.txt'),
+    # src: some tests read the sources as text (invariants, log phrases), and an edit of a comment changes no DLL.
+    $testSources = @((Join-Path $workspaceRoot 'native/dcsqvcull/test'), (Join-Path $workspaceRoot 'native/dcsqvcull/src'), (Join-Path $workspaceRoot 'native/dcsqvcull/lua'), (Join-Path $workspaceRoot 'native/dcsqvcull/CMakeLists.txt'),
         (Join-Path $workspaceRoot 'native/binaural/src'), (Join-Path $workspaceRoot 'native/binaural/include'), (Join-Path $workspaceRoot 'native/binaural/test'))
     foreach ($name in @($testEnvironment.Keys)) { if ($name -ne 'DCS_BIN' -and [Environment]::GetEnvironmentVariable($name)) { $testSources += [Environment]::GetEnvironmentVariable($name) } }  # DCS's DLLs: hashed by the fingerprint itself
-    $testFingerprint = Get-NativeTestFingerprint $build $testSources
+    $testFingerprint = Get-NativeTestFingerprint $build $testSources -Machine
     if (-not (Test-NativeTestsCurrent $build $testFingerprint)) {
-        # -RunId: the first call's pass of the functional tests (its run id and the inputs they ran).
-        $functionalStamp = Join-Path $build 'functional-passed.stamp'
-        $functionalRun = "$RunId $testFingerprint"
-        $functionalPassed = $RunId -and -not $FunctionalOnly -and (Test-Path -LiteralPath $functionalStamp) -and (Get-Content -LiteralPath $functionalStamp -Raw).Trim() -in @($functionalRun; if ((Get-TimingSkipReason) -match '^pilot-busy') { "$functionalRun no-gpu" })
-        Remove-Item -LiteralPath $functionalStamp -Force -ErrorAction SilentlyContinue
+        Clear-NativeTestsPassed $build
+        # A pass without the GPU groups counts only while the pilot still uses the PC (they would be left out again, and
+        # no pass is recorded); otherwise everything runs.
+        $functionalPassed = Get-FunctionalTestsPassed $build $testFingerprint $RunId $(if ((Get-TimingSkipReason) -match '^pilot-busy') { 'no-gpu' })
         $testRun = Join-Path $build 'test-run'
-        # The second call keeps the folder as the first left it: the timing run starts from the state it has in one call.
+        # The second call keeps the folder as the first left it: the timing run starts from the state it has in one call. When
+        # only a failed timing run is repeated, what that run left is there too; no timing test reads a file it did not write
+        # itself, and an empty folder would be a state no release has tested.
         if (-not $functionalPassed -and (Test-Path -LiteralPath $testRun)) { Get-ChildItem -LiteralPath $testRun -Force | Remove-Item -Recurse -Force }
         # The whole run is kept next to the build, so an intermittent failure can be read afterwards.
         $testLog = Join-Path $build 'ctest-last.log'
@@ -119,8 +123,8 @@ try {
         $lastTest = Join-Path $build 'Testing/Temporary/LastTest.log'
         $skipList = Join-Path $build 'test-skips.txt'
         $skips = [Collections.Generic.List[string]]::new()
-        # The second call's list starts with the first call's SKIPs (its functional run's).
-        if ($functionalPassed) { foreach ($line in @(Get-Content -LiteralPath $skipList -ErrorAction SilentlyContinue | Where-Object { $_ })) { $skips.Add($line) } }
+        # When the functional tests are left out, the list starts with the SKIPs of their recorded run.
+        if ($functionalPassed) { foreach ($line in $functionalPassed.Skips) { $skips.Add($line) } }
         Remove-Item -LiteralPath $skipList -Force -ErrorAction SilentlyContinue
         $readSkips = { foreach ($line in @(Get-Content -LiteralPath $lastTest -ErrorAction SilentlyContinue | Where-Object { $_ -match '^\s*SKIP |: no device, .*skipped$' })) { $skips.Add($line.Trim()) } }
         Remove-Item -LiteralPath $lastTest -Force -ErrorAction SilentlyContinue
@@ -129,17 +133,16 @@ try {
         # While the pilot uses the PC nothing runs on the real GPU either (a driver reset then is his screen): the tests named
         # *_gpu are left out with the timing ones, and the build passes unrecorded.
         if ($functionalPassed) {
-            Write-Host "DcsQvCull functional tests passed in this run's first call ($RunId): the timing tests follow."
+            Write-Host 'DcsQvCull functional tests passed with these inputs already: only the timing tests are left.'
             $testExit = 0
         } else {
+            Clear-FunctionalTestsPassed $build
             $gpuSkip = @(if ($timingSkip -match '^pilot-busy') { '-E', '_gpu$' })
             if ($gpuSkip) { Write-Warning 'DcsQvCull GPU TESTS NOT RUN (pilot-busy.flag): DcsQvCullTests_gpu. They are owed.' }
             & $wrapper ctest --test-dir $build --output-on-failure --no-tests=error -LE alone @gpuSkip --parallel ([Math]::Min(8, (Get-BuildJobs))) 2>&1 | Tee-Object -FilePath $testLog
             $testExit = $LASTEXITCODE
             & $readSkips
-            # A pass without the GPU groups counts for the second call only while the pilot still uses the PC (it would leave
-            # them out again, and records no pass); otherwise that call runs everything.
-            if ($testExit -eq 0 -and $RunId) { Set-Content -LiteralPath $functionalStamp -Value ($functionalRun + $(if ($gpuSkip) { ' no-gpu' })) -Encoding ascii }
+            if ($testExit -eq 0) { Save-FunctionalTestsPassed $build $testFingerprint $RunId $(if ($gpuSkip) { 'no-gpu' }) $skips }
         }
         if ($FunctionalOnly) {
             if ($testExit -ne 0) {
