@@ -982,8 +982,11 @@ void Gates() {
 }
 
 // One part of the test on a scene of its own, everything put back behind it. Each part is a group (qv_shard.h), so that the shards
-// can take them side by side.
+// can take them side by side. One scene a process: SkipHiddenWater and the cube's clocks keep objects of the first one's device.
 void OnScene(void (*part)(), bool checked = false) {
+  static bool used = false;
+  if (used) return Check(false, "all levers: a second scene in one process (more shards, or --shard only:<group>)");
+  used = true;
   const auto orig = ptiming::g_orig;
   const auto stands = ptiming::g_classStands;
   const auto early = ptiming::g_earlyBoundary.load();

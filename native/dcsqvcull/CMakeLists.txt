@@ -161,7 +161,7 @@ file(MAKE_DIRECTORY ${DCSQV_TEST_DIR})
 #   DcsQvCullTests_<part>_timing   wall-clock verdicts, label alone.
 # DcsQvCullTests_groups fails when a group is missing, is there twice, or its kind has no entry here (test/groups.txt).
 set(DCSQV_SHARDS_models 4)
-set(DCSQV_SHARDS_cull 3)
+set(DCSQV_SHARDS_cull 4)
 set(DCSQV_SHARDS_trees 3)
 set(DCSQV_SHARDS_view 2)
 set(DCSQV_TIMING_PARTS base resolve models terrain view colour device audio)

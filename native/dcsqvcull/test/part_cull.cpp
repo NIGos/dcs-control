@@ -35,7 +35,8 @@ namespace {
 #include "tree_cull_test.h"  // ... and the lever on it (QV_TCULL_ONLY=1; QV_TCULL_GPU=1: on the GPU)
 #include "all_levers_test.h"  // after every fixture it uses
 
-// Wall time per group in ms (qv_shard.h: what it is for, how it was measured).
+// Wall time per group in ms (qv_shard.h: what it is for, how it was measured). They keep the three alltest groups in
+// shards of their own: each needs its process (all_levers_test.h OnScene).
 const qvshard::Cost kCosts[] = {
     {"cculltest", 23000}, {"cculltest state", 24000}, {"ccoretest", 4800}, {"clevertest", 138000}, {"alltest", 41000},
     {"alltest planted", 73000}, {"alltest refused", 65000},
@@ -48,8 +49,9 @@ bool Switches() {
     if (!getenv("QV_CCULL_PERF")) cculltest::WarpState(), ccoretest::Run(), clevertest::Run();
     return true;
   }
-  if (getenv("QV_ALL080_ONLY")) {  // every lever of a new 0.8 user at once (WARP; QV_ALL080_SEED, QV_ALL080_FRAMES)
-    alltest::Run(), alltest::RunPlanted(), alltest::RunRefused();
+  if (getenv("QV_ALL080_ONLY")) {  // every lever of a new 0.8 user at once (WARP; 1: together, 2: planted, 3: refused; QV_ALL080_SEED, QV_ALL080_FRAMES)
+    const int part = atoi(getenv("QV_ALL080_ONLY"));
+    part == 2 ? alltest::RunPlanted() : part == 3 ? alltest::RunRefused() : alltest::Run();
     return true;
   }
   return false;
