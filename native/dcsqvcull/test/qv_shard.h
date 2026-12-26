@@ -45,11 +45,10 @@ uint64_t NameHash(const char* s) {
   for (; *s; ++s) h = (h ^ static_cast<uint8_t>(*s)) * 1099511628211ull;
   return h;
 }
-// The first variable in the environment that makes main() run a part of the suite and return, or "". addOns: also those that
-// only change what one group does.
-std::string Subset(bool addOns = true) {
+// The first variable in the environment that makes main() run a part of the suite and return, or "". except: not these (a
+// part's addOns, qv_main.h: they only change what one of its groups does).
+std::string Subset(const std::vector<const char*>& except = {}) {
   static const char* const kOthers[] = {"QV_SF_STRESS", "QV_DEFREC_BENCH", "QV_RESOLVE_REPORT", "QV_TCULL_GPU", "QV_TCULL_REAL", "QV_EIF_BENCH", "QV_DLSS_INJECT_CAND"};
-  static const char* const kAddOns[] = {"QV_MASK_HANDLES_PERF", "QV_VBSP_FAST_PERF"};
   std::string found;
   wchar_t* all = GetEnvironmentStringsW();
   for (const wchar_t* p = all; p && *p && found.empty(); p += wcslen(p) + 1) {
@@ -61,8 +60,8 @@ std::string Subset(bool addOns = true) {
     if (name.compare(0, 3, "QV_") == 0 && (ends("_ONLY") || ends("_PERF"))) found = name;
     for (const char* o : kOthers)
       if (name == o) found = name;
-    for (const char* o : kAddOns)
-      if (!addOns && name == o) found.clear();
+    for (const char* o : except)
+      if (name == o) found.clear();
   }
   if (all) FreeEnvironmentStringsW(all);
   return found;

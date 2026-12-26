@@ -139,6 +139,7 @@ int main(int argc, char** argv) {
   qvmain::Part p;
   p.Costs(kCosts);
   p.switches = &Switches;
+  p.addOns = {"QV_MASK_HANDLES_PERF"};
   p.groups = &Groups;
   return qvmain::Run(argc, argv, p);
 }

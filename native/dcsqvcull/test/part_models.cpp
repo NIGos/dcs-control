@@ -35,7 +35,7 @@ bool Switches() {
   // QV_DEFREC_BENCH=<rounds>: only its render-thread timing benchmark (3 runs).
   if (const char* n = getenv("QV_DEFREC_BENCH")) {
     drtest::Bench(atoi(n) > 2 ? atoi(n) : 15);
-    return 0;
+    return true;
   }
   if (getenv("QV_DEFREC_ONLY")) {
     drtest::Run();

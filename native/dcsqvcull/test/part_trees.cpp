@@ -52,7 +52,7 @@ bool Switches() {
   }
   if (getenv("QV_TCULL_PERF")) {
     tcullperf::Run();
-    return 0;
+    return true;
   }
   if (const char* real = getenv("QV_TCULL_REAL")) {
     tculltest::RunLeverReal(real, getenv("QV_TCULL_REAL_WARP") != nullptr);
@@ -65,7 +65,7 @@ bool Switches() {
   if (getenv("QV_TCULL_ONLY")) {  // [D3D] TreeCull: the observer and the lever
     tculltest::Run();
     tculltest::RunLever(), tculltest::RunLeverEight(), tculltest::RunLeverTwo();
-    for (int part = 0; part < 3; ++part) tculltest::Small(part);
+    for (int part = 0; part < tculltest::kSmallParts; ++part) tculltest::Small(part);
     return true;
   }
   if (getenv("QV_BBPK_FLAT_ONLY") || getenv("QV_BBPK_FLAT_PERF")) {  // k16flat: the packing tests (WARP); perf: then the
@@ -105,6 +105,7 @@ int main(int argc, char** argv) {
   qvmain::Part p;
   p.Costs(kCosts);
   p.switches = &Switches;
+  p.addOns = {"QV_VBSP_FAST_PERF"};
   p.groups = &Groups;
   return qvmain::Run(argc, argv, p);
 }

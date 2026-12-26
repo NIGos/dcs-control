@@ -67,6 +67,7 @@ struct Part {
   int nCosts = 0;
   int (*early)(int, char**) = nullptr;  // before the output folder: >= 0 ends the process with it
   bool (*switches)() = nullptr;         // QV_*_ONLY and the like: true when one ran
+  std::vector<const char*> addOns;      // variables that only change what one of its groups does
   void (*groups)() = nullptr;
   bool devices = true;                  // false: no group creates a D3D11 device
   template <int N>
@@ -112,7 +113,7 @@ int Run(int argc, char** argv, const Part& p) {
     return g_fail ? 1 : 0;
   }
   // Another part's switch: without this the whole part would run, and pass, in place of what was asked for.
-  if (const std::string other = qvshard::Subset(false); !other.empty()) {
+  if (const std::string other = qvshard::Subset(p.addOns); !other.empty()) {
     printf("FAIL switch: %s is not one of %s (look for it in test/part_*.cpp): nothing ran\n", other.c_str(), ExeNameA().c_str());
     ++g_fail;
     PrintSummary();

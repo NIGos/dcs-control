@@ -122,6 +122,7 @@ foreach(part IN LISTS DCSQV_TEST_PARTS)
   # the module's own tree: the parts go to <build>\test, the hook to <build>\lua.
   set_target_properties(${t} PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/test)
   add_dependencies(DcsQvCullTests ${t})
+  add_dependencies(${t} DcsQvCullTestDlls DcsQvCullAppIni)  # below: also when one part is built alone
 endforeach()
 # #61 / REVIEW_R1 #2 (r61_test.h): two stand-in dxgi.dll proxies, DCS Control's Cheeky loader and another program's.
 add_library(DcsQvCullFakeCheekyDxgi SHARED test/r61_fake_dxgi.cpp)
@@ -134,7 +135,6 @@ add_custom_target(DcsQvCullTestDlls ALL
   COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:DcsQvCullFakePayload> ${CMAKE_CURRENT_BINARY_DIR}/test/qv_fake_payload.dll
   COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:DcsQvCullFakeCheekyDxgi> ${CMAKE_CURRENT_BINARY_DIR}/test/r61_cheeky/dxgi.dll
   COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:DcsQvCullFakeProxyDxgi> ${CMAKE_CURRENT_BINARY_DIR}/test/r61_proxy/dxgi.dll)
-add_dependencies(DcsQvCullTests DcsQvCullTestDlls)
 # Files the tests read, not compiled into them, copied by a target that runs at every build, not after a program links:
 # a change that relinks nothing (a Lua hook edit, fixtures the C# suite regenerates with DCSVR_UPDATE_WRITTEN_KEYS=1) left
 # the old copies, and the tests passed on them.
@@ -149,7 +149,6 @@ add_custom_target(DcsQvCullAppIni ALL
   COMMAND ${CMAKE_COMMAND} -E remove_directory ${CMAKE_CURRENT_BINARY_DIR}/src
   COMMAND ${CMAKE_COMMAND} -E copy_directory ${CMAKE_CURRENT_SOURCE_DIR}/src ${CMAKE_CURRENT_BINARY_DIR}/src
   COMMENT "Test inputs: app_ini, lua, src")
-add_dependencies(DcsQvCullTests DcsQvCullAppIni)
 set(DCSQV_TEST_DIR ${CMAKE_CURRENT_BINARY_DIR}/test-run)
 file(MAKE_DIRECTORY ${DCSQV_TEST_DIR})
 # How ctest runs the parts (test/qv_shard.h). Each kind of group is a process of its own per part, each group in exactly one:
