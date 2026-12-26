@@ -917,10 +917,12 @@ void RunEmulated() {
   refFull = Read(s, 0);
   Check(Written(refFull) > kSize * kSize / 20, "deferred rec emulated: the WARP reference draws something");
 
-  // The rows with dynamic buffers keep their pools until the device goes. When one of WARP's render threads is late (a
-  // busy PC), WARP still looks into a dynamic buffer after its last Release, and faults if that memory is in use again:
-  // D3D10Warp.dll 10.0.26100.10248 +0x11fe6a, 2026-12-26. It does so with plain D3D11 code and one thread too. The
-  // recorders' ring has no dynamic buffer on emulated lists (update-plain).
+  // The rows with dynamic buffers keep their pools until the device goes. A constant buffer refilled while draws still
+  // use it (Map DISCARD or UpdateSubresource) gets a new copy, and one of WARP's render threads that is late (a busy PC)
+  // looks into the buffer to give the old copy back, even after a readback and the buffer's last Release. It faults if
+  // that memory is in use again: D3D10Warp.dll 10.0.26100.10248 +0x11fe6a, 2026-12-26. Plain D3D11 code with one thread
+  // does it too. The update-plain rows were never seen to: with WARP's threads held back and every copy given back
+  // counted, none came after its buffer's end.
   Pool held[3];
   EmuResult res[] = {
       RunLayouts(s, &held[0], CbMode::kDiscard, false, "discard per draw (Map DISCARD)", refQ, refFull, kDraws),
