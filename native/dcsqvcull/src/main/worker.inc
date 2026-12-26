@@ -438,6 +438,7 @@ DWORD WINAPI WorkerThread(void*) {
     // Small RT 2 (config.inc kSr2ClRelease): recorder lists still queued (a recorder turned off, its workers idle) are
     // released here at the latest; a pool worker's job end takes them first in flight. One relaxed load when empty.
     defrec::DrainRetired(defrec::kDrainTick);
+    defrec::PlainBuffers::Tick();  // emulated command lists: a log line when the recorders' small buffers grew
     const HeldKeys keys = ReadKeys(g_cfg, po, &KeyDown);  // PerceptionOnly: the cockpit ipd toggle only
     bool k9 = keys.f9;
     bool k10 = keys.f10;

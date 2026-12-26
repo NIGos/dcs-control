@@ -242,7 +242,10 @@ inside the aggregate [stock vs all](#r12-stock-vs-all) read.
 - Model data allocator (`[Model] AllocSlabs`), Skip duplicate texture requests (`[Texture] StreamDedupe`), Streaming
   timer cache (`[Timing] ShaderTimeCache`): no gain of their own measured on any DCS version. No queue entry.
 - Multi-threading without driver support, `[Model] RecordersEmulatedLists` (written 1 only on PCs without driver
-  command lists: AMD, Intel): never flown on such a GPU. No queue entry.
+  command lists: AMD, Intel): never flown by us on such a GPU. No queue entry. Its small constant buffers took about
+  1 GB of video memory on a Radeon (GitHub #92); mended 12-26, checked on WARP and an NVIDIA card. Owed: the next log
+  from an AMD card. The two "workers on deferred contexts" lines give the memory before and after,
+  "recorders: more small constant buffers" each growth.
 
 ### Backlog
 

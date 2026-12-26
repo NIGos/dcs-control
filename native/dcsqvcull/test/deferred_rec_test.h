@@ -1038,6 +1038,214 @@ void RunEmulated() {
 }
 
 // ---------------------------------------------------------------------------
+// The small buffers of emulated lists: one stock for every worker (plain_buffers.h, GitHub #92)
+// ---------------------------------------------------------------------------
+// Counts the device's CreateBuffer calls for them while it lives: inside a job (its worker still kRunning), after one
+// (the same thread, the job done), elsewhere (a pool's start).
+struct SmallCreates {
+  using Fn = HRESULT(STDMETHODCALLTYPE*)(ID3D11Device*, const D3D11_BUFFER_DESC*, const D3D11_SUBRESOURCE_DATA*, ID3D11Buffer**);
+  inline static Fn orig = nullptr;
+  inline static Pool* pools[2] = {};
+  inline static std::atomic<int> inJob{0}, afterJob{0}, elsewhere{0};
+  void** slot;
+  static void Write(void** at, void* v) {
+    DWORD old = 0;
+    VirtualProtect(at, sizeof(void*), PAGE_READWRITE, &old);
+    InterlockedExchangePointer(at, v);
+    VirtualProtect(at, sizeof(void*), old, &old);
+  }
+  static HRESULT STDMETHODCALLTYPE Hook(ID3D11Device* d, const D3D11_BUFFER_DESC* b, const D3D11_SUBRESOURCE_DATA* i, ID3D11Buffer** o) {
+    if (b && b->ByteWidth == 512 && b->Usage == D3D11_USAGE_DEFAULT && b->BindFlags == D3D11_BIND_CONSTANT_BUFFER) {
+      std::atomic<int>* n = &elsewhere;
+      for (Pool* p : pools)
+        for (int w = 0; p && w < p->Workers(); ++w)
+          if (GetThreadId(p->At(w).thread) == GetCurrentThreadId()) n = p->Status(w) == kRunning ? &inJob : &afterJob;
+      ++*n;
+    }
+    return orig(d, b, i, o);
+  }
+  SmallCreates(ID3D11Device* dev, Pool* a, Pool* b) : slot(*reinterpret_cast<void***>(dev) + 3) {  // ID3D11Device::CreateBuffer
+    pools[0] = a, pools[1] = b;
+    Zero();
+    orig = reinterpret_cast<Fn>(*slot);
+    Write(slot, reinterpret_cast<void*>(&Hook));
+  }
+  ~SmallCreates() { Write(slot, reinterpret_cast<void*>(orig)), pools[0] = pools[1] = nullptr; }
+  static void Zero() { inJob = afterJob = elsewhere = 0; }
+};
+bool NoJob(Worker&, void*) { return true; }
+
+// Both recorders' pools on one device, WARP (emulated lists) or the real card (the same ring mode on its own lists).
+void RunSharedBuffers(bool hw) {
+  Scene s;
+  bool warp = false;
+  if (!CreateDevice(s, &warp, !hw) || warp == hw) {
+    QvSkip("small buffers: no %s device\n", hw ? "hardware" : "WARP");
+    Rel(s.imm), Rel(s.dev);
+    return;
+  }
+  const char* const on = hw ? "graphics card" : "WARP";
+  auto check = [&](bool ok, const char* what) { Check(ok, (std::string("small buffers (") + on + "): " + what).c_str()); };
+  constexpr int kDraws = 2000;
+  if (!Create(s, kDraws)) {
+    check(false, "test objects");
+    Destroy(s);
+    Rel(s.imm), Rel(s.dev);
+    return;
+  }
+  auto reference = [&](int from, int to) {
+    SetPass(s, s.imm, 0, 0);
+    Clear(s, 0);
+    RecordRange(s, s.imm, nullptr, false, from, to);
+    return Read(s, 0);
+  };
+  const std::vector<uint32_t> ref480 = reference(0, 480), ref700 = reference(0, 700), ref1000 = reference(0, 1000),
+                              ref1700 = reference(0, 1700), refAll = reference(0, kDraws);
+  SettleGpu(s.dev, s.imm);
+  const ULONG refs0 = RefCount(s.dev);
+  Pool a, b;
+  Pool* const pools[2] = {&a, &b};
+  PassState ps{};
+  SetPass(s, s.imm, 0, 0);
+  Capture(s.imm, &ps);
+  auto record = [&](Pool& p, int w, JobArgs* args) { return p.Submit(w, &RecordJob, args, &ps) && p.Wait(kLongWaitMs); };
+  auto run = [&](Pool& p, int w, int from, int to, const std::vector<uint32_t>& ref) {
+    JobArgs args{&s, from, to, true};
+    if (!record(p, w, &args)) return false;
+    Clear(s, 0);
+    return p.ExecuteAll(s.imm) == 1 && Diff(Read(s, 0), ref) == 0;
+  };
+  // Two jobs without draws: when the second has run, what follows the first is done and the worker holds no buffer.
+  auto settle = [&](Pool& p, int w) {
+    bool ok = true;
+    for (int i = 0; i < 2; ++i) {
+      ok = p.Submit(w, &NoJob, nullptr, nullptr) && p.Wait(kLongWaitMs) && ok;
+      if (ID3D11CommandList* l = p.TakeList(w)) l->Release();
+    }
+    return ok;
+  };
+  {  // As the recorders start: 16 workers each.
+    SmallCreates n(s.dev, &a, &b);
+    PoolConfig pc;
+    pc.workers = 16;
+    pc.cb.mode = CbMode::kUpdatePlain;
+    pc.name = "small buffers test";
+    StartReportCapture();
+    bool ok = a.Start(s.dev, pc);
+    const int first = n.elsewhere;
+    ok = b.Start(s.dev, pc) && ok;
+    const std::string log = StopReportCapture();
+    printf("     made at the start: %d + %d\n%s", first, n.elsewhere - first, log.c_str());
+    check(ok && first > 0 && first <= 16 * 256 && n.elsewhere == 2 * first,
+          "at most 256 per worker at a pool's start (2048 each took 1 GB on a Radeon)");
+    check(log.find("constant buffers made at the start: 4096; DCS uses ") != std::string::npos &&
+              log.find(" MB of video memory, ") != std::string::npos,
+          "a pool's start line says how many were made, and DCS's video memory before and after");
+    ok = run(a, 3, 0, 700, ref700) && run(b, 12, 0, kDraws, refAll);
+    check(ok && n.inJob == 0, "lists of 700 and 2000 draws, one worker each: bit for bit, no buffer made inside them");
+    ok = a.Stop() && b.Stop();
+    SettleGpu(s.dev, s.imm);
+    check(ok && PlainBuffers::Total() == 0 && RefCount(s.dev) == refs0, "all given back when both pools stop");
+  }
+  SetPass(s, s.imm, 0, 0);
+  Capture(s.imm, &ps);
+  {  // A small stock (512), so that the lists run into its end.
+    SmallCreates n(s.dev, &a, &b);
+    PoolConfig pc;
+    pc.workers = 4;
+    pc.cb.mode = CbMode::kUpdatePlain;
+    pc.cb.plainReserve = 64;
+    pc.name = "small buffers test";
+    bool ok = a.Start(s.dev, pc) && b.Start(s.dev, pc);
+    ok = run(a, 0, 0, 480, ref480) && settle(a, 0) && ok;
+    check(ok && n.inJob == 0, "one worker's list takes what the others leave (480 draws, 64 per worker): none made inside it");
+    check(n.afterJob > 0 && n.afterJob <= 3 * static_cast<int>(PlainBuffers::kPerJob),
+          "a stock that runs low is topped up after the jobs, a few at a time");
+    // Two lists with the same buffers, both recorded before either runs.
+    JobArgs l1{&s, 0, 500, true}, l2{&s, 500, 1000, true};
+    ok = record(a, 1, &l1);
+    ID3D11CommandList* c1 = a.TakeList(1);
+    ok = settle(a, 1) && ok;
+    const int before = n.inJob;
+    ok = record(b, 1, &l2) && ok;
+    ID3D11CommandList* c2 = b.TakeList(1);
+    Clear(s, 0);
+    if (c1) s.imm->ExecuteCommandList(c1, TRUE);
+    if (c2) s.imm->ExecuteCommandList(c2, TRUE);
+    check(ok && c1 && c2 && n.inJob == before && PlainBuffers::Total() < 1000 && Diff(Read(s, 0), ref1000) == 0,
+          "two lists of 500 draws share buffers, both recorded before the first runs: bit for bit");
+    Rel(c1), Rel(c2);
+    ok = settle(b, 1);
+    ok = run(a, 2, 0, 700, ref700) && settle(a, 2) && ok;
+    const int demand = n.inJob;
+    check(ok && demand > 0, "a list longer than the stock makes the rest itself: bit for bit");
+    ok = run(b, 3, 0, 700, ref700) && settle(b, 3);
+    check(ok && n.inJob == demand, "the next list as long makes none, whichever worker of whichever recorder records it");
+    // Jobs until the stock has not grown for a round of every worker (a worker with a next job makes none).
+    auto grow = [&] {
+      UINT was = 0;
+      for (int k = 0; ok && k < 4000 && was != PlainBuffers::Total(); ++k) {
+        was = PlainBuffers::Total();
+        for (int i = 0; ok && i < 8; ++i) ok = settle(*pools[i & 1], i >> 1), Sleep(1);
+      }
+      return PlainBuffers::Total();
+    };
+    const UINT total = grow();
+    printf("     a stock of 512: %d made inside lists, %d after jobs, %u there now\n", n.inJob.load(), n.afterJob.load(), total);
+    check(ok && n.inJob == demand && total >= 700 + PlainBuffers::kMargin && total < 700 + 2 * PlainBuffers::kMargin,
+          "then it grows between the jobs, never inside one, to the longest use and a margin, and stops there");
+    ok = run(a, 0, 0, 1700, ref1700);
+    check(ok && n.inJob == demand, "a list that jumps from 700 to 1700 draws makes none");
+    StartReportCapture();
+    const UINT larger = grow();
+    PlainBuffers::Tick();
+    PlainBuffers::Tick();
+    const std::string log = StopReportCapture();
+    const size_t line = log.find("more small constant buffers");
+    check(ok && larger > total && line != std::string::npos && log.find("more small constant buffers", line + 1) == std::string::npos &&
+              log.find("MB of video memory", line) != std::string::npos,
+          "growth is said once, with DCS's video memory");
+    printf("%s", log.c_str());
+    // Both recorders at once: the draws cut at random into eight lists, recorded side by side, run in order.
+    size_t bad = 0;
+    int frames = 0;
+    for (; ok && frames < 12; ++frames) {
+      int cut[9] = {0};
+      for (int k = 1; k < 8; ++k) cut[k] = static_cast<int>(Rnd(0, kDraws));
+      cut[8] = kDraws;
+      std::sort(cut, cut + 9);
+      JobArgs args[8];
+      for (int k = 0; k < 8; ++k) {
+        args[k] = {&s, cut[k], cut[k + 1], true};
+        ok = pools[k & 1]->Submit(k >> 1, &RecordJob, &args[k], &ps) && ok;
+      }
+      ok = a.Wait(kLongWaitMs) && b.Wait(kLongWaitMs) && ok;
+      Clear(s, 0);
+      for (int k = 0; k < 8; ++k) {
+        ID3D11CommandList* l = pools[k & 1]->TakeList(k >> 1);
+        ok = ok && l;
+        if (l) s.imm->ExecuteCommandList(l, TRUE);
+        Rel(l);
+      }
+      bad += Diff(Read(s, 0), refAll);
+    }
+    check(ok && frames == 12 && bad == 0, "12 frames of eight lists cut at random, both pools at work: bit for bit");
+    // One pool stops while the other keeps on.
+    for (int w = 0; ok && w < 4; ++w) ok = settle(b, w);
+    ok = a.Stop() && ok;
+    check(ok && PlainBuffers::Total() == 4 * 64 && run(b, 0, 0, 700, ref700), "a pool that stops gives its share back; the other goes on");
+    ok = b.Stop();
+    Release(ps);
+    SettleGpu(s.dev, s.imm);
+    check(ok && PlainBuffers::Total() == 0 && RefCount(s.dev) == refs0, "after both stops every buffer and device reference is gone");
+  }
+  s.imm->ClearState();
+  Destroy(s);
+  Rel(s.imm);
+  Rel(s.dev);
+}
+
+// ---------------------------------------------------------------------------
 // QV_DEFREC_BENCH: render-thread timing
 // ---------------------------------------------------------------------------
 double Ms(int64_t a, int64_t b) { return (b - a) * QpcToUs() / 1000.0; }
