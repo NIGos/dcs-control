@@ -92,7 +92,7 @@ void run_nvidia_fast_controls() {
                 require(stationary > 3000000 && changed == 0,
                     "Fast must not invent motion in identical high-contrast captures");
             }
-            require_hresult(synth.wait_for_idle(), "fast control drain");
+            require_hresult(drained(synth), "fast control drain");
             fixture.require_no_debug_errors();
         }
     }
@@ -375,7 +375,7 @@ StereoPattern synthesize_nvidia_pair(D3D12WarpFixture& fixture, const StereoPatt
     synth.set_cockpit_mask(cockpit_mask[1]); // DCS Control (0031)
     require_hresult(synth.submit_pair(cb, views, views, 0, 0, &output), "occlusion pair");
     auto image = readback_pattern(fixture, synthetic.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET);
-    require_hresult(synth.wait_for_idle(), "occlusion drain");
+    require_hresult(drained(synth), "occlusion drain");
     fixture.require_no_debug_errors();
     print_output_hash("pair " + std::to_string(width) + "x" + std::to_string(height) + " backend " + // 0057
             std::to_string(static_cast<int>(backend)) + " occlusion " + std::to_string(options.occlusion_aware) +
@@ -1194,8 +1194,8 @@ void bench_cockpit_depth_composition(D3D12WarpFixture& fixture, UINT width, UINT
             }
         }
     }
-    require(operation_succeeded(pipelines[0].synthesizer->wait_for_idle()) &&
-                operation_succeeded(pipelines[1].synthesizer->wait_for_idle()), "depth bench: idle");
+    require(operation_succeeded(drained(*pipelines[0].synthesizer)) &&
+                operation_succeeded(drained(*pipelines[1].synthesizer)), "depth bench: idle");
     const auto median = [](std::vector<std::uint64_t> values) -> std::uint64_t {
         if (values.empty()) return 0;
         std::sort(values.begin(), values.end());
@@ -1710,8 +1710,8 @@ void bench_occlusion_composition(D3D12WarpFixture& fixture, UINT width, UINT hei
             }
         }
     }
-    require(operation_succeeded(pipelines[0].synthesizer->wait_for_idle()) &&
-                operation_succeeded(pipelines[1].synthesizer->wait_for_idle()), "occlusion bench: idle");
+    require(operation_succeeded(drained(*pipelines[0].synthesizer)) &&
+                operation_succeeded(drained(*pipelines[1].synthesizer)), "occlusion bench: idle");
     const auto median = [](std::vector<std::uint64_t> values) -> std::uint64_t {
         if (values.empty()) return 0;
         std::sort(values.begin(), values.end());
@@ -2563,8 +2563,8 @@ void bench_dcs_motion_composition(D3D12WarpFixture& fixture, UINT width, UINT he
             }
         }
     }
-    require(operation_succeeded(pipelines[0].synthesizer->wait_for_idle()) &&
-                operation_succeeded(pipelines[1].synthesizer->wait_for_idle()), "motion bench: idle");
+    require(operation_succeeded(drained(*pipelines[0].synthesizer)) &&
+                operation_succeeded(drained(*pipelines[1].synthesizer)), "motion bench: idle");
     const auto median = [](std::vector<std::uint64_t> values) -> std::uint64_t {
         if (values.empty()) return 0;
         std::sort(values.begin(), values.end());

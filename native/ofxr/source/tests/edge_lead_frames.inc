@@ -101,7 +101,7 @@ StereoPattern generated(D3D12WarpFixture& fixture, UINT width, UINT height, cons
     require_frame_start_gate(synthesizer, "the first frame's gate");
     require(operation_succeeded(history->capture(1, &captures[1])) && operation_succeeded(history->commit(captures[1])) &&
                 operation_succeeded(synthesizer.submit_pair(captures[1], views[1], views[1], 0, 1, &ticket, std::nullopt, game(2), false, fraction)) &&
-                operation_succeeded(synthesizer.wait_for_idle()), "the generated picture");
+                operation_succeeded(drained(synthesizer)), "the generated picture");
     StereoPattern out = readback_pattern(fixture, raw[4], D3D12_RESOURCE_STATE_RENDER_TARGET);
     require(operation_succeeded(history->invalidate()), "history end");
     return out;

@@ -1,0 +1,20 @@
+# Runs PROGRAM on a copy of the layer in a folder of its own (WORK_DIR): for a
+# test that writes the ofxr_bridge.ini beside the DLL it loads. In the build
+# folder that is the ini every test started there reads at the same time.
+foreach(required_variable IN ITEMS LAYER_DLL PROGRAM WORK_DIR)
+    if(NOT DEFINED ${required_variable})
+        message(FATAL_ERROR "${required_variable} was not provided")
+    endif()
+endforeach()
+file(REMOVE_RECURSE "${WORK_DIR}")
+file(MAKE_DIRECTORY "${WORK_DIR}")
+file(COPY "${LAYER_DLL}" DESTINATION "${WORK_DIR}")
+get_filename_component(layer_folder "${LAYER_DLL}" DIRECTORY)
+if(EXISTS "${layer_folder}/ofxr_bridge.ini")
+    file(COPY "${layer_folder}/ofxr_bridge.ini" DESTINATION "${WORK_DIR}")
+endif()
+get_filename_component(layer_name "${LAYER_DLL}" NAME)
+execute_process(COMMAND "${PROGRAM}" "${WORK_DIR}/${layer_name}" RESULT_VARIABLE result)
+if(NOT result EQUAL 0)
+    message(FATAL_ERROR "${PROGRAM} failed (${result})")
+endif()

@@ -41,6 +41,19 @@ StereoPattern flip_views(StereoPattern image, const ReprojectionViews& views, un
     return image;
 }
 
+// The wait's 2 s are the layer's bound. Beside other work the card may need
+// longer for a test's queue: 30 s, against a hang only.
+HRESULT drained(xrfg::D3D12FrameSynthesizer& synthesizer) {
+    HRESULT result = E_FAIL;
+    for (int attempt = 0; attempt < 15; ++attempt) {
+        result = synthesizer.wait_for_idle_for_retry();
+        if (result != HRESULT_FROM_WIN32(ERROR_TIMEOUT)) {
+            break;
+        }
+    }
+    return result;
+}
+
 StereoPattern run_fov_pair(D3D12WarpFixture& fixture,
     xrfg::D3D12OpticalFlowBackend backend, xrfg::D3D12NvidiaOpticalFlowOptions options,
     unsigned inverted_mask, bool cropped, bool rotated,
@@ -178,7 +191,7 @@ StereoPattern run_fov_pair(D3D12WarpFixture& fixture,
             require(mean_absolute_rgb_error_rect(cleared, current, kFovWidth, eye,
                 views_b[eye].image_rect, 0) <= 0.5, "debug marker leaked into history or remained after Off");
     }
-    require_hresult(synth.wait_for_idle(), "repeat drain");
+    require_hresult(drained(synth), "repeat drain");
     require_source_is_render_target(fixture, sources[0].Get());
     require_source_is_render_target(fixture, sources[1].Get());
     require_hresult(history->invalidate(), "FOV history invalidate");
@@ -329,7 +342,7 @@ FocusPairResult run_focus_pair(D3D12WarpFixture& fixture, xrfg::D3D12OpticalFlow
         output.synthetics.push_back(
             readback_pattern(fixture, synthetic[1].Get(), D3D12_RESOURCE_STATE_RENDER_TARGET));
     }
-    require_hresult(synth.wait_for_idle(), "focus drain");
+    require_hresult(drained(synth), "focus drain");
     require_hresult(history->invalidate(), "focus history invalidate");
     return output;
 }
@@ -885,8 +898,8 @@ LayerCursorRun run_layer_cursor(D3D12WarpFixture& fixture, xrfg::D3D12OpticalFlo
     require_hresult(focus.history->commit(focus_capture), "two layers: focus commit B");
     name_frame(focus, true, 2000);
     require_hresult(submit_pair(focus, focus_capture, focus_views_b, &focus_ticket), "two layers: focus pair");
-    require_hresult(periphery.synthesizer.wait_for_idle(), "two layers: periphery idle");
-    require_hresult(focus.synthesizer.wait_for_idle(), "two layers: focus idle");
+    require_hresult(drained(periphery.synthesizer), "two layers: periphery idle");
+    require_hresult(drained(focus.synthesizer), "two layers: focus idle");
     run.focus_real = readback_pattern(fixture, focus.currents[1].Get(), D3D12_RESOURCE_STATE_RENDER_TARGET);
     run.periphery_real = readback_pattern(fixture, periphery.currents[1].Get(), D3D12_RESOURCE_STATE_RENDER_TARGET);
     run.focus_synthetic = readback_pattern(fixture, focus.synthetics[0].Get(), D3D12_RESOURCE_STATE_RENDER_TARGET);
@@ -1783,7 +1796,7 @@ void test_periphery_cursor_real_size(D3D12WarpFixture& fixture, xrfg::D3D12Optic
             require_hresult(history->commit(capture), "real size: commit B");
             require_hresult(synthesizer.submit_pair(capture, run_views, run_views, 0, 1, &ticket),
                 "real size: pair");
-            require_hresult(synthesizer.wait_for_idle(), "real size: idle");
+            require_hresult(drained(synthesizer), "real size: idle");
         }
         xrfg::D3D12SmoothCursorStats stats{};
         require_hresult(synthesizer.smooth_cursor_stats(&stats), "real size: stats");
@@ -1981,7 +1994,7 @@ FillRun run_fill_pair(D3D12WarpFixture& fixture, xrfg::D3D12OpticalFlowBackend b
         output.synthetics.push_back(
             readback_pattern(fixture, synthetic[1].Get(), D3D12_RESOURCE_STATE_RENDER_TARGET));
     }
-    require_hresult(synth.wait_for_idle(), "fill: drain");
+    require_hresult(drained(synth), "fill: drain");
     require_hresult(history->invalidate(), "fill: history invalidate");
     return output;
 }
@@ -2215,8 +2228,8 @@ Fill2Run run_fill2_pair(D3D12WarpFixture& fixture, xrfg::D3D12OpticalFlowBackend
             submit(periphery, false, frame, token);
         }
     }
-    require_hresult(focus.synthesizer.wait_for_idle(), "fill 2: focus idle");
-    require_hresult(periphery.synthesizer.wait_for_idle(), "fill 2: periphery idle");
+    require_hresult(drained(focus.synthesizer), "fill 2: focus idle");
+    require_hresult(drained(periphery.synthesizer), "fill 2: periphery idle");
     run.focus_real = readback_pattern(fixture, focus.currents[1].Get(), D3D12_RESOURCE_STATE_RENDER_TARGET);
     run.synthetics.push_back(
         readback_pattern(fixture, focus.synthetics[0].Get(), D3D12_RESOURCE_STATE_RENDER_TARGET));

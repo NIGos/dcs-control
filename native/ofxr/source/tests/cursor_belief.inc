@@ -95,7 +95,7 @@ void test_cursor_belief_out_of_date(D3D12WarpFixture& fixture) {
             require_hresult(synthesizer.smooth_cursor_stats(&stats), "cursor belief: stats");
             drawn.push_back(stats.drawn);
         }
-        require_hresult(synthesizer.wait_for_idle(), "cursor belief: idle");
+        require_hresult(drained(synthesizer), "cursor belief: idle");
         require_hresult(history->invalidate(), "cursor belief: history invalidate");
         std::cout << "cursor belief, " << name << ": pairs drawn after each frame:";
         for (const std::uint64_t value : drawn) std::cout << ' ' << value;

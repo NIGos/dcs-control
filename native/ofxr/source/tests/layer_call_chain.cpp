@@ -5233,36 +5233,14 @@ int call_chain_main(int argc, char** argv) {
         return EXIT_FAILURE;
     }
 
-    // One scenario at a time per build folder: another build's tests have their
-    // own. As long as the holder lives; ctest's timeout ends one that hangs.
-    std::wstring build_folder(32'768, L'\0');
-    build_folder.resize(GetModuleFileNameW(
-        nullptr, build_folder.data(), static_cast<DWORD>(build_folder.size())));
-    build_folder = std::filesystem::path(build_folder).parent_path().wstring();
-    CharLowerW(build_folder.data());
-    const std::wstring mutex_name = L"Local\\XRFGLayerCallChainFakeRuntimeTest-" +
-        std::to_wstring(std::hash<std::wstring>{}(build_folder));
-    const HANDLE execution_mutex = CreateMutexW(nullptr, FALSE, mutex_name.c_str());
-    const DWORD mutex_wait = execution_mutex == nullptr
-                                 ? WAIT_FAILED
-                                 : WaitForSingleObject(execution_mutex, INFINITE);
-    if (execution_mutex == nullptr ||
-        (mutex_wait != WAIT_OBJECT_0 && mutex_wait != WAIT_ABANDONED_0)) {
-        if (execution_mutex != nullptr) {
-            CloseHandle(execution_mutex);
-        }
-        std::cerr << "failed to serialize the fake-runtime test\n";
-        return EXIT_FAILURE;
+    // Scenarios of one build folder run side by side: everything named here or by
+    // the layer carries this process's id or its own folder, except the engine
+    // module's blocks (cockpit mask, motion, symbols), which the layer opens by
+    // name: with a name of its own a scenario reads none of another program.
+    if (GetEnvironmentVariableW(L"DCSVR_PERCEPTION_SHM_SUFFIX", nullptr, 0) == 0) {
+        const std::wstring own_blocks = L"_call_chain_" + std::to_wstring(GetCurrentProcessId());
+        SetEnvironmentVariableW(L"DCSVR_PERCEPTION_SHM_SUFFIX", own_blocks.c_str());
     }
-    struct ExecutionMutexGuard {
-        HANDLE handle{};
-        ~ExecutionMutexGuard() {
-            if (handle != nullptr) {
-                ReleaseMutex(handle);
-                CloseHandle(handle);
-            }
-        }
-    } execution_mutex_guard{execution_mutex};
     {
         std::ofstream reset_log(argv[2], std::ios::out | std::ios::trunc);
         if (!reset_log) {
@@ -8421,7 +8399,10 @@ int call_chain_main(int argc, char** argv) {
                 sequence_succeeded = run_frame(true);
             }
             std::cout << "DEEP_HOLD_LATE_FROM=" << pending.predictedDisplayTime << '\n';
-            for (int index = 0; sequence_succeeded && index < (g_hold_panel_bridge ? 150 : 500); ++index) {
+            // The cases with every 60th frame refused want four of those: nine
+            // in 560 frames.
+            const int late_frames = g_hold_panel_bridge ? 150 : g_two_layer_refuse ? 200 : 500;
+            for (int index = 0; sequence_succeeded && index < late_frames; ++index) {
                 g_simulated_render_us = index % 50 == 25 ? kSteadyUs + kLateUs : kSteadyUs;
                 sequence_succeeded = run_frame(true);
             }
