@@ -720,6 +720,18 @@ static class HeadsetTests
             var sources = new DetectionSources { SteamVrServerLog = log, ProcessRunning = name => name == "vrserver" };
             Require(SetupDetection.DetectActiveRoute(sources).Route == RuntimeKind.SboysSteamVr && new FileInfo(log).Length > 600 * 1024);
         });
+        Test("An OpenXR runtime in a folder with accents is a warning in Checks, not a pass", () =>
+        {
+            ReadinessCheck Runtime(string folder)
+            {
+                var manifest = Make("runtime-path/" + folder + "/steamxr_win64.json", "{\"runtime\":{\"library_path\":\"bin/runtime.dll\"}}");
+                var dll = Path.Combine(Path.GetDirectoryName(manifest)!, "bin", "runtime.dll"); Directory.CreateDirectory(Path.GetDirectoryName(dll)!);
+                File.Copy(Path.Combine(Environment.SystemDirectory, "version.dll"), dll, true);
+                return Readiness.Check(new VrProfile { Runtime = RuntimeKind.SboysSteamVr, SteamVrHeadset = true }, new() { SteamVrRuntime = manifest }, new ControlService(root, Path.Combine(root, "runtime-path/state"))).Checks.Single(c => c.Id == "runtime");
+            }
+            Require(Runtime("Steam").State == CheckState.Pass, "plain: " + Runtime("Steam").Detail);
+            Require(Runtime("Jeux Vid\u00e9o") is { State: CheckState.Warning } accents && accents.Detail.Contains("Jeux Vid\u00e9o") && accents.Detail.Contains("another Steam library"), "accents: " + Runtime("Jeux Vid\u00e9o").Detail);
+        });
         Test("Sboys versions newer than 1.3.0 pass, betas do not", () =>
         {
             InventorySnapshot With(string version) => new() { Drivers = [new("CustomHeadsetOpenVR", root, true, false, version)] };

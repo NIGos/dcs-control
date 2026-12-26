@@ -121,7 +121,9 @@ public static class Readiness
             var relative = json.RootElement.GetProperty("runtime").GetProperty("library_path").GetString();
             var dll = Path.GetFullPath(relative ?? throw new InvalidDataException("Runtime library path is empty."), Path.GetDirectoryName(manifest)!);
             if (!NativeBinary.IsX64(dll)) throw new InvalidDataException("The selected runtime library is missing or is not x64: " + dll);
-            Add("runtime", CheckState.Pass, "Selected OpenXR runtime", manifest! + " → " + dll);
+            // DCS's OpenXR loader opens the runtime's file as it opens the layers' (LayerLocation): plain ASCII paths only.
+            if (LayerLocation.IsAscii(manifest!) && LayerLocation.IsAscii(dll)) Add("runtime", CheckState.Pass, "Selected OpenXR runtime", manifest! + " → " + dll);
+            else Add("runtime", CheckState.Warning, "Selected OpenXR runtime", manifest! + " → " + dll + ". DCS's OpenXR loader cannot open a path with accents or other letters outside plain English, so DCS does not find the headset. Install the headset's software (for SteamVR: in another Steam library) in a folder without them.", HeadsetRoute.RuntimeGuide(profile));
         }
         catch (Exception e) when (e is IOException or InvalidDataException or UnauthorizedAccessException or JsonException or KeyNotFoundException or ArgumentException or InvalidOperationException)
         { Add("runtime", CheckState.Error, "Selected OpenXR runtime", e.Message, HeadsetRoute.RuntimeGuide(profile)); }
