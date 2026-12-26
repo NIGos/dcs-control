@@ -120,7 +120,8 @@ internal sealed partial class WebBridge
             var stuckFor = runningNow ? DcsStuckLast(true) : DcsStuck(false);
             // DCS's own settings too: the pilot can change them while DCS runs (GitHub #87).
             await RereadDcsSettings();
-            // The census's line too, which lands after the scan that started it.
+            // The census's line too, which lands after the scan that started it and goes once its programs are closed.
+            if (!runningNow && !offline) _vramCache.RefreshWhileShown();
             return Reply(id, new { dcsRunning = runningNow, dcsStuck = stuckFor, dcsStuckIds = DcsStuckIds(stuckFor), vramLine = runningNow ? null : _vramLine, launchNotice = LaunchNoticeNow(runningNow), dcsSettings = capture is null ? _inventory.DcsSettings : null });
         }
         catch (Exception e) { return JsonData.Serialize(new { id, ok = false, error = e.Message }); }

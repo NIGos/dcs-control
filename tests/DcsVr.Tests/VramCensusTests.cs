@@ -158,6 +158,19 @@ static class VramCensusTests
             require(failing.Refresh().Wait(10000) && failing.Census is null && logged is InvalidOperationException { Message: "no adapter" }, "a census that fails leaves no line, and is logged");
         });
 
+        test("Pre-flight VRAM line: read again while it is shown, so it goes once its programs are closed; without a line nothing is read", () =>
+        {
+            var clock = new DateTime(2026, 12, 26, 15, 0, 0, DateTimeKind.Utc); var calls = 0;
+            var full = Census(new() { [10] = 2 * GiB }, resident: 4 * GiB); var closed = Census([], resident: 1 * GiB);
+            var cache = new VramCensusCache(() => Interlocked.Increment(ref calls) == 1 ? full : closed, () => clock);
+            cache.RefreshWhileShown(); require(calls == 0, "no census yet: the scan reads the first");
+            require(cache.Refresh().Wait(10000) && VramCensusReader.Line(cache.Census) is not null, "a line");
+            cache.RefreshWhileShown(); require(calls == 1, "not read at every poll");
+            clock += TimeSpan.FromSeconds(31); cache.RefreshWhileShown();
+            require(cache.Refresh().Wait(10000) && calls == 2 && cache.Census == closed && VramCensusReader.Line(cache.Census) is null, "the programs were closed: no line");
+            clock += TimeSpan.FromSeconds(31); cache.RefreshWhileShown(); require(calls == 2, "no line, nothing read");
+        });
+
         test("Pre-flight VRAM census: one dropped by DCS starting does not clear the census started after it (round 7 M3)", () =>
         {
             var clock = new DateTime(2026, 12, 8, 18, 0, 0, DateTimeKind.Utc);
