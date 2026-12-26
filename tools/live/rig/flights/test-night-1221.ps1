@@ -110,10 +110,16 @@ for n, a, want in (('saves', (-0.4, True), ('GO', 8)), ('nothing', (0.0, True), 
   [IO.File]::WriteAllText($f, '{"levers":[{"name":"a","scene":"heavy","off":{"D3D/KeyA":"0"},"on":{"D3D/KeyA":"1"},"minutes":4},{"name":"b","scene":"moon","off":{"D3D/KeyA":"0"},"on":{"D3D/KeyA":"1"},"minutes":4},{"name":"c","scene":"ramp","off":{"D3D/KeyA":"0"},"on":{"D3D/KeyB":"1"},"minutes":4},{"name":"d","scene":"ramp","off":{"D3D/KeyC":"0"},"on":{"D3D/KeyC":"1"},"minutes":4},{"name":"e","scene":"low","off":{"D3D/KeyB":"0"},"on":{"D3D/KeyB":"0"},"minutes":99},{"name":"a","scene":"heavy","off":{"D3D/KeyA":"0"},"on":{"D3D/KeyA":"1"},"minutes":4}]}')
   $x = @(Read-Levers $f $pay); Ok 'list: every entry comes back' ($x.Count -eq 6); Ok 'list: a good entry flies' (-not $x[0].why -and $x[0].cycles -eq 3)
   Ok 'list: scene, keys, unknown key, no difference, twice are named' ($x[1].why -match 'scene' -and $x[2].why -match 'same keys' -and $x[3].why -match 'does not know' -and $x[4].why -match 'the same.*minutes' -and $x[5].why -match 'twice')
+  # a key whose lever left the engine still stands in the payload: a package of this commit, its payload with both names
+  $rp = Join-Path $T 'rpkg'; $rd = Join-Path $rp 'files\components\dcsqvcull'; [void](New-Item -ItemType Directory $rd); $rpay = Join-Path $rd 'DcsQvCullPayload.dll'; [IO.File]::WriteAllBytes($rpay, [Text.Encoding]::Unicode.GetBytes("xx`0EmptyItemSkip`0FocusBroadcast`0"))
+  [IO.File]::WriteAllText((Join-Path $rp 'release-manifest.json'), "{`"commit`":`"$(& git -C $here rev-parse HEAD)`"}")
+  $rl = Join-Path $T 'retired.json'; [IO.File]::WriteAllText($rl, '{"levers":[{"name":"a","scene":"heavy","off":{"D3D/EmptyItemSkip":"0"},"on":{"D3D/EmptyItemSkip":"1"},"minutes":4},{"name":"b","scene":"heavy","off":{"D3D/FocusBroadcast":"0"},"on":{"D3D/FocusBroadcast":"2"},"minutes":4}]}')
+  $x = @(Read-Levers $rl $rpay); Ok 'list: a lever that left the engine is refused although the payload holds its name' (-not $x[0].why -and $x[1].why -match 'D3D/FocusBroadcast is retired')
+  [IO.File]::WriteAllText((Join-Path $rp 'release-manifest.json'), '{"commit":"0000000"}'); Ok 'list: a package of an unknown commit flies no lever' (@((Read-Levers $rl $rpay).why -match 'is not known').Count -eq 2)
   Ok 'list: missing or broken is an entry with a reason' ((Read-Levers (Join-Path $T 'no.json')).why -match 'not there' -and $(Set-Content $f '{'; (Read-Levers $f).why) -match 'cannot be read')
 
   # tonight's own list as steps: every block finds its own keys at its value and all others at rest, and the cull is on when DCS starts
-  $own = @(Read-Levers (Join-Path $here 'night-1221-levers.json')); Ok 'own list: entries, cycles' ((($own | ForEach-Object { "$($_.scene)/$($_.name)/$($_.cycles)" }) -join ' ') -eq 'heavy/all/3 heavy/itemsview/4 ramp/cascadenear/4 low/ccull/6' -and -not @($own.why -ne '').Count)
+  $own = @(Read-Levers (Join-Path $here 'night-1221-levers.json')); Ok 'own list: entries, cycles' ((($own | ForEach-Object { "$($_.scene)/$($_.name)/$($_.cycles)" }) -join ' ') -eq 'heavy/all/3 heavy/itemsview/4 low/ccull/6' -and -not @($own.why -ne '').Count)
   $walk = {
     param($Levers)
     function Step($T, $H) { @{ type = $T } + $H }; function Mark($L, $S) { @{ type = 'mark'; label = $L }; @{ type = 'wait'; seconds = $S } }; function KeyStep($S, $H) { @{ type = 'keys'; sec = $S; set = $H } }; function Lead { }; $Item = 'x'
