@@ -306,9 +306,20 @@ void FarCapture(const Run& r, int idx, bool seaEnd) {
       double f[4];
       DcsFov(p, f);
       const Match m = MatchFov(g, f);
-      if (m.decisive && m.best != idx) {
-        fdexport::g_skipMismatch++;
-        return;
+      int& run = fdexport::g_mismatchRun[idx - 2];
+      if (!m.decisive || m.best == idx) {
+        run = 0;
+      } else {
+        // The newest gaze record can be the next frame's already: in a fast head turn this frame's view then fits the
+        // other focus view (#64 round 5, worker.inc). DCS's own located views decide; where nobody records them, only a
+        // mismatch that lasts (Quad Views bridges two frames without depth, a wrong refusal shows after them).
+        const int located = LocatedViewHasFov(idx, f, m.convention);
+        if (located == 1) {
+          run = 0;
+        } else if (located == 0 || m.best != (idx ^ 1) || ++run >= fdexport::kMismatchRun) {
+          fdexport::g_skipMismatch++;
+          return;
+        }
       }
     }
   }

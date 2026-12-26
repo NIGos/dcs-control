@@ -136,6 +136,7 @@ struct Acc {
   uint64_t closed = 0, cutFrames = 0, gpu[4] = {}, checks[2] = {}, controls[2] = {}, checkBad = 0, controlBad = 0, unable = 0;
   double cutTicks = 0;  // of ticks: the cull itself
   int unsettled = 0;    // DCS's tree shaders the packing is still comparing (bb_pack.h EndRound), at the window's end
+  bool views = true;    // the four views told apart (g_map), at the window's end
 };
 inline void Merge(Acc& a, const Acc& b) {
   uint64_t* const x[] = {&a.frames, &a.treeFrames, &a.otherPasses, &a.noTarget, &a.timedFrames, &a.timedDraws, &a.samples,
@@ -636,6 +637,7 @@ void NewFrame(Ctx* c, uint64_t frame) {
   if (g_swapReq.load(std::memory_order_acquire) && !g_swapDone.load(std::memory_order_relaxed) && !Underway()) {
     g_taken = g_acc;
     for (const bbpk::VsEntry& v : bbpk::g_vs) g_taken.unsettled += !v.flat && v.state < 2 && v.rounds > 0;
+    g_taken.views = g_map.learnt;
     g_acc = Acc{};
     g_swapDone.store(true, std::memory_order_release);
   }

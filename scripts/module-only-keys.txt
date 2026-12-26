@@ -67,6 +67,7 @@ Dev	EmptySkipResearch	developer key (REVIEW-3 §4: [RtMeasure] EmptySkip needs i
 Dev	OffPartsTest	developer key (GitHub #73 live check: these bits read as turned off in the in-headset panel; nothing is switched off), default 0
 Dev	SymbologyPublishAlways	developer key (R97: publish without the reader's heartbeat)
 Diag	*	measure only (Fable audit field instruments, main/diag.inc): black box per kBlackBoxDefault, the rest default 0; dev ini
+DLSS	DcsPixelDensity	DCS's own pixel density (options.lua VR.pixel_density), so that the views are known by DLSS's output size; the app does not write it yet, default 1 = Quad Views' sizes as they are
 DLSS	EdgeRepairDepthRatio	tuning of EdgeRepair (depth source)
 DLSS	EdgeRepairFlatFrames	tuning of EdgeRepair (flat backgrounds)
 DLSS	EdgeRepairFrames	tuning of EdgeRepair

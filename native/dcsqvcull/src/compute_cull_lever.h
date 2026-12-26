@@ -825,7 +825,7 @@ inline std::string LeverStatus(const Acc& a) {
   const LevAcc& l = a.lev;
   if (g_dead.load(std::memory_order_acquire)) return std::string("KILLED: ") + g_deadWhy;
   if (l.cut) return "";
-  if (!l.offered) return "no large terrain surface draw in its views";
+  if (!l.offered) return a.frames && !a.qvFrames ? titem::kNoViews : "no large terrain surface draw in its views";
   if (l.floor && !l.culls) return "stands aside: under ComputeCullFloor";
   int w = 0;
   for (int k = 1; k < kWhys; ++k)

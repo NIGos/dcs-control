@@ -808,6 +808,14 @@ void Life(Rig& r) {
   Alive();
 }
 
+void Status() {
+  Acc a;
+  a.frames = 100;
+  const bool unknown = LeverStatus(a).rfind("the views are not told apart (not all four seen yet, ", 0) == 0;
+  a.qvFrames = 100;
+  Check(unknown && LeverStatus(a) == "no large terrain surface draw in its views", "ccull status: no view known; the views known, but no surface in them");
+}
+
 // The worker's side (main/diag.inc CullTick): what takes the lever out, and that it is out then.
 void Worker(Rig& r) {
   const Config keep = g_cfg;
@@ -925,6 +933,7 @@ void Run() {
     Tags(r);
     if (!cculltest::Filter(r.c.Get(), true)) return Check(false, "ccull lever: the split filter hooks the test context");
     Alive();
+    Status();
     g_floorTris = 0, g_checkEvery = 0;
     SetDcs(r.c.Get());
     g_source = &kTestSource;

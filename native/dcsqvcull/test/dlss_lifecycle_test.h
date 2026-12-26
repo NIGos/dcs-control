@@ -85,11 +85,15 @@ void Dlss5Signal() {
   Check(!Dlss5Output(true, 1u | 8u, 0, 0, false, 0) && !Dlss5Output(true, 1u | 8u, 0, 0, true, 2) &&
             !Dlss5Output(true, 1u | 2u | 8u, 0, 0, true, 2),
         "DLSS 5 signal: NR on with 0 evaluations per second -> the plain repair");
-  // quad focus -> a stand-in or a known focus view only; never a periphery view nor a view of no known class.
-  Check(Dlss5Output(true, 1u | 2u | 8u, kEv, 0, true, 1) && Dlss5Output(true, 1u | 2u | 8u, kEv, 0, true, 0) &&
-            Dlss5Output(true, 1u | 2u | 8u, kEv, 0, false, 2) && !Dlss5Output(true, 1u | 2u | 8u, kEv, 0, false, 1) &&
-            !Dlss5Output(true, 1u | 2u | 8u, kEv, 0, false, 0),
-        "DLSS 5 signal: quad focus -> a stand-in or a focus view; never a periphery or an unknown view");
+  // quad focus -> a known focus view, or a stand-in of no known class; never a periphery view (Cheeky keeps its stand-in
+  // handle for those too) nor another view of no known class.
+  Check(!Dlss5Output(true, 1u | 2u | 8u, kEv, 0, true, 1) && Dlss5Output(true, 1u | 2u | 8u, kEv, 0, true, 0) &&
+            Dlss5Output(true, 1u | 2u | 8u, kEv, 0, true, 2) && Dlss5Output(true, 1u | 2u | 8u, kEv, 0, false, 2) &&
+            !Dlss5Output(true, 1u | 2u | 8u, kEv, 0, false, 1) && !Dlss5Output(true, 1u | 2u | 8u, kEv, 0, false, 0),
+        "DLSS 5 signal: quad focus -> a focus view or a stand-in of no known class; never a periphery or another unknown view");
+  Check(drep::Dlss5LogClass(true, 1) == 1 && drep::Dlss5LogClass(true, 0) == 2 && drep::Dlss5LogClass(true, 2) == 2 &&
+            drep::Dlss5LogClass(false, 1) == 1 && drep::Dlss5LogClass(false, 0) == 0,
+        "DLSS 5 log: a periphery stand-in is logged as periphery, one of no known class as focus");
   drep::CheekyStatusHead h{drep::kCheekyStatusMagic, 1u, 128u, 2u, GetTickCount64(), GetCurrentProcessId(), 1u | 8u, 0u, kEv};
   uint32_t fl = 0, ev = 0;
   uint64_t age = 99;

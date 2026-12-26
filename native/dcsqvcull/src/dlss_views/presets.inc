@@ -38,6 +38,7 @@ inline void StoreSizes(const ViewSizes& v) {
   g_pRW = v.periphRight.w, g_pRH = v.periphRight.h, g_fRW = v.focusRight.w, g_fRH = v.focusRight.h;
   g_pW = v.periph.w, g_pH = v.periph.h, g_fW = v.focus.w, g_fH = v.focus.h;
 }
+std::atomic<double> g_density{1};  // DCS's pixel density ([DLSS] DcsPixelDensity, UsableDensity)
 std::atomic<uint64_t> g_qvfrLogTime{0};
 std::atomic<uint32_t> g_creates{0}, g_applied{0}, g_hiddenReads{0}, g_getSettingCalls{0};
 std::mutex g_sizeMutex;

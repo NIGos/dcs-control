@@ -15,7 +15,9 @@
 //     give HMD views 2 and 3 (left / right focus). A view is pushed only when
 //     its identity is certain: four HMD views in the previous frame, the
 //     learned HMD offset 0, the in-pass arm intact, single-sample, and, when a
-//     GazeOut record exists, no decisive MatchFov in favour of another view.
+//     GazeOut record exists, no decisive MatchFov in favour of another view that
+//     DCS's own located views do not explain (the record of the next frame in a
+//     fast head turn; not recorded: three mismatches in a row).
 //  3. Projection on the CPU. Quad Views needs this frame's gProj in the
 //     descriptor, which fixation_depth.h only reads back on the GPU two frames
 //     later. DCS uploads cPerView (0x970 bytes, GraphicsCore's ping-pong pair)
@@ -481,6 +483,9 @@ PendingPush g_pend[2];
 // The view's copy of this frame was made and its push not (yet) accepted: with one slot, Quad Views' latch of an
 // earlier frame points at a texture that now holds newer bytes (EndFrame's guard).
 bool g_copiedUnpushed[2] = {};
+// Frames in a row whose view fitted the other focus view while DCS's located views were not known (FarCapture).
+constexpr int kMismatchRun = 3;
+int g_mismatchRun[2] = {};
 ID3D11Resource* g_target[2] = {};  // learned colour target per focus view (identity only)
 bool g_preLogged[2] = {};
 
@@ -1242,6 +1247,7 @@ void ResetFrameState() {
   for (KnownCb& k : g_known) k = KnownCb{};
   for (PendingPush& p : g_pend) ClearPend(p);
   g_copiedUnpushed[0] = g_copiedUnpushed[1] = false;
+  g_mismatchRun[0] = g_mismatchRun[1] = 0;
   DropFrameModule();  // R91
   g_target[0] = g_target[1] = nullptr;
   g_preLogged[0] = g_preLogged[1] = false;
