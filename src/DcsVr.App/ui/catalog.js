@@ -58,7 +58,7 @@ window.UI = (() => {
       main:['frameGenHelmetSymbols','frameGenHudSymbology','smoothCursor'], adv:[], dev:['frameGenSkyOcclusion','frameGenCover','frameGenHudGuard','frameGenEdgeChoice','frameGenMaskBand']},
     limit: {name:'DCS frame limit', line:'Applied at launch. Back to stock DCS restores the original limit.', vr:true,
       main:['fpsLimit','renderedFpsCap','refreshFromHeadset','headsetRefreshHz'], adv:['disableDcsVSync'], dev:[]},
-    edges: {name:'Fast head-turn compensation', line:'Reduces the black edges you see when you turn your head quickly.', get:'A fuller view in quick head turns.', cost:'The outer edge can look slightly soft.', picture:'Same', feature:'headTurnCompensation', vr:true,
+    edges: {name:'Fast head-turn compensation', line:'Reduces the black edges you see when you turn your head quickly.', get:'A fuller view in quick head turns.', cost:'The outer edge can look slightly soft.', picture:'Same, except the outer edge', feature:'headTurnCompensation', vr:true,
       main:['headTurnCompensation'], adv:[], dev:[]},
     dlss: {name:'DLSS', line:'Upscaling presets, and fewer trails in motion.', get:'Far fewer trails behind canopy frames and aircraft.', cost:'About 0.3 ms per frame on an RTX 5090.', picture:'Cleaner', needs:'DLSS or DLAA on in DCS.', feature:'dlssImprovements',
       main:['dlssImprovements','focusDlssPreset','peripheryDlssPreset'], adv:['dlssEdgeRepair','dlssEdgeRepairLight','dlssLightMotion','dlssEdgeRepairEffects','dlssEdgeRepairGlass','dlssAutoExposure'], dev:[]},
