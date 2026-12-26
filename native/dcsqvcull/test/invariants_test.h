@@ -168,7 +168,7 @@ const NotParts kNotParts[] = {
      "cockpitMaskExport cockpitMaskDivisor cockpitMaskViews cockpitMaskNearM cockpitMaskDilate cockpitMaskDump "
      "cockpitMaskLog cockpitDepthExport cockpitDepthDump cockpitMotionExport cockpitMotionClass cockpitMotionDump "
      "cockpitMotionFocus cockpitMotionDepth cockpitMotionFocusAssumeJitterFree "
-     "cockpitFgDump symbologyExport symbologyAlpha symbologyPublishAlways symbologyHelmetOnly cockpitTrueIpd cockpitTrueIpdLighting "
+     "cockpitFgDump symbologyExport symbologyAlpha symbologyPublishAlways symbologyHelmetOnly symbologyHelmetFixed cockpitTrueIpd cockpitTrueIpdLighting "
      "cockpitTrueIpdForward cockpitTrueIpdHelmet cockpitTrueIpdOwnship cockpitTrueIpdOwnshipOneRead cockpitIpdDormant "
      "cockpitTrueIpdOverlays "
      "cockpitTrueIpdOverlayMvp cockpitTrueIpdLog cockpitTrueIpdPrevLog cockpitTrueIpdFrameDump cockpitTrueIpdMvpDump "
