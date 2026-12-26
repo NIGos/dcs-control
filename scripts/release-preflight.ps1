@@ -25,7 +25,7 @@
 param(
     [ValidateSet('Build', 'Test', 'Upload', 'All')][string]$Stage = 'All',
     [string]$Tag, [switch]$Offline, [string]$FixtureRoot, [switch]$Developer, [switch]$LocalOnly, [switch]$AllowDirty, [switch]$NoScriptTests, [string]$Checkout,
-    [string]$AcceptOfxrRetries, [string]$AcceptDcsSkips, [string]$AcceptOpenBlockers,
+    [string]$AcceptOfxrRetries, [string]$AcceptDcsSkips, [string]$NoWindowsSignature, [string]$AcceptOpenBlockers,
     [string]$KeyFile = (Join-Path $env:USERPROFILE '.dcs-control-signing\release-signing-key.pem')  # as scripts/sign-release.ps1
 )
 $ErrorActionPreference = 'Stop'
@@ -177,6 +177,12 @@ if ($forBuild) {
             elseif (-not $verifier.VerifyData($probe, $key.SignData($probe, $sha256, $p1363), $sha256, $p1363)) { Fail 'the signing key does not belong to the public key embedded in DCS Control (src/DcsVr.Core/Updates.cs)' }
             else { Pass 'signing key present, P-256, matches the public key in the app' }
         } finally { $key.Dispose(); $verifier.Dispose() }
+    }
+    Check 'windows-signature' {
+        if ($Developer -or $LocalOnly) { Pass "Windows' signature not needed (a developer or local-only build has none)"; return }
+        if ($NoWindowsSignature) { Warn "no Windows signature ($NoWindowsSignature): Windows shows an unknown publisher, and the README and the guide say the setup is signed"; return }
+        . (Join-Path $PSScriptRoot 'windows-signature.ps1')
+        try { [void](Get-SignTool); Pass "code signing certificate ready, valid until $((Get-ReleaseCertificate).NotAfter.ToString('yyyy-MM-dd'))" } catch { Fail "$_" }
     }
 }
 

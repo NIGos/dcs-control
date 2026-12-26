@@ -22,6 +22,7 @@ City lights, stars and sun glare fixed with Quad Views, a faster DLSS 5, and the
   headsets, off by default, under Quad Views, Advanced (GitHub #84).
 - **From Pimax Play** also takes over the position of your focus area: Vertical Offset, and Fine (Detail) sliders that differ
   from side to side.
+- **Digitally signed setup:** Windows shows who made it instead of an unknown publisher.
 - **User manual in the app:** open it on the Help page, or click the **?** next to a page's title to read about that page.
 - **Checks** warns about three Pimax settings: GPU upscaling on top of DLSS, Center Rendering on top of Quad Views in SteamVR,
   and the half refresh rate lock.

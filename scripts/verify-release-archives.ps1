@@ -4,6 +4,8 @@
 #     machine's user profile path, or a hit of the personal-data patterns (scripts/personal-data-patterns.ps1), in
 #     UTF-8 or UTF-16, in any file or in a ZIP inside it.
 #   - The setup is the setup program followed by exactly this release ZIP and the trailer it checks before unpacking.
+#   - Windows' digital signature (scripts/windows-signature.ps1): good on a setup that has one, and then on the app's programs
+#     in the ZIP too; -Signed fails without, unless the build record says why (build-release.ps1 -NoWindowsSignature).
 #   - The setup's and the ZIP's signatures verify with the public key the app embeds (src/DcsVr.Core/Updates.cs), as
 #     the updater checks them. An unsigned developer build passes with a warning; -Signed makes it fail.
 #   - The sources ZIP, when there is one, holds every tracked file of this checkout byte for byte.
@@ -35,6 +37,8 @@ $needles.Add(@{ Text = 'PRIVATE' + ' KEY'; What = 'a private key'; Comparison = 
 # The personal-data patterns of the pre-commit check (scripts/personal-data-patterns.ps1: e-mail, Steam ID, SteamLibrary
 # path, and the local file's user name, PC name and serials): files generated at build time never pass that hook.
 . (Join-Path $PSScriptRoot 'personal-data-patterns.ps1')
+. (Join-Path $PSScriptRoot 'windows-signature.ps1')  # Get-SignatureStart, Assert-WindowsSignature
+$unsignedPrograms = @()
 $personal = Get-PersonalDataPatterns
 if (-not $personal.HasLocal) { Write-Warning "No local personal-data patterns ($($personal.LocalFile)): the published files are checked with the generic ones only." }
 $personalRegexes = [ordered]@{}
@@ -110,6 +114,7 @@ function Test-Archive([string]$path, [string]$kind) {
             $name = (Split-Path -Leaf $path) + ': ' + $entry.FullName
             Assert-Distributable $name $entry.FullName $kind
             Assert-Clean $name $bytes $entry.FullName
+            if ($kind -eq 'release' -and $entry.FullName -match '^[^/]+/(files/)?(DcsControl|DcsVr\.Cli)\.exe$' -and (Get-SignatureStart $bytes) -eq $bytes.Length) { $script:unsignedPrograms += $entry.FullName }
             $entries++
             if ($entry.FullName.EndsWith('.zip', [StringComparison]::OrdinalIgnoreCase)) {
                 $inner = [IO.Compression.ZipArchive]::new([IO.MemoryStream]::new($bytes, $false), [IO.Compression.ZipArchiveMode]::Read)
@@ -159,10 +164,14 @@ Assert-Sidecar $setup
 $zipLength = (Get-Item -LiteralPath $releaseZip).Length
 $stream = [IO.File]::OpenRead($setup)
 try {
-    if ($stream.Length -lt 56) { throw 'The setup is too short to carry a package.' }
-    $trailer = [byte[]]::new(56); $stream.Position = $stream.Length - 56; $stream.ReadExactly($trailer, 0, 56)
+    if ($stream.Length -lt 4096) { throw 'The setup is too short to carry a package.' }
+    # Windows' signature is behind the trailer, after up to seven zeros.
+    $head = [byte[]]::new(4096); $stream.ReadExactly($head, 0, 4096)
+    $setupEnd = Get-SignatureStart $head $stream.Length; $windowsSigned = $setupEnd -lt $stream.Length
+    while ($windowsSigned) { $stream.Position = $setupEnd - 1; if ($stream.ReadByte() -ne 0) { break }; $setupEnd-- }
+    $trailer = [byte[]]::new(56); $stream.Position = $setupEnd - 56; $stream.ReadExactly($trailer, 0, 56)
     $offset = [BitConverter]::ToUInt64($trailer, 32); $length = [BitConverter]::ToUInt64($trailer, 40)
-    if ([Text.Encoding]::ASCII.GetString($trailer, 48, 8) -ne 'DCSCSFX1' -or $offset + $length + 56 -ne $stream.Length) { throw 'The setup''s trailer is wrong.' }
+    if ([Text.Encoding]::ASCII.GetString($trailer, 48, 8) -ne 'DCSCSFX1' -or $offset + $length + 56 -ne $setupEnd) { throw 'The setup''s trailer is wrong.' }
     if ($length -ne $zipLength) { throw 'The setup does not carry this release ZIP (length).' }
     $program = [byte[]]::new($offset); $stream.Position = 0; $stream.ReadExactly($program, 0, [int]$offset)
     $sha = [Security.Cryptography.SHA256]::Create()
@@ -180,6 +189,15 @@ Assert-Clean (Split-Path -Leaf $setup) $program
 $keys = @(Get-ChildItem -LiteralPath $ReleaseFolder -File | Where-Object { $_.Extension -in '.pem', '.key', '.pfx' })
 if ($keys.Count) { throw "A key file next to the release files: $($keys[0].Name)" }
 $result.setupBytes = (Get-Item -LiteralPath $setup).Length
+$result.windowsSigned = $windowsSigned
+if ($windowsSigned) {
+    Assert-WindowsSignature $setup
+    if ($unsignedPrograms.Count) { throw "The setup has a Windows signature, but not $($unsignedPrograms -join ', ')." }
+} else {
+    $buildRecord = Join-Path $ReleaseFolder "DcsControl-$version-build.json"
+    $why = @(if (Test-Path -LiteralPath $buildRecord) { (Get-Content -LiteralPath $buildRecord -Raw | ConvertFrom-Json).waivers | Where-Object kind -eq 'windows-signature' })
+    if ($Signed -and -not $why.Count) { throw 'The setup has no Windows signature (build-release.ps1 -Sign makes it; -NoWindowsSignature "<why>" builds without).' }
+}
 
 # Signatures: base64 of the IEEE P1363 (r, s) ECDSA P-256 / SHA-256 signature, checked with the embedded public key.
 $source = Get-Content -LiteralPath (Join-Path $workspaceRoot 'src/DcsVr.Core/Updates.cs') -Raw

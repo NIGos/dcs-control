@@ -24,11 +24,14 @@
 #     component (the four built here; OFXR and Quad Views in their stamps) stops the build unless
 #     scripts/release-skip-allow.txt lists it; -AcceptDcsSkips "<why>" builds anyway;
 #   - the OFXR stamp says no pacing test needed a retry ("retries none"); -AcceptOfxrRetries "<why>" builds anyway;
+#   - the setup, the uninstaller and the app's programs get Windows' digital signature (scripts/windows-signature.ps1; sign in
+#     to SimplySign Desktop first); -NoWindowsSignature "<why>" builds without (the README and the guide say it is signed);
 #   - every component stamp (Quad Views, OFXR, Cheeky, DcsQvCull) carries the SHA-256 of its DLL, and the packaged copy
 #     must have it (no override: a stamp without one means rebuild the component).
 param([switch]$NoRestore, [switch]$Sign, [switch]$LocalOnly, [ValidateSet('', 'Normal', 'BelowNormal')][string]$Priority = '',
-    [string]$AcceptDcsSkips, [string]$AcceptOfxrRetries, [switch]$ForceTests, [switch]$AllowDirty)
+    [string]$AcceptDcsSkips, [string]$AcceptOfxrRetries, [string]$NoWindowsSignature, [switch]$ForceTests, [switch]$AllowDirty)
 $ErrorActionPreference = 'Stop'
+$windowsSignature = $Sign -and -not $NoWindowsSignature
 $releaseWaivers = [Collections.Generic.List[object]]::new()
 $workspaceRoot = Split-Path -Parent $PSScriptRoot
 $buildStatusFile = Join-Path $workspaceRoot 'artifacts/release/build-status.json'
@@ -88,7 +91,7 @@ if ($hrtfMissing) {
 # Each of these used to stop the build where it was first needed, up to 20 minutes in. A build without -Sign gets the
 # release-only ones as warnings. No network: GitHub and the tag are checked by the preflight run by hand.
 $buildStep = 'preflight'
-& (Join-Path $PSScriptRoot 'release-preflight.ps1') -Stage Build -Offline -NoScriptTests -Developer:(-not $Sign) -LocalOnly:$LocalOnly -AllowDirty:$AllowDirty -AcceptOfxrRetries $AcceptOfxrRetries -AcceptDcsSkips $AcceptDcsSkips
+& (Join-Path $PSScriptRoot 'release-preflight.ps1') -Stage Build -Offline -NoScriptTests -Developer:(-not $Sign) -LocalOnly:$LocalOnly -AllowDirty:$AllowDirty -AcceptOfxrRetries $AcceptOfxrRetries -AcceptDcsSkips $AcceptDcsSkips -NoWindowsSignature $NoWindowsSignature
 if ($LASTEXITCODE -ne 0) { throw 'The release preflight found problems (the FAIL lines above): nothing was built or deleted. Fix them and build again.' }
 . (Join-Path $PSScriptRoot 'release-gates.ps1')
 # The files of this release that can land in DCS's own folders (scripts/known-components.ps1): new ones are lines for the
@@ -466,6 +469,11 @@ The files folder holds the rest of the app: leave it next to DcsControl.exe.
 Guide: https://github.com/NIGos/dcs-control/blob/main/docs/USER_GUIDE.md
 Problems and results: https://github.com/NIGos/dcs-control/issues
 "@ | Set-Content -LiteralPath (Join-Path $releaseRoot 'README.txt') -Encoding utf8
+if ($windowsSignature) {
+    $buildStep = "Windows' signature of the app's programs"
+    . (Join-Path $PSScriptRoot 'windows-signature.ps1')
+    Add-WindowsSignature @('DcsControl.exe', 'files/DcsControl.exe', 'files/DcsVr.Cli.exe' | ForEach-Object { Join-Path $releaseRoot $_ })
+} elseif ($Sign) { $releaseWaivers.Add((New-ReleaseWaiver 'windows-signature' $NoWindowsSignature 'build' 'Windows shows an unknown publisher; the README and the guide say it is signed')) }
 $files = Get-ChildItem -LiteralPath $releaseRoot -Recurse -File | Where-Object { $_.Name -ne 'release-manifest.json' } | ForEach-Object {
     @{ path=[IO.Path]::GetRelativePath($releaseRoot,$_.FullName); sha256=(Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant(); bytes=$_.Length }
 }
@@ -493,8 +501,9 @@ if (Test-Path -LiteralPath $releaseZip) { Remove-Item -LiteralPath $releaseZip }
 Write-Sha256Sidecar $releaseZip
 # The setup a pilot downloads: native/setup with this ZIP appended (scripts/build-setup.ps1). It and the ZIP are signed
 # with the release key (scripts/sign-release.ps1); DCS Control's updater installs only a setup whose signature verifies.
+# Windows' own signature goes in before: it changes the file the release key signs.
 $setup = Join-Path $workspaceRoot "artifacts/release/DcsControl-$version-Setup.exe"
-& (Join-Path $PSScriptRoot 'build-setup.ps1') -Package $releaseZip -Output $setup | Out-Null
+& (Join-Path $PSScriptRoot 'build-setup.ps1') -Package $releaseZip -Output $setup -WindowsSignature:$windowsSignature | Out-Null
 Write-Sha256Sidecar $setup
 if ($LocalOnly) {
     # Signatures of an earlier build were removed at the start; none is made.
@@ -509,7 +518,7 @@ if ($LocalOnly) {
 # build signed by hand afterwards is refused). Next to the files, never in the ZIP or the setup.
 # "waivers": every gate this build lifted (-AcceptDcsSkips, -AcceptOfxrRetries), with its reason, who and when;
 # upload-release.ps1 adds its own (-MatrixWaiver, -AcceptOpenBlockers) and prints them all.
-[ordered]@{ version = $version; signedRelease = [bool]$Sign; localOnly = [bool]$LocalOnly; commit = $sourceCommit
+[ordered]@{ version = $version; signedRelease = [bool]$Sign; windowsSigned = [bool]$windowsSignature; localOnly = [bool]$LocalOnly; commit = $sourceCommit
     zipSha256 = (Get-FileHash -LiteralPath $releaseZip -Algorithm SHA256).Hash.ToLowerInvariant()
     setupSha256 = (Get-FileHash -LiteralPath $setup -Algorithm SHA256).Hash.ToLowerInvariant()
     waivers = @($releaseWaivers) } |

@@ -104,7 +104,7 @@ An RTX 50 card runs NVIDIA's own `nvngx_dlssnr.dll`, version 310.8 or 310.9. RTX
 Yes. Choose **FidelityFX** for frame generation. DLSS features need an RTX card.
 
 **Windows warns me about the setup. Why?**
-The app is not code-signed, so Windows shows an unknown publisher: choose **More info**, then **Run anyway**. Download it only from the [Releases page](https://github.com/NIGos/dcs-control/releases). If Microsoft Defender reports a threat, leave your protection on and [follow these steps](docs/USER_GUIDE.md#windows-security-blocks-the-download-or-the-update).
+The setup is digitally signed, but Windows can still warn you about a version it does not know yet: choose **More info**, then **Run anyway**. Download it only from the [Releases page](https://github.com/NIGos/dcs-control/releases). If Microsoft Defender reports a threat, leave your protection on and [follow these steps](docs/USER_GUIDE.md#windows-security-blocks-the-download-or-the-update).
 
 **How do I undo it?**
 Close DCS and press **Back to stock DCS**. It puts back the files and settings the app changed and removes what it added. Do this before you update or repair DCS, and before you uninstall the app.

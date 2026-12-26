@@ -123,7 +123,7 @@ If you had **DCS VR Control** installed (the app's name before 0.5.0), the setup
 
 Installing the app does not touch DCS or your VR software. Nothing is written into DCS until you press **Launch DCS** (or **Apply only**).
 
-The preview is not code-signed, so Windows SmartScreen warns you the first time you open it: choose **More info**, then **Run anyway**. If Windows Security blocks the file, see [the FAQ](#windows-security-blocks-the-download-or-the-update).
+The setup is digitally signed. Windows SmartScreen can still warn you about a version it does not know yet: choose **More info**, then **Run anyway**. If Windows Security blocks the file, see [the FAQ](#windows-security-blocks-the-download-or-the-update).
 
 > **Always open the app from the Start menu or from Explorer**, not from a script runner or another program's terminal. See [the DCS launcher option](#the-dcs-launcher-option) for why.
 
@@ -732,7 +732,7 @@ Close DCS and press **Back to stock DCS** on the Help page. The app can stay ins
 
 ### Windows Security blocks the download or the update
 
-Windows Security (Microsoft Defender) can report a new setup as a threat: the preview is not code-signed, and Defender does not know the file yet. Leave your protection on.
+Windows Security (Microsoft Defender) can report a new setup as a threat when it does not know the file yet. Leave your protection on.
 
 1. Get the setup only from the [Releases page](https://github.com/NIGos/dcs-control/releases). A link in a comment or on another site is not a release.
 2. Open **Windows Security → Virus & threat protection → Check for updates** and update its security intelligence. Then download the setup again.

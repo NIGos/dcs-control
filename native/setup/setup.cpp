@@ -1,6 +1,6 @@
 // DCS Control setup: DcsControl-<version>-Setup.exe, the one file a pilot downloads and double-clicks. This small
 // program carries the release ZIP appended to itself (scripts/build-setup.ps1 adds it with a trailer: the ZIP's SHA-256,
-// offset and length, then the marker "DCSCSFX1"). Its window lets the pilot choose the install folder and the shortcuts,
+// offset and length, then the marker "DCSCSFX1"; Windows' digital signature comes behind it). Its window lets the pilot choose the install folder and the shortcuts,
 // then it checks the ZIP, unpacks it into a temporary folder and runs the release's own installer
 // (files\scripts\installer.ps1: package verification, WebView2 / Visual C++ runtimes from Microsoft when missing, the
 // journaled per-user installation with upgrade and rollback, the shortcuts and the Apps & features entry). No
@@ -344,6 +344,38 @@ void RemoveEmptyFolders(const std::wstring& folder) {
     RemoveDirectoryW(folder.c_str());
 }
 
+// Where Windows' digital signature is in a program: the entry of its header that names it, and the checksum the signing
+// writes. signtool puts the signature behind everything else in the file, so behind the appended ZIP and its trailer.
+struct Image {
+    size_t entry = 0, checksum = 0;           // in the header
+    uint32_t signature = 0, signatureBytes = 0;  // in the file; 0: not signed
+    uint64_t end = 0;                         // of the program itself, before anything appended
+};
+bool ReadImage(const char* head, size_t bytes, Image& image) {
+    IMAGE_DOS_HEADER dos{};
+    IMAGE_NT_HEADERS64 nt{};
+    if (bytes < sizeof(dos)) return false;
+    memcpy(&dos, head, sizeof(dos));
+    if (dos.e_magic != IMAGE_DOS_SIGNATURE || dos.e_lfanew < 0 || static_cast<size_t>(dos.e_lfanew) + sizeof(nt) > bytes) return false;
+    const size_t at = static_cast<size_t>(dos.e_lfanew);
+    memcpy(&nt, head + at, sizeof(nt));
+    if (nt.Signature != IMAGE_NT_SIGNATURE || nt.OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR64_MAGIC) return false;
+    image.checksum = at + offsetof(IMAGE_NT_HEADERS64, OptionalHeader) + offsetof(IMAGE_OPTIONAL_HEADER64, CheckSum);
+    image.entry = at + offsetof(IMAGE_NT_HEADERS64, OptionalHeader) + offsetof(IMAGE_OPTIONAL_HEADER64, DataDirectory) + IMAGE_DIRECTORY_ENTRY_SECURITY * sizeof(IMAGE_DATA_DIRECTORY);
+    const IMAGE_DATA_DIRECTORY& table = nt.OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_SECURITY];
+    image.signature = table.VirtualAddress;
+    image.signatureBytes = table.Size;
+    const size_t sections = at + offsetof(IMAGE_NT_HEADERS64, OptionalHeader) + nt.FileHeader.SizeOfOptionalHeader;
+    for (size_t i = 0; i < nt.FileHeader.NumberOfSections; ++i) {
+        IMAGE_SECTION_HEADER section{};
+        if (sections + (i + 1) * sizeof(section) > bytes) return false;
+        memcpy(&section, head + sections + i * sizeof(section), sizeof(section));
+        const uint64_t end = static_cast<uint64_t>(section.PointerToRawData) + section.SizeOfRawData;
+        if (end > image.end) image.end = end;
+    }
+    return true;
+}
+
 // The trailer of this program: where the appended ZIP is and its SHA-256. False for the uninstaller (no ZIP).
 struct Payload { uint64_t offset = 0, bytes = 0; unsigned char digest[32]{}; };
 bool ReadPayload(Payload& payload) {
@@ -351,18 +383,43 @@ bool ReadPayload(Payload& payload) {
     if (file == INVALID_HANDLE_VALUE) return false;
     LARGE_INTEGER size{};
     GetFileSizeEx(file, &size);
-    unsigned char trailer[kTrailer]{};
-    LARGE_INTEGER position{};
-    position.QuadPart = size.QuadPart - static_cast<LONGLONG>(kTrailer);
-    DWORD read = 0;
-    const bool ok = size.QuadPart >= static_cast<LONGLONG>(kTrailer) && SetFilePointerEx(file, position, nullptr, FILE_BEGIN) && ReadFile(file, trailer, kTrailer, &read, nullptr)
-        && read == kTrailer && memcmp(trailer + 48, kMarker, sizeof(kMarker)) == 0;
+    auto readAt = [&](uint64_t at, void* into, DWORD count) {
+        LARGE_INTEGER position{};
+        position.QuadPart = static_cast<LONGLONG>(at);
+        DWORD got = 0;
+        return SetFilePointerEx(file, position, nullptr, FILE_BEGIN) && ReadFile(file, into, count, &got, nullptr) && got == count;
+    };
+    // A signed setup ends with its signature, on a multiple of eight bytes: up to seven zeros lie before it.
+    constexpr size_t kPad = 7;
+    char head[4096]{};
+    unsigned char tail[kTrailer + kPad]{};
+    Image image;
+    uint64_t end = static_cast<uint64_t>(size.QuadPart);
+    bool ok = end >= sizeof(head) && readAt(0, head, sizeof(head)) && ReadImage(head, sizeof(head), image);
+    const bool isSigned = ok && image.signature != 0;
+    if (isSigned) end = image.signature;
+    ok = ok && end >= sizeof(tail) && end <= static_cast<uint64_t>(size.QuadPart) && readAt(end - sizeof(tail), tail, sizeof(tail));
     CloseHandle(file);
     if (!ok) return false;
+    const unsigned char* trailer = tail + kPad;
+    for (size_t pad = 0; isSigned && pad < kPad && trailer[kTrailer - 1] == 0; ++pad) --trailer, --end;
+    if (memcmp(trailer + 48, kMarker, sizeof(kMarker)) != 0) return false;
     memcpy(payload.digest, trailer, 32);
     memcpy(&payload.offset, trailer + 32, 8);
     memcpy(&payload.bytes, trailer + 40, 8);
-    return payload.offset + payload.bytes + kTrailer == static_cast<uint64_t>(size.QuadPart);
+    return payload.offset <= end && payload.bytes <= end && payload.offset + payload.bytes + kTrailer == end;
+}
+
+// The program without its package, as its own file. In a signed setup its header names the signature of the whole file, which
+// is not in this one: it gets back the signature it had before the ZIP was appended (scripts/build-setup.ps1), or none.
+void RestoreOwnSignature(std::string& program) {
+    Image image;
+    if (!ReadImage(program.data(), program.size(), image) || !image.signature) return;
+    IMAGE_DATA_DIRECTORY own{};
+    const uint64_t at = (image.end + 7) & ~7ull;
+    if (at < program.size()) own = {static_cast<DWORD>(at), static_cast<DWORD>(program.size() - at)};
+    memcpy(&program[image.entry], &own, sizeof(own));
+    memset(&program[image.checksum], 0, sizeof(DWORD));  // of the whole file too; 0 is "none"
 }
 
 // What the appended ZIP holds once unpacked (the sum of its entries' sizes), for the space shown on the first page.
@@ -541,7 +598,7 @@ bool WriteUninstaller(const std::wstring& root, const Options& options) {
     bool ok = false;
     if (keep == UINT64_MAX) ok = Same(self, target) || CopyFileW(self.c_str(), partial.c_str(), FALSE);
     else {
-        const std::string program = [&]() {
+        std::string program = [&]() {
             const HANDLE file = CreateFileW(self.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
             std::string bytes(static_cast<size_t>(keep), '\0');
             DWORD read = 0;
@@ -549,6 +606,7 @@ bool WriteUninstaller(const std::wstring& root, const Options& options) {
             if (file != INVALID_HANDLE_VALUE) CloseHandle(file);
             return done ? bytes : std::string();
         }();
+        RestoreOwnSignature(program);
         const HANDLE output = program.empty() ? INVALID_HANDLE_VALUE : CreateFileW(partial.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
         DWORD written = 0;
         ok = output != INVALID_HANDLE_VALUE && WriteFile(output, program.data(), static_cast<DWORD>(program.size()), &written, nullptr) && written == program.size();
