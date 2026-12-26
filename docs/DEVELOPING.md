@@ -173,6 +173,17 @@ A machine has one lane, whatever the number of checkouts: the scripts find the m
 `DCSC_QUIET_LOCK` names another lock file (its folder holds `shared\` and the pending file). Scripts outside the repo
 that dot-source `quiet-lock.ps1` find it with `DCSC_QUIET_LOCK_SCRIPT`.
 
+## Which tests, when
+
+- **While you work:** the tests of what you change, no more. One C# test: `--only <part of its name>`. One native group: its
+  test program, or `ctest -R <name>` in the build folder. One script: its own `test-*.ps1`.
+- **Before a trial setup:** the build script of each component that changed (it runs that suite, and nothing when nothing
+  changed), then the whole C# suite once, then `build-release.ps1` without `-Sign`.
+- **Before a release:** `scripts/release.ps1`. It adds the script tests, the interface check and the package test. The
+  timing tests need a quiet PC: the build leaves them out while someone uses it, and a signed one refuses that.
+- A new test says which fault it would catch. A check that only looks for words in a source file is not one, unless the
+  words are the contract itself (an installer switch, a key's name).
+
 ## Build speed
 
 - Native builds run as many compile jobs as the PC has logical processors less two (`scripts/build-jobs.ps1`). While
@@ -256,6 +267,8 @@ next to a page's title opens. `UI.manual` in `catalog.js` names the section of e
   release scripts, the flight matrix, the flight readers, the rig; some minutes). Each of those is left out when it
   passed with the files as they are now: the key is the content of the whole tree but the few files
   `scripts/script-tests-key.ps1` names, so a new line in `KnownComponents.txt` or in the release notes repeats none.
+  The tests of the flight tools (`tools/live`) run in a copy that holds only `tools/` and the scripts they start, and are
+  remembered by those files: a change to the app or an engine source repeats none of them.
   `-NoScriptTests` leaves them out. One
   line per check (`PASS` / `WARN` / `FAIL`, with what to do); exit 1 on any `FAIL`. `-Stage Build|Test|Upload` runs
   one phase's checks, `-Offline` leaves GitHub out. `build-release.ps1` runs the Build stage itself before anything
