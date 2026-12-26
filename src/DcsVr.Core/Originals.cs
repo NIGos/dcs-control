@@ -1012,7 +1012,7 @@ public sealed class OriginalsStore(string directory, Func<IEnumerable<string>>? 
         // Copies are kept 90 days: long enough to recover a file by hand, not forever.
         foreach (var stale in new DirectoryInfo(Directory).EnumerateFiles("*.replaced").Where(f => f.LastWriteTimeUtc < DateTime.UtcNow.AddDays(-90)))
             try { stale.Delete(); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
-        var copy = System.IO.Path.Combine(Directory, $"{DateTime.UtcNow:yyyyMMdd-HHmmss}-{Guid.NewGuid():N}"[..24] + ".replaced");
+        var copy = System.IO.Path.Combine(Directory, $"{LogClock.FileName(DateTime.UtcNow)}-{Guid.NewGuid():N}"[..24] + ".replaced");
         AtomicFile.Write(copy, File.ReadAllBytes(path));
         return copy;
     }
@@ -1357,7 +1357,7 @@ public sealed class OriginalsStore(string directory, Func<IEnumerable<string>>? 
             System.IO.Directory.CreateDirectory(Directory);
             var info = new FileInfo(LogPath);
             if (info.Exists && info.Length > 1024 * 1024) File.Move(LogPath, LogPath + ".old", overwrite: true);
-            File.AppendAllText(LogPath, $"{DateTimeOffset.Now:yyyy-MM-dd HH:mm:ss} {line}{Environment.NewLine}");
+            File.AppendAllText(LogPath, $"{LogClock.Seconds(DateTimeOffset.Now)} {line}{Environment.NewLine}");
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
     }

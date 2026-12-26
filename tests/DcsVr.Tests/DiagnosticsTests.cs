@@ -457,5 +457,33 @@ static class DiagnosticsTests
                     Require(Diagnostics.Tail(file, tail).EndsWith("last line\n", StringComparison.Ordinal) && !Diagnostics.Tail(file, tail).Contains('\0'), $"{name} tail {tail}: {Diagnostics.Tail(file, tail)}");
                 }
         });
+        // Audit 2026-12-26 F3: a line was written with the PC's language (Finnish writes 14.05.33, Thai the year 2569) and read
+        // with none, so a launch was not found and the flight counted as "not with Launch DCS".
+        Test("The logs' times are the same in every Windows language, and a launch is found again", () =>
+        {
+            var at = new DateTimeOffset(new DateTime(2026, 12, 26, 14, 5, 33, 120, DateTimeKind.Local)); var saved = System.Globalization.CultureInfo.CurrentCulture;
+            try
+            {
+                foreach (var name in new[] { "en-US", "it-IT", "fi-FI", "da-DK", "th-TH", "fa-IR", "ar-SA" })
+                {
+                    System.Globalization.CultureInfo.CurrentCulture = new(name);
+                    var line = Diagnostics.AppLogLine("DCS launch: Pimax Play 2.0.5", at);
+                    Require(line.StartsWith("2026-12-26 14:05:33.120 ", StringComparison.Ordinal), $"app.log in {name}: {line}");
+                    Require(Diagnostics.ParseLastLaunch([line], at.AddSeconds(20)) is { State: "launch-dcs" } found && found.LaunchedAt == at, $"the launch is read back in {name}");
+                    var originals = new OriginalsStore(Path.Combine(root, "log-times", name)); originals.AppendLog("a line");
+                    var written = File.ReadAllText(originals.LogPath);
+                    Require(written.Length > 19 && DateTime.TryParseExact(written[..19], "yyyy-MM-dd HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out var stamp)
+                        && Math.Abs((DateTime.Now - stamp).TotalMinutes) < 5, $"originals.log in {name}: {written}");
+                }
+            }
+            finally { System.Globalization.CultureInfo.CurrentCulture = saved; }
+        });
+        Test("No date is written with the PC's language: every format in the source names its culture", () =>
+        {
+            var format = new System.Text.RegularExpressions.Regex(@"\{[^{}""]*:[^{}""]*(yyyy|HH:mm)|ToString\(""[^""]*(yyyy|HH:mm)[^""]*""\)");
+            var bare = Directory.EnumerateFiles(Path.Combine(workspace, "src"), "*.cs", SearchOption.AllDirectories).Where(f => !f.Contains(Path.DirectorySeparatorChar + "obj" + Path.DirectorySeparatorChar))
+                .SelectMany(f => File.ReadLines(f).Select((line, i) => (File: Path.GetFileName(f), Line: i + 1, Text: line))).Where(l => format.IsMatch(l.Text) && !l.Text.Contains("InvariantCulture", StringComparison.Ordinal)).ToList();
+            Require(bare.Count == 0, "use LogClock: " + string.Join(", ", bare.Select(b => $"{b.File}:{b.Line}")));
+        });
     }
 }
