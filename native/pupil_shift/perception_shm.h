@@ -105,7 +105,8 @@ struct BoostOut {
     float eyeLine[3];             // "Clear edges" (docs/EDGE_LEAD.md): the unit vector from the left eye to the right one, in the
                                   // axes of view 0 as DCS draws it (x right, y up, z back). OFXR turns the views and not the
                                   // places, so the line stands otherwise in each frame. 0, 0, 0: the views were not turned
-    float reserved[2];            // 0
+    float placesLine[2];          // with eyeLine: y and z of the same vector between the places DCS draws from (its x is
+                                  // positive). The pupil shift moves them off eyeLine; a frame's record is known by them
 };
 // Written by the engine module once per rendered frame while its dual camera option is on (CockpitTrueIpd). The layer
 // takes it as acknowledged while qpc is less than 200 ms old (QueryPerformanceCounter, the same clock in both) and flags

@@ -77,3 +77,10 @@ if(LAYER_CHAIN_OLD_PUPIL_DLL AND LAYER_CHAIN_OLD_QUADVIEWS_DLL)
         ${CMAKE_CURRENT_BINARY_DIR}/test-run/layer_chain_old --expect-null-call)
     set_tests_properties(layer_chain_old_dlls PROPERTIES SKIP_RETURN_CODE 2)
 endif()
+# "Clear edges": the built layer under a runtime whose views are turned ahead, against the same flight without
+# (edge_views_test.cpp).
+add_executable(edge_views_test edge_views_test.cpp)
+target_include_directories(edge_views_test PRIVATE ${OPENXR_INCLUDE} ${CMAKE_CURRENT_SOURCE_DIR})
+add_dependencies(edge_views_test pupil_shift fake_quadviews fake_pvr)
+add_test(NAME edge_views COMMAND edge_views_test $<TARGET_FILE:pupil_shift> ${CMAKE_CURRENT_BINARY_DIR}/test-run/edge_views
+    $<TARGET_FILE:fake_quadviews> $<TARGET_FILE:fake_pvr>)

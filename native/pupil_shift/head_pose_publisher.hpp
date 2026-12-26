@@ -23,7 +23,8 @@ namespace hp = dcsvr_headpose;
 
 // A located head pose in the base space of xrLocateViews (OpenXR axes, metres, rad/s, m/s).
 struct Sample {
-    float orientation[4]{0, 0, 0, 1};  // x, y, z, w
+    float orientation[4]{0, 0, 0, 1};  // x, y, z, w; as DCS draws with it
+    float turn[4]{};                   // orientation = the head's own * turn ("Clear edges"); 0, 0, 0, 0: not turned
     float position[3]{};
     float angular_velocity[3]{};
     float linear_velocity[3]{};
@@ -96,15 +97,17 @@ public:
         if (!finite3(s.linear_velocity)) s.flags &= ~hp::entry_flags::linear_velocity_valid;
         std::lock_guard lock(mutex_);
         if (display_time <= last_time_) return false;
-        derive_velocity(display_time, base_space, s);
         hp::Entry e{};
+        for (int i = 0; i < 4; ++i) { e.orientation[i] = s.orientation[i]; e.turn[i] = s.turn[i]; }
+        const hp::Quat head = finite3(s.turn) && s.turn[3] != 0 ? hp::HeadOf(e)
+                                                                : hp::Quat{s.orientation[0], s.orientation[1], s.orientation[2], s.orientation[3]};
+        derive_velocity(display_time, base_space, head, s);
         e.displayTime = display_time;
         e.qpcLocate = qpc_locate;
         e.qpcDisplay = qpc_display;
         e.baseSpace = base_space;
         e.flags = s.flags;
         e.frame = frame_.fetch_add(1, std::memory_order_relaxed) + 1;
-        for (int i = 0; i < 4; ++i) e.orientation[i] = s.orientation[i];
         for (int i = 0; i < 3; ++i) {
             e.position[i] = (s.flags & hp::entry_flags::position_valid) ? s.position[i] : 0.0f;
             e.angularVelocity[i] = (s.flags & hp::entry_flags::angular_velocity_valid) ? s.angular_velocity[i] : 0.0f;
@@ -114,7 +117,7 @@ public:
         last_time_ = display_time;
         last_base_ = base_space;
         last_flags_ = s.flags;
-        for (int i = 0; i < 4; ++i) last_q_[i] = s.orientation[i];
+        last_q_ = head;
         for (int i = 0; i < 3; ++i) last_p_[i] = s.position[i];
         have_last_ = true;
         return true;
@@ -125,14 +128,12 @@ public:
 private:
     // A velocity the runtime did not give, from the previous entry of the same base space (display times, at most
     // kDeriveMaxS apart). Angular: q = dq * q_last in base axes, so dq = q * conj(q_last).
-    void derive_velocity(std::int64_t display_time, std::uint64_t base_space, Sample& s) const {
+    void derive_velocity(std::int64_t display_time, std::uint64_t base_space, const hp::Quat& q, Sample& s) const {
         if (!have_last_ || base_space != last_base_) return;
         const double dt = static_cast<double>(display_time - last_time_) * 1e-9;
         if (!(dt > 0) || dt > kDeriveMaxS) return;
         if (!(s.flags & hp::entry_flags::angular_velocity_valid)) {
-            const hp::Quat q{s.orientation[0], s.orientation[1], s.orientation[2], s.orientation[3]};
-            const hp::Quat ql{last_q_[0], last_q_[1], last_q_[2], last_q_[3]};
-            hp::Quat dq = hp::Normalize(hp::Mul(q, hp::Conj(ql)));
+            hp::Quat dq = hp::Normalize(hp::Mul(q, hp::Conj(last_q_)));
             if (dq.w < 0) dq = {-dq.x, -dq.y, -dq.z, -dq.w};
             const double sn = std::sqrt(dq.x * dq.x + dq.y * dq.y + dq.z * dq.z);
             const double angle = 2.0 * std::atan2(sn, dq.w);
@@ -154,7 +155,7 @@ private:
     std::int64_t last_time_{};
     std::uint64_t last_base_{};
     std::uint32_t last_flags_{};
-    float last_q_[4]{0, 0, 0, 1};
+    hp::Quat last_q_{0, 0, 0, 1};
     float last_p_[3]{};
     bool have_last_{};
     std::atomic<std::uint32_t> frame_{0};

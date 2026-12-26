@@ -69,7 +69,36 @@ The engine module needs no turn, only the **eye line**. Depth boost moves the co
 eyes, and the engine learns that line in the axes of the drawn view, where it now changes in every frame. The pupil shift
 layer sends it with each `BoostOut` record (`eyeLine`, formerly unused; size unchanged): the unit vector from the left to
 the right eye in the axes of view 0 as DCS draws it. In the engine's camera rows (right, up, forward) the world direction is
-`x * R0 + y * R1 - z * R2`. All zero means the views were not turned: the engine goes on as before.
+`x * R0 + y * R1 - z * R2`. All zero means the views were not turned: the engine goes on as before. `placesLine` (unused before,
+too) is y and z of the same vector between the places DCS draws from, which the pupil shift has moved off that line by up to
+0.4 degrees: the engine measures those places and knows a frame's record by them.
+
+## Quad Views, the pupil shift and the engine
+
+- **Quad Views** brings the gaze back to the runtime's head as it reads it, measures, filters and decides there, and turns only
+  the focus centre into the drawn view ([`dcsvr_edge_gaze.h`](../native/quadviews/dcsvr_edge_gaze.h)). A gaze that repeats the
+  tracker's last sample keeps that one's bits: the filter knows a repeated sample by them. The gaze that Quad Views hands to
+  the pupil shift layer is in the runtime's eye axes.
+- **The pupil shift layer** works on the views as the runtime gave them: the pupils' rest direction, Pimax's own gaze, Depth
+  boost's gaze and scale, the log. Only what the engine reads per pixel (`GazeOut`) and the pose of its depth grid are the
+  drawn ones. It reads the focus views of a runtime with quad views of its own in the same way.
+- **3D audio** hears from the pose DCS drew with. The head's speed, for the pose a few milliseconds later, comes from the head
+  itself: each `HeadPoseShm` entry carries the turn (formerly unused bytes, 0 without one).
+- **The engine's dual camera** moves the cockpit along the sent eye line and learns nothing while there is one
+  ([`eye_line.inc`](../native/dcsqvcull/src/cockpit_ipd/eye_line.inc)). Which record a frame belongs to: the culling call gives
+  both eyes' places before the frame renders, and the line between them lies along the right record's line, also while the
+  scale is constant. Another record is taken only if that moves the cockpit by more than 0.02 mm. View 1 checks again: a wrong
+  record is right for views 1 to 3 of the same frame and for all of the next.
+- **Quad Views' soft rim** (`dcsvr_edge_rim`, [`dcsvr_edge_rim.h`](../native/quadviews/dcsvr_edge_rim.h)) is the one of OFXR's
+  composed picture: the same pixels, the same shader. There is none with two layers (OFXR composes then), with a mesh over the
+  view's edges, with a fixed field of view, or in a frame that carries depth or is see-through.
+- Nothing to change in: Cheeky (it finds the gaze through OpenXR in DCS's space and puts it into the view DCS drew), Far depth
+  (both eyes' submitted poses, those of the frame), OFXR's helmet symbols and smooth cursor (the submitted poses against the
+  runtime's own prediction), the headset panel (fixed to the runtime's head).
+- `[Cull]` (peripheral exclusion, off, developers only) goes on for 6 frames without its saving when the focus moves by over 1
+  degree within the periphery. The turn does move it there, so that stays: 23 % of the frames instead of 12 on a recorded
+  flight if the eyes always hold a point of the world. It costs a part of that saving and never a pixel. Eye-focus blur lets go
+  above 120 degrees a second in the same way: 1.5 % of the frames instead of 1.1.
 
 ## Keys
 
@@ -149,6 +178,12 @@ the option off their hooks cost one load each.
 - `xrfg_edge_lead_tests`: the rules above, 200 forecasts against a second implementation in Python
   (`edge_lead_reference.py`, limit 0.05 degrees), and the block: absent, empty, another version, overwritten, switched
   off, undone, read while written.
+- `qv_edge_test`: the built Quad Views over a pretend runtime. With turned views the filter gets the same gaze, decides the same
+  eye jumps, and the focus lies on the same point of the world. `qv_gaze_test`: the pieces of it.
+- `qv_rim_test`: whole frames at a Crystal Super's size. The picture keeps its bytes (99.99 %, the rest one step of 255),
+  the rim has its colours and no steps.
+- `edge_views`: the built pupil shift layer with each of its four gaze sources, and what the engine and 3D audio read from it.
+- `DcsQvCullTests`, "eye line": the cockpit's cameras on the runtime's eyes to 0.05 mm, records in step, early or always one ahead.
 - `xrfg_layer_edge_lead_off`: the layer with frame generation and this option off changes nothing.
 - `xrfg_layer_edge_lead_on`, `_log`: the built layer over a fake runtime with a turning head. Every pose DCS gets, 10,000 calls
   from several spaces, no eye place changed; switched off and on, a recentre, a second session, the block and the log.
@@ -169,7 +204,8 @@ Nothing here is proven in DCS yet.
   safe.
 - How DLSS, DLSS 5 and optical flow take the larger steps of the drawn view.
 - Whether DCS keeps the given eye places to the bit. Its own IPD option must be off, or the eyes move with the forecast.
-- Which `BoostOut` record belongs to a frame while Depth boost's scale is constant.
+- A runtime's own quad views (Quad Views not in use): it places the focus on the view it gave, OFXR turns that view, and the
+  focus then lies beside the gaze by the turn.
 - Layers above OFXR that ask for the head at the display time (Ultraleap's hands, for one) get the turned head. In the
   drawn picture that is right; not tried.
 - VectorXR sits between Quad Views and OFXR and turns the views in the world. Undoing `eyeTurn` still gives its view of the

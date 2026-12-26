@@ -232,7 +232,10 @@ void NoteCullSeparation(const std::vector<ViewInfo>& views) {
       if (n < 2) p[n] = &v;
       ++n;
     }
-  if (n == 2) fixdepth::ckipd::NoteCullSep(Len(p[1]->fr.apex - p[0]->fr.apex));
+  if (n != 2) return;
+  const Vec3 d = p[1]->fr.apex - p[0]->fr.apex;
+  const double eyes[3] = {d.x, d.y, d.z};
+  fixdepth::ckipd::NoteCullSep(Len(d), eyes);
 }
 void PublishQuadViews(const uint8_t* infos, const std::vector<ViewInfo>& views, int64_t qpc) {
   __try {
