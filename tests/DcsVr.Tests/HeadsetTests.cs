@@ -678,6 +678,15 @@ static class HeadsetTests
             var tuned = toSteam with { FoveaWidth = .6, Gaze = GazeMode.EyeTracked };
             Require(SetupDetection.Detect(tuned, pc, index).Profile is { FoveaWidth: .6, Gaze: GazeMode.EyeTracked, SteamVrHeadset: true }, "a tuned focus survives");
             Require(SetupDetection.Detect(toLink with { FoveaHeight = .8 }, pc, meta).Profile is { FoveaHeight: .8, MetaLink: true }, "also over Link");
+            // With Quad Views off as well, as in the headset menu, and said only when something uses the focus.
+            var streamed = none with { ProcessRunning = name => name == "VirtualDesktop.Streamer", ActiveOpenXrRuntime = () => Vdxr };
+            foreach (var (sources, name) in new[] { (index, "SteamVR headset"), (meta, "Link"), (streamed, "Quest 3") })
+            {
+                var off = SetupDetection.Detect(pimax with { QuadViews = QuadProvider.None }, pc, sources);
+                Require(off.Profile == HeadsetRoute.WithQuest3Focus(off.Profile) && off.Profile.Runtime != RuntimeKind.Pimax && !off.Detected.Any(d => d.Field is "foveaSource" or "gaze"), name + ", Quad Views off: " + off.Profile.FoveaWidth + " x " + off.Profile.FoveaHeight);
+                Require(SetupDetection.Detect(pimax with { QuadViews = QuadProvider.None, NeuralRendering = true }, pc, sources).Detected.Any(d => d.Field == "foveaSource"), name + ", DLSS 5 without Quad Views: named");
+                Require(SetupDetection.Detect(off.Profile with { FoveaWidth = .6 }, pc, sources).Profile.FoveaWidth == .6, name + ", Quad Views off: a tuned focus survives");
+            }
             var pro = HeadsetRoute.WithQuestProFocus(quest);
             Require(SetupDetection.Detect(pro, pc, meta).Profile is { MetaLink: true, QuestPro: false, Gaze: GazeMode.Fixed }, "Virtual Desktop to Link");
             // Optimizations only is what these headsets were told to choose until now: it stays, and the note names the route.

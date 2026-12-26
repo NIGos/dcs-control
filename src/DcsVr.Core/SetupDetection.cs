@@ -157,7 +157,11 @@ public static class SetupDetection
                 active.Tracking != TrackingKind.Unknown ? "Sboys headset serial in the SteamVR log" : "Detected installation");
         }
 
-        if (profile.QuadViews != QuadProvider.None)
+        // A headset without Pimax Play gets its own focus also with Quad Views off, as in the headset menu: DLSS 5 uses it, and
+        // Quad Views does once it is turned on. Said only where the focus area runs now.
+        var usesFocus = profile.QuadViews != QuadProvider.None || profile.UsesCheeky;
+        void SetFocus(string field, string label, string value, string source) { if (usesFocus) Set(field, label, value, source); }
+        if (profile.QuadViews != QuadProvider.None || !profile.OnPimaxHeadset)
         {
             // Another SteamVR headset or Link: a fixed focus to start with, on a profile that comes from another headset.
             // Whether the headset's gaze reaches SteamVR or Meta's runtime is not known here: the pilot chooses it.
@@ -167,10 +171,10 @@ public static class SetupDetection
                 if (!here)
                 {
                     profile = profile.OnSteamVrHeadset ? HeadsetRoute.WithSteamVrHeadsetFocus(profile) : HeadsetRoute.WithMetaLinkFocus(profile);
-                    Set("foveaSource", "Focus area source", "Set here (starting values: focus " + Format(profile.FoveaWidth) + " × " + Format(profile.FoveaHeight)
+                    SetFocus("foveaSource", "Focus area source", "Set here (starting values: focus " + Format(profile.FoveaWidth) + " × " + Format(profile.FoveaHeight)
                         + ", periphery " + Format(profile.PeripheralScale) + ")", RouteName(profile));
-                    Set("gaze", "Focus movement", "Fixed", RouteName(profile));
-                    notes.Add(profile.OnMetaLink ? "Quest Pro only: with eye tracking over Link turned on, choose Eye tracked under Focus movement."
+                    SetFocus("gaze", "Focus movement", "Fixed", RouteName(profile));
+                    if (usesFocus) notes.Add(profile.OnMetaLink ? "Quest Pro only: with eye tracking over Link turned on, choose Eye tracked under Focus movement."
                         : "If your headset has eye tracking that reaches SteamVR, choose Eye tracked under Focus movement.");
                 }
                 else profile = profile with { FoveaSource = FoveaSource.Profile };
@@ -182,13 +186,13 @@ public static class SetupDetection
                 if (current.Runtime != RuntimeKind.VirtualDesktop)
                 {
                     profile = HeadsetRoute.WithQuest3Focus(profile);
-                    Set("foveaSource", "Focus area source", "Set here (Quest 3 starting values: focus " + Format(profile.FoveaWidth) + " × " + Format(profile.FoveaHeight)
+                    SetFocus("foveaSource", "Focus area source", "Set here (Quest 3 starting values: focus " + Format(profile.FoveaWidth) + " × " + Format(profile.FoveaHeight)
                         + ", periphery " + Format(profile.PeripheralScale) + ")", "Quest 3 VD route (no Pimax Play to read)");
                 }
                 else profile = profile with { Gaze = profile.QuestPro ? profile.Gaze : GazeMode.Fixed, FoveaSource = FoveaSource.Profile };
                 // Virtual Desktop does not say which Quest is connected: a new profile starts as a Quest 3, a Quest Pro is chosen.
-                if (!profile.QuestPro) Set("gaze", "Focus movement", "Fixed", "Quest 3 VD route (Quest 3 has no eye tracking)");
-                if (!profile.QuestPro) notes.Add("With a Quest Pro, choose Meta Quest Pro under Headset: the focus area then follows your eyes.");
+                if (!profile.QuestPro) SetFocus("gaze", "Focus movement", "Fixed", "Quest 3 VD route (Quest 3 has no eye tracking)");
+                if (usesFocus && !profile.QuestPro) notes.Add("With a Quest Pro, choose Meta Quest Pro under Headset: the focus area then follows your eyes.");
             }
             else if (profile.Runtime == RuntimeKind.SboysSteamVr && GazeBridge.RuntimeProvidesGaze(inventory))
             {
