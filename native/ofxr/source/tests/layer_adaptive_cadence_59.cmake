@@ -21,6 +21,8 @@
 #   close   the session ended at 1X: the teardown's 408 (c=2) within 150 ms.
 #   slots   a refresh predicted twice, one skipped, at 2 and at 1X: judged by
 #           the call chain alone.
+#   kept    a slot past its deadline as the optical flow setting changes: the
+#           last real frame (412), no empty submission.
 foreach(required_variable IN ITEMS LAYER_DLL CALL_CHAIN CADENCE_INI WORK_DIR MODE)
     if(NOT DEFINED ${required_variable})
         message(FATAL_ERROR "${required_variable} was not provided")
@@ -102,6 +104,8 @@ elseif(MODE STREQUAL "dcs-cadence-stall_two")
     if(contents MATCHES "op=adaptive_switch result=8 ")
         message(FATAL_ERROR "The steady 2X scenario entered 1X")
     endif()
+elseif(MODE STREQUAL "dcs-cadence-kept_two")
+    set(expected "op=presenter_transition result=412 ")
 elseif(MODE STREQUAL "dcs-cadence-slots_two")
     set(expected "")
 elseif(MODE STREQUAL "dcs-cadence-steady_two")

@@ -2303,6 +2303,9 @@ struct SessionState {
     // otherwise. Reset wherever presenter_last_frame is, for the same
     // reasons.
     std::shared_ptr<GeneratedFrameEndInfo> presenter_skip_repeat;
+    // How often what kept frames name was about to be destroyed: a copy of
+    // one taken before is not to be shown after (presenter_mutex).
+    std::uint64_t kept_frames_revoked{};
     // DCS Control (0050): `[ofxr] pipelined_deep_hold` (see
     // hold_repeat_locked) and `[ofxr] async_arm` (see ensure_frame_generation),
     // fixed for the session.
@@ -6435,6 +6438,7 @@ void release_session_generation_budget(
             std::scoped_lock lock(session->presenter_mutex);
             session->presenter_last_frame.reset();
             session->presenter_skip_repeat.reset(); // DCS VR Control (0006)
+            ++session->kept_frames_revoked;
         }
         for (const auto& swapchain : find_swapchains(session)) {
             std::scoped_lock call_lock(swapchain->call_mutex);
@@ -13664,10 +13668,12 @@ triple_depth_repeat_locked(const SessionState& state) noexcept {
 // the last real frame - made of the layer's own projection layers only - as
 // long as no later frame's capture has begun writing the private slot it
 // names. Null: nothing to re-present. presenter_mutex held.
+// `kept`: that copy, or the one a slot chose before something dropped it.
 [[nodiscard]] std::shared_ptr<GeneratedFrameEndInfo> hold_repeat_locked(
-    const SessionState& state) noexcept {
+    const SessionState& state,
+    const std::shared_ptr<GeneratedFrameEndInfo>& kept) noexcept {
     xrfg::latency::RepeatCandidate candidate{};
-    if (const auto& repeat = state.presenter_skip_repeat) {
+    if (const auto& repeat = kept) {
         candidate.present = panels_current(*repeat); // DCS Control (0291)
         candidate.synthetic = repeat->synthetic;
         candidate.composition_layers = repeat->composition_layers.size();
@@ -13688,10 +13694,14 @@ triple_depth_repeat_locked(const SessionState& state) noexcept {
     case xrfg::latency::DeepHoldRepeat::last_frame:
         return state.presenter_last_frame;
     case xrfg::latency::DeepHoldRepeat::skip_repeat:
-        return state.presenter_skip_repeat;
+        return kept;
     default:
         return nullptr;
     }
+}
+[[nodiscard]] std::shared_ptr<GeneratedFrameEndInfo> hold_repeat_locked(
+    const SessionState& state) noexcept {
+    return hold_repeat_locked(state, state.presenter_skip_repeat);
 }
 
 // DCS Control (0059): at adaptive cadence's 1X, a slot whose application
@@ -14712,6 +14722,11 @@ void continuous_presenter_main(
         bool one_deadline_passed = false;
         // DCS Control (0138): a steady 2X slot past its deadline.
         bool two_deadline_passed = false;
+        // The frame such a slot was given: a settings change or a quarantine
+        // may drop the kept one until it goes out, and a begun frame with
+        // nothing to show is a refresh without a picture.
+        std::shared_ptr<GeneratedFrameEndInfo> deadline_repeat;
+        std::uint64_t deadline_revoked = 0;
         // DCS Control (0060): the deadline stood down for an idle
         // application (presenter_transition 408).
         bool one_idle_stood_down = false;
@@ -14819,6 +14834,10 @@ void continuous_presenter_main(
                     two_deadline_passed = two_armed && timed_out &&
                         steady_two_deadline_due_locked(*state);
                 }
+            }
+            if (one_deadline_passed || two_deadline_passed) {
+                deadline_repeat = hold_repeat_locked(*state);
+                deadline_revoked = state->kept_frames_revoked;
             }
             // DCS Control (0060): the deadline stood down for an idle
             // application, recorded once until it arms again (408, after
@@ -15485,7 +15504,14 @@ void continuous_presenter_main(
                     // DCS Control (0138): or a steady 2X slot past its own.
                     if (repeated_frame == nullptr &&
                         (one_deadline_passed || two_deadline_passed)) {
-                        if (auto repeat = hold_repeat_locked(*state)) {
+                        auto repeat = hold_repeat_locked(*state);
+                        // Not one with a panel, whose image is the application's.
+                        if (repeat == nullptr && deadline_repeat != nullptr &&
+                            deadline_repeat->panels.empty() &&
+                            deadline_revoked == state->kept_frames_revoked) {
+                            repeat = hold_repeat_locked(*state, deadline_repeat);
+                        }
+                        if (repeat != nullptr) {
                             one_repeat = one_deadline_passed;
                             two_repeat = two_deadline_passed;
                             one_repeat_epoch = repeat->capture_epoch;
@@ -18182,6 +18208,7 @@ PresenterResourceLifetimeGuard::PresenterResourceLifetimeGuard(
             std::scoped_lock lock(state->presenter_mutex);
             state->presenter_last_frame.reset();
             state->presenter_skip_repeat.reset(); // DCS VR Control (0006)
+            ++state->kept_frames_revoked;
         }
         log_slow_step(4, drain_started, handle_value(state->handle), 0, 1); // 0050
     }
