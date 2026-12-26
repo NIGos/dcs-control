@@ -37,8 +37,8 @@ namespace {
 
 // Wall time per group in ms (qv_shard.h: what it is for, how it was measured).
 const qvshard::Cost kCosts[] = {
-    {"cculltest", 60000}, {"cculltest state", 60000}, {"ccoretest", 30000}, {"clevertest", 60000}, {"alltest", 100000},
-    {"alltest planted", 70000}, {"alltest refused", 70000},
+    {"cculltest", 23000}, {"cculltest state", 24000}, {"ccoretest", 4800}, {"clevertest", 138000}, {"alltest", 41000},
+    {"alltest planted", 73000}, {"alltest refused", 65000},
 };
 
 // Runs a part of the groups by hand (QV_*_ONLY and the like); true: it ran.
