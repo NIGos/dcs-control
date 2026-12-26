@@ -47,6 +47,9 @@ City lights, stars and sun glare fixed with Quad Views, a faster DLSS 5, and the
 - 3× could stay off for the rest of the flight after one failed start.
 - Fixed 2× and 3× could lose their rhythm after a missed frame on SteamVR and Virtual Desktop.
 - Foveated frame generation at a fixed 2× could leave out many generated frames while the graphics card was at its limit.
+- On SteamVR, frame generation missed SteamVR's own timing when SteamVR's folder or your Windows user name has letters such
+  as ü.
+- With passthrough on, kneeboards and other panels stood still while frames were generated.
 - Foveated frame generation drew the right eye too soft when its image is larger than the left one.
 - Changing a setting could show one black frame, the headset panel could show an old picture, and the smooth mouse cursor
   came back late after a pause.
@@ -94,13 +97,15 @@ City lights, stars and sun glare fixed with Quad Views, a faster DLSS 5, and the
   less (GitHub #92).
 - Foveated Super Resolution without DLSS 5 kept some of its video memory after each mission until DCS was closed.
 - Foveated frame generation could use more video memory for the rest of the flight after one late image.
+- When the headset software gave no more image buffers, frame generation kept the video memory it had already taken.
 
 **App:**
 
 - DCS could close or lose its picture with some overlays, recorders and mods.
 - The setup could fail at its last step when your Windows account name has letters such as Ł or Cyrillic ones: no working
   shortcuts, and no entry in Settings → Apps.
-- With AltGr, or with another window in front of DCS, some in-flight keys did nothing.
+- With AltGr, or with another window in front of DCS, some in-flight keys did nothing. A key with Shift and Ctrl or Alt now
+  always works, a simpler key such as Home only while DCS is in front.
 - DCS Control's window could stay blank until you opened the app again. It now comes back by itself.
 - The **Live** tag was wrong for some headsets and setups, and a new key set in flight said it waits for the next launch.
 - Changes that wait for the next launch disappeared from the list while you fly.
