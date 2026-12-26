@@ -1666,6 +1666,9 @@ struct SessionState {
     // cannot finish creating its swapchains has no way to recover, while one
     // that merely loses generation carries on.
     std::atomic<bool> generation_budget_exhausted{false};
+    // What was made before that refusal could not go back yet: the presenter
+    // did not stop in time. The application's xrEndFrame thread only.
+    bool generation_budget_release_owed{};
     // DCS Control (0042): generation was turned on in a session that has no
     // D3D12 device for it (started panel only): refused, restart needed.
     std::atomic<bool> generation_restart_needed{false};
@@ -2303,6 +2306,9 @@ struct SessionState {
     // otherwise. Reset wherever presenter_last_frame is, for the same
     // reasons.
     std::shared_ptr<GeneratedFrameEndInfo> presenter_skip_repeat;
+    // How often what kept frames name was about to be destroyed: a copy of
+    // one taken before is not to be shown after (presenter_mutex).
+    std::uint64_t kept_frames_revoked{};
     // DCS Control (0050): `[ofxr] pipelined_deep_hold` (see
     // hold_repeat_locked) and `[ofxr] async_arm` (see ensure_frame_generation),
     // fixed for the session.
@@ -5439,6 +5445,10 @@ void retire_lazy_synthetic_slot(
     }
 }
 
+// DCS Control (0281): how often a slot whose number of images is not the first
+// slot's is made again before the ring, or 3X, stays out for the session.
+constexpr std::uint32_t kLazyCountTries = 4;
+
 struct CreatedPrivateRing {
     std::array<CreatedPrivateSwapchain, kPrivateRingSlotMax> slots{};
     // Every slot's destination images end to end, in slot order, which is the
@@ -5511,6 +5521,7 @@ void destroy_private_ring(
             *refusal = XR_SUCCESS;
         }
     }
+    std::uint32_t made_again = 0;
     for (std::size_t slot = 0; slot < slot_count; ++slot) {
         {
             const xrfg::vram::Scope vram_scope(category,
@@ -5532,6 +5543,19 @@ void destroy_private_ring(
             : !created.d3d11_resources.empty()
                 ? created.d3d11_resources.size()
                 : created.vulkan_resources.size();
+        // The runtime chooses the count at every creation and may give the
+        // first slot's the next time (kLazyCountTries).
+        if (slot != 0 && count != 0 && count != output->images_per_slot &&
+            made_again < kLazyCountTries) {
+            ++made_again;
+            xrfg::bridge_flight_logger().event(
+                xrfg::BridgeFlightOperation::synthetic_slot, 7,
+                handle_value(state->handle), count, slot);
+            destroy_private_image(state->session->dispatch, output->slots[slot].state);
+            output->slots[slot] = {};
+            --slot;
+            continue;
+        }
         // A flat destination index assumes one stride for every slot, so a
         // runtime that hands out different image counts is not usable here.
         if (count == 0 ||
@@ -6435,6 +6459,7 @@ void release_session_generation_budget(
             std::scoped_lock lock(session->presenter_mutex);
             session->presenter_last_frame.reset();
             session->presenter_skip_repeat.reset(); // DCS VR Control (0006)
+            ++session->kept_frames_revoked;
         }
         for (const auto& swapchain : find_swapchains(session)) {
             std::scoped_lock call_lock(swapchain->call_mutex);
@@ -9954,12 +9979,14 @@ XrResult layer_wait_frame_impl(
                 }
             }
             if (base == 0) {
-                base = static_cast<XrTime>(xrfg::latency::cadence_told_time(
+                base = static_cast<XrTime>(state->cadence_resync.next_base(
                     static_cast<xrfg::latency::Nanoseconds>(state->cadence_told_base),
                     cadence_frames,
                     slip,
                     static_cast<xrfg::latency::Nanoseconds>(estimate),
-                    static_cast<xrfg::latency::Nanoseconds>(cadence_period)));
+                    static_cast<xrfg::latency::Nanoseconds>(cadence_period),
+                    static_cast<xrfg::latency::Nanoseconds>(
+                        state->last_virtual_display_time)));
             }
             state->cadence_told_base = base;
             // DCS Control (0059): plus this level's resynchronised offset
@@ -13662,10 +13689,12 @@ triple_depth_repeat_locked(const SessionState& state) noexcept {
 // the last real frame - made of the layer's own projection layers only - as
 // long as no later frame's capture has begun writing the private slot it
 // names. Null: nothing to re-present. presenter_mutex held.
+// `kept`: that copy, or the one a slot chose before something dropped it.
 [[nodiscard]] std::shared_ptr<GeneratedFrameEndInfo> hold_repeat_locked(
-    const SessionState& state) noexcept {
+    const SessionState& state,
+    const std::shared_ptr<GeneratedFrameEndInfo>& kept) noexcept {
     xrfg::latency::RepeatCandidate candidate{};
-    if (const auto& repeat = state.presenter_skip_repeat) {
+    if (const auto& repeat = kept) {
         candidate.present = panels_current(*repeat); // DCS Control (0291)
         candidate.synthetic = repeat->synthetic;
         candidate.composition_layers = repeat->composition_layers.size();
@@ -13686,10 +13715,14 @@ triple_depth_repeat_locked(const SessionState& state) noexcept {
     case xrfg::latency::DeepHoldRepeat::last_frame:
         return state.presenter_last_frame;
     case xrfg::latency::DeepHoldRepeat::skip_repeat:
-        return state.presenter_skip_repeat;
+        return kept;
     default:
         return nullptr;
     }
+}
+[[nodiscard]] std::shared_ptr<GeneratedFrameEndInfo> hold_repeat_locked(
+    const SessionState& state) noexcept {
+    return hold_repeat_locked(state, state.presenter_skip_repeat);
 }
 
 // DCS Control (0059): at adaptive cadence's 1X, a slot whose application
@@ -14448,9 +14481,9 @@ void continuous_presenter_main(
         // application, at a time this thread does not know.
         const auto wait_returned = std::chrono::steady_clock::now();
         const bool slot_timed = !adopted_frame_state.has_value();
-        // DCS Control (0032): scanouts the runtime skipped, under adaptive
-        // cadence; recorded after the lock.
-        std::uint32_t cadence_skipped = 0;
+        // DCS Control (0032): scanouts the runtime skipped, or one it
+        // predicted twice (-1), under adaptive cadence; recorded after the lock.
+        std::int64_t cadence_skipped = 0;
         // DCS Control (0063): a display period replaced by a longer one,
         // recorded after the lock (presenter_transition 409).
         XrDuration period_rise_from = 0;
@@ -14515,23 +14548,20 @@ void continuous_presenter_main(
             // DCS Control (0032): a slot the runtime went past - its
             // predicted display time advancing by more than a period, judged
             // on the display's own - puts every frame still to go out a slot
-            // later (cadence_slip). And at 1X the application's frame is the
-            // only one a slot gets, so it is a missed slot: with a late
-            // hand-over (below), the miss signal a full rate has.
+            // later (cadence_slip), and one it predicts again a slot earlier
+            // (xrfg::latency::cadence_wait_slip). And at 1X the application's
+            // frame is the only one a slot gets, so a slot gone past is a
+            // missed one: with a late hand-over (below), the miss signal a full
+            // rate has.
             if (state->presenter_last_predicted_valid &&
                 state->presenter_display_period > 0 &&
-                state->cadence_running.load(std::memory_order_relaxed) &&
-                frame_state.predictedDisplayTime >
-                    state->presenter_last_predicted_display) {
-                const XrDuration period = state->presenter_display_period;
-                const XrDuration advance = frame_state.predictedDisplayTime -
-                    state->presenter_last_predicted_display;
-                if (advance < period * 8) {
-                    const XrDuration slots = (advance + period / 2) / period;
-                    cadence_skipped = slots > 1
-                        ? static_cast<std::uint32_t>(slots - 1)
-                        : 0U;
-                }
+                state->cadence_running.load(std::memory_order_relaxed)) {
+                cadence_skipped = xrfg::latency::cadence_wait_slip(
+                    static_cast<xrfg::latency::Nanoseconds>(
+                        frame_state.predictedDisplayTime -
+                        state->presenter_last_predicted_display),
+                    static_cast<xrfg::latency::Nanoseconds>(
+                        state->presenter_display_period));
                 // DCS Control (0059): every frame told so far lands that
                 // much later, as designed: not judged by the resync.
                 if (cadence_skipped != 0) {
@@ -14691,10 +14721,11 @@ void continuous_presenter_main(
         }
         if (cadence_skipped != 0) {
             state->cadence_slip.fetch_add(cadence_skipped);
-            if (state->adaptive_active.load() &&
+            if (cadence_skipped > 0 && state->adaptive_active.load() &&
                 state->cadence_hold.load(std::memory_order_relaxed) == 1) {
-                state->adaptive_missed_slots.fetch_add(cadence_skipped);
-                state->cadence_missed_second.fetch_add(cadence_skipped);
+                const auto missed = static_cast<std::uint32_t>(cadence_skipped);
+                state->adaptive_missed_slots.fetch_add(missed);
+                state->cadence_missed_second.fetch_add(missed);
             }
         }
 
@@ -14712,6 +14743,11 @@ void continuous_presenter_main(
         bool one_deadline_passed = false;
         // DCS Control (0138): a steady 2X slot past its deadline.
         bool two_deadline_passed = false;
+        // The frame such a slot was given: a settings change or a quarantine
+        // may drop the kept one until it goes out, and a begun frame with
+        // nothing to show is a refresh without a picture.
+        std::shared_ptr<GeneratedFrameEndInfo> deadline_repeat;
+        std::uint64_t deadline_revoked = 0;
         // DCS Control (0060): the deadline stood down for an idle
         // application (presenter_transition 408).
         bool one_idle_stood_down = false;
@@ -14819,6 +14855,10 @@ void continuous_presenter_main(
                     two_deadline_passed = two_armed && timed_out &&
                         steady_two_deadline_due_locked(*state);
                 }
+            }
+            if (one_deadline_passed || two_deadline_passed) {
+                deadline_repeat = hold_repeat_locked(*state);
+                deadline_revoked = state->kept_frames_revoked;
             }
             // DCS Control (0060): the deadline stood down for an idle
             // application, recorded once until it arms again (408, after
@@ -15485,7 +15525,14 @@ void continuous_presenter_main(
                     // DCS Control (0138): or a steady 2X slot past its own.
                     if (repeated_frame == nullptr &&
                         (one_deadline_passed || two_deadline_passed)) {
-                        if (auto repeat = hold_repeat_locked(*state)) {
+                        auto repeat = hold_repeat_locked(*state);
+                        // Not one with a panel, whose image is the application's.
+                        if (repeat == nullptr && deadline_repeat != nullptr &&
+                            deadline_repeat->panels.empty() &&
+                            deadline_revoked == state->kept_frames_revoked) {
+                            repeat = hold_repeat_locked(*state, deadline_repeat);
+                        }
+                        if (repeat != nullptr) {
                             one_repeat = one_deadline_passed;
                             two_repeat = two_deadline_passed;
                             one_repeat_epoch = repeat->capture_epoch;
@@ -18182,6 +18229,7 @@ PresenterResourceLifetimeGuard::PresenterResourceLifetimeGuard(
             std::scoped_lock lock(state->presenter_mutex);
             state->presenter_last_frame.reset();
             state->presenter_skip_repeat.reset(); // DCS VR Control (0006)
+            ++state->kept_frames_revoked;
         }
         log_slow_step(4, drain_started, handle_value(state->handle), 0, 1); // 0050
     }
@@ -21826,30 +21874,30 @@ struct PrivateDepthStrip {
 // The swapchains an application's frame names, for the D3D11 bridge's
 // release copies (D3D11BridgeSwapchain::release). Returns false when the
 // frame carries anything this layer cannot see every swapchain of - a layer
-// type or chained structure it does not know - and the caller then treats
-// every swapchain as named, which keeps every copy.
+// type or chained structure it does not know, passthrough for one - and the
+// caller then treats every swapchain as named, which keeps every copy. `named`
+// holds those it could read all the same.
 [[nodiscard]] bool collect_named_swapchains(
     const XrFrameEndInfo* end_info,
     std::vector<XrSwapchain>* named) {
     if (end_info == nullptr || end_info->type != XR_TYPE_FRAME_END_INFO ||
-        end_info->next != nullptr ||
         (end_info->layerCount != 0 && end_info->layers == nullptr)) {
         return false;
     }
+    bool complete = end_info->next == nullptr;
     for (std::uint32_t layer_index = 0; layer_index < end_info->layerCount; ++layer_index) {
         const XrCompositionLayerBaseHeader* const layer = end_info->layers[layer_index];
         if (layer == nullptr) {
             continue;
         }
-        if (layer->next != nullptr) {
-            return false;
-        }
+        complete = complete && layer->next == nullptr;
         switch (layer->type) {
             case XR_TYPE_COMPOSITION_LAYER_PROJECTION: {
                 const auto* projection =
                     reinterpret_cast<const XrCompositionLayerProjection*>(layer);
                 if (projection->viewCount != 0 && projection->views == nullptr) {
-                    return false;
+                    complete = false;
+                    break;
                 }
                 for (std::uint32_t view_index = 0; view_index < projection->viewCount;
                      ++view_index) {
@@ -21859,7 +21907,8 @@ struct PrivateDepthStrip {
                     for (const auto* next = static_cast<const XrBaseInStructure*>(view.next);
                          next != nullptr; next = next->next) {
                         if (next->type != XR_TYPE_COMPOSITION_LAYER_DEPTH_INFO_KHR) {
-                            return false;
+                            complete = false;
+                            continue;
                         }
                         named->push_back(
                             reinterpret_cast<const XrCompositionLayerDepthInfoKHR*>(next)
@@ -21889,10 +21938,11 @@ struct PrivateDepthStrip {
                     reinterpret_cast<const XrCompositionLayerCubeKHR*>(layer)->swapchain);
                 break;
             default:
-                return false;
+                complete = false;
+                break;
         }
     }
-    return true;
+    return complete;
 }
 
 // DCS Control (0156): with [diagnostics] copy_timers, one copy_gpu record
@@ -22080,9 +22130,9 @@ private:
 // `lazy_frame` (DCS VR Control, 0008): the frame whose lazy swapchains are
 // caught up (catch_up_lazy) - `frame` when that is given, otherwise the
 // application's own frame the caller is about to hand over. Only lazy
-// swapchains a known frame names are: one no frame names never costs a
-// runtime swapchain, and a frame this layer cannot read names none it can
-// translate either (translate_lazy_swapchains).
+// swapchains a frame is seen to name are: one no frame names never costs a
+// runtime swapchain, and one named where this layer cannot read it could not
+// be translated either (translate_lazy_swapchains).
 void catch_up_bridged_copies(
     const std::shared_ptr<SessionState>& state,
     const XrFrameEndInfo* frame,
@@ -22099,24 +22149,19 @@ void catch_up_bridged_copies(
         const bool every = frame == nullptr ||
             !collect_named_swapchains(frame, &named);
         // DCS VR Control (0008): what the lazy swapchains are caught up for.
-        bool lazy_known = false;
         std::vector<XrSwapchain> lazy_named_storage;
         const std::vector<XrSwapchain>* lazy_named = &named;
-        if (state->lazy_swapchain_count.load(std::memory_order_acquire) != 0) {
-            if (frame != nullptr) {
-                lazy_known = !every;
-            } else if (lazy_frame != nullptr) {
-                lazy_known = collect_named_swapchains(lazy_frame, &lazy_named_storage);
-                lazy_named = &lazy_named_storage;
-            }
+        if (frame == nullptr && lazy_frame != nullptr &&
+            state->lazy_swapchain_count.load(std::memory_order_acquire) != 0) {
+            static_cast<void>(collect_named_swapchains(lazy_frame, &lazy_named_storage));
+            lazy_named = &lazy_named_storage;
         }
         bool copied = false;
         std::vector<XrSwapchain> copied_handles; // DCS Control (0291)
         for (const auto& [handle, bridge, lazy_state] : walk.bridges()) {
             if (lazy_state) {
-                if (!lazy_known ||
-                    std::find(lazy_named->begin(), lazy_named->end(), handle) ==
-                        lazy_named->end()) {
+                if (std::find(lazy_named->begin(), lazy_named->end(), handle) ==
+                    lazy_named->end()) {
                     continue;
                 }
                 const HRESULT result = catch_up_lazy(*lazy_state, *bridge);
@@ -22543,10 +22588,6 @@ void start_second_synthetic(
     } catch (...) {
     }
 }
-
-// DCS Control (0281): how often a second synthetic slot whose number of images
-// is not the first slot's is made again before 3X stays out for the session.
-constexpr std::uint32_t kLazyCountTries = 4;
 
 // DCS Control (0034): takes a made second synthetic slot into the ring - the
 // synthesizer's destinations, then the ring itself - between two frames, so
@@ -23402,9 +23443,13 @@ void apply_live_frame_multiplier(
             return;
         }
         // DCS Control (0029): bounded; a presenter that did not drain in
-        // time (XR_TIMEOUT_EXPIRED) is one that did not drain.
-        if (use_continuous_presenter &&
-            wait_for_presenter_idle(state, true) != XR_SUCCESS) {
+        // time (XR_TIMEOUT_EXPIRED) is one that did not drain. Nor did one
+        // still in the runtime with a frame it shows again, which has the
+        // content lock.
+        std::unique_lock<std::timed_mutex> content_lock;
+        if ((use_continuous_presenter &&
+             wait_for_presenter_idle(state, true) != XR_SUCCESS) ||
+            !lock_presenter_content_bounded(*state, content_lock)) {
             // Nothing changed; the next call decides again (and a manual
             // change is still seen, its ini value not having been taken).
             // DCS VR Control (0008): except a probe, which the controller
@@ -23434,7 +23479,6 @@ void apply_live_frame_multiplier(
         xrfg::latency::Nanoseconds correction_before = 0;
         xrfg::latency::Nanoseconds correction = 0;
         {
-            std::scoped_lock content_lock(state->presenter_content_mutex);
             std::scoped_lock lock(state->presenter_mutex);
             state->frames_per_application_frame = target;
             // DCS VR Control (0007): deep_pipeline=1 applies to 3X as well,
@@ -23472,6 +23516,7 @@ void apply_live_frame_multiplier(
             state->cadence_slip = 0;
             state->cadence_resync.reset(); // DCS Control (0059)
         }
+        content_lock.unlock();
         clear_generation_continuity(state);
         if (adaptive) {
             std::scoped_lock adaptive_lock(state->adaptive_mutex);
@@ -24090,6 +24135,15 @@ XrResult layer_end_frame_impl(
         return timed(XR_SUCCESS);
     };
 
+    // Once the runtime answers again (until then every frame would wait).
+    if (state->generation_budget_release_owed && !state->generation_stalled &&
+        enter_presenter_exclusive() == XR_SUCCESS) {
+        state->generation_budget_release_owed = false;
+        release_session_generation_budget(state);
+        if (presenter_content_lock.owns_lock()) {
+            presenter_content_lock.unlock();
+        }
+    }
     apply_scene_change(state); // DCS VR Control (0009)
     apply_live_frame_multiplier(state, use_continuous_presenter);
     apply_embedded_control(state);
@@ -24519,9 +24573,12 @@ XrResult layer_end_frame_impl(
                 return exclusive_result;
             }
             // DCS Control (0029): not drained (a stalled presenter): nothing
-            // is destroyed under it; the next refusal tries again.
+            // is destroyed under it. No refusal follows, as no more is asked
+            // for: a later frame hands it back.
             if (exclusive_result == XR_SUCCESS) {
                 release_session_generation_budget(state);
+            } else {
+                state->generation_budget_release_owed = true;
             }
         }
         return passthrough_result;
@@ -24833,10 +24890,17 @@ XrResult layer_end_frame_impl(
         }
     }
     // Acquire, synthesis and release all ran without the content lock, so the
-    // presenter kept submitting throughout. Hold it only across the handoff.
-    if (use_continuous_presenter) {
-        presenter_content_lock =
-            std::unique_lock<std::timed_mutex>(state->presenter_content_mutex);
+    // presenter kept submitting throughout. Hold it only across the handoff,
+    // and wait for it no longer than for the presenter itself, which has it
+    // while the runtime's xrEndFrame runs.
+    if (use_continuous_presenter &&
+        !lock_presenter_content_bounded(*state, presenter_content_lock)) {
+        // This frame's images go nowhere, and no later one pairs with it.
+        run_private_releases(state.get(), synthetic_releases.releases);
+        run_private_releases(state.get(), extra_releases.releases);
+        run_private_releases(state.get(), current_releases.releases);
+        clear_generation_continuity(state);
+        return bypass_stalled(false);
     }
     GenerationPrepareReason prepare_reason = prepared.reason;
     XrSwapchain failed_prepare_swapchain = prepared.failed_swapchain;
@@ -25097,6 +25161,8 @@ XrResult layer_end_frame_impl(
         submitted_end_info ? submitted_end_info->layerCount : 0);
     const auto first_end_started = std::chrono::steady_clock::now();
     XrResult result = XR_SUCCESS;
+    // The frame goes to the runtime on the private swapchains (see below).
+    const bool rewritten = prepared.kind == PreparedGenerationKind::prime || pair_ready;
     // DCS Control (0032): what this frame queued for the presenter.
     std::uint32_t cadence_queued = 0;
     if (use_continuous_presenter) {
@@ -25178,6 +25244,8 @@ XrResult layer_end_frame_impl(
             // DCS VR Control (0006): a layer of the frame's other than its
             // projections may name a swapchain whose copy was deferred.
             catch_up_bridged_copies(state, &presenter_current_frame->info, false);
+            // Before it is queued: from then on the presenter rewrites it.
+            update_bridged_copy_deferral(state, &presenter_current_frame->info);
             result = enqueue_presenter_pair(
                 state,
                 presenter_first_frame,
@@ -25237,6 +25305,9 @@ XrResult layer_end_frame_impl(
             }
         } else if (presenter_first_frame) {
             catch_up_bridged_copies(state, &presenter_first_frame->info, false); // 0006
+            if (rewritten) {
+                update_bridged_copy_deferral(state, &presenter_first_frame->info);
+            }
             auto request = enqueue_presenter_submission(
                 state,
                 presenter_first_frame,
@@ -25378,21 +25449,12 @@ XrResult layer_end_frame_impl(
     // the private swapchains, or it did not; the next releases copy into the
     // runtime's images accordingly. A frame that ends up passed through
     // instead catches them up before it goes down (catch_up_bridged_copies).
-    {
-        const bool rewritten = prepared.kind == PreparedGenerationKind::prime ||
-            pair_ready;
-        const XrFrameEndInfo* output = nullptr;
-        if (rewritten) {
-            if (use_continuous_presenter) {
-                output = presenter_current_frame
-                    ? &presenter_current_frame->info
-                    : presenter_first_frame ? &presenter_first_frame->info
-                                            : nullptr;
-            } else {
-                output = pair_ready ? &current_generated.info
-                                    : submitted_end_info;
-            }
-        }
+    // A frame queued for the presenter was asked before that.
+    if (!use_continuous_presenter || !rewritten || !presenter_first_frame) {
+        const XrFrameEndInfo* const output = use_continuous_presenter || !rewritten
+            ? nullptr
+            : pair_ready ? &current_generated.info
+                         : submitted_end_info;
         update_bridged_copy_deferral(
             state, output != end_info ? output : nullptr);
     }

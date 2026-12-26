@@ -1896,11 +1896,12 @@ private:
 // DCS Control (0032): the display time a frame of cadence `frames` is told,
 // from the one the frame before was told (`previous`, 0 for none), the slots
 // the presenter lost or gained since (`slip`, in periods: a slot the runtime
-// skipped or one shown again is +1, a frame that queued one short of its
-// cadence -1), and the presenter's own estimate (`estimate`: the prediction
-// at the application's release plus the frame's periods). The estimate where
-// there is no previous one, or where the two have drifted more than two
-// periods apart; the advanced time otherwise.
+// skipped or one shown again is +1, a refresh it predicted twice
+// (cadence_wait_slip) or a frame that queued one short of its cadence -1),
+// and the presenter's own estimate (`estimate`: the prediction at the
+// application's release plus the frame's periods). The estimate where there
+// is no previous one, or where the two have drifted more than two periods
+// apart; the advanced time otherwise.
 [[nodiscard]] constexpr Nanoseconds cadence_told_time(
     Nanoseconds previous,
     std::uint32_t frames,
@@ -1914,7 +1915,19 @@ private:
         (static_cast<Nanoseconds>(frames) + slip) * period;
     const Nanoseconds apart =
         advanced > estimate ? advanced - estimate : estimate - advanced;
-    return apart > 2 * period || advanced <= previous ? estimate : advanced;
+    return apart > 2 * period || advanced < previous ? estimate : advanced;
+}
+
+// The slots between two of the runtime's predictions, `advance` apart, less
+// the one that is due: every frame still queued lands that much later. -1: the
+// same refresh predicted again (Pimax's comes a nanosecond on), where two
+// submissions meet. 0 for what is no cadence: a step back, or eight periods.
+[[nodiscard]] constexpr std::int64_t cadence_wait_slip(
+    Nanoseconds advance,
+    Nanoseconds period) noexcept {
+    return period <= 0 || advance < 0 || advance >= 8 * period
+        ? 0
+        : (advance + period / 2) / period - 1;
 }
 
 // DCS Control (0032): how many of the presenter's submissions may still be
@@ -2267,6 +2280,25 @@ struct CadenceTimeResync {
             streak[level] = 0;
             on_time[level] = 0; // a confirmed run on time from here ends it
         }
+    }
+    // The base of the next frame's told time (cadence_told_time), `previous`
+    // the one before's. Where the estimate was taken although there was one
+    // before, every frame from here is off by what the estimate missed, so
+    // the levels get the window a 1X exit opens.
+    [[nodiscard]] Nanoseconds next_base(
+        Nanoseconds previous,
+        std::uint32_t frames,
+        std::int64_t slip,
+        Nanoseconds estimate,
+        Nanoseconds period,
+        Nanoseconds last_told) noexcept {
+        const Nanoseconds base =
+            cadence_told_time(previous, frames, slip, estimate, period);
+        if (previous > 0 && period > 0 &&
+            base != previous + (static_cast<Nanoseconds>(frames) + slip) * period) {
+            left_one(last_told);
+        }
+        return base;
     }
     // A real frame of cadence `frames`, told `told`, shown `residual` after
     // it; `last_told` the latest display time told so far. Returns the
