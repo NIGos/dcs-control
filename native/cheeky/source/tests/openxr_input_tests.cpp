@@ -354,9 +354,12 @@ int run_openxr_input_tests() {
             require(Runtime::create_requests[0].size() == 2, "Confirmed cylinder support must remain enabled");
         }
         for (auto host : {CheekyRuntimeHost::uevr, CheekyRuntimeHost::standalone, CheekyRuntimeHost::optiscaler}) {
-            const auto directory = std::filesystem::current_path() / "build" / "issue42-support-tests";
+            const auto directory = std::filesystem::temp_directory_path() / "Cheeky-input-support-tests" /
+                std::to_string(GetCurrentProcessId());
             const auto zip = cheeky::foveated_dlss::create_runtime_support_bundle(directory, "{}", "", "test", host);
             const auto contents = read_file(zip);
+            std::error_code ignored;
+            std::filesystem::remove_all(directory, ignored);
             require(contents.find("CheekyOpenXR-startup.log") != std::string::npos &&
                 contents.find("availability=unknown") != std::string::npos &&
                 contents.find("attempt=2 result=") != std::string::npos,
