@@ -803,7 +803,7 @@ int main(int argc, char** argv) {
   }
   if (getenv("QV_CCULL_ONLY") || getenv("QV_CCULL_PERF")) {  // [D3D] ComputeCull: the observer (QV_CCULL_PERF: its cost, the PC's GPU)
     cculltest::Run();
-    if (!getenv("QV_CCULL_PERF")) ccoretest::Run(), clevertest::Run();
+    if (!getenv("QV_CCULL_PERF")) cculltest::WarpState(), ccoretest::Run(), clevertest::Run();
     PrintSummary();
     return g_fail ? 1 : 0;
   }
@@ -829,8 +829,8 @@ int main(int argc, char** argv) {
   }
   if (getenv("QV_TCULL_ONLY")) {  // [D3D] TreeCull: the observer and the lever
     tculltest::Run();
-    tculltest::RunLever();
-    tculltest::Small();
+    tculltest::RunLever(), tculltest::RunLeverEight(), tculltest::RunLeverTwo();
+    for (int part = 0; part < 3; ++part) tculltest::Small(part);
     PrintSummary();
     return g_fail ? 1 : 0;
   }
@@ -840,7 +840,7 @@ int main(int argc, char** argv) {
     return g_fail ? 1 : 0;
   }
   if (getenv("QV_ALL080_ONLY")) {  // every lever of a new 0.8 user at once (WARP; QV_ALL080_SEED, QV_ALL080_FRAMES)
-    alltest::Run();
+    alltest::Run(), alltest::RunPlanted(), alltest::RunRefused();
     PrintSummary();
     return g_fail ? 1 : 0;
   }
@@ -2583,18 +2583,21 @@ int main(int argc, char** argv) {
   if (QvGroup("verttest")) verttest::Run();  // [Diag] VertItems
   if (QvGroup("towntest")) towntest::Run();  // [OwnCensus]: the own terrain renderer census
   if (QvGroup("tslotstest")) tslotstest::Run();  // one hook with several readers
-  if (QvGroup("cculltest")) {
-    cculltest::Run();       // [D3D] ComputeCull: the compute cull's observer
-    ccoretest::Run();       // ... its lever's GPU core
-    clevertest::Run();      // ... and the lever as it runs in DCS
-  }
+  if (QvGroup("cculltest")) cculltest::Run();   // [D3D] ComputeCull: the compute cull's observer
+  if (QvGroup("cculltest state")) cculltest::WarpState();   // ... the pipeline state it takes for granted
+  if (QvGroup("ccoretest")) ccoretest::Run();   // ... its lever's GPU core
+  if (QvGroup("clevertest")) clevertest::Run();   // ... and the lever as it runs in DCS
   if (QvGroup("cbsharetest")) cbsharetest::Run();  // [Suite] CbShareCount: repeats in a frame, the upload timer, lines
   if (QvGroup("tculltest")) tculltest::Run();   // [D3D] TreeCull: the distant trees' compute cull, the observer
   if (QvGroup("tculltest lever")) tculltest::RunLever();   // ... the lever
-  if (QvGroup("tculltest small")) tculltest::Small();   // ... and its small batches (packed draws of the distant trees)
-  if (QvGroup("alltest")) {
-    alltest::Run();         // every lever of a new 0.8 user at once: random scenes, random events, against DCS's plain drawing
-  }
+  if (QvGroup("tculltest eight")) tculltest::RunLeverEight();   // ... on trees of eight vertices
+  if (QvGroup("tculltest two")) tculltest::RunLeverTwo();   // ... on speedtree4.1's two draws
+  if (QvGroup("tculltest small")) tculltest::Small(0);   // ... and its small batches (packed draws of the distant trees)
+  if (QvGroup("tculltest small 2")) tculltest::Small(1);
+  if (QvGroup("tculltest small 3")) tculltest::Small(2);
+  if (QvGroup("alltest")) alltest::Run();   // every lever of a new 0.8 user at once: random scenes, random events, against DCS's plain drawing
+  if (QvGroup("alltest planted")) alltest::RunPlanted();   // ... faults the comparison must see; what 48 missions leave behind
+  if (QvGroup("alltest refused")) alltest::RunRefused();   // ... no video memory left, the card lost
   if (QvGroup("fbtest")) fbtest::Run();         // [Log] FrameBudget: buckets on synthetic TSC, residual, line v=1, guard, wiring
   if (QvGroup("contracttest")) contracttest::Run();   // [Contract] frame contract (views, passes, content time, events, self-checks, block)
   if (QvGroup("dlssperf")) dlssperf::Run();       // the DLSS repair's tone pass skips only tiles no blend reads (shipped vs every tile, WARP, bit for bit)

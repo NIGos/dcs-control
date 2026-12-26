@@ -754,92 +754,6 @@ void Warp() {
   See(a.skipped > a.windows && back.v[0].n[kOk] == 6 * back.v[0].windows && back.v[0].windows >= 4, back,
         "ccull: without surface the passes are left alone; it is found again when it comes back");
 
-  // the state the cull takes for granted, each fault planted in real frames
-  const uint64_t moved0 = r.Take().stMoved;
-  for (int i = 0; i < 70; ++i) r.Frame();
-  a = r.Take();
-  uint64_t bad = moved0 + a.stMoved;
-  for (uint64_t x : a.stBad) bad += x;
-  See(a.stReads >= 2 * a.v[0].windows && !bad && MainCoverage(a) > 98 && a.st.w == 32 && a.st.vp[2] == 32, a,
-        "ccull state: read in every view, nothing to refuse in good frames");
-  for (int notes = 0; notes < 2; ++notes) {
-  if (notes) {
-    Check(Filter(r.c, true), "ccull state: the split filter's notes are there");
-    for (int i = 0; i < 12; ++i) r.Frame();
-    r.Take();
-    for (int i = 0; i < 70; ++i) r.Frame();
-    a = r.Take();
-    See(a.stReads && !a.stMoved && !a.b0Reads && a.v[0].n[kOk] == 6 * a.v[0].windows && MainCoverage(a) > 98, a, "ccull state: good frames, read from the filter's notes");
-  }
-  for (int k = 0; k < kStateBits; ++k) {
-    if (k == kSFrame) continue;  // below
-    if (k == kSConservative && !r.cons) {
-      QvSkip("ccull state: no conservative raster on this device\n");
-      continue;
-    }
-    if (k == kSSamples) r.samples = 4, Check(r.Targets(), "ccull state: targets of four samples");
-    r.fault = k;
-    for (int i = 0; i < 12; ++i) r.Frame();
-    r.Take();
-    for (int i = 0; i < 70; ++i) r.Frame();
-    a = r.Take();
-    char what[96];
-    snprintf(what, sizeof(what), "ccull state: %s: read live%s, the surface left to DCS", kStateNames[k], notes ? " (notes)" : "");
-    See(a.v[0].windows >= 70 && a.v[1].windows >= 70 && a.stBad[k] >= a.v[0].windows + a.v[1].windows && !a.v[0].n[kOk] && !a.v[1].n[kOk] &&
-            a.v[0].n[kState] == 6 * a.v[0].windows && MainCoverage(a) == 0 && !a.stMoved, a, what);
-    r.fault = -1;
-    if (k == kSSamples) r.samples = 1, r.Targets();
-  }
-  // what a normal window does not ask shows on deep frames. HS and DS under a triangle list: read only, d3d11 has no such draw
-  // (WARP dies in it).
-  {
-    g_w = Window{};
-    g_w.vt = *reinterpret_cast<void***>(r.c);
-    r.c->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-    r.c->HSSetShader(r.hs, nullptr, 0), r.c->DSSetShader(r.ds5, nullptr, 0);
-    PipeState part, all;
-    ReadState(part, false), ReadState(all, true);
-    r.c->HSSetShader(nullptr, nullptr, 0), r.c->DSSetShader(nullptr, nullptr, 0);
-    Check(!part.hs && !part.ds && all.hs == r.hs && all.ds == r.ds5 && !(part == all) && (StateBits(all, nullptr) & (1u << kSHull | 1u << kSDomain)) == (1u << kSHull | 1u << kSDomain),
-          "ccull state: HS and DS left bound under a triangle list: the full read tells");
-    g_w = Window{};
-  }
-  for (int f = 51; f <= 52; ++f) {
-    if (f == 51 && !notes) continue;
-    r.fault = f;
-    for (int i = 0; i < 12; ++i) r.Frame();
-    r.Take();
-    for (int i = 0; i < 70; ++i) r.Frame();
-    a = r.Take();
-    r.fault = -1;
-    if (f == 51) See(a.stMoved > 0 && a.stBad[kSFill] > 0, a, "ccull state: a wrong note of the split filter's: the deep frames tell");
-    if (f == 52) See(a.camMap == a.v[0].windows + a.v[1].windows && a.v[0].n[kOk] == 6 * a.v[0].windows, a, "ccull state: camera constants in a mappable buffer are reported");
-  }
-  for (int i = 0; i < 12; ++i) r.Frame();
-  for (int m = 100; m <= 108; ++m) {
-    if (m == 103) continue;
-    if (m == 108) defrec::TagListOwned(r.frame[1]);
-    for (int i = 0; i < 3; ++i) r.Frame();  // good ones: nothing left over from the case before
-    r.mid = m;
-    r.Take();
-    for (int i = 0; i < 70; ++i) r.Frame();
-    a = r.Take();
-    r.mid = -1;
-    if (m == 108) r.frame[1]->SetPrivateData(defrec::kListOwnedTag, 0, nullptr);
-    const uint64_t two = 2 * a.v[0].windows;  // patches 4 and 5
-    const bool left = a.v[0].n[kState] == two && a.v[0].n[kOk] == 2 * two && !a.stMoved && a.stBad[kSFrame];
-    if (m == 100) See(a.stMoved > 0 && a.stBad[kSFill] > 0, a, "ccull state: a change in the middle of the run, with no other draw between, is counted");
-    if (m == 101) See(left, a, "ccull state: camera constants written in the middle of the run: the draws after it left to DCS");
-    if (m == 102) See(left, a, "ccull state: another camera bound after another draw: the draws after it left to DCS");
-    if (m == 104) See(a.v[0].n[kOk] == 2 * two && a.v[0].n[kShape] >= two && !a.badB0, a, "ccull: b0 bound from an offset: those constants are not trusted");
-    if (m == 105) See(left, a, "ccull state: the camera bound from an offset: the draws after it left to DCS");
-    if (m == 106) See(left, a, "ccull state: a command list of DCS's in the run may have written the camera: the draws after it left to DCS");
-    if (m == 107) See(a.v[0].n[kOk] == 3 * two && !a.stMoved && !a.stBad[kSFrame], a, "ccull state: the recorder's lists write tagged buffers only: nothing lost");
-    if (m == 108) See(left, a, "ccull state: the recorder's list with the camera in a tagged buffer: the draws after it left to DCS");
-  }
-  if (notes) Filter(r.c, false);
-  }
-
   // the billboard spread and fixation depth hold their entries: the notes come from their hooks
   r.eshdArm = r.usArm = true;
   r.Take();
@@ -1004,6 +918,106 @@ void Warp() {
   r.patches.erase(r.patches.begin());
   r.c->ClearState(), r.c->Flush();
   Check(g_deathN.load() == d0, "ccull: notices left on buffers stay silent after the stop");
+  ptiming::g_topTid = top;
+}
+
+// The state the cull takes for granted, each fault planted in real frames; on a rig of its own (a group of its own, qv_shard.h).
+void WarpState() {
+  Rig r;
+  if (!r.Init()) {
+    QvSkip("ccull state: WARP or the compiler not available: the state on real frames\n");
+    return;
+  }
+  const DWORD top = ptiming::g_topTid.load();
+  ptiming::g_topTid = GetCurrentThreadId();
+  if (const std::string why = Install(r.d, false); !why.empty()) printf("  %s\n", why.c_str()), Check(false, "ccull state: the observer installs");
+  for (int i = 0; i < 27; ++i) r.Frame();  // the patches are known
+  const uint64_t moved0 = r.Take().stMoved;
+  for (int i = 0; i < 70; ++i) r.Frame();
+  Acc a = r.Take();
+  uint64_t bad = moved0 + a.stMoved;
+  for (uint64_t x : a.stBad) bad += x;
+  See(a.stReads >= 2 * a.v[0].windows && !bad && MainCoverage(a) > 98 && a.st.w == 32 && a.st.vp[2] == 32, a,
+        "ccull state: read in every view, nothing to refuse in good frames");
+  for (int notes = 0; notes < 2; ++notes) {
+  if (notes) {
+    Check(Filter(r.c, true), "ccull state: the split filter's notes are there");
+    for (int i = 0; i < 12; ++i) r.Frame();
+    r.Take();
+    for (int i = 0; i < 70; ++i) r.Frame();
+    a = r.Take();
+    See(a.stReads && !a.stMoved && !a.b0Reads && a.v[0].n[kOk] == 6 * a.v[0].windows && MainCoverage(a) > 98, a, "ccull state: good frames, read from the filter's notes");
+  }
+  for (int k = 0; k < kStateBits; ++k) {
+    if (k == kSFrame) continue;  // below
+    if (k == kSConservative && !r.cons) {
+      QvSkip("ccull state: no conservative raster on this device\n");
+      continue;
+    }
+    if (k == kSSamples) r.samples = 4, Check(r.Targets(), "ccull state: targets of four samples");
+    r.fault = k;
+    for (int i = 0; i < 12; ++i) r.Frame();
+    r.Take();
+    for (int i = 0; i < 70; ++i) r.Frame();
+    a = r.Take();
+    char what[96];
+    snprintf(what, sizeof(what), "ccull state: %s: read live%s, the surface left to DCS", kStateNames[k], notes ? " (notes)" : "");
+    See(a.v[0].windows >= 70 && a.v[1].windows >= 70 && a.stBad[k] >= a.v[0].windows + a.v[1].windows && !a.v[0].n[kOk] && !a.v[1].n[kOk] &&
+            a.v[0].n[kState] == 6 * a.v[0].windows && MainCoverage(a) == 0 && !a.stMoved, a, what);
+    r.fault = -1;
+    if (k == kSSamples) r.samples = 1, r.Targets();
+  }
+  // what a normal window does not ask shows on deep frames. HS and DS under a triangle list: read only, d3d11 has no such draw
+  // (WARP dies in it).
+  {
+    g_w = Window{};
+    g_w.vt = *reinterpret_cast<void***>(r.c);
+    r.c->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    r.c->HSSetShader(r.hs, nullptr, 0), r.c->DSSetShader(r.ds5, nullptr, 0);
+    PipeState part, all;
+    ReadState(part, false), ReadState(all, true);
+    r.c->HSSetShader(nullptr, nullptr, 0), r.c->DSSetShader(nullptr, nullptr, 0);
+    Check(!part.hs && !part.ds && all.hs == r.hs && all.ds == r.ds5 && !(part == all) && (StateBits(all, nullptr) & (1u << kSHull | 1u << kSDomain)) == (1u << kSHull | 1u << kSDomain),
+          "ccull state: HS and DS left bound under a triangle list: the full read tells");
+    g_w = Window{};
+  }
+  for (int f = 51; f <= 52; ++f) {
+    if (f == 51 && !notes) continue;
+    r.fault = f;
+    for (int i = 0; i < 12; ++i) r.Frame();
+    r.Take();
+    for (int i = 0; i < 70; ++i) r.Frame();
+    a = r.Take();
+    r.fault = -1;
+    if (f == 51) See(a.stMoved > 0 && a.stBad[kSFill] > 0, a, "ccull state: a wrong note of the split filter's: the deep frames tell");
+    if (f == 52) See(a.camMap == a.v[0].windows + a.v[1].windows && a.v[0].n[kOk] == 6 * a.v[0].windows, a, "ccull state: camera constants in a mappable buffer are reported");
+  }
+  for (int i = 0; i < 12; ++i) r.Frame();
+  for (int m = 100; m <= 108; ++m) {
+    if (m == 103) continue;
+    if (m == 108) defrec::TagListOwned(r.frame[1]);
+    for (int i = 0; i < 3; ++i) r.Frame();  // good ones: nothing left over from the case before
+    r.mid = m;
+    r.Take();
+    for (int i = 0; i < 70; ++i) r.Frame();
+    a = r.Take();
+    r.mid = -1;
+    if (m == 108) r.frame[1]->SetPrivateData(defrec::kListOwnedTag, 0, nullptr);
+    const uint64_t two = 2 * a.v[0].windows;  // patches 4 and 5
+    const bool left = a.v[0].n[kState] == two && a.v[0].n[kOk] == 2 * two && !a.stMoved && a.stBad[kSFrame];
+    if (m == 100) See(a.stMoved > 0 && a.stBad[kSFill] > 0, a, "ccull state: a change in the middle of the run, with no other draw between, is counted");
+    if (m == 101) See(left, a, "ccull state: camera constants written in the middle of the run: the draws after it left to DCS");
+    if (m == 102) See(left, a, "ccull state: another camera bound after another draw: the draws after it left to DCS");
+    if (m == 104) See(a.v[0].n[kOk] == 2 * two && a.v[0].n[kShape] >= two && !a.badB0, a, "ccull: b0 bound from an offset: those constants are not trusted");
+    if (m == 105) See(left, a, "ccull state: the camera bound from an offset: the draws after it left to DCS");
+    if (m == 106) See(left, a, "ccull state: a command list of DCS's in the run may have written the camera: the draws after it left to DCS");
+    if (m == 107) See(a.v[0].n[kOk] == 3 * two && !a.stMoved && !a.stBad[kSFrame], a, "ccull state: the recorder's lists write tagged buffers only: nothing lost");
+    if (m == 108) See(left, a, "ccull state: the recorder's list with the camera in a tagged buffer: the draws after it left to DCS");
+  }
+  if (notes) Filter(r.c, false);
+  }
+  if (!r.tableClean) Check(false, "ccull state: every entry given back in all the frames");
+  Uninstall();
   ptiming::g_topTid = top;
 }
 

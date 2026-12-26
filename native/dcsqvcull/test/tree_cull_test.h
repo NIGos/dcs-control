@@ -1454,7 +1454,8 @@ void Slots(const char* dev) {
 // The smaller far meshes ([D3D] BillboardSmallMeshes): the packing and the cull against DCS's own draw without any hook of ours at work,
 // over many cameras. With DCS's own twelve 4.1 shaders out of the installed maps' caches where this PC has them, every output of theirs in the
 // targets and all maps' tree shaders as candidates, as the engine has them in flight.
-void Small() {
+// Five cases a part (0 to 2), each part a group (qv_shard.h): the test's own three and two of DCS's, then five and five.
+void Small(int part) {
   struct Case {
     std::string name;
     int mesh;
@@ -1483,9 +1484,10 @@ void Small() {
   size_t have = 0;
   for (const Vs41& v : kVs41)
     if (!blobOf(v.code).empty()) ++have, cases.push_back({"DCS's 4.1 shader " + std::to_string(cases.size() - 2), 2, v.code, true});
-  if (!have) QvSkip("tcull small: no speedtree4.1 shaders of DCS's on this PC\n");
-  else Check(have == std::size(kVs41), "tcull small: all twelve of speedtree4.1's shaders are in the installed maps' caches");
-  for (const Case& k : cases) {
+  if (!part && !have) QvSkip("tcull small: no speedtree4.1 shaders of DCS's on this PC\n");
+  if (!part && have) Check(have == std::size(kVs41), "tcull small: all twelve of speedtree4.1's shaders are in the installed maps' caches");
+  for (size_t i = part * 5ull; i < (std::min<size_t>)(cases.size(), part * 5ull + 5); ++i) {
+    const Case& k = cases[i];
     Keep keep;
     Rig g;
     if (!g.Make()) return;
@@ -1614,9 +1616,9 @@ void RunLever() {
   KnownPure();
   Slots("WARP");
   Lever("WARP", false);
-  Lever("WARP, eight vertices", false, nullptr, 1);
-  Lever("WARP, speedtree4.1's two draws", false, nullptr, 2, true);
 }
+void RunLeverEight() { Lever("WARP, eight vertices", false, nullptr, 1); }
+void RunLeverTwo() { Lever("WARP, speedtree4.1's two draws", false, nullptr, 2, true); }
 void RunLeverGpu() {
   estest::g_hardware = true;
   Lever("GPU", true);
