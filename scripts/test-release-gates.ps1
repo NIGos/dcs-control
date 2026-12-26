@@ -94,6 +94,20 @@ Intro text | not a table.
     Check 'queue: a file without the section is an error' (Throws { Get-OpenReleaseBlockers (Join-Path $scratch 'no-queue.md') } 'no ''## Retest queue''')
     Write-File (Join-Path $scratch 'no-columns.md') "## Retest queue`n| a | b |`n|---|---|`n| 1 | 2 |`n"
     Check 'queue: a table without Blocks release / State is an error, not an empty queue' (Throws { Get-OpenReleaseBlockers (Join-Path $scratch 'no-columns.md') } 'cannot read')
+    # A slip in the table (a cell forgotten, a bare | in a cell): the row is named, not passed over.
+    $rows = [IO.File]::ReadAllText($queue)
+    foreach ($slip in @{ What = 'a cell too few'; Row = '| 46 | yes |'; Now = '| yes |'; Cells = 9 }, @{ What = 'a cell too many'; Row = 'a \| b'; Now = 'a | b'; Cells = 11 }) {
+        Write-File (Join-Path $scratch 'slip.md') $rows.Replace($slip.Row, $slip.Now)
+        Check "queue: $($slip.What) is an error that names the row" (Throws { Get-OpenReleaseBlockers (Join-Path $scratch 'slip.md') } "line 9 (Q48) has $($slip.Cells) cells, its table 10")
+    }
+    # The last of them in the preflight: it warns before a build for this PC, and stops one to publish.
+    $slipped = Join-Path $scratch 'slipped'
+    Write-File (Join-Path $slipped 'scripts/release-gates.ps1') ([IO.File]::ReadAllText((Join-Path $PSScriptRoot 'release-gates.ps1')))
+    Write-File (Join-Path $slipped 'docs/MEASUREMENTS.md') ([IO.File]::ReadAllText((Join-Path $scratch 'slip.md')))
+    foreach ($build in @{ What = 'warns before a build without -Sign'; Switches = @('-Developer'); State = 'WARN' }, @{ What = 'fails before a release to publish'; Switches = @(); State = 'FAIL' }) {
+        $said = @(& pwsh -NoProfile -File (Join-Path $PSScriptRoot 'release-preflight.ps1') -Checkout $slipped -Stage Build -Offline -NoScriptTests @($build.Switches) 2>&1 | ForEach-Object { "$_" } | Where-Object { $_ -match '^\w+\s+queue\s' })
+        Check "preflight: such a row $($build.What)" ($said.Count -eq 1 -and $said[0] -cmatch "^$($build.State) .*line 9 \(Q48\)") "$said"
+    }
     Check 'queue: accepted ids' (((ConvertTo-QueueIds 'q48, Q49;Q48') -join ',') -eq 'Q48,Q49')
 
     # ---- Native checks that did not run ----------------------------------------------------------------------------------------

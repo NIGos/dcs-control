@@ -55,7 +55,7 @@ foreach ($w in $wts) {
     $dirty = @(Invoke-Git @('-C', $p, 'status', '--porcelain'))
     if ($dirty.Count) { $stay.Add("$name [$b]: $($dirty.Count) uncommitted or untracked: $(($dirty | Select-Object -First 3) -join '; ')"); continue }
     $links = Get-Links $p
-    if ($links.Count) { $stay.Add("$name [$b]: holds $($links.Count) link(s), the first: $($links[0].FullName) -> $($links[0].Target -join ',')"); continue }
+    if ($links.Count) { $stay.Add("$name [$b]: holds $($links.Count) link(s); look where each goes, then take the link alone away, the first: cmd /c rmdir `"$($links[0].FullName)`" (-> $($links[0].Target -join ','))"); continue }
     $go.Add([pscustomobject]@{ name = $name; path = $p; branch = $b; force = ($u -gt 0) })
 }
 

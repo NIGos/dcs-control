@@ -88,7 +88,6 @@ $Parts = if ($Phase -eq 1) { [ordered]@{
   focus = @{ file = $L.file; item = 'levers-glass-focus'; min = 13; more = @('-Scene', 'glass', '-Tag', 'focus', '-List', (Join-Path $PSScriptRoot 'night-1223-focus.json')) }   # reserve
   ringj7 = @{ file = 'fly-r12-ringmem.ps1'; item = 'ringmemj7'; min = 13; more = @('-What', 'j7') }   # reserve
   rtcoreb = @{ file = 'fly-r12-rtcore.ps1'; item = 'rtcoreb'; min = 19; more = @('-Tail', 'b', '-MenuStart', '-Inflate') }
-  vertskip = @{ file = 'fly-r12-vertskip.ps1'; item = 'vertskip'; min = 35; more = @('-What', 'vert') }
   f1proof = @{ file = ''; item = ''; min = 9; limit = 20; more = @() }
   water = @{ file = 'fly-r12-water.ps1'; item = 'water'; min = 17; more = @() }   # SkipHiddenWater 0 against 3, GPU limited, no water in view: can it be on by default again?
   l1 = @{ file = 'fly-r12-l1.ps1'; item = 'l1'; min = 15; more = @('-MenuStart') + $(if ($L1Admin) { '-Admin' }) }
@@ -103,10 +102,8 @@ $Parts = if ($Phase -eq 1) { [ordered]@{
   ewflight = @{ file = 'fly-r12-emptyway.ps1'; item = 'ewflight'; min = 22; more = @() }   # 2026-12-24: EmptyItemSkip in flight mode: the same straight line off and on without a cap, then straight, turn, straight
   ewspeed = @{ file = 'fly-r12-emptyspeed.ps1'; item = 'ewspeed'; min = 17; more = @() }   # 2026-12-24: up to which speed the lever pays
   ewpark = @{ file = 'fly-r12-emptypark.ps1'; item = 'ewpark'; min = 12; more = @() }   # 2026-12-24: does it pay parked, does it rest at 60 m/s
-  vrsceil = @{ file = 'fly-r12-vrsceil.ps1'; item = 'vrsceil'; min = 10.6; pay = (Join-Path $Art 'research-2026-12-24\FLIGHTS\package-vrs\files\components\dcsqvcull\DcsQvCullPayload.dll'); more = @('-Payload', (Join-Path $Art 'research-2026-12-24\FLIGHTS\package-vrs\files\components\dcsqvcull\DcsQvCullPayload.dll')) }
   viewfix = @{ file = 'fly-r12-viewfix.ps1'; item = 'viewfix'; min = 14; pay = (Join-Path $Art 'research-2026-12-24\FLIGHTS\package-views\files\components\dcsqvcull\DcsQvCullPayload.dll'); more = @('-Payload', (Join-Path $Art 'research-2026-12-24\FLIGHTS\package-views\files\components\dcsqvcull\DcsQvCullPayload.dll')) }   # 2 starts: stars, lamps, far ground, sun glare off and on, pictures
   plainstereo = @{ file = 'fly-r12-plainstereo.ps1'; item = 'plainstereo'; min = 41; more = @() }   # 2 starts, 4 when open; writes pixel_density in options.lua and puts it back
-  leanskip = @{ file = 'fly-r12-vertskip.ps1'; item = 'leanskip'; min = 16; more = @('-What', 'lean') }
   s1 = @{ file = $L.file; item = 'levers-heavy-s1'; min = 19.5; more = @('-Scene', 'heavy', '-Tag', 's1', '-MenuStart', '-Inflate', '-List', (Join-Path $PSScriptRoot 'night-1223-heavy.json')) }
   rtcorec = @{ file = 'fly-r12-rtcore.ps1'; item = 'rtcorec'; min = 18; more = @('-Tail', 'c', '-MenuStart') }
   i9 = @{ file = $L.file; item = 'levers-glass-i9'; min = 28.3; more = @('-Scene', 'glass', '-Tag', 'i9', '-List', (Join-Path $PSScriptRoot 'night-1223-glass.json')) }
@@ -262,11 +259,6 @@ function Invoke-Control {
 function Invoke-Part([string]$P, [int]$Try = 1) {
   $q = $Parts[$P]; $r = $rows[$P]
   if ($P -in 'fgfence', 'fgfence2' -and $script:stereo -and -not $Dry) { $r.text = "NOT FLOWN: $($script:stereo)"; Say "=== $P $($r.text)"; return }   # -Only: name stereo too
-  if ($P -eq 'vertskip' -and -not $Dry) {   # only after the counter has shown, in both scenes, against=0 with checks above 0 in every column that has items, and outside 0 (readout_vert.py names what is missing)
-    $f = $flownRound['counts']; if (-not $f) { $f = [string](Get-Receipt $Live 'f1' (Get-Date).AddHours(-18) (Get-Candidate $Trial)).round }
-    $c = $(if ($f) { [string](@(& py -3 -I (Join-Path $PSScriptRoot 'readout_vert.py') --run $f 2>&1 | ForEach-Object { "$_" }) -match '^VERDICT' | Select-Object -Last 1) } else { 'no count of tonight''s package: fly the part counts first' })
-    if ($c -notmatch '^VERDICT vert: SKIP FLIES NEXT') { $r.text = "NOT FLOWN: the counter does not clear it: $c"; $r.done = $c -match 'NO-GO'; Say "=== $P $($r.text)"; return }
-  }
   if ($P -eq 'l1' -and -not $Dry) {   # a share of B1: worth nothing extra where the guard works
     $f = @('rtcoreb', 'rtcorea' | Where-Object { $flownRound[$_] } | ForEach-Object { Join-Path $flownRound[$_] 'readout-rtcore.json' } | Where-Object { Test-Path -LiteralPath $_ })[0]
     if (-not $f) { $y = @('rtcoreb', 'rtcorea' | ForEach-Object { Get-Receipt $Live $_ (Get-Date).AddHours(-18) (Get-Candidate $Trial) } | Where-Object { $_ })[0]; $g = [string]([regex]::Match([string]$y.verdict, 'guard ([\w-]+)').Groups[1].Value) } else { $g = [string](Get-Content -LiteralPath $f -Raw | ConvertFrom-Json).arms.guard.verdict }

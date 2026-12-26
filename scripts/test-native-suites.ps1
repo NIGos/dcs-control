@@ -23,6 +23,8 @@ try {
     foreach ($name in 'build-dcsqvcull.ps1', 'build-pupil-shift.ps1', 'build-binaural.ps1', 'test-cache.ps1', 'quiet-lock.ps1', 'build-jobs.ps1', 'build-stamp.ps1') { Write-File (Join-Path $ws "scripts/$name") ([IO.File]::ReadAllText((Join-Path $PSScriptRoot $name))) }
     # The DCS of the test only, not the one of this PC; and a machine the test can change.
     [IO.File]::AppendAllText((Join-Path $ws 'scripts/test-cache.ps1'), "`nfunction Get-DcsBinsForTests { Join-Path `$env:DCS_ROOT 'bin' }`nfunction Get-TestMachine { `$env:FAKE_MACHINE }`n")
+    # FAKE_LEAVES: the pilot's flag is there at the first question and gone at the next.
+    [IO.File]::AppendAllText((Join-Path $ws 'scripts/quiet-lock.ps1'), "`nif (`$env:FAKE_LEAVES) { function Get-TimingSkipReason { if (Test-Path -LiteralPath `$env:DCSC_PILOT_BUSY) { Remove-Item -LiteralPath `$env:DCSC_PILOT_BUSY; 'pilot-busy.flag: the pilot is using the PC' } } }`n")
     foreach ($name in 'check-contracts.ps1', 'check-written-keys.ps1', 'check-perception-only-keys.ps1') { Write-File (Join-Path $ws "scripts/$name") '$global:LASTEXITCODE = 0' }
     # msvc.cmd: a ctest run is noted as "functional", "functional without gpu" or "timing"; it prints <component>-<kind>.out
     # and fails when <component>-<kind>.fail is there.
@@ -109,6 +111,11 @@ exit /b 0
         Is "${n}: the release's pass counts for all" (Build $n @() $localOnly) 'nothing'
         Edit-Source $c.Source; Set-Failing "$n-timing"; [void](Build $n @() $localOnly); Set-Passing
         Is "${n}: nor does the functional half of a local-only build" (Build $n @() $release) 'functional, timing'
+        Edit-Source $c.Source; Set-Failing "$n-timing"; [void](Build $n @() $localOnly); Set-Passing
+        Is "${n}: another build here repeats only its timing tests" (Build $n) 'timing'
+        Is "${n}: and that is still no pass for a release" (Build $n @() $release) 'functional, timing'
+        Write-File (Join-Path $ws "artifacts/native/$n/tests-passed.stamp") ''
+        Is "${n}: an empty record is no pass" (Build $n) 'timing'
         Write-File (Join-Path $ws "artifacts/native/$n/tests.exe") "program $($script:round)"
         Is "${n}: another test program" (Build $n @() $release) 'functional, timing'
         $env:FAKE_MACHINE = "machine $($script:round)"
@@ -143,6 +150,12 @@ exit /b 0
     Edit-Source 'native/dcsqvcull/src/payload.cpp'
     Is 'dcsqvcull: the first call with the GPU groups' (Build $n @('-FunctionalOnly', '-RunId', 'b2')) 'functional'
     Write-File $busy ''; Is 'dcsqvcull: counts also when he starts before the second' (Build $n @('-RunId', 'b2')) 'nothing'; Remove-Item -LiteralPath $busy
+
+    # The pilot leaves while the second call starts: it must not take his functional pass and then run the timing tests too.
+    Edit-Source 'native/dcsqvcull/src/payload.cpp'; Write-File $busy ''
+    [void](Build $n @('-FunctionalOnly', '-RunId', 'b3'))
+    Is 'dcsqvcull: the pilot leaves in the middle: the pass without the GPU groups becomes no full one' (Build $n @('-RunId', 'b3') @{ FAKE_LEAVES = '1' }) 'nothing'
+    Is 'dcsqvcull: so a release runs everything' (Build $n @() $release) 'functional, timing'
 
     # ---- BinauralCore: a real-time test skipped on a busy PC -------------------------------------------------------------------
     $n = 'binaural'; $quick = @{ BINAURAL_RT_RETRIES = '0' }

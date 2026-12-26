@@ -23,17 +23,18 @@ The components talk to each other in DCS through shared memory; those headers ar
 
 ## A change, step by step
 
-1. `git config core.hooksPath .githooks` once per clone. The hook needs PowerShell 7, Python 3 and a file with your own
-   personal patterns, empty if you have none: `%USERPROFILE%\.dcs-control\personal-data.txt`.
+1. `git config core.hooksPath .githooks` once per clone, not again in a worktree of it: all worktrees share the setting.
+   The hook needs PowerShell 7, Python 3 and a file with your own personal patterns, empty if you have none:
+   `%USERPROFILE%\.dcs-control\personal-data.txt`.
 2. Make one change a branch. A move and an edit are two commits: a move is only believed when nothing else changed.
 3. Write the test that fails without the change, then run what the change can break:
 
    | Changed | Run |
    |---|---|
-   | anything | `pwsh scripts/check.ps1` (6 s; the commit hook runs the part your files need) |
+   | anything | `pwsh scripts/check.ps1` (some seconds; the commit hook runs the part your files need) |
    | `src/`, `tests/` | `scripts/bootstrap-sdk.ps1` once, then `.tools/dotnet/dotnet.exe run --project tests/DcsVr.Tests -c Release`; some fail without the built layers, see below; before a merge `pwsh scripts/check.ps1 -Build` |
    | `native/<component>` | its build script, which also tests it ([BUILDING](docs/BUILDING.md#build-and-test)) |
-   | `scripts/`, `tools/` | the test beside it, `pwsh scripts/test-scripts.ps1 -Only <path>`; all of them: 6 minutes |
+   | `scripts/`, `tools/` | the test beside it, `pwsh scripts/test-scripts.ps1 -Only <path>`; all of them: 6 to 12 minutes |
 
    A fresh clone or worktree lacks what the C# tests read of the built layers (`external\quadviews`, `artifacts\native`)
    and the packages (`.cache\packages`): about 75 tests fail there, most with `Could not find a part of the path`. That is

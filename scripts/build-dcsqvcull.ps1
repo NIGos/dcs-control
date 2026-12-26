@@ -101,9 +101,11 @@ try {
     $testFingerprint = Get-NativeTestFingerprint $build $testSources -Machine
     if (-not (Test-NativeTestsCurrent $build $testFingerprint)) {
         Clear-NativeTestsPassed $build
+        # Asked once for the whole run: the pilot may leave while it goes on.
+        $timingSkip = Get-TimingSkipReason
         # A pass without the GPU groups counts only while the pilot still uses the PC (they would be left out again, and
         # no pass is recorded); otherwise everything runs.
-        $functionalPassed = Get-FunctionalTestsPassed $build $testFingerprint $RunId $(if ((Get-TimingSkipReason) -match '^pilot-busy') { 'no-gpu' })
+        $functionalPassed = Get-FunctionalTestsPassed $build $testFingerprint $RunId $(if ($timingSkip -match '^pilot-busy') { 'no-gpu' })
         $testRun = Join-Path $build 'test-run'
         # The second call keeps the folder as the first left it: the timing run starts from the state it has in one call. When
         # only a failed timing run is repeated, what that run left is there too; no timing test reads a file it did not write
@@ -116,7 +118,6 @@ try {
         # end-to-end test's CPU time) with the machine to themselves (msvc.cmd's gate takes the exclusive lock). The suite's other
         # groups are in the first run (DcsQvCullTests_s<k>, _gpu, _sources). While the pilot uses the PC
         # the timing run is left out: the build passes unrecorded, as OFXR's pacing phase.
-        $timingSkip = Get-TimingSkipReason
         # The checks that could not run here (no DCS, no GPU, ...) are read from ctest's LastTest.log (every test's full
         # output, also the passing ones'). ctest rewrites that file on each run, so it is read after each of the two
         # runs (2026-12-13: read once after the second, it lost the first run's SKIPs, the sigscan "SKIP dcs:" lines
@@ -173,7 +174,7 @@ try {
             Write-TimingTestsSkipped 'DcsQvCull' $timingSkip
             Remove-Item -LiteralPath (Get-BuildStampPath 'dcsqvcull') -Force -ErrorAction SilentlyContinue
         } else {
-            Save-NativeTestsPassed $build $testFingerprint
+            Save-NativeTestsPassed $build $testFingerprint -NotForRelease:([bool]$functionalPassed.NotForRelease)
             # The DLLs these tests ran (their SHA-256): build-release.ps1 packages only these bytes.
             Save-BuildStamp 'dcsqvcull'
         }

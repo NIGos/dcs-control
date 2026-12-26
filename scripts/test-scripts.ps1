@@ -7,11 +7,14 @@
 # run holds the machine.
 #   pwsh -NoProfile -File scripts\test-scripts.ps1 [-Cached] [-Only <wildcard>] [-List]
 # -Cached: a test that passed with every file it may read as it is now is left out (scripts/script-tests-key.ps1 says
-# which files). The pass of each test is recorded, so after one failure the others do not run again.
+# which files). The pass of each test is recorded, so after one failure the others do not run again. A test that printed
+# nothing but SKIP lines tested nothing: it is not recorded, and says so again the next time.
+# -Only: the test's path as git names it, with / or \.
 # -List: only the names of the tests it runs.
 # Exit 0 when every test passed, 1 when one failed (its output is printed).
 param([switch]$Cached, [string]$Only, [switch]$List)
 $ErrorActionPreference = 'Stop'
+$Only = $Only.Replace('\', '/')
 $root = Split-Path -Parent $PSScriptRoot
 . (Join-Path $PSScriptRoot 'python.ps1')
 . (Join-Path $PSScriptRoot 'quiet-lock.ps1')
@@ -37,6 +40,7 @@ $excluded = [ordered]@{
 }
 foreach ($name in 'readout_block3', 'readout_block4', 'readout_block5', 'readout_factorial', 'stacks_xb') { $excluded["tools/live/readers/test_$name.py"] = $moved }
 foreach ($name in 'test-d3d12core', 'flights/test-emptyitems', 'flights/test-emptyskip', 'flights/test-scope', 'flights/test-smoke', 'flights/test-watchdog-action') { $excluded["tools/live/rig/$name.ps1"] = $live }
+function Test-OnlySkipped([string[]]$Output) { $lines = @($Output | Where-Object { "$_".Trim() }); $lines.Count -and -not @($lines | Where-Object { $_ -cnotmatch '^\s*SKIP\b' }).Count }
 $arguments = @{
     'tools/live/rig/flights/test-clickfly-passthrough.ps1' = @('-GoFgdiag', (Join-Path $root 'tools/live/rig/go-fgdiag.ps1'))
     'tools/symbols/test_symbols.py' = @('--no-dcs')
@@ -81,7 +85,7 @@ $skips = @($results | ForEach-Object { $name = $_.Name; $_.Output | Where-Object
 if ($skips.Count) { Write-Host "skipped checks:`n  $($skips -join "`n  ")" }
 $ok = -not $failed.Count -and $results.Count -eq $tests.Count
 if ((Get-ScriptTestKey $root $all $programs) -ceq $key) {
-    foreach ($one in $results) { if ($one.Exit -eq 0) { $passed[$one.Name] = Get-Date -Format 'yyyy-MM-dd HH:mm' } else { $passed.Remove($one.Name) } }
+    foreach ($one in $results) { if ($one.Exit -eq 0 -and -not (Test-OnlySkipped $one.Output)) { $passed[$one.Name] = Get-Date -Format 'yyyy-MM-dd HH:mm' } else { $passed.Remove($one.Name) } }
     Save-ScriptTestPasses $record $key $passed
 } else { Write-Host 'Files changed while the tests ran: nothing is recorded.' }
 Write-Host ("script tests: {0} of {1} passed{2}, {3} not run{4}" -f ($results.Count - $failed.Count), $tests.Count, $(if ($known.Count) { " ($($known.Count) more had passed already)" }), $excluded.Count, $(if (-not $ok) { "; failed: $($failed.Name -join ', ')" }))

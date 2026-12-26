@@ -61,10 +61,14 @@ if ($Component -eq 'cheeky') {
 $testOutput = '(?i)\\(uevr-test-data|standalone-host-tests|runtime-host-test-data|core-discovery-[^\\]*|[^\\]*-\d+-\d+)\\'
 $testFingerprint = Get-NativeTestFingerprint $nativeBuild @((Join-Path $nativeSource 'tests'), (Join-Path $nativeSource 'assets'), (Join-Path $nativeBuild 'CTestTestfile.cmake')) $testOutput
 $skipRecord = Join-Path $nativeBuild 'tests-skipped.txt'  # what that pass did not run: the stamp's "skipped" line
-if (($Component -ne 'cheeky' -or (Test-Path -LiteralPath $skipRecord)) -and (Test-NativeTestsCurrent $nativeBuild $testFingerprint)) {
+if (($Component -ne 'cheeky' -or (Get-Content -LiteralPath $skipRecord -Raw -ErrorAction Ignore)) -and (Test-NativeTestsCurrent $nativeBuild $testFingerprint)) {
     if ($Component -eq 'cheeky') { Save-BuildStamp 'cheeky' -Skipped (Get-Content -LiteralPath $skipRecord -Raw).Trim() }
     return
 }
+# From here on there is no pass and no build stamp until this run has passed whole: one that fails, is stopped or leaves
+# the timing tests out has none, whatever an older run left (DCSC_FORCE_TESTS=1 on unchanged files).
+Clear-NativeTestsPassed $nativeBuild
+if ($Component -eq 'cheeky') { Clear-BuildStamp 'cheeky' }
 # ctest runs directly, not through msvc.cmd: cmd would split the exclusion pattern at its '|'. So it passes msvc.cmd's
 # gate itself (scripts/quiet-lock-gate.ps1, with -Hold: the run's hold, shared or exclusive, for this process) right before the run, not only at
 # the build start.

@@ -138,7 +138,8 @@ function Add-KnownComponents([string]$List, [object[]]$Components, [string]$Labe
 }
 # The Retest queue (docs/MEASUREMENTS.md, "## Retest queue" up to the next "## " heading): every table row whose
 # "Blocks release" cell starts with yes and whose State does not start with done, closed or PASS (markdown emphasis
-# ignored: "**PASS 12-13**" is closed, "ready (pre-flight FAIL 0)" is open). Returns { Id; Item; State }.
+# ignored: "**PASS 12-13**" is closed, "ready (pre-flight FAIL 0)" is open). Returns { Id; Item; State }. A row with
+# another number of cells than its table (one forgotten, a bare | inside one) is an error: its columns cannot be told.
 function Split-MarkdownRow([string]$Line) {
     $body = $Line.Trim()
     if ($body.StartsWith('|')) { $body = $body.Substring(1) }
@@ -151,7 +152,7 @@ function Get-OpenReleaseBlockers([string]$Path) {
     $start = -1
     for ($i = 0; $i -lt $lines.Count; $i++) { if ($lines[$i] -match '^##\s+Retest queue\s*$') { $start = $i; break } }
     if ($start -lt 0) { throw "$Path has no '## Retest queue' section." }
-    $header = $null; $sawTable = $false
+    $header = $null; $sawTable = $false; $slips = [Collections.Generic.List[string]]::new()
     $rows = for ($i = $start + 1; $i -lt $lines.Count; $i++) {
         $line = $lines[$i]
         if ($line -match '^##\s') { break }
@@ -163,14 +164,15 @@ function Get-OpenReleaseBlockers([string]$Path) {
         $blocksAt = & $col 'Blocks release'; $stateAt = & $col 'State'; $idAt = & $col 'Q#'; $itemAt = & $col 'Item'
         if ($blocksAt -lt 0 -or $stateAt -lt 0) { continue }
         $sawTable = $true
-        if ($cells.Count -le [Math]::Max($blocksAt, $stateAt)) { continue }
+        $id = if ($idAt -ge 0 -and ($cells[$idAt] -replace '<[^>]*>', '') -match '(?i)\bQ(\d+|\?)') { $Matches[0].ToUpperInvariant() } else { "row at line $($i + 1)" }
+        if ($cells.Count -ne $header.Count) { $slips.Add("line $($i + 1) ($id) has $($cells.Count) cells, its table $($header.Count)"); continue }
         if ($cells[$blocksAt] -notmatch '(?i)^\**\s*yes\b') { continue }
         $state = ($cells[$stateAt] -replace '[*_`]', '').Trim()
         if ($state -match '(?i)^(done|closed|pass)\b') { continue }
-        $id = if ($idAt -ge 0 -and ($cells[$idAt] -replace '<[^>]*>', '') -match '(?i)\bQ(\d+|\?)') { $Matches[0].ToUpperInvariant() } else { "row at line $($i + 1)" }
         $item = if ($itemAt -ge 0) { ($cells[$itemAt] -replace '\[([^\]]*)\]\([^)]*\)', '$1') } else { '' }
         [pscustomobject]@{ Id = $id; Item = $item; State = $state }
     }
+    if ($slips.Count) { throw "$Path's Retest queue: $($slips -join '; '). Add the missing cell, or write a | inside a cell as \|: until then nobody can tell whether the row blocks the release." }
     if (-not $sawTable) { throw "$Path's Retest queue has no table with 'Blocks release' and 'State' columns: the gate cannot read it." }
     @($rows)
 }

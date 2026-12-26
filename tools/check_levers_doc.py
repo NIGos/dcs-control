@@ -693,13 +693,18 @@ QUEUE_ID = re.compile(r'Q(\d+)')
 
 def check_queue_ids(queues, res):
     """Q# cells: "Qn" with the anchor "qn", numbers unique; "Q?" with "q-new-<branch>" (a branch's entry, numbered at
-    merge) is a warning; a queue row in a part whose name disagrees with its Blocks release cell is a warning."""
+    merge) is a warning; a queue row in a part whose name disagrees with its Blocks release cell is a warning. A row with
+    another number of cells than its table is a failure: it is read in the wrong columns (the release gate stops at it)."""
     seen = {}
     for t in queues:
         part = t.heading.strip().lower()
         for r in t.rows:
             label = ANCHOR_TAG.sub('', r.cells[0] if r.cells else '').strip()
             m = QUEUE_ID.fullmatch(label)
+            if len(r.cells) != len(t.header):
+                res.fails.append('line %d %s: %d cells, its table has %d (a | inside a cell is written \\|)'
+                                 % (r.lineno, label, len(r.cells), len(t.header)))
+                continue
             if label == 'Q?':
                 if r.anchor and r.anchor.startswith('q-new-'):
                     res.warns.append('line %d Q? (%s): give it the next free number at merge' % (r.lineno, r.anchor))
