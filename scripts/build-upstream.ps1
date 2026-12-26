@@ -29,7 +29,7 @@ if ($Component -eq 'cheeky') {
     Invoke-Python (Join-Path $PSScriptRoot 'cheeky-stereo-runtime.py')
     if ($LASTEXITCODE -ne 0) { throw 'The runtime of the release, which the tests compare with, was not made.' }
 }
-$testOptions = @('--test-dir',$nativeBuild,'--no-tests=error','--output-on-failure','--parallel','2')
+$testOptions = @('--test-dir',$nativeBuild,'--no-tests=error','--output-on-failure')
 # These upstream tests show windows and exercise input capture. The user has
 # explicitly requested verification without desktop interaction.
 if ($Component -eq 'cheeky') {
@@ -88,7 +88,21 @@ function Stop-FailedTests([string]$Message) {
     throw "$Message$(if ($kept) { " Logs kept in $kept" })"
 }
 $testLines = [Collections.Generic.List[string]]::new()
-foreach ($phase in @(@('-LE', 'alone'), @('-L', 'alone'))) {
+# The routes of other games (label other-games in Cheeky's CMakeLists.txt) keep their pass of their own while the Cheeky
+# release, the hooks they share with DCS's route, their programs and fixtures and their names are the same.
+$otherGames = @(if ($Component -eq 'cheeky') { & $ctest --test-dir $nativeBuild -N --no-tests=error -L other-games | ForEach-Object { if ($_ -match '^\s*Test\s+#\d+:\s+(\S+)') { $Matches[1] } } })
+$otherRecord = Join-Path $nativeBuild 'other-games-passed.txt'; $otherKey = ''; $leaveOut = 'alone'
+if ($otherGames.Count) {
+    . (Join-Path $PSScriptRoot 'layer-source.ps1')
+    $otherFiles = @(foreach ($name in 'src/hooks.cpp', 'src/graphics_observer.cpp', 'tests/uevr_tests.cpp', 'tests/late_attach_tests.cpp', 'tests/standalone_host_tests.cpp', 'tests/runtime_host_tests.cpp', 'tests/fake_*') { Get-Item -Path (Join-Path $nativeSource $name) })
+    $otherText = @((Get-CheekyLayer).Pin, (Get-BuildToolset)) + $otherGames + @($otherFiles | ForEach-Object { "$($_.Name) $((Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash)" })
+    $otherKey = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($otherText -join "`n")))
+    if ($env:DCSC_FORCE_TESTS -ne '1' -and (Test-RecordKeyCounts "$(Get-Content -LiteralPath $otherRecord -Raw -ErrorAction Ignore)".Trim() $otherKey)) {
+        $leaveOut = '^(alone|other-games)$'
+        Write-Host "The $($otherGames.Count) tests of other games' routes passed with this release of Cheeky and these hooks ($((Get-Item -LiteralPath $otherRecord).LastWriteTime.ToString('yyyy-MM-dd HH:mm'))): not run again."
+    } else { Remove-Item -LiteralPath $otherRecord -Force -ErrorAction SilentlyContinue }
+}
+foreach ($phase in @(@('-LE', $leaveOut, '--parallel', "$([Math]::Max(2, [Math]::Min(6, (Get-BuildJobs))))"), @('-L', 'alone', '--parallel', '2'))) {
     $runOptions = $testOptions + $phase
     if ($phase[0] -eq '-L') {
         if (-not @(Get-CtestTimingTests $runOptions).Count) { break }   # no timing tests in this suite
@@ -98,6 +112,7 @@ foreach ($phase in @(@('-LE', 'alone'), @('-L', 'alone'))) {
     if ($gate -ne 0) { throw "Native tests not started (quiet-lock gate ${gate}: $(if ($gate -eq 3) { 'the pilot is using the PC' } else { 'the quiet lock was not released in time' }))." }
     & $ctest @runOptions | ForEach-Object { Write-Host $_; $testLines.Add("$_") }
     if ($LASTEXITCODE -ne 0) { Stop-FailedTests 'Native tests failed.' }
+    if ($otherKey -and $leaveOut -ceq 'alone' -and $phase[0] -eq '-LE') { Set-Content -LiteralPath $otherRecord -Value (Get-TestRecordKey $otherKey) -Encoding ascii }
 }
 if ($Component -eq 'cheeky') {
     # Through msvc.cmd: its gate waits again for a lock taken while the first run was going.

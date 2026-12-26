@@ -224,6 +224,9 @@ that dot-source `quiet-lock.ps1` find it with `DCSC_QUIET_LOCK_SCRIPT`.
 - Run the component builds (Cheeky, OFXR, Quad Views) one after another, not side by side: OFXR's second test phase
   needs the machine to itself, Cheeky's build resets `external\cheeky`, whose OpenXR headers the pupil shift build
   reads, and the Cheeky and Quad Views tests both use the GPU.
+- Cheeky's tests run up to six at a time. Those of the routes DCS does not use (label `other-games`: RealVR, UEVR,
+  OptiScaler, OpenVR, LibOVR, ray reconstruction) keep a pass of their own: they run again when the Cheeky release,
+  `src/hooks.cpp`, `src/graphics_observer.cpp` or their own programs change, or with `DCSC_FORCE_TESTS=1`.
 - The long native suites are split over processes that ctest runs side by side (up to 8). What a process runs is on its
   command line, never in the environment, and a variable that runs only a part (`QV_*_ONLY`, `QV_*_PERF`,
   `PUPIL_HARNESS_*_ONLY`) fails a ctest entry; by hand its run ends with `PARTIAL RUN`.

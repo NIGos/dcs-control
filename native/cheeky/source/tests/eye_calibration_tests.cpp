@@ -789,14 +789,8 @@ int run_stereo_support_tests() {
         return 0;
     } catch (const std::exception& e) { std::cerr << "Stereo support: " << e.what() << '\n'; eye_calibration_stop(); return 1; }
 }
-int run_eye_calibration_tests() {
+int run_eye_calibration_tests() {  // the searches and the crops: run_calibration_search_tests, run_crop_calibration_tests
     try {
-        test_wide_search();
-        test_grid_locator_scale();
-        test_hogwarts_corner_pair();
-        test_hogwarts_tracking();
-        test_cyberpunk_capture_search();
-        crop_calibration11();
         run_calibration_policy();
         require(calibration_half(0x3c00) == 1 && calibration_half(0x3800) == 0.5F,
                 "Half-float decoding failed");

@@ -2728,6 +2728,8 @@ int main(int argc, char** argv) {
     if (argc == 2 && std::strcmp(argv[1], "--crop-calibration-dx12") == 0) return run_crop_calibration12_tests();
     if (argc == 2 && std::strcmp(argv[1], "--crop-calibration") == 0) return run_crop_calibration_tests() + run_crop_calibration12_tests();
     if (argc == 2 && std::strcmp(argv[1], "--mixed-calibration") == 0) return run_mixed_api_calibration_tests();
+    if (argc == 2 && std::strcmp(argv[1], "--openxr-calibration") == 0)
+        return run_openxr_calibration_tests() + run_openxr_calibration_format_tests();
     if (argc == 2 && std::strcmp(argv[1], "--stereo-support") == 0)
         return run_stereo_support_tests() + run_stereo_support12_tests();
     if (argc == 2 && std::strcmp(argv[1], "--alignment-history") == 0) {
@@ -2826,16 +2828,8 @@ int main(int argc, char** argv) {
     test_openxr_layer_is_retained_while_snapshot_export_is_cached();
     failures += run_support_summary_tests();
     failures += run_debug_exposure_tests();
+    // The calibrations and the OpenXR input tests are tests of their own (CMakeLists.txt), not repeated here.
     failures += run_eye_calibration_tests();
-    failures += run_retained_calibration_tests();
-    failures += run_libovr_alternating_calibration_tests();
-    failures += run_crop_calibration12_tests();
-    failures += run_stereo_support_tests();
-    failures += run_stereo_support12_tests();
-    failures += run_mixed_api_calibration_tests();
-    failures += run_openxr_input_tests();
-    failures += run_openxr_calibration_tests();
-    failures += run_openxr_calibration_format_tests();
     failures += run_nr_processing_tests();
     test_afw_dispatch_and_settings();
     test_afw_projection_and_metadata();
@@ -2848,6 +2842,6 @@ int main(int argc, char** argv) {
         std::cerr << failures << " test(s) failed\n";
         return 1;
     }
-    std::cout << "All Cheeky tests passed\n";
+    std::cout << "Cheeky gaze tests passed\n";
     return 0;
 }

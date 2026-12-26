@@ -22,6 +22,7 @@ what the sources do not say themselves is written out here.
 | Loader | `bootstrap/dxgi_proxy.cpp`, `bootstrap/loader.cpp` |
 | OpenXR spaces | `openxr_layer/openxr_layer.cpp` |
 | Tests on a busy PC | `tests/`, the label `alone` in `CMakeLists.txt` and `cmake/Standalone.cmake` |
+| Tests once each | `tests/gaze_tests.cpp`, `tests/eye_calibration_tests.cpp`; the label `other-games` in `CMakeLists.txt` |
 
 ## Cheeky's own menu and keys
 

@@ -214,6 +214,8 @@ add_test(NAME DcsTraceRingTests COMMAND CheekyTests --dcs-trace-ring)
 add_test(NAME DcsMotionResampleTests COMMAND CheekyTests --motion-resample)
 add_test(NAME CheekyHookPath COMMAND CheekyTests --hook-path)
 add_test(NAME CheekyOpenXRInputTests COMMAND CheekyTests --openxr-input)
+add_test(NAME CheekyOpenXRCalibrationTests COMMAND CheekyTests --openxr-calibration)
+set_tests_properties(CheekyOpenXRCalibrationTests PROPERTIES TIMEOUT 300)
 add_test(NAME CheekyStereoSupportTests COMMAND CheekyTests --stereo-support)
 set_tests_properties(CheekyStereoSupportTests PROPERTIES TIMEOUT 60)
 add_test(NAME CheekyMixedCalibrationTests COMMAND CheekyTests --mixed-calibration)
@@ -376,4 +378,12 @@ endif()
 
 if(CHEEKY_BUILD_STANDALONE)
     include(cmake/Standalone.cmake)
+endif()
+
+# The routes other games take to DLSS, and other headsets' libraries: DCS uses none of them. scripts/build-upstream.ps1 runs
+# this label again only when the Cheeky release, the hooks they share with DCS's route or their own fixtures change.
+get_property(other_games DIRECTORY PROPERTY TESTS)
+list(FILTER other_games INCLUDE REGEX "^Cheeky((StandaloneRealVR|RealVR|Afw|InactiveAfw|HigherHook|LateAttach|GraphicsOta|OpenVRLate|Host-optiscaler|RuntimeOptiScaler)-|UEVR|RuntimeUEVR|LibOVR|RrContract|RuntimeStandalone-(OpenVR|libovr)|(LowerHook|Host-standalone)-(.*streamline|dx12-rr))")
+if(other_games)
+    set_tests_properties(${other_games} PROPERTIES LABELS other-games)
 endif()
