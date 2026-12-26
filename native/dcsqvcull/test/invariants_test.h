@@ -333,6 +333,27 @@ void AllOff(const std::string& offIni) {
   Check(g_cfg.workerPlacement == 2, "invariants: all off keeps [Threads] WorkerPlacement 2 (it moves DCS Control's own threads only)");
 }
 
+// The engine A/B (bench mode 11): the cockpit cube's part ran in neither kind of block.
+void CubeUnderBench() {
+  const bool off0 = g_engineOff.load();
+  const int cube0 = g_cfg.cubeOverlap;
+  const auto exec = ptiming::g_orig;
+  ptiming::g_orig = +[](void*, uint64_t) {};  // DCS's render pass hook is in: the part may start
+  const auto tick = [](int configured, bool bench, bool off) {
+    g_cfg.cubeOverlap = configured, g_benchRunningFlag = bench, g_engineOff = off;
+    TickEngineParts();
+    return cubeov::g_mode.load();
+  };
+  const int before = tick(1, false, false), offBlock = tick(1, true, true), onBlock = tick(1, true, false), after = tick(0, false, false), stays = tick(1, true, false);
+  tick(0, false, off0);
+  cubeov::Shutdown();
+  g_cfg.cubeOverlap = cube0, ptiming::g_orig = exec;
+  Check(before == 1 && offBlock == 0 && onBlock == 1 && after == 0 && stays == 0,
+        "invariants: the cockpit cube's part under the engine A/B: off in the OFF blocks, as configured in the ON blocks");
+  const std::string suite = ReadText(SrcDir() + L"main\\suite.inc");
+  Check(suite.find("not compared: \\\"Leave out empty terrain items\\\"") != std::string::npos, "invariants: the test suite's report names the parts it does not compare");
+}
+
 // bugfix-07: the engine A/B (bench mode 11) switches the kill switch per block while the bench holds the features'
 // configuration. Early shaders' held mask was zeroed by the first OFF block's tick and every later ON block ran
 // without them. Run on the all-off ini (nothing else installs offline) with [D3D] EarlyShaders=3 only.
@@ -1106,6 +1127,7 @@ void Run() {
   CreateDirectoryW(g_dir.c_str(), nullptr);
   AllOff(off);
   EarlyShadersUnderBench();
+  CubeUnderBench();
   KillSwitch(on);
   RoundTrip("engine_all_off.ini", off);
   RoundTrip("engine_all_on.ini", on);

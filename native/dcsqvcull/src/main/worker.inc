@@ -109,7 +109,11 @@ void TickEngineParts() {
                      g_cfg.asubGpuGridLogSec, g_cfg.asubGpuGridBlock);
   }
   asubg::WorkerLog();
-  cubeov::Tick(g_engineOff.load() || g_benchRunningFlag.load() ? 0 : g_cfg.cubeOverlap, g_cfg.cubeOverlapLogSec, GetTickCount64());  // [D3D] CubeOverlap (default 0)
+  {  // [D3D] CubeOverlap (default 0): held while a benchmark runs and killed as the grid above
+    static int cuCfg = 0;
+    if (!g_benchRunningFlag.load()) cuCfg = g_cfg.cubeOverlap;
+    cubeov::Tick(g_engineOff.load() ? 0 : cuCfg, g_cfg.cubeOverlapLogSec, GetTickCount64());
+  }
   if (!g_benchRunningFlag.load() &&
       (g_cfg.shaderFast || sfast::g_mask.load() || sfast::g_extLive.load() || sfast::g_cubeLive.load() || sfast::g_live.load()))
     sfast::Apply(g_engineOff.load() ? 0 : g_cfg.shaderFast);  // R36 (default 3; off at 0)

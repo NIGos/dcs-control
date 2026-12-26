@@ -930,6 +930,8 @@ DWORD WINAPI SuiteThread(void*) {
   }
   if (ok && g_cfg.suiteBenchEngine && !g_benchAbort) {
     Log("-- A/B: all engine optimizations (OFF = parts off, module loaded, ON = as configured) --");
+    // The lever needs longer than a block to start (empty_item_lever.h), chain fast and shader fast are applied only outside a benchmark (TickEngineParts).
+    Log("  not compared: \"Leave out empty terrain items\" (off for the whole test, it starts too slowly for it) and \"Faster terrain and shader paths\" (as configured in both)");
     ok = RunBenchmark(11, false);
     Chime(1000, 60);
   }

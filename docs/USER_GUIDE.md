@@ -305,7 +305,7 @@ Each part looks for the DCS code it needs and stays off when it does not find it
 - **Status in DCS** says whether DCS loaded the module and which parts run. While shaders are being prepared it shows how far it is (see [the FAQ](#engine-opt-warming-up)).
 - **Prepare shaders in the main menu** (on) does that work after a DCS or app update while you are still in the menu. **Shader compile threads** sets how many threads it uses. **Clear cache** deletes the prepared shaders (only while DCS is closed).
 
-**Test suite.** In flight, with the headset on (or on the monitor), press **Run test suite** or **Ctrl+Alt+F11**. It switches the optimizations off and on for about 2 minutes and writes a report (**Open last report**). Two beeps: it starts. Three high beeps: done. One long low beep: stopped. Keep your head still in a busy scene. For stutter, compare the worst frames and the late frames. With frame generation the report counts DCS's own frames, not the ones you see. Afterwards your own settings apply again.
+**Test suite.** In flight, with the headset on (or on the monitor), press **Run test suite** or **Ctrl+Alt+F11**. It switches the optimizations off and on for about 2 minutes and writes a report (**Open last report**). Two beeps: it starts. Three high beeps: done. One long low beep: stopped. Keep your head still in a busy scene. For stutter, compare the worst frames and the late frames. With frame generation the report counts DCS's own frames, not the ones you see. Two parts are not in the comparison, so your gain in flight can be larger: **Leave out empty terrain items** and **Faster terrain and shader paths**. Afterwards your own settings apply again.
 
 ### CPU Boost
 
