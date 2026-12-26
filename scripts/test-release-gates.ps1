@@ -16,7 +16,7 @@ try {
     . (Join-Path $PSScriptRoot 'release-gates.ps1')
 
     # ---- Every gate script still parses ------------------------------------------------------------------------------
-    foreach ($name in 'build-release.ps1', 'upload-release.ps1', 'release-preflight.ps1', 'build-stamp.ps1', 'build-ofxr-djules75.ps1', 'build-dcsqvcull.ps1', 'release-gates.ps1', 'test-cache.ps1', 'build-binaural.ps1', 'build-pupil-shift.ps1', 'build-dcs-cpu-opt.ps1', 'build-quadviews.ps1', 'test-release.ps1', 'test-scripts.ps1', 'known-components.ps1', 'native-builds.ps1', 'source-commit.ps1', 'script-tests-key.ps1') {
+    foreach ($name in 'build-release.ps1', 'upload-release.ps1', 'release-preflight.ps1', 'build-stamp.ps1', 'build-ofxr-djules75.ps1', 'build-dcsqvcull.ps1', 'release-gates.ps1', 'test-cache.ps1', 'ctest-record.ps1', 'build-binaural.ps1', 'build-pupil-shift.ps1', 'build-dcs-cpu-opt.ps1', 'build-quadviews.ps1', 'test-release.ps1', 'test-scripts.ps1', 'known-components.ps1', 'native-builds.ps1', 'source-commit.ps1', 'script-tests-key.ps1') {
         $errors = $null; [void][Management.Automation.Language.Parser]::ParseFile((Join-Path $PSScriptRoot $name), [ref]$null, [ref]$errors)
         Check "$name parses" (-not $errors.Count) ($errors | Select-Object -First 1 | Out-String)
     }
@@ -349,6 +349,9 @@ Intro text | not a table.
     $ofxrText = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'build-ofxr-djules75.ps1') -Raw
     Check 'ofxr: the pass stamp and outcome carry the retries' ($ofxrText.Contains("Save-BuildStamp 'ofxr' -Retries `$pacingRetries") -and $ofxrText.Contains('Save-OfxrTestOutcome "passed; retries: $pacingRetries; skipped: $notRun"'))
     Check 'ofxr: a cache hit re-stamps the recorded retries and skips; any older record runs the tests' ($ofxrText.Contains("Save-BuildStamp 'ofxr' -Retries `$recordedRetries -Skipped `$recordedSkips") -and $ofxrText.Contains("-match '^passed; retries: (.+); skipped: (.+)$'"))
+    Check 'ofxr: both phases run what has no recorded pass; DCSC_FORCE_TESTS=1 forgets the record' (([regex]::Matches($ofxrText, "= Invoke-OwedTests '(first|second) phase'")).Count -eq 2 -and $ofxrText.Contains("if (`$env:DCSC_FORCE_TESTS -eq '1') { Clear-CtestRecord `$testRecord }"))
+    $unprovenAt = $ofxrText.IndexOf('if ($unproven.Count) { throw')
+    Check 'ofxr: no full stamp while a test has no recorded pass; the retries are those of the record' ($unprovenAt -gt 0 -and $unprovenAt -lt $ofxrText.LastIndexOf("Save-BuildStamp 'ofxr' -Retries `$pacingRetries") -and $ofxrText.Contains('$pacingRetries = Format-PacingRetries @(Get-CtestLatePasses $testInputs $recorded)'))
 
     # ---- build-release.ps1: the gates are wired, each with its recorded override ---------------------------------------
     $release = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'build-release.ps1') -Raw
