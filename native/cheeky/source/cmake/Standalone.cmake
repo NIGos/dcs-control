@@ -166,6 +166,7 @@ endforeach()
 foreach(mode race early compat-layer reentrant private-first before-attach missing missing-export)
     set_tests_properties(CheekyLoader-${mode} PROPERTIES TIMEOUT 120)
 endforeach()
+set_tests_properties(CheekyLoader-compat-layer PROPERTIES SKIP_RETURN_CODE 77) # Windows did not load its compatibility layer
 add_test(NAME CheekyRuntimeStandalone-DX12 COMMAND CheekyRuntimeHostTests)
 add_test(NAME CheekyRuntimeStandalone-DX11 COMMAND CheekyRuntimeHostTests --dx11)
 add_test(NAME CheekyRuntimeOptiScaler-DX12 COMMAND CheekyRuntimeHostTests --optiscaler)

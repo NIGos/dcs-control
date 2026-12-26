@@ -276,7 +276,7 @@ if ($a12Unverified) {
 # never fails a suite. A release to publish stops on any SKIP of any component that scripts/release-skip-allow.txt does
 # not list; -AcceptDcsSkips "<why>" builds anyway (recorded).
 $buildStep = 'every native check ran'
-$skipGates = @((Get-NativeSkipProblems (Join-Path $workspaceRoot 'artifacts/native')), (Get-StampSkipProblems ([ordered]@{ ofxr = (Get-BuildStamp 'ofxr').Skipped; quadviews = (Get-BuildStamp 'quadviews').Skipped })))
+$skipGates = @((Get-NativeSkipProblems (Join-Path $workspaceRoot 'artifacts/native')), (Get-StampSkipProblems ([ordered]@{ ofxr = (Get-BuildStamp 'ofxr').Skipped; quadviews = (Get-BuildStamp 'quadviews').Skipped; cheeky = (Get-BuildStamp 'cheeky').Skipped })))
 foreach ($line in $skipGates.Allowed) { Write-Host "SKIP allowed by scripts/release-skip-allow.txt: $line" }
 $skipGateProblems = @(Join-SkipProblems $skipGates)
 if ($skipGateProblems.Count) {

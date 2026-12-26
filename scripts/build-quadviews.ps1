@@ -28,6 +28,7 @@ if ($LASTEXITCODE -ne 0) { throw 'Quad Views dependencies failed.' }
 # native/quadviews (the tests below compile them from there). Only what differs from the checkout is written; an edit
 # made by hand in external/quadviews stops the build here.
 Sync-LayerSource $quadLayer
+Start-BuildStamp 'quadviews'
 $layerInputs = Get-LayerSourceHash $quadLayer
 $wilVersion = '1.0.220201.1'
 $wilRoot = Join-Path $quadRoot "packages/Microsoft.Windows.ImplementationLibrary.$wilVersion"

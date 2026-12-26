@@ -23,7 +23,7 @@
 #   ({ item, round, verdict, at }: fly-r12-queue.ps1 flies nothing else unless it says PASS).
 # Exit 0 ok (read-out written; the verdict is in the json), 2 pre-flight FAIL, 3 the rig made no round, other = the rig's code.
 param([string]$Trial = 'E:\Storage\Code Projects\DCSControl\artifacts\fable-audit-2026-12-07\trial-r12',
-  [string]$Repo = 'E:\Storage\Code Projects\DCSControl\.claude\worktrees\r12-integ',
+  [string]$Repo = 'E:\Storage\Code Projects\DCSControl',   # any checkout of the repository: the source is read from the package's commit
   [string]$Commit = '', [switch]$PreflightOnly, [switch]$DryRun, [switch]$Force, [switch]$FirstStartOnly, [switch]$MenuStart)
 # 2026-12-16: -MenuStart: DCS starts as a pilot starts it, the mission is loaded from the main menu (the rig's menuStart).
 # 2026-12-16: -FirstStartOnly (cand-r12l's short round, the amendment of readout_verify_r12.py): the verify start alone, no vsound. Only with the
@@ -210,7 +210,8 @@ $rn = Join-Path $FgDiag 'tools\run-scenario-fgdiag.next.ps1'
 if ((Test-Path -LiteralPath $rn) -and (Sha $rn) -ne (Sha $rs)) { Row 'rig runner == .next' 'WARN' 'run-scenario-fgdiag.ps1 and its .next twin differ' } else { Row 'rig runner == .next' 'OK' }
 $py = & py -3 -I -c "import sys; sys.path.insert(0, r'$Live'); import readout_verify2933, readout_verify_r12, early, exitrule; print('ok')" 2>&1 | Out-String
 Row 'reader imports' $(if ($py.Trim() -eq 'ok') { 'OK' } else { 'FAIL' }) $py.Trim()
-$cs = & py -3 -I (Join-Path $Live 'readout_verify_r12.py') --check-source --repo $Repo 2>&1 | Out-String
+$src = ($mc -replace '-dirty$', '')   # without a commit the reader would judge the files on disk, which are another version's
+$cs = $(if ($src) { & py -3 -I (Join-Path $Live 'readout_verify_r12.py') --check-source --repo $Repo --commit $src 2>&1 | Out-String } else { 'MISS every literal: the package names no commit' })
 $miss = @($cs -split "`n" | Where-Object { $_ -match '^MISS' -and $_ -notmatch "^MISS analysed_rva: .not this build's analysed RVA." })
 Row 'reader literals in the source' $(if (-not $miss.Count) { 'OK' } else { 'FAIL' }) (($cs -split "`n" | Where-Object { $_ -match '^MISS|literals found' }) -join '; ').Trim()
 $cpuBefore = $(if (Test-Path -LiteralPath $CpuLog) { Get-Item -LiteralPath $CpuLog })

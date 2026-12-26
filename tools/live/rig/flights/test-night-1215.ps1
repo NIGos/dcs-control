@@ -270,7 +270,7 @@ try {
   Case 'rig' {
     $me = Join-Path $live 'rig'; $t = Join-Path $live 'v8\tools'; New-Item -ItemType Directory -Force $me, $t | Out-Null
     $src = Get-Content -LiteralPath $Go -Raw
-    foreach ($x in @("'E:\Storage\Code Projects\DCSControl\artifacts\validation-08'", "'$(Split-Path $t)'"), @("'E:\Storage\Code Projects\DCSControl\artifacts\.lane\quiet.lock'", "'$lock'"), @("'cl', 'link', 'ninja', 'cmake', 'ctest', 'MSBuild'", "'no such process'"), @("'xrfg*'", "'no such either*'"), @('Get-Process LogonUI ', 'Get-Process no-such-logon ')) {
+    foreach ($x in @("'E:\Storage\Code Projects\DCSControl\artifacts\validation-08'", "'$(Split-Path $t)'"), @("'E:\Storage\Code Projects\DCSControl\artifacts\.lane\quiet.lock'", "'$lock'"), @("'cl', 'link', 'ninja', 'cmake', 'ctest', 'MSBuild'", "'no such process'"), @("'xrfg*'", "'no such either*'"), @('Get-Process LogonUI ', 'Get-Process no-such-logon '), @('Get-Process DcsControl ', 'Get-Process no-such-app ')) {
       if (-not $src.Contains($x[0])) { throw "go-fgdiag has no $($x[0])" }; $src = $src.Replace($x[0], $x[1]) }
     Set-Content (Join-Path $me 'go.ps1') $src; foreach ($n in 'backup', 'prep') { Set-Content (Join-Path $t "$n.ps1") 'exit 0' }
     Set-Content (Join-Path $t 'finish.ps1') 'param($RunRoot, $RestoreCli) Add-Content (Join-Path $RunRoot "steps-agent.log") "FINISH DONE"; exit [int]$env:NIGHT_PLAN'

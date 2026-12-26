@@ -2,7 +2,7 @@
 #   . (Join-Path $PSScriptRoot 'release-gates.ps1')
 #   Get-NativeSkipProblems   - every native check that did not run (SKIP lists of the builds), less the committed
 #                              allowlist scripts/release-skip-allow.txt (build-release.ps1 -Sign refuses them)
-#   Get-StampSkipProblems    - the same for the prebuilt OFXR and Quad Views (the "skipped" line of their stamps)
+#   Get-StampSkipProblems    - the same for the prebuilt OFXR, Quad Views and Cheeky (the "skipped" line of their stamps)
 #   Get-SuiteSkipProblems    - the same for the C# suite of the release test (upload-release.ps1 refuses them)
 #   Get-OpenReleaseBlockers  - Retest queue rows of docs/MEASUREMENTS.md with "Blocks release" yes and not closed
 #                              (upload-release.ps1 refuses them)

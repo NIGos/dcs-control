@@ -304,7 +304,8 @@ next to a page's title opens. `UI.manual` in `catalog.js` names the section of e
   With every package in `.cache\nuget` that restore needs no network.
 - The components (Quad Views, OFXR, Cheeky) are not rebuilt by a release: it takes them as built and refuses one
   that is older than its inputs (`scripts/build-stamp.ps1` lists the inputs of each). An edit to one of those files,
-  a comment included, means a rebuild of that component and its tests.
+  a comment included, means a rebuild of that component and its tests. An edit made while the component builds gives no
+  valid stamp either.
 - **Release gates (2026-12-13).** Hard with `-Sign`, warnings in any other build. Every override takes a reason, is
   written into `DcsControl-<version>-build.json` (`waivers`: kind, reason, what it lifted, who, when) and is printed
   again by the upload, to be said in the release text:
@@ -319,7 +320,7 @@ next to a page's title opens. `UI.manual` in `catalog.js` names the section of e
   - Every native check must have run. These stop the build: `NO DCS INSTALL FOUND`, a stock kernel missing from
     `fxo.edcz`, and any `SKIP` of any component. DcsQvCull, dcs-cpu-opt, pupil shift and BinauralCore write theirs to
     `artifacts/native/<component>/test-skips.txt` (empty when nothing skipped; a missing list counts as "not known"),
-    OFXR and Quad Views to the `skipped` line of their stamps. A skip listed in `scripts/release-skip-allow.txt` (one
+    OFXR, Quad Views and Cheeky to the `skipped` line of their stamps. A skip listed in `scripts/release-skip-allow.txt` (one
     regex per line, with its reason) is allowed. `-AcceptDcsSkips "<why>"` builds anyway.
   - A native build script refuses to start while a variable that leaves part of its tests out is set (`QV_*_ONLY`,
     `QV_SHARD`, `QV_SF_STRESS`, `PUPIL_*_ONLY`, ...); a release also refuses `*_PERF` and `*_BENCH`. One group is run
