@@ -59,26 +59,10 @@ static class InterfaceTests
             var empty = Directory.CreateDirectory(Path.Combine(root, "no-manual")).FullName; Require(ManualPages.Read(empty) is null);
             File.WriteAllText(Path.Combine(empty, ManualPages.FileName), "x"); File.WriteAllText(Path.Combine(empty, "pages.json"), "{ not json"); Require(ManualPages.Read(empty) is null, "a damaged list counts as no manual");
         });
-        Test("Code review 2026-12-11: Undo leaves the active preset, close saves the last edit first, a failed save stops a preset switch, a busy Live edit waits, the restarted gaze sampler starts empty", () =>
+        // The rest of code review 2026-12-11 (Undo with an active preset, the close order, a refused save, a busy Live edit) is run by the interface check (ui/smoke.js).
+        Test("Pupil shift: the restarted gaze sampler starts empty", () =>
         {
-            // The behaviour itself is checked by the web smoke (Undo with an active preset, close order, refused save, busy Live
-            // edit); these are the source-level guards that keep the paths wired.
-            var bridge = SourceOf("DcsVr.App", "WebBridge");
-            var window = File.ReadAllText(Path.Combine(workspace, "src/DcsVr.App/WebWindow.cs"));
-            var app = PageScript();
             var layer = File.ReadAllText(Path.Combine(workspace, "native/pupil_shift/pupil_shift_layer.cpp"));
-            // 05: detach is applied under the draft lock, before the draft and the active preset are written.
-            var saveLock = bridge.IndexOf("var presets = Presets; if (detach) presets.SetActive(null); preset = Drafts.SaveEdit(presets, _presetHeld, draft,", StringComparison.Ordinal);
-            Require(saveLock > 0 && bridge.LastIndexOf("lock (_draftLock)", saveLock, StringComparison.Ordinal) > bridge.LastIndexOf("private string? SaveDraftRequest", saveLock, StringComparison.Ordinal), "saveDraft detaches the active preset under _draftLock");
-            Require(app.Contains("request('saveDraft', detach ? {...d, detach:true} : d)", StringComparison.Ordinal) && app.Contains("const preset = state.presets?.active; draftDetach = preset || null;", StringComparison.Ordinal), "Undo changes sends its save with detach (naming the preset it left)");
-            // 02: the first close asks the page to save; the window can always close (the page's own close or the fallback).
-            Require(window.Contains("dcsUi.closeAfterFlush", StringComparison.Ordinal) && window.Contains("if (core.IsSuspended) core.Resume();", StringComparison.Ordinal) && window.Contains("await Task.Delay(2500);", StringComparison.Ordinal) && window.Contains("_closeFlushing = true;", StringComparison.Ordinal), "Closing saves the last edit first, with a fallback");
-            Require(app.Contains("button.dataset.window === 'close' ? closeAfterFlush()", StringComparison.Ordinal) && app.Contains("Object.assign(window.dcsUi, {closeAfterFlush", StringComparison.Ordinal), "the title-bar close saves first");
-            // 03: a flush waits for the save on its way and throws when it failed.
-            Require(app.Contains("try { await draftSaving; }", StringComparison.Ordinal) && !app.Contains("catch { savedDraftJson = null; }", StringComparison.Ordinal), "flushDraft waits for the save and does not swallow its failure");
-            // 06: a Live edit that finds the app busy is held, then sent when it is free.
-            Require(app.Contains("if (busy && liveMode() && !invalid.size) { livePending = clone(profile); return; }", StringComparison.Ordinal) && app.Contains("if (!value && livePending) liveResume();", StringComparison.Ordinal), "busy Live edits are held");
-            // 08: the sampler's last answer is cleared before a new sampler starts.
             var reset = layer.IndexOf("latest = {}; latest_queried = false;", StringComparison.Ordinal);
             Require(reset > 0 && reset < layer.IndexOf("poll_thread = CreateThread(nullptr, 0, poll_main", StringComparison.Ordinal) && reset > layer.IndexOf("void poll_ensure(bool want, unsigned hz)", StringComparison.Ordinal), "poll_ensure clears latest before CreateThread");
         });
