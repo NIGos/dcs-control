@@ -678,7 +678,7 @@ bool Begin(bool checked) {
   // the terrain
   if (!cculltest::Filter(w.c, true)) return Check(false, "all levers: the split filter hooks the context"), false;
   clevertest::Alive();
-  ccull::g_floorTris = 0, ccull::g_checkEvery = 4, ccull::g_source = &clevertest::kTestSource;
+  ccull::g_floorTris = ccull::g_focusFloorTris = 0, ccull::g_checkEvery = 4, ccull::g_source = &clevertest::kTestSource;
   tcull::g_checkEvery = 4;
   w.cap = std::make_unique<UploadCapture>(w.c);
   asubg::g_obsUpload = [](ID3D11DeviceContext*, ID3D11Resource* r, const D3D11_BOX* b, const void* p) { eiguard::Direct(r, b, p); };
@@ -851,7 +851,21 @@ void NoMemory() {
   ccull::g_checkEvery = tcull::g_checkEvery = 4;
   // They run first, as after a mission's first frames. KNOWN GAP: a refusal while SkipHiddenWater makes its queries is not survived:
   // w1::EnsureDevice (w1_water.h) does not look at what CreateQuery returns, and RunTest then begins a null query.
-  for (int i = 0; i < 40; ++i) NewFrame(), ItemsStep(), Frame(true);
+  const auto Acts = [&] {  // 40 frames with the water hidden: what the levers did, whether every frame was DCS's
+    w1test::g_rig.waterDepth = .3f;
+    std::pair<Seen, int> r;
+    for (int i = 0; i < 40; ++i) {
+      if (!tcull::g_ready.load()) TreeMake(d);
+      NewFrame(), ItemsStep();
+      const Sum a = Seen::Now();
+      const Image on = Frame(true);
+      r.second += Differ(on, Frame(false)) != 0;
+      r.first.Add(a, Seen::Now());
+    }
+    return r;
+  };
+  const auto [first, differ] = Acts();
+  Check(!differ && first.cull && first.tree && first.packed && first.cube && first.grass && first.clear && first.water && first.items, "all levers: each of them acts before the refusals");
   if (!w1::g_ring[0].r[0].occR) return Check(false, "all levers: SkipHiddenWater has its queries before the refusals");
   Refusing(d, true);
   int wrong = 0;
@@ -880,22 +894,17 @@ void NoMemory() {
   printf("     all levers: %llu creations refused in %d frames, %d differ; ended themselves:%s\n", U(g_refused), tight, wrong, stopped.c_str());
   Check(!wrong && g_refused > 50, "all levers: video memory runs out while they start and run: DCS's plain drawing bit for bit");
   Sum back;
-  {  // memory again: what works once more without a new start, for the log
+  {  // memory again: what works once more without a new start
+    // Water seen in the refusals' last scenes keeps SkipHiddenWater away for w1::kDryFrames (90) frames: its key anew ends that.
+    WaterKey(false), NewFrame(), Frame(true);
     vbsp::g_resetReq = true, tcull::ReleaseLever(), CullKey(false), CullKey(true), TreeKey(3), SpreadKey(true), WaterKey(true), CubeKey(true), ShaderKey(true), ItemsKey(true);
-    Seen acts;
-    for (int i = 0; i < 40; ++i) {
-      if (!tcull::g_ready.load()) TreeMake(d);
-      NewFrame(), ItemsStep();
-      const Sum a = Seen::Now();
-      const Image on = Frame(true);
-      wrong += Differ(on, Frame(false)) != 0;
-      acts.Add(a, Seen::Now());
-    }
-    back = acts;
+    const auto [acts, bad] = Acts();
+    back = acts, wrong += bad;
   }
   printf("     all levers: memory again: terrain %llu, tree batches %llu (packed %llu), cubes %llu, grass %llu, clears %llu, water %llu, items %llu in 40 frames; ended: %s\n", U(back.cull), U(back.tree), U(back.packed), U(back.cube),
          U(back.grass), U(back.clear), U(back.water), U(back.items), Ended().c_str());
   Check(!wrong, "all levers: with the memory back too");
+  Check(back.water, "all levers: with the memory back SkipHiddenWater leaves water views out again");
 
   // The card is lost in the middle of it.
   Refusing(d, true), Losing(w.c, true);
