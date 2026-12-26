@@ -312,7 +312,8 @@ void CheckBoundCacheTests() {
   // nobody waits for it, neither DCS's render thread nor the worker.
   {
     // f on a thread of its own while this one has the lock: did it come back in time (then the lock is let go)?
-    const auto comesBack = [](auto f) {
+    // No generic lambda: its body would not find the module in the precompiled header (C2039).
+    const auto comesBack = [](const std::function<void()>& f) {
       std::atomic<bool> done{false};
       std::thread t([&] { f(), done = true; });
       for (int i = 0; i < 200 && !done; ++i) Sleep(10);

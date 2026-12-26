@@ -272,15 +272,15 @@ Rule, unchanged: a measurement that logged "refused" or never started is no evid
 
        set DCS_BIN=<DCS install>\bin
        set QV_RESOLVE_REPORT=1          (or a file path: the report is also written there)
-       artifacts\native\dcsqvcull\test\test_main.exe
+       artifacts\native\dcsqvcull\test\DcsQvCullTests_resolve.exe
 
    It prints DCS.exe's version, per DLL the dependencies verified / moved / refused, and per lever `OK` or `REFUSED`
    with **every** refusing dependency and its reason. Exit code 0: every lever OK; 1: a lever refused; 2: no DCS
    install or a DLL not readable. It covers the manifest's levers only: a lever's own install-time checks, the audio
    sites (`tools/gen_audio_sigs.py --report`), dcs-cpu-opt and the shader-side layouts (cockpit per-view constants)
    are outside it.
-3. Run the engine module's resolver suites against the real install (`QV_RESOLVE_ONLY=1 test_main.exe`, `DCS_ROOT`
-   set, not `none`): the mutation tests then show which oracles moved.
+3. Run the engine module's resolver suites against the real install (`QV_RESOLVE_ONLY=1`, the same
+   `DcsQvCullTests_resolve.exe`; `DCS_ROOT` set, not `none`): the mutation tests then show which oracles moved.
 4. After a flight, read the module's `resolve:` lines in `DcsQvCull.log`: every lever that refused names all of its
    refusing dependencies in one line.
 5. Update [LEVERS.md](LEVERS.md)'s 2.9.x column from the report; regenerate the manifest

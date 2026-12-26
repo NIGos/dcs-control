@@ -5,7 +5,8 @@
 // Every frame is drawn a second time by the same calls without the levers: the same bits, always. A fixed seed
 // (QV_ALL080_SEED, QV_ALL080_FRAMES for longer runs). Then faults are planted that the comparison must see; 48 missions, after which no
 // more objects and entries may be held than after 24; creations refused at random (QV_ALL080_TIGHT frames), as with no video memory left;
-// and every creation, map and query refused, as with the card lost. First the two GPU gates in a closed loop.
+// and every creation, map and query refused, as with the card lost. First the two GPU gates in a closed loop. Three groups, each on a
+// scene of its own from the same seed: the gates and the random frames; the planted faults and the missions; the refusals.
 // Of the levers behind 0.8 also: BillboardSmallMeshes (a batch of eight-vertex trees), ComputeCullFocus (the focus views' targets are compared too),
 // HookLean, EmptyItemSkipVert and EmptyItemSkipCascade (one list, a view's or a cascade's camera in turn). Not reached here:
 // speedtree4.1's own shaders (tree_cull_test.h has them), HookLean's part under fixation depth (kHlChain; its own suite), the third class's slot in
@@ -539,7 +540,7 @@ const char* Event() {
     case 22: HookKey(!k.hook); return "HookLean key";
     case 23: VertKey(!k.vert); return "EmptyItemSkipVert key";
     case 24: CascKey(!k.casc); return "EmptyItemSkipCascade key";
-    case 25: return "";  // a removed key's place: the seed's scenes stay the ones the planted faults below are seen in
+    case 25: return "";  // a removed key's place: the seed's events stay the same ones
     case 9:  // under 1.5 GB of free video memory, and enough again
       if (!k.cull) return "";
       if (ccull::g_core.load()) {
@@ -629,7 +630,11 @@ bool MakeItems() {
   return true;
 }
 
-void Body() {
+unsigned long long U(uint64_t v) { return static_cast<unsigned long long>(v); }
+
+// Every lever on, as it runs in DCS. False: it could not be, and that is said. checked: whether this start's own check counts
+// (every part of the test starts anew; in the others only a failure is a line).
+bool Begin(bool checked) {
   World& w = *W;
   ID3D11Device* const d = w.g.r.w.d;
   // the forest and what its levers ride on (tree_cull_test.h Lever)
@@ -640,7 +645,7 @@ void Body() {
   vbsp::ReleaseAll();
   vbsp::g_passes = 1, vbsp::g_timing = 0;
   tcull::g_testVs = tculltest::VsCode(w.f->blob.data(), w.f->blob.size());
-  if (!bbpk::InjectCandidates(d, {w.g.r.vsDecoy, w.f->blob}, {16})) return Check(false, "all levers: the packing's shader");
+  if (!bbpk::InjectCandidates(d, {w.g.r.vsDecoy, w.f->blob}, {16})) return Check(false, "all levers: the packing's shader"), false;
   tcull::g_acc = tcull::Acc{}, tcull::g_frame = ~0ull, tcull::g_seq = 0, tcull::g_pairNeed = 0;
   tcull::g_floorTrees = 4000, tcull::g_drawTrees = 1000;
   // the passes
@@ -650,12 +655,12 @@ void Body() {
   w1::g_vtKind[w1test::g_pTerrain.vt] = w1::kOther, w1::g_vtKind[w1test::g_pM.vt] = w1::kNone, w1::g_vtKind[w1test::g_pR.vt] = w1::kRefr;
   w1::g_vtKind[w1test::g_pRiv.vt] = w1::kRivers, w1::g_vtKind[w1test::g_pSea.vt] = w1::kSea, w1::g_vtKind[w.f->gb.vt] = w1::kOther;
   w1::g_gapMs = 600000;
-  if (!MakeItems()) return Check(false, "all levers: the empty items' buffers");
+  if (!MakeItems()) return Check(false, "all levers: the empty items' buffers"), false;
   // the shader paths, their private device this one; the cube's filter on top
   chainfast::g_privDev = d, d->AddRef(), chainfast::g_privCtx = w.c, w.c->AddRef();
   shadowinst::g_device = d;
   sfast::g_cubeLive = true, sfast::g_cubeDispatch = &co::Dispatch, sfast::g_cubeOnSet = &co::OnSet, ptiming::g_cubeEnd = &co::OnPass;
-  if (co::Decide(d, false) || co::g_way != co::kOneDispatch) return Check(false, "all levers: the cube's one dispatch");
+  if (co::Decide(d, false) || co::g_way != co::kOneDispatch) return Check(false, "all levers: the cube's one dispatch"), false;
   cubetest::One::Fresh();
   w.s.cube = w.s.compute = true;
   for (int i = 0; i < 400 && (sfast::g_found.load() & 3) != 3; ++i) {
@@ -667,12 +672,13 @@ void Body() {
     Sleep(1);
   }
   for (int i = 0; i < 60 && co::g_phase == co::kChecking; ++i) w.s.grassCase = static_cast<size_t>(i) % w.grass.cases.size(), Frame(true);
-  Check((sfast::g_found.load() & 3) == 3 && co::g_phase != co::kChecking && !co::g_dead, "all levers: the grass and clear kernels are known, the cube's one dispatch checked");
+  const bool known = (sfast::g_found.load() & 3) == 3 && co::g_phase != co::kChecking && !co::g_dead;
+  if (checked || !known) Check(known, "all levers: the grass and clear kernels are known, the cube's one dispatch checked");
   co::g_phase = co::kInUse;  // which way is faster is not asked here
   // the terrain
-  if (!cculltest::Filter(w.c, true)) return Check(false, "all levers: the split filter hooks the context");
+  if (!cculltest::Filter(w.c, true)) return Check(false, "all levers: the split filter hooks the context"), false;
   clevertest::Alive();
-  ccull::g_floorTris = 0, ccull::g_checkEvery = 4, ccull::g_source = &clevertest::kTestSource;
+  ccull::g_floorTris = ccull::g_focusFloorTris = 0, ccull::g_checkEvery = 4, ccull::g_source = &clevertest::kTestSource;
   tcull::g_checkEvery = 4;
   w.cap = std::make_unique<UploadCapture>(w.c);
   asubg::g_obsUpload = [](ID3D11DeviceContext*, ID3D11Resource* r, const D3D11_BOX* b, const void* p) { eiguard::Direct(r, b, p); };
@@ -682,7 +688,13 @@ void Body() {
   for (int i = 0; i < 100 && !bbpk::g_ringReady.load(); ++i) Frame(true);
   if (const char* no = TreeMake(d)) printf("  TreeCull: %s\n", no), Check(false, "all levers: TreeCull's shaders");
   CullKey(true), TreeKey(3), WaterKey(true), CubeKey(true), ShaderKey(true), ItemsKey(true), MoreKeys(true);
+  return true;
+}
 
+// Side by side with nothing happening, then random events; every frame against DCS's plain drawing.
+void Together() {
+  World& w = *W;
+  ID3D11Device* const d = w.g.r.w.d;
   const int frames = getenv("QV_ALL080_FRAMES") ? atoi(getenv("QV_ALL080_FRAMES")) : 300;
   Seen did;
   int bad = 0, seen = 0;
@@ -747,7 +759,6 @@ void Body() {
     }
     ended = end;
   }
-  const auto U = [](uint64_t v) { return static_cast<unsigned long long>(v); };
   printf("     all levers: %d frames, %d differ; terrain draws from the cull %llu, tree batches %llu (packed %llu), cubes %llu, grass %llu, clears %llu, water views left out %llu, items left out %llu; TreeCull made anew %llu times\n", seen, bad,
          U(did.cull), U(did.tree), U(did.packed), U(did.cube), U(did.grass), U(did.clear), U(did.water), U(did.items), U(restarts));
   printf("     all levers: behind 0.8: packed batches of eight-vertex trees %llu, focus views' terrain draws %llu, items left out: third class %llu, by view %llu, by cascade %llu; table writes without a lock %llu\n", U(did.eight),
@@ -759,8 +770,12 @@ void Body() {
   Check(did.cull > n && did.tree > n / 4 && did.packed > n / 2 && did.cube > n / 40 && did.grass > n / 40 && did.clear > n / 40 && did.water > n / 4 && did.items > n, "all levers: each of them really acted");
 
   Check(did.eight > n / 4 && did.focus > n / 2 && did.vert > n / 4 && did.view > n / 4 && did.casc > n / 10 && did.hook > n, "all levers: ... and so did each of those behind 0.8");
+}
 
-  // planted: the comparison must see both
+// Faults the comparison must see: boxes older than their vertices, visible trees dropped.
+void Planted() {
+  World& w = *W;
+  ID3D11Device* const d = w.g.r.w.d;
   ItemsKey(false), WaterKey(false), SpreadKey(true), CullKey(false), TreeKey(0);
   FocusKey(true), w.s.focus = true;
   ccull::g_checkEvery = tcull::g_checkEvery = 0;
@@ -797,8 +812,12 @@ void Body() {
   const int dropped = differs(4, 3);
   tcull::g_plant = 0;
   Check(dropped, "all levers: planted: visible trees dropped: the comparison sees it");
+}
 
-  // Missions, resolutions and keys over and over: what they hold must not grow. The device counts every object made on it.
+// Missions, resolutions and keys over and over: what they hold must not grow. The device counts every object made on it.
+void Missions() {
+  World& w = *W;
+  ID3D11Device* const d = w.g.r.w.d;
   CullKey(true), TreeKey(3), SpreadKey(true), WaterKey(true), CubeKey(true), ShaderKey(true), MoreKeys(true);
   tcull::ReleaseLever(), TreeMake(d);
   ULONG held[2] = {};
@@ -822,10 +841,32 @@ void Body() {
     if (tables[1][i] > tables[0][i] + 16) grew = true, printf("  table %zu: %zu entries, then %zu\n", i, tables[0][i], tables[1][i]);
   printf("     all levers: objects on the device after 24 missions %lu, after 48 %lu\n", held[0], held[1]);
   Check(!grew, "all levers: 48 missions, resolutions and key changes: neither objects nor tables grow");
+}
 
-  // Video memory runs out while they start and run: DCS's picture, whatever could not be made.
+// Video memory runs out while they start and run, then the card is lost: DCS's picture, whatever could not be made.
+void NoMemory() {
+  World& w = *W;
+  ID3D11Device* const d = w.g.r.w.d;
   tcull::ReleaseLever(), ItemsKey(true), MoreKeys(true);
   ccull::g_checkEvery = tcull::g_checkEvery = 4;
+  // They run first, as after a mission's first frames. KNOWN GAP: a refusal while SkipHiddenWater makes its queries is not survived:
+  // w1::EnsureDevice (w1_water.h) does not look at what CreateQuery returns, and RunTest then begins a null query.
+  const auto Acts = [&] {  // 40 frames with the water hidden: what the levers did, whether every frame was DCS's
+    w1test::g_rig.waterDepth = .3f;
+    std::pair<Seen, int> r;
+    for (int i = 0; i < 40; ++i) {
+      if (!tcull::g_ready.load()) TreeMake(d);
+      NewFrame(), ItemsStep();
+      const Sum a = Seen::Now();
+      const Image on = Frame(true);
+      r.second += Differ(on, Frame(false)) != 0;
+      r.first.Add(a, Seen::Now());
+    }
+    return r;
+  };
+  const auto [first, differ] = Acts();
+  Check(!differ && first.cull && first.tree && first.packed && first.cube && first.grass && first.clear && first.water && first.items, "all levers: each of them acts before the refusals");
+  if (!w1::g_ring[0].r[0].occR) return Check(false, "all levers: SkipHiddenWater has its queries before the refusals");
   Refusing(d, true);
   int wrong = 0;
   const int tight = getenv("QV_ALL080_TIGHT") ? atoi(getenv("QV_ALL080_TIGHT")) : 120;
@@ -853,22 +894,17 @@ void Body() {
   printf("     all levers: %llu creations refused in %d frames, %d differ; ended themselves:%s\n", U(g_refused), tight, wrong, stopped.c_str());
   Check(!wrong && g_refused > 50, "all levers: video memory runs out while they start and run: DCS's plain drawing bit for bit");
   Sum back;
-  {  // memory again: what works once more without a new start, for the log
+  {  // memory again: what works once more without a new start
+    // Water seen in the refusals' last scenes keeps SkipHiddenWater away for w1::kDryFrames (90) frames: its key anew ends that.
+    WaterKey(false), NewFrame(), Frame(true);
     vbsp::g_resetReq = true, tcull::ReleaseLever(), CullKey(false), CullKey(true), TreeKey(3), SpreadKey(true), WaterKey(true), CubeKey(true), ShaderKey(true), ItemsKey(true);
-    Seen acts;
-    for (int i = 0; i < 40; ++i) {
-      if (!tcull::g_ready.load()) TreeMake(d);
-      NewFrame(), ItemsStep();
-      const Sum a = Seen::Now();
-      const Image on = Frame(true);
-      wrong += Differ(on, Frame(false)) != 0;
-      acts.Add(a, Seen::Now());
-    }
-    back = acts;
+    const auto [acts, bad] = Acts();
+    back = acts, wrong += bad;
   }
   printf("     all levers: memory again: terrain %llu, tree batches %llu (packed %llu), cubes %llu, grass %llu, clears %llu, water %llu, items %llu in 40 frames; ended: %s\n", U(back.cull), U(back.tree), U(back.packed), U(back.cube),
          U(back.grass), U(back.clear), U(back.water), U(back.items), Ended().c_str());
   Check(!wrong, "all levers: with the memory back too");
+  Check(back.water, "all levers: with the memory back SkipHiddenWater leaves water views out again");
 
   // The card is lost in the middle of it.
   Refusing(d, true), Losing(w.c, true);
@@ -945,8 +981,9 @@ void Gates() {
   s = keep, g_cfg.treeCullCheck = check, perfmon::g_gapMs = gap, tcull::g_gateOpen = false;
 }
 
-void Run() {
-  Gates();
+// One part of the test on a scene of its own, everything put back behind it. Each part is a group (qv_shard.h), so that the shards
+// can take them side by side.
+void OnScene(void (*part)(), bool checked = false) {
   const auto orig = ptiming::g_orig;
   const auto stands = ptiming::g_classStands;
   const auto early = ptiming::g_earlyBoundary.load();
@@ -969,8 +1006,8 @@ void Run() {
     if (const char* s = getenv("QV_ALL080_SEED")) world.r.seed(static_cast<unsigned>(atoi(s))), world.u.r.seed(static_cast<unsigned>(atoi(s)) + 5);
     ptiming::g_topTid = GetCurrentThreadId();
     k = Keys{}, g_itemsStep = 0;
-    if (Make()) Body();
-    else Check(false, "all levers: the scene on WARP");
+    if (!Make()) Check(false, "all levers: the scene on WARP");
+    else if (Begin(checked)) part();
     // everything out, as the payload's shutdown does it
     CullKey(false), TreeKey(0);
     w1::g_mode = 0, w1::Shutdown();
@@ -1013,4 +1050,7 @@ void Run() {
   }
   shadowinst::g_device = dev, sfilt::g_opMask = ops, g_quadFrame = quad;
 }
+void Run() { Gates(), OnScene(&Together, true); }
+void RunPlanted() { OnScene([] { Planted(), Missions(); }); }
+void RunRefused() { OnScene(&NoMemory); }
 }  // namespace alltest

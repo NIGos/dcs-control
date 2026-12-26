@@ -11,7 +11,7 @@
 # event or blue screen is new (-Acknowledge: looked at). It never closes a program of the pilot. Between the parts it looks again: something of that kind for 5 minutes ends it.
 # A failed flight does not stop it; a new driver event or blue screen, DCS that does not close or a round that did not put the PC back does. A part flies a second time only
 # when its start never reached the cockpit. Every part not flown is named with its reason in the summary.
-#   pwsh -NoProfile -File night-1221.ps1 -Trial <package> -Commit <sha prefix> [-Repo <worktree of the package>] [-TestExe <test_main.exe>] [-List <levers.json>] [-Only a,b]
+#   pwsh -NoProfile -File night-1221.ps1 -Trial <package> -Commit <sha prefix> [-Repo <worktree of the package>] [-TestExe <DcsQvCullTests_cull.exe, or the test_main.exe of an older package>] [-List <levers.json>] [-Only a,b]
 #        [-StopAt HH:mm] [-Acknowledge] | -ListOnly (pre-flights and minutes) | -DryRun (the rig's dry run) | -RestoreOnly (what a crash may have left)
 # Summary: night-1221-<time>.md, log beside it. Exit 0 every part done, 1 a part open, 2 stopped by the PC's state, 3 not started.
 param([string]$Trial = '', [string]$Commit = '', [string]$Repo = 'E:\Storage\Code Projects\DCSControl\.claude\worktrees\integ-levers', [string]$TestExe = '', [string]$List = '',
@@ -39,7 +39,9 @@ function Repair {
 if ($Dry) { if (Test-Path -LiteralPath $AxRecord) { Say "a change of autoexec.cfg is still open ($AxRecord): -RestoreOnly puts it back" } } else { Repair }
 if ($RestoreOnly) { Say "restore only: $($script:ax.text)"; exit $(if ($script:ax.ok) { 0 } else { 1 }) }
 if (-not $Trial -or -not $Commit) { Say 'not started: -Trial and -Commit are needed'; exit 3 }
-if (-not $TestExe) { $TestExe = Join-Path $Repo 'artifacts\native\dcsqvcull\test\test_main.exe' }; if (-not $List) { $List = Join-Path $PSScriptRoot 'night-1221-levers.json' }
+if (-not $TestExe) { $TestExe = Join-Path $Repo 'artifacts\native\dcsqvcull\test\DcsQvCullTests_cull.exe'; if (-not (Test-Path -LiteralPath $TestExe)) { $TestExe = Join-Path $Repo 'artifacts\native\dcsqvcull\test\test_main.exe' } }
+$DlssExe = $TestExe -replace 'DcsQvCullTests_cull\.exe$', 'DcsQvCullTests_dlss.exe'   # w10; one program for both before the suite's parts
+if (-not $List) { $List = Join-Path $PSScriptRoot 'night-1221-levers.json' }
 $Art = Split-Path -Parent $Lane   # <main checkout>\artifacts: where the benches' exes and scenes are
 $Stop = Get-StopTime $StopAt; $Pay = Join-Path $Trial 'files\components\dcsqvcull\DcsQvCullPayload.dll'
 
@@ -211,7 +213,7 @@ function Get-FlowVerdict([string]$Key, $Night, $Day) {
 function Invoke-Bench([string]$P, $Row) {
   $inv = [Globalization.CultureInfo]::InvariantCulture; $limit = $Parts[$P].limit; $pw = (Get-Process -Id $PID).Path; $head = @('-NoProfile', '-NonInteractive', '-File')
   $s = Join-Path $Repo @{ dynsrv = 'tools\bench\dynsrv\run.ps1'; cube = 'native\dcsqvcull\tools\cockpit_cube_bench\run.ps1'; bench = 'native\dcsqvcull\tools\compute_cull_bench\run-observer-perf.ps1'; cullhw = ''; w10 = ''; flowin = 'tools\bench\fg_flow_input.py' }[$P]
-  $need = @(switch ($P) { 'cube' { Join-Path $Art 'cockpit-cube-bench\cockpit_cube_bench.exe' } { $_ -in 'bench', 'cullhw', 'w10' } { $TestExe } 'flowin' { $FlowExe; foreach ($x in $FlowCap.Values) { $x } } })
+  $need = @(switch ($P) { 'cube' { Join-Path $Art 'cockpit-cube-bench\cockpit_cube_bench.exe' } { $_ -in 'bench', 'cullhw' } { $TestExe } 'w10' { $DlssExe } 'flowin' { $FlowExe; foreach ($x in $FlowCap.Values) { $x } } })
   $no = @(@($(if ($P -notin 'cullhw', 'w10') { $s })) + $need | Where-Object { $_ -and -not (Test-Path -LiteralPath $_) })
   if ($P -eq 'cube' -and -not $DcsDir) { $no += 'the DCS folder (draft.json names none)' }
   if ($no.Count) { $Row.text = "NOT RUN: $($no -join ', ') is not there"; if ($P -eq 'cullhw') { $script:hw = 'the image test on this GPU could not run' }; return }
@@ -262,7 +264,7 @@ function Invoke-Bench([string]$P, $Row) {
       $Row.text = $say -join '; '
     }
     'w10' {
-      $r = Invoke-Tool $P $TestExe @() $limit @{ QV_DLSS_VALIDATE_HW = '1'; QV_DLSS_VALIDATE_ONLY = '1' }
+      $r = Invoke-Tool $P $DlssExe @() $limit @{ QV_DLSS_VALIDATE_HW = '1'; QV_DLSS_VALIDATE_ONLY = '1' }
       $x = @($r.lines | Where-Object { $_ -match 'OM target unbound in \d+ of \d+' }); $w = @($r.lines | Where-Object { $_ -match 'dlss rig: hardware device' }); $f = @($r.lines | Where-Object { $_ -match '^FAIL ' })
       $Row.done = $x.Count -and $w.Count
       $Row.text = $(if (-not $x.Count) { "NO DATA ($(if ($r.bad) { $r.bad } else { 'no line' }))" } else { "$([regex]::Match($x[0], 'OM target unbound in \d+ of \d+').Value)$(if ($w.Count) { ' on the real GPU' } else { ', but NOT on the real GPU' }); $(if ($f.Count) { "$($f.Count) checks failed, first: $($f[0])" } else { 'no check failed' })" })

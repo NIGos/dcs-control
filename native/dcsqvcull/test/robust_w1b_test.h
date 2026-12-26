@@ -10,7 +10,7 @@
 //   M4 a second copy of a pattern-found function (ambiguous); our own earlier patches in place (still verified);
 //   W the grants cover exactly the bytes each lever writes.
 // Then the resolver's image identity (a freed image's address reused) and the payload path on the loader-mapped
-// modules. Included from test_main.cpp after resolve_test.h and robust_s45_test.h.
+// modules. Included from part_resolve.cpp and part_view.cpp after resolve_test.h and robust_s45_test.h.
 #pragma once
 
 #include <string>

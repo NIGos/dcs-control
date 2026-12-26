@@ -61,7 +61,6 @@ size	native/dcsqvcull/test/gov_test.h	2189
 size	native/dcsqvcull/test/ovl_cpu_test.h	2809
 size	native/dcsqvcull/test/shadow_inst_test.h	1721
 size	native/dcsqvcull/test/shadow_rec_test.h	2429
-size	native/dcsqvcull/test/test_main.cpp	2704
 size	native/dcsqvcull/test/tree_cull_test.h	1712
 size	native/dcsqvcull/tools/gen_resolve_manifest.py	3024
 size	native/dcsqvcull/tools/vb_pin_bench/bench.cpp	1979

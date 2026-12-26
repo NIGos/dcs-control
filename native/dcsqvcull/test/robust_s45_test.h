@@ -14,7 +14,7 @@
 //   CostWeights' Scene partition code (part_weights.h SceneIn): clean, M1 (a function moved), M2.
 //   FrameHeapSlabs (frame_heap.h EdCoreIn): clean, M0, M2 (cursor field, reset_memory), an internal reset call.
 // Then the payload path on the loader-mapped modules (relocated): the same places through the payload's engine.
-// Included from test_main.cpp after resolve_test.h.
+// Included from part_resolve.cpp and part_view.cpp after resolve_test.h.
 #pragma once
 
 #include <string>

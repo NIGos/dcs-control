@@ -10,7 +10,7 @@
 //   values;      M2 one hashed byte changed: refused; M3 a field shifted in every use: learnt, then refused by the
 //   compare (the line names it; never a wrong offset used); M3b in one use: refused (uses disagree);
 //   W            the overlay grants are exactly the four 8-byte slots written.
-// Then the payload path on the loader-mapped modules. Included from test_main.cpp after robust_w2_test.h.
+// Then the payload path on the loader-mapped modules. Included from part_resolve.cpp and part_view.cpp after robust_w2_test.h.
 #pragma once
 
 #include <string>

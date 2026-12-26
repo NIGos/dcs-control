@@ -3,14 +3,14 @@
 // Report (update day, minutes, DCS closed or open: nothing is started, injected or written in the install):
 //   set DCS_BIN=<DCS>\bin            (or DCS_ROOT=<DCS>; else the Steam libraries / the registry, dcs_install.h)
 //   set QV_RESOLVE_REPORT=1          (or a file path: the report is also written there)
-//   test_main.exe
+//   DcsQvCullTests_resolve.exe
 // Each DCS DLL of the manifest is read from disk into a private buffer (rstest::Image: sections at their RVAs, never
 // executed, the file opened for reading only) and resolved with the payload's own resolver and manifest. Per module:
 // verified / moved / refused. Per lever: OK, or REFUSED with every refusing dependency, its state and reason (the
 // ones that only rest on another refused dependency too), and the exact-byte leaves (resolve::LeavesOk's table).
 // Exit code: 0 every lever OK, 1 a lever refused, 2 no DCS install or a DLL not readable.
 // Not covered (a lever's own checks at install, and everything outside the manifest): docs/ROBUSTNESS.md.
-// Included from test_main.cpp after resolve_test.h.
+// Included from part_resolve.cpp after resolve_test.h.
 #pragma once
 
 #include <memory>

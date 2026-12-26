@@ -11,7 +11,7 @@
 //   pattern twice, M5 the OpenXR class's RTTI twice, dcs-cpu-opt's jump in place in the wait (still verified),
 //   M7 a stale cache vouching for changed code, W the ledger.
 // Then the product code (gpt / vprof) through the payload engine on the same images, and on the
-// loader-mapped Visualizer.dll. Included from test_main.cpp after resolve_test.h.
+// loader-mapped Visualizer.dll. Included from part_resolve.cpp after resolve_test.h.
 #pragma once
 
 #include <set>

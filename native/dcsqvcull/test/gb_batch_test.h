@@ -3,7 +3,7 @@
 // code), the animated-argument key (against the real 0xeb60 and ModelDesc
 // property code), the planner and the restores on a fake pass, the member
 // path, and the G-buffer compare (WARP, single-sample and MSAA).
-// Included from test_main.cpp after shadow_batch_test.h.
+// Included from part_models.cpp after shadow_batch_test.h.
 #pragma once
 
 namespace gbbtest {

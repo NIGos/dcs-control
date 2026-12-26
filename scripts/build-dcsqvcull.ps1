@@ -30,8 +30,9 @@ if ($LASTEXITCODE -ne 0) { throw 'The app writes a key this component never read
 Start-BuildStamp 'dcsqvcull'
 $build = Join-Path $workspaceRoot 'artifacts/native/dcsqvcull'
 # Every flag passed every time: CMake keeps an option's last value in the cache. The linker maps stay beside the build (they are not part of the
-# package): a crash in the module can be read with our function names (round 20261223-0357 had none).
-$flags = @('-DDCSQV_LINK_MAP=ON')
+# package): a crash in the module can be read with our function names (round 20261223-0357 had none). DCSQV_FAST_TESTS (unoptimised test
+# programs) is for development and leaves the timing entries out: never here.
+$flags = @('-DDCSQV_LINK_MAP=ON', '-DDCSQV_FAST_TESTS=OFF')
 # Binaural audio: the payload compiles BinauralCore from native/binaural/src (its own harness: scripts/build-binaural.ps1).
 & $wrapper cmake -S (Join-Path $workspaceRoot 'native/dcsqvcull') -B $build -G Ninja -DCMAKE_BUILD_TYPE=Release @flags
 if ($LASTEXITCODE -ne 0) { throw 'DcsQvCull configuration failed.' }
@@ -114,9 +115,9 @@ try {
         # The whole run is kept next to the build, so an intermittent failure can be read afterwards.
         $testLog = Join-Path $build 'ctest-last.log'
         # Two runs: the tests without wall-clock verdicts beside other builds (a shared quiet-lock hold), then the
-        # timing ones (label alone: DcsQvCullTests, i.e. the suite's timing groups, and the audio
+        # timing ones (label alone: DcsQvCullTests_<part>_timing, the suite's timing groups, and the audio
         # end-to-end test's CPU time) with the machine to themselves (msvc.cmd's gate takes the exclusive lock). The suite's other
-        # groups are in the first run (DcsQvCullTests_s<k>, _gpu, _sources). While the pilot uses the PC
+        # groups are in the first run (DcsQvCullTests_<part>, _s<k>, _gpu, _sources). While the pilot uses the PC
         # the timing run is left out: the build passes unrecorded, as OFXR's pacing phase.
         # The checks that could not run here (no DCS, no GPU, ...) are read from ctest's LastTest.log (every test's full
         # output, also the passing ones'). ctest rewrites that file on each run, so it is read after each of the two
@@ -132,7 +133,7 @@ try {
         $readSkips = { foreach ($line in @(Get-Content -LiteralPath $lastTest -ErrorAction SilentlyContinue | Where-Object { $_ -match '^\s*SKIP |: no device, .*skipped$' })) { $skips.Add($line.Trim()) } }
         Remove-Item -LiteralPath $lastTest -Force -ErrorAction SilentlyContinue
         # Side by side (at most 8 programs, one of them on the GPU): the DcsQvCullTests
-        # shards (test/qv_shard.h) and the small programs; LastTest.log still holds every test's whole output, one after the other.
+        # parts and their shards (test/qv_shard.h) and the small programs; LastTest.log still holds every test's whole output, one after the other.
         # While the pilot uses the PC nothing runs on the real GPU either (a driver reset then is his screen): the tests named
         # *_gpu are left out with the timing ones, and the build passes unrecorded.
         if ($functionalPassed) {
@@ -141,7 +142,7 @@ try {
         } else {
             Clear-FunctionalTestsPassed $build
             $gpuSkip = @(if ($timingSkip -match '^pilot-busy') { '-E', '_gpu$' })
-            if ($gpuSkip) { Write-Warning 'DcsQvCull GPU TESTS NOT RUN (pilot-busy.flag): DcsQvCullTests_gpu. They are owed.' }
+            if ($gpuSkip) { Write-Warning 'DcsQvCull GPU TESTS NOT RUN (pilot-busy.flag): DcsQvCullTests_<part>_gpu. They are owed.' }
             & $wrapper ctest --test-dir $build --output-on-failure --no-tests=error -LE alone @gpuSkip --parallel ([Math]::Min(8, (Get-BuildJobs))) 2>&1 | Tee-Object -FilePath $testLog
             $testExit = $LASTEXITCODE
             & $readSkips

@@ -87,34 +87,60 @@ endif()
 # they control) and an allocation counter for the real-time threads (test/audio_rt_alloc.cpp); the end-to-end test
 # below links the real one.
 enable_testing()
-add_executable(DcsQvCullTests test/test_main.cpp src/d3d_vtbl.c test/audio_fake_core.cpp test/audio_rt_alloc.cpp)
-target_compile_options(DcsQvCullTests PRIVATE /W4 /O2 /wd4201 /bigobj $<$<COMPILE_LANGUAGE:CXX>:/EHsc>)
-target_compile_definitions(DcsQvCullTests PRIVATE UNICODE _UNICODE NOMINMAX DCSQV_HAVE_BINAURAL_CORE=1 DCSQV_HAVE_ROOM=1)
-target_include_directories(DcsQvCullTests PRIVATE ${DCSQV_BINAURAL_INCLUDE})
-target_link_libraries(DcsQvCullTests PRIVATE user32 kernel32)
-# The profiler check looks for its own module name in the samples.
-set_target_properties(DcsQvCullTests PROPERTIES OUTPUT_NAME test_main)
-# The Lua hook check (r63_lua_hook_test.h) runs ..\lua\DcsQvCull.lua with the stand-in module next to test_main.exe,
-# as in the module's own tree: test_main goes to <build>\test, the hook to <build>\lua.
-set_target_properties(DcsQvCullTests PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/test)
-add_dependencies(DcsQvCullTests DcsQvCullFakePayload)
+# The suite is one program per part (test/part_<name>.cpp): each has its own copy of the module (src/main.cpp and its parts,
+# all of it internal: DCSQV_TEST_UNIT), so the parts share no state, and each compiles alone. The module and the harness are
+# compiled once, into the precompiled header (test/qv_test.h); a test header recompiles only the parts that include it.
+set(DCSQV_TEST_PARTS base resolve models terrain view colour dlss trees cull device audio)
+add_library(DcsQvCullTestSupport OBJECT src/d3d_vtbl.c test/audio_fake_core.cpp test/audio_rt_alloc.cpp)
+# C4505: a part uses some of the module's functions; the payload's own build warns of one nobody uses.
+# DCSQV_FAST_TESTS: the parts unoptimised, for work on the tests or the module: about a seventh of the compile time, but
+# not the code the compiler makes of the shipped payload, and no wall-clock verdicts (no _timing entries). A release is
+# tested without it (scripts/build-dcsqvcull.ps1 turns it off at every call).
+option(DCSQV_FAST_TESTS "Compile the test parts with /Od (development only)" OFF)
+set(DCSQV_TEST_OPTS /W4 $<IF:$<BOOL:${DCSQV_FAST_TESTS}>,/Od,/O2> /wd4201 /wd4505 /bigobj $<$<COMPILE_LANGUAGE:CXX>:/EHsc>)
+set(DCSQV_TEST_DEFS UNICODE _UNICODE NOMINMAX DCSQV_HAVE_BINAURAL_CORE=1 DCSQV_HAVE_ROOM=1)
+target_compile_options(DcsQvCullTestSupport PRIVATE ${DCSQV_TEST_OPTS})
+target_compile_definitions(DcsQvCullTestSupport PRIVATE ${DCSQV_TEST_DEFS})
+target_include_directories(DcsQvCullTestSupport PRIVATE ${DCSQV_BINAURAL_INCLUDE})
+# The owner of the precompiled header: a library of one empty file that nobody links, so the parts wait for the header only
+# (with a part as the owner they would wait for its link) and then compile side by side.
+add_library(DcsQvCullTestUnit OBJECT test/qv_test.cpp)
+target_compile_options(DcsQvCullTestUnit PRIVATE ${DCSQV_TEST_OPTS})
+target_compile_definitions(DcsQvCullTestUnit PRIVATE ${DCSQV_TEST_DEFS})
+target_include_directories(DcsQvCullTestUnit PRIVATE ${DCSQV_BINAURAL_INCLUDE})
+target_precompile_headers(DcsQvCullTestUnit PRIVATE test/qv_test.h)
+add_custom_target(DcsQvCullTests ALL)  # every part
+foreach(part IN LISTS DCSQV_TEST_PARTS)
+  set(t DcsQvCullTests_${part})
+  add_executable(${t} test/part_${part}.cpp)
+  target_compile_options(${t} PRIVATE ${DCSQV_TEST_OPTS})
+  target_compile_definitions(${t} PRIVATE ${DCSQV_TEST_DEFS})
+  target_include_directories(${t} PRIVATE ${DCSQV_BINAURAL_INCLUDE})
+  target_link_libraries(${t} PRIVATE DcsQvCullTestSupport user32 kernel32)
+  target_precompile_headers(${t} REUSE_FROM DcsQvCullTestUnit)
+  # The Lua hook check (r63_lua_hook_test.h) runs ..\lua\DcsQvCull.lua with the stand-in module next to the program, as in
+  # the module's own tree: the parts go to <build>\test, the hook to <build>\lua.
+  set_target_properties(${t} PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/test)
+  add_dependencies(DcsQvCullTests ${t})
+  add_dependencies(${t} DcsQvCullTestDlls DcsQvCullAppIni)  # below: also when one part is built alone
+endforeach()
 # #61 / REVIEW_R1 #2 (r61_test.h): two stand-in dxgi.dll proxies, DCS Control's Cheeky loader and another program's.
 add_library(DcsQvCullFakeCheekyDxgi SHARED test/r61_fake_dxgi.cpp)
 target_compile_definitions(DcsQvCullFakeCheekyDxgi PRIVATE R61_CHEEKY=1 NOMINMAX)
 add_library(DcsQvCullFakeProxyDxgi SHARED test/r61_fake_dxgi.cpp)
 target_compile_definitions(DcsQvCullFakeProxyDxgi PRIVATE NOMINMAX)
-add_dependencies(DcsQvCullTests DcsQvCullFakeCheekyDxgi DcsQvCullFakeProxyDxgi)
-add_custom_command(TARGET DcsQvCullTests POST_BUILD
-  COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:DcsQvCullFakePayload> $<TARGET_FILE_DIR:DcsQvCullTests>/qv_fake_payload.dll
-  COMMAND ${CMAKE_COMMAND} -E make_directory $<TARGET_FILE_DIR:DcsQvCullTests>/r61_cheeky $<TARGET_FILE_DIR:DcsQvCullTests>/r61_proxy
-  COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:DcsQvCullFakeCheekyDxgi> $<TARGET_FILE_DIR:DcsQvCullTests>/r61_cheeky/dxgi.dll
-  COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:DcsQvCullFakeProxyDxgi> $<TARGET_FILE_DIR:DcsQvCullTests>/r61_proxy/dxgi.dll)
-# Files the tests read, not compiled into them, copied by a target that runs at every build, not after test_main links:
+# The stand-in DLLs next to the parts that load them.
+add_custom_target(DcsQvCullTestDlls ALL
+  COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/test/r61_cheeky ${CMAKE_CURRENT_BINARY_DIR}/test/r61_proxy
+  COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:DcsQvCullFakePayload> ${CMAKE_CURRENT_BINARY_DIR}/test/qv_fake_payload.dll
+  COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:DcsQvCullFakeCheekyDxgi> ${CMAKE_CURRENT_BINARY_DIR}/test/r61_cheeky/dxgi.dll
+  COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:DcsQvCullFakeProxyDxgi> ${CMAKE_CURRENT_BINARY_DIR}/test/r61_proxy/dxgi.dll)
+# Files the tests read, not compiled into them, copied by a target that runs at every build, not after a program links:
 # a change that relinks nothing (a Lua hook edit, fixtures the C# suite regenerates with DCSVR_UPDATE_WRITTEN_KEYS=1) left
 # the old copies, and the tests passed on them.
 #   app_ini: the app's own DcsQvCull.ini for every Engine option off and on (invariants_test.h);
 #   lua: the hook scripts/build-release.ps1 packages (r63_lua_hook_test.h);
-#   src: the log-phrase and ini-key checks (R107) read the sources at ..\src next to test_main, as in the module's tree.
+#   src: the log-phrase and ini-key checks (R107) read the sources at ..\src next to the test programs, as in the module's tree.
 add_custom_target(DcsQvCullAppIni ALL
   COMMAND ${CMAKE_COMMAND} -E remove_directory ${CMAKE_CURRENT_BINARY_DIR}/app_ini
   COMMAND ${CMAKE_COMMAND} -E copy_directory ${CMAKE_CURRENT_SOURCE_DIR}/test/app_ini ${CMAKE_CURRENT_BINARY_DIR}/app_ini
@@ -123,44 +149,71 @@ add_custom_target(DcsQvCullAppIni ALL
   COMMAND ${CMAKE_COMMAND} -E remove_directory ${CMAKE_CURRENT_BINARY_DIR}/src
   COMMAND ${CMAKE_COMMAND} -E copy_directory ${CMAKE_CURRENT_SOURCE_DIR}/src ${CMAKE_CURRENT_BINARY_DIR}/src
   COMMENT "Test inputs: app_ini, lua, src")
-add_dependencies(DcsQvCullTests DcsQvCullAppIni)
 set(DCSQV_TEST_DIR ${CMAKE_CURRENT_BINARY_DIR}/test-run)
 file(MAKE_DIRECTORY ${DCSQV_TEST_DIR})
-# The suite runs split (test/qv_shard.h): DcsQvCullTests runs only the groups with a wall-clock verdict (--shard timing,
-# label alone below); DcsQvCullTests_gpu the groups on the real GPU, one process at a time; DcsQvCullTests_sources the
-# compiles of DCS's model sources;
-# DcsQvCullTests_s1..sN the other groups, balanced by their measured time, side by side (ctest --parallel). Together
-# they are the whole suite, each group once. The whole suite in one process: test_main.exe by hand, without --shard (QV_SHARD in
-# the environment changes only such a run). The groups name their temporary files and shared blocks per process.
-set(DCSQV_TEST_SHARDS 6)
-add_test(NAME DcsQvCullTests COMMAND DcsQvCullTests --shard timing WORKING_DIRECTORY ${DCSQV_TEST_DIR})
-set_tests_properties(DcsQvCullTests PROPERTIES PASS_REGULAR_EXPRESSION "\n0 failure\\(s\\)" TIMEOUT 900)  # about 4 min idle; much longer when another game loads the PC
-# The groups on the real GPU without a wall-clock verdict (QvGpuGroup): never two GPU processes at once (RESOURCE_LOCK
-# here and on the label-alone entries below; test/gpu_lock.h for another worktree's run). No label: they also run with
-# DCSC_SKIP_TIMING_TESTS=1. TIMEOUT includes the wait for that lock (15 minutes at most).
-add_test(NAME DcsQvCullTests_gpu COMMAND DcsQvCullTests --shard gpu WORKING_DIRECTORY ${DCSQV_TEST_DIR})
-set_tests_properties(DcsQvCullTests_gpu PROPERTIES PASS_REGULAR_EXPRESSION "\n0 failure\\(s\\)" TIMEOUT 1800 RESOURCE_LOCK gpu)
-set_tests_properties(DcsQvCullTests PROPERTIES RESOURCE_LOCK gpu)
-# The long compiles of DCS's model sources, whose result a hardware device creates at the end (QvSourcesGroup): beside
-# the GPU processes (no RESOURCE_LOCK), it takes the machine's GPU lock for that moment only.
-add_test(NAME DcsQvCullTests_sources COMMAND DcsQvCullTests --shard sources WORKING_DIRECTORY ${DCSQV_TEST_DIR})
-set_tests_properties(DcsQvCullTests_sources PROPERTIES PASS_REGULAR_EXPRESSION "\n0 failure\\(s\\)" TIMEOUT 1800)
-# A first run (ctest has no times yet) starts the longest chain first: the GPU process, then the sources process, which
-# waits for it at its end.
-set_property(TEST DcsQvCullTests_gpu PROPERTY COST 300)
-set_property(TEST DcsQvCullTests_sources PROPERTY COST 200)
-foreach(k RANGE 1 ${DCSQV_TEST_SHARDS})
-  add_test(NAME DcsQvCullTests_s${k} COMMAND DcsQvCullTests --shard ${k}/${DCSQV_TEST_SHARDS} WORKING_DIRECTORY ${DCSQV_TEST_DIR})
-  # Two to four minutes on an idle PC; the limit is for one that hangs: beside other builds a shard was cut off at 900 s, none failed.
-  set_tests_properties(DcsQvCullTests_s${k} PROPERTIES PASS_REGULAR_EXPRESSION "\n0 failure\\(s\\)" TIMEOUT 1800)
+# How ctest runs the parts (test/qv_shard.h). Each kind of group is a process of its own per part, each group in exactly one:
+#   DcsQvCullTests_<part>          the groups without a wall-clock verdict, on the CPU or WARP, side by side (ctest --parallel);
+#   DcsQvCullTests_<part>_s<k>     ... of a part with long groups, balanced over that many processes;
+#   DcsQvCullTests_<part>_gpu      the groups on the real GPU: never two at once (RESOURCE_LOCK here and on the label-alone
+#                                  entries; test/gpu_lock.h for another worktree's run). TIMEOUT includes the wait for that lock;
+#   DcsQvCullTests_<part>_sources  the long compiles of DCS's model sources, whose result a hardware device creates at the end:
+#                                  beside the GPU processes, it takes the machine's GPU lock for that moment only;
+#   DcsQvCullTests_<part>_timing   wall-clock verdicts, label alone.
+# DcsQvCullTests_groups fails when a group is missing, is there twice, or its kind has no entry here (test/groups.txt).
+set(DCSQV_SHARDS_models 4)
+set(DCSQV_SHARDS_cull 3)
+set(DCSQV_SHARDS_trees 3)
+set(DCSQV_SHARDS_view 2)
+set(DCSQV_TIMING_PARTS base resolve models terrain view colour device audio)
+set(DCSQV_GPU_PARTS base resolve models device)
+set(DCSQV_SOURCES_PARTS models)
+set(DCSQV_PASS "\n0 failure\\(s\\)")
+# A few minutes at most on an idle PC; the limit is for one that hangs: beside other builds a shard was cut off at 900 s, none failed.
+function(dcsqv_part name part shard)  # further arguments: test properties
+  add_test(NAME ${name} COMMAND DcsQvCullTests_${part} --shard ${shard} WORKING_DIRECTORY ${DCSQV_TEST_DIR})
+  set_tests_properties(${name} PROPERTIES PASS_REGULAR_EXPRESSION "${DCSQV_PASS}" TIMEOUT 1800 ${ARGN})
+endfunction()
+function(dcsqv_shards prefix part count)
+  if(NOT count)
+    dcsqv_part(${prefix}_${part} ${part} 1/1)
+  else()
+    foreach(k RANGE 1 ${count})
+      dcsqv_part(${prefix}_${part}_s${k} ${part} ${k}/${count})
+    endforeach()
+  endif()
+endfunction()
+foreach(part IN LISTS DCSQV_TEST_PARTS)
+  dcsqv_shards(DcsQvCullTests ${part} "${DCSQV_SHARDS_${part}}")
 endforeach()
+if(NOT DCSQV_FAST_TESTS)
+foreach(part IN LISTS DCSQV_TIMING_PARTS)
+  dcsqv_part(DcsQvCullTests_${part}_timing ${part} timing LABELS alone RESOURCE_LOCK gpu)
+endforeach()
+endif()
+# COST: a first run (ctest has no times yet) starts the longest chain first, the GPU processes one after the other.
+foreach(part IN LISTS DCSQV_GPU_PARTS)
+  dcsqv_part(DcsQvCullTests_${part}_gpu ${part} gpu RESOURCE_LOCK gpu COST 300)
+endforeach()
+foreach(part IN LISTS DCSQV_SOURCES_PARTS)
+  dcsqv_part(DcsQvCullTests_${part}_sources ${part} sources COST 200)
+endforeach()
+foreach(k TEST TIMING GPU SOURCES)
+  string(REPLACE ";" "," arg "${DCSQV_${k}_PARTS}")
+  list(APPEND DCSQV_GROUP_ARGS "-D${k}=${arg}")
+endforeach()
+add_test(NAME DcsQvCullTests_groups COMMAND ${CMAKE_COMMAND} -DDIR=$<TARGET_FILE_DIR:DcsQvCullTests_base> ${DCSQV_GROUP_ARGS}
+  -DWANT=${CMAKE_CURRENT_SOURCE_DIR}/test/groups.txt
+  -P ${CMAKE_CURRENT_SOURCE_DIR}/test/groups.cmake)
+add_test(NAME DcsQvCullTests_wiring COMMAND ${CMAKE_COMMAND} -DDIR=${CMAKE_CURRENT_SOURCE_DIR} -P ${CMAKE_CURRENT_SOURCE_DIR}/test/wiring.cmake)
 
 # Binaural audio end to end: the payload's audio module on the fake ed_sound image with the real BinauralCore and the
 # core harness's synthetic spherical-head set (native/binaural/test): ITD / ILD trajectory of a circling source, the
 # radio centred, no allocation on the audio threads.
 add_executable(DcsQvCullAudioE2ETests test/audio_e2e_test.cpp src/d3d_vtbl.c test/audio_rt_alloc.cpp)
-target_compile_options(DcsQvCullAudioE2ETests PRIVATE /W4 /O2 /wd4201 /bigobj $<$<COMPILE_LANGUAGE:CXX>:/EHsc>)
-target_compile_definitions(DcsQvCullAudioE2ETests PRIVATE UNICODE _UNICODE NOMINMAX DCSQV_HAVE_BINAURAL_CORE=1 DCSQV_HAVE_ROOM=1)
+target_compile_options(DcsQvCullAudioE2ETests PRIVATE ${DCSQV_TEST_OPTS})
+target_compile_definitions(DcsQvCullAudioE2ETests PRIVATE ${DCSQV_TEST_DEFS})
+target_precompile_headers(DcsQvCullAudioE2ETests REUSE_FROM DcsQvCullTestUnit)
+set_source_files_properties(test/audio_rt_alloc.cpp src/d3d_vtbl.c PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
 target_include_directories(DcsQvCullAudioE2ETests PRIVATE ${DCSQV_BINAURAL_DIR}/test ${DCSQV_BINAURAL_DIR}/src)
 target_link_libraries(DcsQvCullAudioE2ETests PRIVATE DcsQvBinauralCore user32 kernel32)
 set_target_properties(DcsQvCullAudioE2ETests PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/test)
@@ -168,11 +221,11 @@ add_test(NAME DcsQvCullAudioE2ETests COMMAND DcsQvCullAudioE2ETests --functional
 add_test(NAME DcsQvCullAudioE2EClock COMMAND DcsQvCullAudioE2ETests --clock WORKING_DIRECTORY ${DCSQV_TEST_DIR})
 set_tests_properties(DcsQvCullAudioE2ETests DcsQvCullAudioE2EClock PROPERTIES PASS_REGULAR_EXPRESSION "\n0 failure\\(s\\)" TIMEOUT 600)
 # Wall-clock verdicts: label alone, so msvc.cmd's ctest gate runs them under the exclusive quiet lock and
-# scripts/build-dcsqvcull.ps1 leaves them out while the pilot uses the PC. DcsQvCullTests
-# runs the suite's groups with ungated time checks (QvTimingGroup in test_main.cpp), among them (ownship matcher < 5 ms, OVL idle end < 50 us, R90 log p99 < 50 us, frame A/B
+# scripts/build-dcsqvcull.ps1 leaves them out while the pilot uses the PC. The DcsQvCullTests_<part>_timing
+# entries run the suite's groups with ungated time checks (QvTimingGroup), among them (ownship matcher < 5 ms, OVL idle end < 50 us, R90 log p99 < 50 us, frame A/B
 # ON < OFF per pair, prefetch spin 0.5-2 ms, log writer kick < 100 ms, shadow plan wait < 10 ms, R97 cost < full/4);
 # DcsQvCullAudioE2EClock: the module's wall-clock p99 <= 2.5 ms, the room's <= 0.5 ms, no budget back-off.
-set_tests_properties(DcsQvCullTests DcsQvCullAudioE2EClock PROPERTIES LABELS alone)
+set_tests_properties(DcsQvCullAudioE2EClock PROPERTIES LABELS alone)
 # The payload's own copy of kernels_avx2.cpp (DcsQvBinauralCore, compiled here, not native/binaural's object): it must
 # define no function outside binaural::kernels, or the linker may keep an AVX2 COMDAT for SSE2 code (the same check as
 # native/binaural's ctest binaural_avx2_object).

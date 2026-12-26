@@ -50,7 +50,7 @@ exit /b 0
         New-Item -ItemType Directory -Path (Join-Path $ws "artifacts/native/$name/Testing/Temporary") -Force | Out-Null
     }
     foreach ($name in 'DcsQvCull.dll', 'DcsQvCullPayload.dll') { Write-File (Join-Path $ws "artifacts/native/dcsqvcull/$name") $name }
-    foreach ($file in 'native/dcsqvcull/src/payload.cpp', 'native/dcsqvcull/test/test_main.cpp', 'native/dcsqvcull/lua/DcsQvCull.lua', 'native/dcsqvcull/CMakeLists.txt', 'native/binaural/src/core.cpp', 'native/binaural/include/core.h', 'native/binaural/test/core_test.cpp', 'native/pupil_shift/layer.cpp') { Write-File (Join-Path $ws $file) 'source 1' }
+    foreach ($file in 'native/dcsqvcull/src/payload.cpp', 'native/dcsqvcull/test/part_base.cpp', 'native/dcsqvcull/lua/DcsQvCull.lua', 'native/dcsqvcull/CMakeLists.txt', 'native/binaural/src/core.cpp', 'native/binaural/include/core.h', 'native/binaural/test/core_test.cpp', 'native/pupil_shift/layer.cpp') { Write-File (Join-Path $ws $file) 'source 1' }
 
     # Runs a build script in a process of its own and says which ctest runs it made: "functional, timing".
     function Build([string]$Component, [string[]]$Arguments, [hashtable]$Environment = @{}) {
@@ -68,7 +68,7 @@ exit /b 0
     $script:round = 1
     function Edit-Source([string]$File) { $script:round++; Write-File (Join-Path $ws $File) "source $($script:round)" }
 
-    foreach ($c in @{ Name = 'dcsqvcull'; Source = 'native/dcsqvcull/test/test_main.cpp' }, @{ Name = 'pupil-shift'; Source = 'native/pupil_shift/layer.cpp' }) {
+    foreach ($c in @{ Name = 'dcsqvcull'; Source = 'native/dcsqvcull/test/part_base.cpp' }, @{ Name = 'pupil-shift'; Source = 'native/pupil_shift/layer.cpp' }) {
         $n = $c.Name
         Is "${n}: the functional tests, then the timing ones" (Build $n) 'functional, timing'
         Is "${n}: nothing changed since a full pass: nothing runs" (Build $n) 'nothing'
