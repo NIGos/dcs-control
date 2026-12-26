@@ -804,6 +804,32 @@ void app_sync(const Layer& layer, float t) {
     CHECK(layer.sync(kSession, &info) == XR_SUCCESS, "the application's xrSyncActions succeeds", 0, 0, t);
 }
 
+// The sweeps give the layer's gaze thread minutes of a 500 Hz tracker, one sample a poll: there its 1 ms timer is due at
+// once (the layer's own import of SetWaitableTimer). Every other run has the real timer.
+BOOL WINAPI due_at_once(HANDLE timer, const LARGE_INTEGER*, LONG, PTIMERAPCROUTINE, LPVOID, BOOL) {
+    const LARGE_INTEGER past{};
+    return SetWaitableTimer(timer, &past, 0, nullptr, nullptr, FALSE);
+}
+bool timer_due_at_once(HMODULE module) {
+    auto* const base = reinterpret_cast<unsigned char*>(module);
+    const auto* const nt = reinterpret_cast<const IMAGE_NT_HEADERS*>(base + reinterpret_cast<const IMAGE_DOS_HEADER*>(base)->e_lfanew);
+    const auto* import = reinterpret_cast<const IMAGE_IMPORT_DESCRIPTOR*>(base + nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT].VirtualAddress);
+    for (; import->Name; ++import) {
+        const auto* name = reinterpret_cast<const IMAGE_THUNK_DATA*>(base + import->OriginalFirstThunk);
+        auto* slot = reinterpret_cast<IMAGE_THUNK_DATA*>(base + import->FirstThunk);
+        for (; name->u1.AddressOfData; ++name, ++slot) {
+            if (IMAGE_SNAP_BY_ORDINAL(name->u1.Ordinal) ||
+                std::strcmp(reinterpret_cast<const IMAGE_IMPORT_BY_NAME*>(base + name->u1.AddressOfData)->Name, "SetWaitableTimer") != 0) continue;
+            DWORD old = 0;
+            if (!VirtualProtect(slot, sizeof *slot, PAGE_READWRITE, &old)) return false;
+            slot->u1.Function = reinterpret_cast<ULONGLONG>(&due_at_once);
+            VirtualProtect(slot, sizeof *slot, old, &old);
+            return true;
+        }
+    }
+    return false;
+}
+
 bool load_layer(const fs::path& dll, Layer& layer, bool app_gaze = false) {
     layer.module = LoadLibraryW(dll.c_str());
     if (!layer.module) { std::printf("cannot load %ls\n", dll.c_str()); return false; }
@@ -1989,6 +2015,7 @@ struct PredOptions {
     unsigned pvr_repeat{1};  // calls each tracker sample answers (a 120 Hz tracker polled at 500 Hz repeats it ~4 times)
     bool pvr{true}, grid{true}, grid_log_mean{true};  // the engine's typicalM is the log mean (geometric) of the cell
     bool in_flight_check{true};      // every step must be located before the saccade's true end
+    bool timer_waits{true};          // the layer's gaze thread waits its real 1 ms between polls (timer_due_at_once)
     std::function<void(const fs::path& ini, int frame)> on_frame;
 };
 struct PredSaccade { float onset{}, end{}, amplitude{}; std::string label; };
@@ -2098,6 +2125,7 @@ PredSummary run_predictive(const fs::path& dll, const fs::path& out, const PredO
     { std::ofstream f(ini, std::ios::binary); f << predict_ini(o, o.transition); }
     Layer layer;
     if (!load_layer(copy, layer)) { fail("layer loads"); return sum; }
+    if (!o.timer_waits) CHECK(timer_due_at_once(layer.module), "the layer's timer is due at once", 0, 0, -1);
     Options eo; eo.scene = o.scene; eo.latency_frames = 2;  // the cone summary stand-in
     struct Published { dcsvr_perception::DepthIn depth; std::shared_ptr<dcsvr_perception::DepthGrid> grid; };
     std::deque<Published> queue;
@@ -2969,6 +2997,10 @@ int main(int argc, char** argv) {
     // The live bug (2026-10-11): nobody wearing the headset, the bundled Quad Views' fixed focus read as a gaze.
     Options q = a; q.name = "qv_export"; q.description = "bundled Quad Views with its gaze export: combined gaze, fixed focus without a gaze";
     q.script.combined = true; q.script.combined_m = 0; q.qv_style = true; q.qv_export = true;
+    // Longer than the 0.3 s a blink holds the gaze: the frames after it show the eyes with no gaze at all.
+    for (auto& s : {jump("far saccade", outside(5, 0, 300)), fix("far wingman", 1.0f, outside(5, 0, 300)), fix("far gaze gone 1 s", 1.0f, outside(5, 0, 300), GazeMode::centred),
+                    fix("far wingman", 1.0f, outside(5, 0, 300))})
+        q.script.segments.push_back(s);
     if (!fake_qv_dll.empty()) scenario(q);
     Options qd = q; qd.name = "qv_export_depth_only"; qd.description = "the same, Depth boost alone (Ipd=64)"; qd.pupil = false;
     if (!fake_qv_dll.empty()) scenario(qd);
@@ -3147,21 +3179,21 @@ int main(int argc, char** argv) {
     if (!fake_qv_dll.empty() && ran("qv_export")) {
         const auto& qv = get("qv_export");
         CHECK(qv.qv_invalid > 0 && qv.qv_saccade > 0, "the Quad Views script has frames without a gaze and saccades", qv.qv_invalid, qv.qv_saccade, -1);
-        // Frames without a gaze after the pupil's 0.3 s blink hold (none when every gap is shorter: then nothing to check).
-        CHECK(qv.fixed_ipd_min > 1e8 || (std::fabs(qv.fixed_ipd_min - 64.0) < 1e-3 && std::fabs(qv.fixed_ipd_max - 64.0) < 1e-3), "export: rendered IPD exactly 64.0 mm without a gaze", qv.fixed_ipd_min, qv.fixed_ipd_max, -1);
+        // Frames without a gaze after the pupil's 0.3 s blink hold.
+        CHECK(std::fabs(qv.fixed_ipd_min - 64.0) < 1e-3 && std::fabs(qv.fixed_ipd_max - 64.0) < 1e-3, "export: rendered IPD exactly 64.0 mm without a gaze", qv.fixed_ipd_min, qv.fixed_ipd_max, -1);
     }
     if (!fake_qv_dll.empty())
         for (const char* name : {"qv_export", "qv_export_depth_only"})
             if (ran(name)) CHECK(!get(name).source_proven, "Quad Views' combined gaze never boosts", 0, 0, -1);
     if (!fake_qv_dll.empty() && ran("qv_fixed_no_xr")) {
         const auto& fixed = get("qv_fixed_no_xr");
-        CHECK(fixed.fixed_ipd_min > 1e8 || (std::fabs(fixed.fixed_ipd_min - 64.0) < 1e-3 && std::fabs(fixed.fixed_ipd_max - 64.0) < 1e-3), "fixed focus, no OpenXR gaze: rendered IPD exactly 64.0 mm", fixed.fixed_ipd_min, fixed.fixed_ipd_max, -1);
+        CHECK(std::fabs(fixed.fixed_ipd_min - 64.0) < 1e-3 && std::fabs(fixed.fixed_ipd_max - 64.0) < 1e-3, "fixed focus, no OpenXR gaze: rendered IPD exactly 64.0 mm", fixed.fixed_ipd_min, fixed.fixed_ipd_max, -1);
     }
     for (const char* name : {"xr_gaze", "xr_app_gaze", "qv_fixed_xr_gaze", "qv_fixed_probe_unknown"}) {
         if (!ran(name)) continue;
         const auto& r = get(name);
         CHECK(r.qv_valid > 0 && r.qv_invalid > 0, "the OpenXR script has frames with and without a gaze", r.qv_valid, r.qv_invalid, -1);
-        CHECK(r.fixed_ipd_min > 1e8 || (std::fabs(r.fixed_ipd_min - 64.0) < 1e-3 && std::fabs(r.fixed_ipd_max - 64.0) < 1e-3), "OpenXR gaze: rendered IPD exactly 64.0 mm without a gaze", r.fixed_ipd_min, r.fixed_ipd_max, -1);
+        CHECK(std::fabs(r.fixed_ipd_min - 64.0) < 1e-3 && std::fabs(r.fixed_ipd_max - 64.0) < 1e-3, "OpenXR gaze: rendered IPD exactly 64.0 mm without a gaze", r.fixed_ipd_min, r.fixed_ipd_max, -1);
         CHECK(!r.source_proven, "the OpenXR combined gaze never boosts", 0, 0, -1);
     }
     if (ran("xr_never_valid")) {
@@ -3259,7 +3291,7 @@ int main(int argc, char** argv) {
         p7.segments = cockpit_sky_script(20); p7.segments.front().seconds = 3.5f;
         p7.on_frame = [&p7](const fs::path& ini, int frame) { if (frame == 22) { std::ofstream f(ini, std::ios::binary | std::ios::trunc); f << predict_ini(p7, "predictive"); } };
         const auto r7 = has_live ? prun(p7) : PredSummary{};
-        PredOptions sw = p1; sw.name = "predict_sweep_lead05"; sw.description = "15-35 deg saccades at four frame phases, PredictLeadFrames=0.5"; sw.segments = sweep_script();
+        PredOptions sw = p1; sw.name = "predict_sweep_lead05"; sw.description = "15-35 deg saccades at four frame phases, PredictLeadFrames=0.5"; sw.segments = sweep_script(); sw.timer_waits = false;
         const auto rs = has_sweep ? prun(sw) : PredSummary{};
         PredOptions sw1 = sw; sw1.name = "predict_sweep_lead1"; sw1.description = "the same, PredictLeadFrames=1"; sw1.lead_frames = 1.0f;
         const auto rs1 = has_sweep ? prun(sw1) : PredSummary{};
