@@ -114,7 +114,7 @@ int main() {
     const std::string log = Logged(g_dir, [&] { r = LoadPayload(fake); });
     g_startResult = 0;
     Check(r == kLoadFailed && g_stopActive == nullptr && g_quiesceActive.load() == nullptr &&
-              g_mission.active.load() == nullptr && log.find("loader: starting payload") == std::string::npos &&
+              !g_mission.Active() && log.find("loader: starting payload") == std::string::npos &&
               log.find("loader: payload start reported an error (1)") != std::string::npos,
           "R62 loader: a payload whose Start fails is neither logged as started nor kept as the active payload");
     Sleep(50);
@@ -389,7 +389,7 @@ int main() {
     const bool told = r.Set(take) && got == std::vector<uint32_t>{2};
     r.Event(1), r.Event(3);
     const bool straight = got == std::vector<uint32_t>{2, 1, 3};
-    r.Set(nullptr), r.Event(2), r.Event(1);  // during a payload swap: the newest one counts
+    r.Set(nullptr), r.Event(2), r.Event(1), r.Event(3);  // during a payload swap: the newest one counts, a slot change does not
     const bool newest = r.Set(take) && got.size() == 4 && got.back() == 1;
     r.Set(nullptr);
     const bool once = !r.Set(take) && got.size() == 4;
