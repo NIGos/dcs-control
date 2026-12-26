@@ -1117,7 +1117,77 @@ void Device() {
   g_rig = Rig{};
 }
 
+// DCS's device refuses one object after another (no memory, the card lost): no pass of a view is touched until all are there.
+int g_madeLeft = 0;  // creations until the refusal
+template <int kSlot, class... A>
+struct RefuseNext {
+  using Fn = HRESULT(STDMETHODCALLTYPE*)(ID3D11Device*, A...);
+  static inline Fn orig = nullptr;
+  static HRESULT STDMETHODCALLTYPE Hook(ID3D11Device* d, A... a) { return g_madeLeft-- > 0 ? orig(d, a...) : E_OUTOFMEMORY; }
+  static void Put(ID3D11Device* d, bool in) {
+    void** const at = *reinterpret_cast<void***>(d) + kSlot;
+    if (in) orig = reinterpret_cast<Fn>(*at);
+    d3ds::WriteTablePointer(at, in ? reinterpret_cast<void*>(&Hook) : reinterpret_cast<void*>(orig));
+  }
+};
+void Refusals() {
+  ID3D11Device* dev = nullptr;
+  ID3D11DeviceContext* ctx = nullptr;
+  D3D_FEATURE_LEVEL fl = D3D_FEATURE_LEVEL_11_0;
+  if (w1::g_ctx || FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, &fl, 1, D3D11_SDK_VERSION, &dev, nullptr, &ctx))) return Check(false, "W1 refusals: a WARP device");
+  auto put = [&](bool in) {
+    RefuseNext<20, const D3D11_BLEND_DESC*, ID3D11BlendState**>::Put(dev, in);
+    RefuseNext<21, const D3D11_DEPTH_STENCIL_DESC*, ID3D11DepthStencilState**>::Put(dev, in);
+    RefuseNext<24, const D3D11_QUERY_DESC*, ID3D11Query**>::Put(dev, in);
+    RefuseNext<25, const D3D11_QUERY_DESC*, ID3D11Predicate**>::Put(dev, in);
+  };
+  ID3D11Device* const devWas = shadowinst::g_device;
+  const auto interceptWas = ptiming::g_intercept.load();
+  const uint32_t opsWas = sfilt::g_opMask.load();
+  const uint64_t frameWas = ptiming::g_execFrame.load();
+  shadowinst::g_device = dev, ptiming::g_intercept = &w1::Intercept, sfilt::g_opMask = 0;
+  w1::g_mode = 3;
+  w1::g_vtKind[&g_vtTag[0]] = w1::kOther;
+  put(true);
+  constexpr int kAll = 2 + w1::kRing * w1::kViews * 5;
+  int stock = 0, frames = 0;
+  for (; frames < 1000 && !w1::g_ready; ++frames) {
+    g_madeLeft = frames < 4 ? 0 : 7;  // a few more each frame, then the refusal
+    ptiming::g_execFrame = 1000 + frames;
+    w1::Intercept(&g_pTerrain, 0);
+    if (w1::g_ready) continue;
+    g_madeLeft = 1 << 20;
+    w1::Intercept(&g_pTerrain, 0);  // the same frame's next pass: it does not begin in the middle of a frame
+    stock += !w1::g_ready && w1::g_cur < 0;
+  }
+  bool all = w1::g_ready && w1::g_dssNever && w1::g_false;
+  for (const w1::FrameRec& f : w1::g_ring)
+    for (const w1::Rec& r : f.r) all = all && r.pred && r.occR && r.occS && r.gtR && r.gtS;
+  Check(all && stock == frames - 1 && frames == 4 + (kAll + 6) / 7, "W1 refusals: while DCS's device refuses an object the views run stock; it is asked again at the next frame, until all are there");
+  if (stock != frames - 1 || frames != 4 + (kAll + 6) / 7) printf("     frames %d stock %d ready %d\n", frames, stock, w1::g_ready ? 1 : 0);
+  // a blend state refused inside a test: nothing is written, and the view is drawn
+  g_madeLeft = 0, w1::g_unknown = false;
+  UINT mask0 = 1;
+  const bool in = w1::BeginTest();
+  ctx->OMGetBlendState(nullptr, nullptr, &mask0);
+  const bool unknown = w1::g_unknown;
+  w1::EndTest();
+  UINT after = 0;
+  ctx->OMGetBlendState(nullptr, nullptr, &after);
+  Check(in && unknown && mask0 == 0 && after == 0xffffffff, "W1 refusals: a refused blend state writes no colour, and the view counts as not tested");
+  put(false);
+  w1::g_mode = 0;
+  w1::Intercept(&g_pTerrain, 0);
+  w1::Shutdown();
+  Check(!w1::g_ctx && !w1::g_ready && !w1::g_ring[0].r[0].pred, "W1 refusals: Shutdown releases what was made");
+  shadowinst::g_device = devWas, ptiming::g_intercept = interceptWas, sfilt::g_opMask = opsWas, ptiming::g_execFrame = frameWas;
+  w1::g_vtKind.clear();
+  ctx->Release();
+  dev->Release();
+}
+
 void Run() {
+  Refusals();
   Pure();
   Fixtures();
   Fixtures3();

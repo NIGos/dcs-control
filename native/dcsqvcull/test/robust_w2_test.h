@@ -384,6 +384,19 @@ void DxLevers() {
     Dx d(img);
     Check(!d.Ready(rg::kLeverShadowTextureSkipTex) && d.Ready(rg::kLeverShadowInstDx),
           "W2 shadow texture skip M2: DX11Texture::getDesc changed: refused (shadow instancing unaffected)");
+    gbbatch::TexEnv t;
+    Check(!tplan::TexFrom(d.e, img.p, &t), "W2 empty terrain items M2: DX11Texture::getDesc changed: the lever does not start");
+  }
+  {
+    Image img;
+    img.Load(L"dx11backend.dll");
+    int ptrs = 0;
+    const uint32_t cave = MoveAll(img, shadowtex::kGetDesc, rg::kSig_DX_texGetDesc, nullptr, &ptrs);
+    Dx d(img);
+    gbbatch::TexEnv t;
+    Check(cave && tplan::TexFrom(d.e, img.p, &t) && reinterpret_cast<uint8_t*>(t.getDesc) == img.p + cave &&
+              reinterpret_cast<uint8_t*>(t.compat) == img.p + shadowtex::kCompat && t.texVtbl == img.p + shadowtex::kTexVtbl,
+          "W2 empty terrain items M1: getDesc moved: called at the new place, never at the old one");
   }
   {
     Image img;

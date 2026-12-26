@@ -292,7 +292,8 @@ bool EnsureRes() {
     for (TsFrame& t : g_o.tf) {
       dev->CreateQuery(&qd, &t.dj);
       for (auto& v : t.ts)
-        for (auto*& q : v) dev->CreateQuery(&qt, &q);
+        for (auto*& q : v)
+          if (FAILED(dev->CreateQuery(&qt, &q)) || !q) RelP(t.dj);  // refused: this set is never timed (CurTs asks for dj)
       dev->CreateBuffer(&sd, nullptr, &t.cnt);
     }
   }

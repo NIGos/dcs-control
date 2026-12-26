@@ -263,12 +263,13 @@ void TickDlssParts() {
     ::dmask::g_census.store(on, std::memory_order_relaxed);
     was = on;
   }
+  static dlssv::StartDensity dcsDensity;
   dlssv::Tick(dlssv::ParsePreset(g_cfg.dlssPeripheryPreset.c_str()), dlssv::ParsePreset(g_cfg.dlssFocusPreset.c_str()),
               g_cfg.dlssIgnoreDriverPreset, g_dlssOff.load(), g_cfg.dlssInstrument,  // R130: + Instrument
               g_cfg.dlssReleaseIdleSets, g_cfg.dlssReleaseAfterEvals,  // R132: + ReleaseIdleSets
               g_cfg.dlssForceAutoExposure,
               g_cfg.dlss,  // fg-ghosting: + ForceAutoExposure and the [DLSS] repair / injection values
-              g_cfg.dlssDcsPixelDensity);
+              dcsDensity.Get(g_cfg.dlssDcsPixelDensity, &DcsOptions));
 }
 
 DWORD WINAPI WorkerThread(void*);
