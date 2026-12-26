@@ -126,7 +126,7 @@ async function pollDcs() {
     if (state.inventory) state.inventory.dcsRunning = dcsRunning;
     if (state.readiness?.checks) state.readiness.checks = state.readiness.checks.filter(c => c.id !== 'closed');
     followFlight(); updateControls(); renderPage();
-    sendChangedSoon(true); renderOriginals(); updateWorkflow(); renderDashboard(); renderInventory(); renderChecks(); loadFlight(dcsRunning ? 0 : 3000); loadNotices(); } } catch { }
+    sendChangedSoon(true); renderOriginals(); updateWorkflow(); renderDashboard(); renderInventory(); renderChecks(); loadFlight(dcsRunning ? 0 : 3000); rereadRan(dcsRunning ? 0 : 3000); loadNotices(); } } catch { }
 }
 setInterval(pollDcs, 4000);
 // Back from the taskbar: what happened to DCS meanwhile is shown at once, not at the next turn of the timer. The Engine,

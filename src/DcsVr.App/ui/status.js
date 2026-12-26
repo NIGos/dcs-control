@@ -18,7 +18,7 @@ async function refreshDlssFocus() {
       + (r.evidence.length ? `<details class="advanced"><summary>Log lines<small>From the DLSS 5 log</small></summary><pre class="log-lines">${escape(r.evidence.join('\n'))}</pre></details>` : '');
   } catch (error) { if (mine === dlssFocusSequence) box.innerHTML = `<p class="fine">${escape(error.message)}</p>`; }
 }
-let ranSequence = 0, ranCopy = '';
+let ranTimer, ranSequence = 0, ranCopy = '';
 /** The applied profile against the logs of the last DCS start, with a Copy button for reports. */
 async function refreshRan() {
   const mine = ++ranSequence, box = $('ranTable'); if (!box) return; if (!box.firstChild) box.innerHTML = '<p class="fine">Reading the logs…</p>';
@@ -28,6 +28,12 @@ async function refreshRan() {
     box.innerHTML = !r.rows?.length ? '<p class="fine">No launch recorded yet.</p>' : `<table class="boost-table ran-table"><thead><tr><th>Feature</th><th>Set</th><th>Last DCS start</th></tr></thead><tbody>${(r.rows || []).map(row =>
       `<tr><td><b>${escape(row.part)}</b>${row.mismatch ? '<small class="warn">Check</small>' : ''}</td><td>${escape(row.configured)}</td><td>${escape(row.ran)}</td></tr>`).join('')}</tbody></table>`;
   } catch (error) { if (mine === ranSequence) box.innerHTML = `<p class="fine">${escape(error.message)}</p>`; }
+}
+/** DCS started or closed: the table is of an earlier flight now. Read again while Last flight is open (its other way in
+ *  reads it anyway), and never copied as it was. */
+function rereadRan(delay) {
+  clearTimeout(ranTimer); ranSequence++; ranCopy = '';
+  ranTimer = setTimeout(() => { if (page === 'flight') refreshRan(); }, delay);
 }
 /** Copies the table as text; the clipboard API first, the selection copy where it is refused. */
 async function copyRan() {

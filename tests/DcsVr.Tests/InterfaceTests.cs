@@ -411,6 +411,30 @@ static class InterfaceTests
             var got = System.Text.Json.JsonDocument.Parse(output).RootElement.EnumerateArray().Select(e => e.GetString()).ToArray();
             Require(got.SequenceEqual(["offered, faster", "offered, faster", "offered", "hidden", "hidden", "offered", "offered"]), string.Join(" / ", got));
         });
+        Test("Set and ran is read again when DCS starts or closes while Last flight is open, and an old table is never copied (Node)", () =>
+        {
+            // The page's own pollDcs and refreshRan; the app's answers, the timers and what else the page draws are stand-ins.
+            var output = InPageRules($"const UI = {System.Text.Json.JsonSerializer.Serialize(Path.Combine(workspace, "src/DcsVr.App/ui/"))};\n" + """
+                const write = process.stdout.write.bind(process.stdout); process.stdout.write = () => true;
+                const nodes = {}, $ = id => nodes[id] ??= {innerHTML:'',get firstChild() { return this.innerHTML; },classList:{remove() {}}}, escape = x => String(x), document = {addEventListener() {}}; let page = 'flight', state = {}, busy = false, profile = null, running = false, reads = 0, timers = [];
+                setInterval = () => 0; clearTimeout = id => { delete timers[id-1]; }; setTimeout = (call, delay) => timers.push({call,delay});
+                const request = async action => action === 'dcsStatus' ? {dcsRunning:running} : {rows:[{part:'Quad Views',configured:'On',ran:'read '+(++reads)}],text:'read '+reads};
+                for (const file of ['status.js','live.js']) require('vm').runInThisContext(require('fs').readFileSync(UI+file,'utf8'));
+                for (const name of ['followFlight','updateControls','renderPage','sendChangedSoon','renderOriginals','updateWorkflow','renderDashboard','renderInventory','renderChecks','loadFlight','loadNotices','showLaunchNotice']) globalThis[name] = () => {};
+                async function dcs(now) { running = now; await pollDcs(); }
+                async function fire() { const due = timers.filter(Boolean); timers = []; due.forEach(t => t.call()); await new Promise(setImmediate); return due.map(t => t.delay); }
+                async function run() {
+                  const seen = [], see = what => seen.push([what,ranCopy,/read \d+/.exec($('ranTable').innerHTML)?.[0]].join('|'));
+                  await refreshRan(); see('opened'); await dcs(true); see('DCS started'); await fire(); see('read'); await dcs(true); await fire(); see('no change');
+                  await dcs(false); see('DCS closed'); const delays = await fire(); see('read after '+delays);
+                  page = 'home'; await dcs(true); await dcs(false); await fire(); see('on another page'); return seen;
+                }
+                """, "(run().then(r => write(JSON.stringify(r)), e => write(JSON.stringify([String(e.stack)]))),0)");
+            if (output is null) { Skip("node is not on PATH"); return; }
+            // What was done | the text Copy has | the table shown.
+            var got = System.Text.Json.JsonDocument.Parse(output).RootElement.EnumerateArray().Select(e => e.GetString()!).ToArray();
+            Require(got.SequenceEqual(["opened|read 1|read 1", "DCS started||read 1", "read|read 2|read 2", "no change|read 2|read 2", "DCS closed||read 2", "read after 3000|read 3|read 3", "on another page||read 3"]), string.Join(" / ", got));
+        });
         Test("Two keys that AltGr works at once: the page and the app name the same pairs (Node)", () =>
         {
             Hotkey[] keys = [default, .. from vk in new[] { 75, 120 } from modifiers in Enumerable.Range(0, 8) select new Hotkey(vk, modifiers)];
