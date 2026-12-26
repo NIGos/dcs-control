@@ -866,6 +866,51 @@ void ColorIdentity() {
     return at;
   };
   const int modeDiff = built ? inMode(diff) : -2, modeSame = built ? inMode(same) : -2;
+  // DCS's own shader reads the bloom at projPos.zw, which the check's vertex shader does not give: with a bloom that is not
+  // even, the same tone map stays the same one, in a colour mode and in Mode 0, and the bloom is bound again.
+  std::string dcsBloom(cpass::kPsHlsl);
+  const std::string load = "bloomTexture.Load(int3(min(px * uint2(bw, bh) / max(uint2(tw, th), uint2(1, 1)), uint2(bw - 1, bh - 1)), 0)).rgb";
+  const size_t at = dcsBloom.find(load);
+  if (at != std::string::npos)
+    dcsBloom.replace(at, load.size(), "bloomTexture.Load(int3(min(uint2(saturate(i.projPos.zw) * float2(bw, bh)), uint2(bw - 1, bh - 1)), 0)).rgb");
+  std::vector<uint8_t> bloomB;
+  ID3D11PixelShader* bloomPs = nullptr;
+  ID3D11Texture2D* bloomTex = nullptr;
+  ID3D11ShaderResourceView* bloomSrv = nullptr;
+  if (built && at != std::string::npos && cpass::CompileOne(compile, dcsBloom.c_str(), "ps_5_0", stock, bloomB, err)) {
+    dev->CreatePixelShader(bloomB.data(), bloomB.size(), nullptr, &bloomPs);
+    std::vector<float> px(16 * 16 * 4);
+    for (size_t p = 0; p < 16 * 8; ++p) px[p * 4] = px[p * 4 + 1] = px[p * 4 + 2] = 2.0f;  // the upper half
+    const CD3D11_TEXTURE2D_DESC td(DXGI_FORMAT_R32G32B32A32_FLOAT, 16, 16, 1, 1);
+    const D3D11_SUBRESOURCE_DATA sd{px.data(), 16 * 16, 0};
+    if (SUCCEEDED(dev->CreateTexture2D(&td, &sd, &bloomTex))) dev->CreateShaderResourceView(bloomTex, nullptr, &bloomSrv);
+  }
+  const bool bloomMade = bloomPs && bloomSrv;
+  int bloomMode = -2, bloomOff = -1, bloomFirst = -1;
+  bool bloomBack = false;
+  if (bloomMade) {
+    cpass::IdReset();
+    c->PSSetShaderResources(2, 1, &bloomSrv);
+    bloomMode = inMode(bloomPs);
+    ID3D11ShaderResourceView* t2 = nullptr;
+    c->PSGetShaderResources(2, 1, &t2);
+    bloomBack = t2 == bloomSrv;
+    if (t2) t2->Release();
+    cpass::IdReset();
+    bloomOff = verdict(bloomPs, &bloomFirst);
+  }
+  Check(bloomMade && bloomMode == -1 && bloomOff == cpass::kIdSame && bloomBack,
+        "F3: DCS's Bloom does not make its tone map another one: Fix, Enhanced and Mode 0's effects stay on");
+  // One differing check in Mode 0 is not a colour mode's verdict: that one still makes three of its own.
+  cpass::IdReset();
+  int offFirst = -1;
+  const int offDiff = built ? verdict(diff, &offFirst) : -1;
+  const int modeAfterOff = built ? inMode(diff) : -2;
+  Check(offDiff == cpass::kIdDiffers && modeAfterOff >= 2 * int(cpass::kIdAgainFrames),
+        "F3: a tone map refused in Mode 0 is checked three times anew for Fix and Enhanced");
+  c->PSSetShader(nullptr, nullptr, 0);
+  ID3D11ShaderResourceView* const none = nullptr;
+  c->PSSetShaderResources(2, 1, &none);
   cpass::g_rt.frame = frame0;
   cpass::IdReset();
   cpass::g_idAssumeForTests = savedAssume;
@@ -880,7 +925,7 @@ void ColorIdentity() {
   auto rel = [](auto* p) {
     if (p) p->Release();
   };
-  rel(same), rel(diff), rel(b0), rel(lumSrv), rel(lum);
+  rel(same), rel(diff), rel(b0), rel(lumSrv), rel(lum), rel(bloomPs), rel(bloomSrv), rel(bloomTex);
   o.Release();
   rel(c), rel(dev);
 }
