@@ -178,6 +178,26 @@ void announced_recentre() {
 }
 
 // The strip of tools/strip.py of the research, and the numbers of the flight log.
+// The same without a word from the runtime, between two samples of the head's path: found at the question itself.
+void silent_recentre() {
+    EdgeLead e(Settings::designed());
+    drive(e, kSteady);
+    const double share = e.share();
+    e.sample(3004 * kMs, yaw(300.4));
+    require(!e.turn(3083 * kMs + kFar, 3009 * kMs, yaw(330.9), yaw(330.9)).on, "a jump of the world between two samples is no head movement");
+    e.sample(3020 * kMs, yaw(332.0));
+    const Turn x = e.turn(3094 * kMs + kFar, 3020 * kMs, yaw(332.0), yaw(332.0));
+    require(x.on && std::abs(x.degrees - 6.66) < 0.15, "the forecast goes on with the head's path in the new world, got " + std::to_string(x.degrees));
+    // Nor may the jump count as a movement the runtime's answers missed or foretold.
+    for (int i = 1; i < 20; ++i) {
+        const std::int64_t now = (3020 + 11 * i) * kMs;
+        const Quat head = yaw(332.0 + 1.1 * i);
+        e.sample(now, head);
+        static_cast<void>(e.turn(now + 74 * kMs + kFar, now, head, head));
+    }
+    require(std::abs(e.share() - share) < 1e-6, "a jump of the world says nothing about the runtime, got " + std::to_string(e.share()));
+}
+
 void strip_and_stats() {
     const lead::Sides view{56.8, 45.9};
     const auto turned = [&](Quat head) { return lead::missing_strip(yaw(20.0), lead::multiply(yaw(20.0), head), view); };
@@ -479,7 +499,7 @@ int main() {
         {"still head", still_head}, {"steady turn", steady_turn}, {"calm settings", calm_leaves_slow_looks},
         {"predicting runtime", predicting_runtime}, {"stop and cap", stop_and_cap}, {"one answer per time", one_answer_per_time},
         {"asked for now", asked_for_now}, {"not ready", not_ready}, {"recentre and gap", recentre_and_gap}, {"bad poses", bad_poses},
-        {"announced recentre", announced_recentre}, {"strip and stats", strip_and_stats},
+        {"announced recentre", announced_recentre}, {"silent recentre", silent_recentre}, {"strip and stats", strip_and_stats},
         {"light and settings", light_and_settings_live}, {"noise guard", noise_guard}, {"new session", new_session},
         {"geometry", geometry}, {"reference", reference}, {"block: absent", block_absent}, {"block: ring", block_ring},
         {"block: undo", block_undo}, {"block: torn reads", block_torn_reads}, {"block: by name", block_by_name},

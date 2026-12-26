@@ -231,9 +231,10 @@ public:
             if (ms <= 0.0) {
                 return;
             }
-            const double by = length(to_vector(multiply(conjugate(at(0).q), head))) * kDegreesPerRadian;
-            if (!(by <= s_.fastest * ms * 1e-3 + 0.2) || ms > 100.0) {
-                samples_ = 0; // a recentre or a gap: the past says nothing
+            if (jumped(now, head)) {
+                recentred();
+            } else if (ms > 100.0) {
+                samples_ = 0; // a gap: the past says nothing
             }
         }
         if (samples_ > 1) {
@@ -273,6 +274,10 @@ public:
         if (!usable(at_now) || !usable(at_told)) {
             return keep(told, {});
         }
+        if (jumped(now, at_now)) { // since the last sample, which the caller takes only every few ms
+            recentred();
+            sample(now, at_now);
+        }
         const double gap = static_cast<double>(now - asked_) * 1e-6;
         if (asked_ != 0 && gap > 0.0 && gap <= 100.0) {
             cover_.step(to_vector(multiply(conjugate(asked_head_), at_now)), gap);
@@ -307,6 +312,11 @@ private:
     Turn keep(std::int64_t told, const Turn& turn) noexcept {
         kept_[kept_count_++ % kept_.size()] = {told, turn, true};
         return turn;
+    }
+    // Faster than any head since the last sample: the world was set anew and nobody said so.
+    [[nodiscard]] bool jumped(std::int64_t now, Quat head) const noexcept {
+        const double ms = samples_ > 0 ? static_cast<double>(now - at(0).t) * 1e-6 : 0.0;
+        return ms > 0.0 && !(length(to_vector(multiply(conjugate(at(0).q), head))) * kDegreesPerRadian <= s_.fastest * ms * 1e-3 + 0.2);
     }
     [[nodiscard]] const Sample& at(std::size_t back) const noexcept { return ring_[(newest_ + ring_.size() - back) % ring_.size()]; }
 

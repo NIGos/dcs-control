@@ -207,7 +207,13 @@ Nothing here is proven in DCS yet.
 - When the panel really lights up after the hand-over (0 to 24 ms). Decides how good the forecast is, not whether it is
   safe.
 - How DLSS, DLSS 5 and optical flow take the larger steps of the drawn view.
-- Whether DCS keeps the given eye places to the bit. Its own IPD option must be off, or the eyes move with the forecast.
+- Whether DCS keeps the given eye places to the bit. With DCS's own IPD option on (eye distance "DCS's custom IPD", or a
+  distance by hand without Pupil shift and Depth boost) DCS places the eyes itself, along the turned head's side: 5.6 mm an
+  eye fore and aft at 10 degrees (calculated). Where the forecast is right those are nearly the true places; what stays wrong
+  is its error, 1 to 2 mm.
+- Switched on in flight after a start with it off, the forecast works at once, the soft rim from the next start.
+- A recentre the runtime does not announce is found by its speed (over 720 degrees a second between two answers). One of
+  less than about 5 degrees passes for a quick head: a picture or two then get a forecast too many.
 - A runtime's own quad views (Quad Views not in use): it places the focus on the view it gave, OFXR turns that view, and the
   focus then lies beside the gaze by the turn: a few degrees in a fast look, never at rest. Moving it back would hand the runtime
   a focus field of view it did not give; whether it takes that nobody has tried.
