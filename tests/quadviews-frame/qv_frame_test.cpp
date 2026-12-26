@@ -9,7 +9,8 @@
 // the runtime giving each eye another view from the fifth frame on (the lenses moved), in the same session or in a new one
 // (patch 0055): what is submitted must be the eye's view of that frame. With two layers the runtime reads each by its
 // swapchain's format, Pimax's the stored bytes: the focus must show the scene's colours on both. And each thing the layer
-// makes on the device for its first frame failing once: the frame after it must be the right one.
+// makes on the device for its first frame failing once: the frame after it must be the right one. And how often the layer
+// reads the band match's state back from the device.
 // Usage: qv_frame_test <layer.dll> <empty folder>          every case, key 0 and key 1, each in a process of its own
 //        qv_frame_test <layer.dll> <folder> <case> <file>  one of them (settings.cfg in <folder>), its result to <file>
 #include "../quadviews-locate/pretend_runtime.h"
@@ -58,7 +59,7 @@ namespace {
         const char* application = "DCS";
         Lenses lenses = Lenses::Still;
         const char* runtime = "Test runtime";
-        enum Kind { Pictures, Failures } kind = Pictures;
+        enum Kind { Pictures, Failures, Band } kind = Pictures;
     };
     constexpr const char* Pimax = "Pimax OpenXR";
     constexpr Case Special(const wchar_t* name, const char* settings, Case::Kind kind) {
@@ -115,6 +116,8 @@ namespace {
         Special(L"failures", EVERYTHING, Case::Failures),
         Special(L"failures-shared", EVERYTHING "dcsvr_shared_sharpening=1\n", Case::Failures),
         Special(L"failures-two-layers", EVERYTHING "dcsvr_two_layers=2\ndcsvr_two_layers_alpha=3\n", Case::Failures),
+#define BAND COMMON "focus_view_shape=2\ndcsvr_two_layers=2\ndcsvr_two_layers_alpha=3\ndcsvr_band_match=1\n"
+        Special(L"band", BAND, Case::Band), Special(L"band-stats", BAND "dcsvr_band_stats=1\n", Case::Band),
     };
     constexpr int Frames = 9;
     const Case* g_test = nullptr;
@@ -191,6 +194,27 @@ namespace {
         VirtualProtect(table, 32 * sizeof(void*), old, &old);
     }
 
+    // What the layer reads back while a frame ends.
+    int g_reads = 0;
+    using MapFn = HRESULT(STDMETHODCALLTYPE*)(ID3D11DeviceContext*, ID3D11Resource*, UINT, D3D11_MAP, UINT, D3D11_MAPPED_SUBRESOURCE*);
+    MapFn g_map = nullptr;
+    HRESULT STDMETHODCALLTYPE CountedMap(ID3D11DeviceContext* context, ID3D11Resource* what, UINT part, D3D11_MAP how, UINT flags, D3D11_MAPPED_SUBRESOURCE* map) {
+        g_reads += g_ending && how == D3D11_MAP_READ;
+        return g_map(context, what, part, how, flags, map);
+    }
+    // Asked for whenever the layer waits for an image: with its own state in the context, that has another table.
+    bool g_countReads = false;
+    void CountReads() {
+        void** table = *reinterpret_cast<void***>(g_context.Get());
+        if (!g_countReads || table[14] == reinterpret_cast<void*>(CountedMap)) return;
+        DWORD old = 0;
+        Need(VirtualProtect(&table[14], sizeof(void*), PAGE_READWRITE, &old), "the context's table");
+        Need(!g_map || g_map == reinterpret_cast<MapFn>(table[14]), "one Map for all of the context's tables");
+        g_map = reinterpret_cast<MapFn>(table[14]);
+        table[14] = reinterpret_cast<void*>(CountedMap);
+        VirtualProtect(&table[14], sizeof(void*), old, &old);
+    }
+
     struct Chain {
         XrSwapchainCreateInfo info{};
         std::vector<ComPtr<ID3D11Texture2D>> images;
@@ -243,6 +267,7 @@ namespace {
         return XR_SUCCESS;
     }
     XrResult XRAPI_CALL WaitImage(XrSwapchain chain, const XrSwapchainImageWaitInfo*) {
+        CountReads();
         return std::exchange(g_chains.at(chain)->waited, true) ? XR_ERROR_CALL_ORDER_INVALID : XR_SUCCESS;
     }
     XrResult XRAPI_CALL ReleaseImage(XrSwapchain chain, const XrSwapchainImageReleaseInfo*) {
@@ -533,13 +558,15 @@ namespace {
             makeChains(false);
         };
         // With Failures every two frames are a session of their own. In the first one the next creation fails.
-        const bool failures = test->kind == Case::Failures;
+        const bool failures = test->kind == Case::Failures, band = test->kind == Case::Band;
+        const int frames = band ? 90 : Frames;
+        g_countReads = band;
         if (failures) CountCreations(std::make_integer_sequence<int, 25>{});
         g_twoLayers = strstr(test->settings, "dcsvr_two_layers=2") != nullptr;
         std::vector<uint8_t> right;
         int refused = 0, wrong = 0, firstWrong = 0;
         Four next{};
-        for (int f = 0; failures || f < Frames; f++) {
+        for (int f = 0; failures || f < frames; f++) {
             const int seed = failures ? f % 2 : f;
             if (failures && f && !seed) newSession();
             if (test->resize && (f == 3 || f == 6)) makeChains(f == 3);
@@ -599,7 +626,9 @@ namespace {
                 else if ((!ended || g_out != right) && !wrong++) firstWrong = f / 2;
                 continue;
             }
+            g_ending = band;
             Need(xrEndFrame(session, &end) == XR_SUCCESS, "the frame is submitted");
+            g_ending = false;
             if (farDepth) warped += (reinterpret_cast<uint32_t (*)()>(GetProcAddress(GetModuleHandleW(argv[1]), "DcsVr_QuadViewsDisparityStatus"))() & 2) != 0;
             g_context->Flush();
         }
@@ -610,7 +639,15 @@ namespace {
             std::ofstream(argv[4], std::ios::binary) << text;
             return g_failAt > 20 && refused < g_failAt - 1 && !wrong && !right.empty() ? 0 : 1;
         }
-        Need(g_submitted == Frames, "every frame reached the runtime");
+        Need(g_submitted == frames, "every frame reached the runtime");
+        if (band) {
+            uint64_t sum = 14695981039346656037ull;
+            for (const uint8_t byte : g_out) sum = (sum ^ byte) * 1099511628211ull;
+            char text[120];
+            snprintf(text, sizeof(text), "%d read-backs in %d frames; pictures %016llx", g_reads, frames, static_cast<unsigned long long>(sum));
+            std::ofstream(argv[4], std::ios::binary) << text;
+            return 0;
+        }
         uint64_t live = 0;
         for (const auto& texture : g_live) live += texture.second;
         xrDestroySession(session);
@@ -698,6 +735,7 @@ int wmain(int argc, wchar_t** argv) {
     Need(argc == 3, "usage: qv_frame_test <layer.dll> <folder>");
     CreateDirectoryW(argv[2], nullptr);
     std::map<std::wstring, std::vector<uint8_t>> outputs;
+    std::vector<std::string> bands;
     for (const Case& c : Cases) {
         char name[64]{};
         WideCharToMultiByte(CP_UTF8, 0, c.name, -1, name, sizeof(name), nullptr, nullptr);
@@ -706,6 +744,7 @@ int wmain(int argc, wchar_t** argv) {
             Result r;
             const bool right = Run(argv[1], argv[2], c, 0, r);
             Check(right, n + r.log);
+            if (c.kind == Case::Band) bands.push_back(r.log);
             continue;
         }
         Result off, on;
@@ -727,6 +766,9 @@ int wmain(int argc, wchar_t** argv) {
         else Check(on.log.find("picture made") == std::string::npos, n + "nothing is made");
         outputs[c.name] = std::move(off.out);
     }
+    const auto pictures = [&](size_t i) { return bands[i].substr(std::min(bands[i].find("pictures"), bands[i].size())); };
+    Check(bands.size() == 2 && bands[0].rfind("2 read-backs", 0) == 0 && bands[1].rfind("88 read-backs", 0) == 0 && !pictures(0).empty() && pictures(0) == pictures(1),
+          "the band match is read back one frame in 45, with dcsvr_band_stats every frame, and the pictures are the same");
     // The comparison can see the sharpening at all: with it off (either one) the images are others.
     const auto differ = [&](const wchar_t* a, const wchar_t* b) { return !outputs[a].empty() && !outputs[b].empty() && outputs[a] != outputs[b]; };
     Check(differ(L"round", L"focus-only") && differ(L"round", L"periphery-only") && differ(L"focus-only", L"nothing-sharpened") &&

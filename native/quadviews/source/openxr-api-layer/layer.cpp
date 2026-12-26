@@ -903,6 +903,7 @@ namespace openxr_api_layer {
                         staging.Reset();
                     }
                     m_dcsvrBandFrames = 0;
+                    m_dcsvrBandCopies = 0;
                     m_dcsvrBandSnap[0] = m_dcsvrBandSnap[1] = true;
                     m_dcsvrBandStatsEye[0] = m_dcsvrBandStatsEye[1] = {};
                     dcsvr::SharedDepthImport().SetDevice(nullptr);
@@ -4476,8 +4477,8 @@ namespace openxr_api_layer {
         }
 
         // DCSVR band match (0037, dcsvr_bandmatch.h): this eye's measurement and gain step (dcsvr_bandmatch_cs.hlsl), one
-        // 16 x 16 group, before the eye's focus pass reads the gain. Once per frame (the second eye) the state is copied
-        // for the CPU and an older copy is read without waiting, for the log line every 30 s.
+        // 16 x 16 group, before the eye's focus pass reads the gain. For the log line every 30 s the state is copied for the
+        // CPU now and then (after the second eye) and read two frames later without waiting.
         void dcsvrBandMeasure(uint32_t eye, const XrFovf& eyeFov, const XrFovf& focusFov, ID3D11ShaderResourceView* peripherySource,
                               ID3D11ShaderResourceView* focusSource) {
             if (eye > 1) {
@@ -4551,10 +4552,15 @@ namespace openxr_api_layer {
             if (eye != 1) {
                 return;
             }
-            // The state for the log: this frame's copy, and the one of two frames ago read if the GPU is done with it.
+            // The state for the log. Not every frame, or a threaded driver is held up by the Map each time (as
+            // m_dcsvrCoverageSampleFrames), but for dcsvr_band_stats, which asks for the measurement.
             const uint64_t frame = m_dcsvrBandFrames++;
-            m_renderContext->CopyResource(m_dcsvrBandStaging[frame % 3].Get(), m_dcsvrBandState.Get());
-            if (frame >= 2) {
+            const bool copy = m_dcsvrBandStats || frame % 45 == 0;
+            m_dcsvrBandCopies = m_dcsvrBandCopies << 1 | (copy ? 1u : 0u);
+            if (copy) {
+                m_renderContext->CopyResource(m_dcsvrBandStaging[frame % 3].Get(), m_dcsvrBandState.Get());
+            }
+            if (m_dcsvrBandCopies & 4u) {
                 D3D11_MAPPED_SUBRESOURCE mapped;
                 ID3D11Buffer* const older = m_dcsvrBandStaging[(frame + 1) % 3].Get();
                 if (SUCCEEDED(m_renderContext->Map(older, 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &mapped))) {
@@ -6030,6 +6036,7 @@ namespace openxr_api_layer {
         ComPtr<ID3D11ShaderResourceView> m_dcsvrBandSrv;
         ComPtr<ID3D11Buffer> m_dcsvrBandStaging[3];
         uint64_t m_dcsvrBandFrames{0};
+        uint32_t m_dcsvrBandCopies{0};  // which of the last frames were copied, the newest in bit 0
         uint32_t m_dcsvrBandSceneCuts{0};
         bool m_dcsvrBandSnap[2]{true, true};
         bool m_dcsvrBandWasOn{false};
