@@ -4,7 +4,8 @@
 // noted. The application waits, begins and ends on one thread; waits for the next frame before it ends this one; or waits
 // on a second thread, as DCS does. In every case all frames must end, no call may take long, the runtime's rules must
 // hold, and the times Turbo makes up must be the runtime's own of that frame. Without Turbo every call goes to the runtime
-// from the application's own thread. Each case has a process and a time limit of its own.
+// from the application's own thread. No frame may be one that SteamVR would lose, also after a frame that took several
+// refreshes. Each case has a process and a time limit of its own.
 // Usage: qv_turbo_test <layer.dll> <empty folder>           every case
 //        qv_turbo_test <layer.dll> <folder> <case>          one of them
 #include "../quadviews-locate/pretend_runtime.h"
@@ -42,6 +43,7 @@ namespace {
         int inside = 0;
         bool two = false;                    // two xrWaitFrame at once
         int wrong = 0;                       // calls out of order
+        int lost = 0;                        // frames for a time before the runtime's own of the frame begun before: SteamVR's rule
         std::vector<XrTime> times;           // each frame's, as xrWaitFrame gave it
         std::vector<XrTime> submitted, meant;  // the time each ended frame was submitted for, and the runtime's
         std::vector<std::thread::id> waiters;
@@ -100,6 +102,7 @@ namespace {
         g.ended = g.begun;
         g.submitted.push_back(frame->displayTime);
         g.meant.push_back(g.times[size_t(g.begun) - 1]);
+        if (g.begun > 1 && frame->displayTime < g.times[size_t(g.begun) - 2]) g.lost++;
         return XR_SUCCESS;
     }
 
@@ -137,7 +140,8 @@ namespace {
         const XrFrameEndInfo end{XR_TYPE_FRAME_END_INFO, nullptr, state.predictedDisplayTime, XR_ENVIRONMENT_BLEND_MODE_OPAQUE, 0, nullptr};
         Timed("xrEndFrame", [&] { return g_end(g_session, &end); });
     }
-    void Draw() { std::this_thread::sleep_for(std::chrono::milliseconds(5)); }
+    int g_late = -1;  // the frame that takes several refreshes
+    void Draw(int frame) { std::this_thread::sleep_for(std::chrono::milliseconds(frame == g_late ? 110 : 5)); }
 
     enum class App {
         Single,  // waits, begins and ends one frame after the other
@@ -150,7 +154,7 @@ namespace {
             for (int i = 0; i < frames; i++) {
                 const XrFrameState state = Wait();
                 Begin();
-                Draw();
+                Draw(i);
                 End(state);
             }
             return;
@@ -159,7 +163,7 @@ namespace {
             XrFrameState state = Wait();
             for (int i = 0; i < frames; i++) {
                 Begin();
-                Draw();
+                Draw(i);
                 const XrFrameState next = i + 1 < frames ? Wait() : state;
                 End(state);
                 state = next;
@@ -197,7 +201,7 @@ namespace {
                 begun++;
                 changed.notify_all();
             }
-            Draw();
+            Draw(i);
             End(state);
         }
         second.join();
@@ -209,7 +213,7 @@ namespace {
         bool turbo;
         App app;
         int rate;  // refreshes per frame
-        enum { Frames, Restart, NewSession, Lock, Swapchain, Quit } kind = Frames;
+        enum { Frames, Late, Restart, NewSession, Lock, Swapchain, Quit } kind = Frames;
     };
     constexpr Case Cases[] = {
         {L"off", "Turbo off, one thread", false, App::Single, 1},
@@ -223,6 +227,8 @@ namespace {
         {L"second", "Turbo, waiting on a second thread", true, App::Second, 1},
         {L"second-half", "Turbo, waiting on a second thread, half the refresh rate", true, App::Second, 2},
         {L"ahead", "Turbo, a second thread two frames ahead", true, App::Ahead, 1},
+        {L"ahead-late", "Turbo, the same with one frame of 110 ms", true, App::Ahead, 1, Case::Late},
+        {L"late", "Turbo, one thread with one frame of 110 ms", true, App::Single, 1, Case::Late},
         {L"restart", "Turbo, the session ended and begun again", true, App::Single, 1, Case::Restart},
         {L"restart-second", "Turbo, the same with a second thread", true, App::Second, 1, Case::Restart},
         {L"new-session", "Turbo, a new session", true, App::Second, 1, Case::NewSession},
@@ -283,7 +289,7 @@ namespace {
             Timed("xrBeginSession", [&] { return xrBeginSession(g_session, &beginInfo); });
             {
                 std::lock_guard lock(g.mutex);
-                g.wrong = 0;
+                g.wrong = g.lost = 0;
                 g.waiters.clear();
                 g.calls.clear();
                 g.submitted.clear();
@@ -296,6 +302,8 @@ namespace {
             const size_t ended = g.submitted.size();
             snprintf(text, sizeof(text), "%zu of %d frames ended, %d calls refused, %d out of order, two waits at once: %s", ended, count, g_refused.load(), g.wrong, g.two ? "yes" : "no");
             Check(ended == size_t(count) && g_refused == 0 && g.wrong == 0 && !g.two, text);
+            snprintf(text, sizeof(text), "%d frames for a time before the one the runtime gave the frame before", g.lost);
+            Check(g.lost == 0, text);
             size_t foreign = 0, right = 0, off = 0;
             for (const auto& id : g.waiters) foreign += !g_ids.count(id);
             for (size_t i = 0; i < ended; i++) {
@@ -313,6 +321,9 @@ namespace {
         };
         Timed("xrCreateSession", [&] { return xrCreateSession(layer.instance, &sessionInfo, &g_session); });
         switch (test->kind) {
+        case Case::Late:
+            g_late = 20;
+            [[fallthrough]];
         case Case::Frames:
             play(40);
             break;

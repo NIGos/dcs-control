@@ -2192,6 +2192,10 @@ namespace openxr_api_layer {
                             }
                         }
 
+                        // The time made up for this frame can be older than the runtime's own of the frame before, when the
+                        // application waited ahead of a frame that then took several refreshes. SteamVR loses such a frame.
+                        chainFrameEndInfo.displayTime = std::max(chainFrameEndInfo.displayTime, m_dcsvrTimeBefore);
+
                         {
                             TraceLocalActivity(local);
                             TraceLoggingWriteStart(local, "xrEndFrame_BeginFrame");
@@ -5865,6 +5869,10 @@ namespace openxr_api_layer {
         void dcsvrTurboWait(XrSession session, uint64_t frame) {
             TraceLoggingWrite(g_traceProvider, "AsyncWaitStart", TLArg(frame, "Frame"));
             m_dcsvrRuntimeFrame = frame;
+            {
+                std::unique_lock lock(m_asyncWaitMutex);
+                m_dcsvrTimeBefore = m_lastPredictedDisplayTime;
+            }
             m_asyncWaitPromise = std::async(std::launch::async, [this, session, frame] {
                 TraceLocalActivity(local);
 
@@ -6205,6 +6213,7 @@ namespace openxr_api_layer {
         uint32_t m_dcsvrRealWaits{0};       // the application's waits in the runtime whose xrBeginFrame is to come
         bool m_dcsvrBegun{false};           // the frame to end next began in the runtime
         bool m_dcsvrTurboNext{false};       // Turbo starts at the application's next xrWaitFrame
+        XrTime m_dcsvrTimeBefore{0};        // the runtime's display time of the frame before m_dcsvrRuntimeFrame
 
         bool m_needDeferredSwapchainReleaseQuirk{false};
 
