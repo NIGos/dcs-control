@@ -529,10 +529,12 @@ public static class ProfileValidation
             // The DLSS presets and improvements change DCS's own DLSS (DLAA included): without it they do nothing (DCS Control
             // does not change DCS's Upscaling or Anti-aliasing for them).
             var dlss = DcsUsesDlss(profile, inventory);
+            var dlssOff = !GpuInfo.Unknown && !GpuInfo.HasNvidiaRtx ? $"DLSS needs an NVIDIA RTX graphics card; this PC has {GpuInfo.Names}."
+                : "DLSS is off in DCS. In DCS, set Anti-aliasing to DLAA or Upscaling to DLSS.";
             if (profile.UsesDlssViewPresets && dlss == false)
-                issues.Add(new("periphery-preset-dlss", IssueSeverity.Warning, (profile.UsesPeripheryDlssPreset ? "Periphery" : "Focus") + " DLSS preset does nothing now: DLSS is off in DCS. In DCS, set Anti-aliasing to DLAA or Upscaling to DLSS."));
+                issues.Add(new("periphery-preset-dlss", IssueSeverity.Warning, (profile.UsesPeripheryDlssPreset ? "Periphery" : "Focus") + " DLSS preset does nothing now: " + dlssOff));
             if (profile.UsesAnyDlssImprovement && dlss == false)
-                issues.Add(new("dlss-improvements-dlss", IssueSeverity.Warning, "DLSS improvements do nothing now: DLSS is off in DCS. In DCS, set Anti-aliasing to DLAA or Upscaling to DLSS."));
+                issues.Add(new("dlss-improvements-dlss", IssueSeverity.Warning, "DLSS improvements do nothing now: " + dlssOff));
             // Frame generation builds its in-between frames from DCS's DLSS image: without DLSS improvements the trails DLSS
             // leaves behind canopy frames and aircraft are stretched into smearing (GitHub #79).
             if (Diagnostics.FrameGenSmearRisk(profile, dlss))
