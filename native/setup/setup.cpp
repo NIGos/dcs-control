@@ -1015,9 +1015,13 @@ void Finish() {
         const wchar_t* done = g_ui.upgrade ? L"DCS Control is updated" : L"DCS Control is installed";
         const wchar_t* failed = g_ui.options.update || g_ui.upgrade ? L"DCS Control was not updated" : L"DCS Control was not installed";
         Header(progress.ok ? done : failed, L"Version " DCSC_VERSION_TEXT);
-        if (progress.ok)
-            text = L"DCS Control " DCSC_VERSION_TEXT L" is in " + g_ui.options.destination + L".\n\nOpen it from the Start menu" + (g_ui.options.desktopShortcut ? L" or the desktop shortcut" : L"")
+        if (progress.ok) {
+            // Only the shortcuts that are there: one Windows refused is a line in the log, not a failed installation.
+            const bool menu = Exists(StartMenuFolder(g_ui.options) + L"\\DCS Control.lnk"), desktop = Exists(DesktopFolder(g_ui.options) + L"\\DCS Control.lnk");
+            text = L"DCS Control " DCSC_VERSION_TEXT L" is in " + g_ui.options.destination + L".\n\nOpen it "
+                + (menu ? (desktop ? L"from the Start menu or the desktop shortcut" : L"from the Start menu") : desktop ? L"from the desktop shortcut" : L"with DcsControl.exe in that folder")
                 + L". To remove it, use Settings \u2192 Apps \u2192 DCS Control \u2192 Uninstall.";
+        }
     }
     if (!progress.ok) text = progress.error + L"\n\nThe log has the details: " + g_log;
     SetText(kText, text);

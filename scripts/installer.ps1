@@ -171,25 +171,38 @@ if ($NoShortcut -or $Action -eq 'Verify') { exit 0 }
 $appPath = Join-Path $installRoot 'DcsControl.exe'
 $shortcutPath = Join-Path $StartMenuFolder 'DCS Control.lnk'
 $desktopPath = Join-Path $DesktopFolder 'DCS Control.lnk'
-$shell = New-Object -ComObject WScript.Shell
+# Shortcuts go through Explorer's link object (IShellLinkW). WScript.Shell writes in the PC's ANSI code page: a folder with
+# other letters is refused, or written with similar ones, and the shortcut then points nowhere.
+function Get-ShellLink([string]$Path) {
+    (New-Object -ComObject Shell.Application).Namespace([string](Split-Path -Parent $Path)).ParseName([string](Split-Path -Leaf $Path)).GetLink
+}
+# What a shortcut opens; nothing when there is none or it cannot be read.
+function Get-ShortcutTarget([string]$Path) {
+    if (Test-Path -LiteralPath $Path) { try { (Get-ShellLink $Path).Path } catch { } }
+}
+# Made in the temporary folder and read back, then put into place: one that does not open the app never replaces one that does.
+function New-AppShortcut([string]$Path) {
+    $draft = Join-Path ([IO.Path]::GetTempPath()) ('DcsControl-' + [Guid]::NewGuid().ToString('N') + '.lnk')
+    try {
+        [IO.File]::WriteAllBytes($draft, [byte[]]@())
+        $link = Get-ShellLink $draft
+        $link.Path = $appPath
+        $link.WorkingDirectory = $installRoot
+        $link.SetIconLocation($appPath, 0)
+        $link.Save()
+        if (-not [string]::Equals((Get-ShortcutTarget $draft), $appPath, [StringComparison]::OrdinalIgnoreCase)) { throw "Windows did not keep the path $appPath." }
+        [IO.Directory]::CreateDirectory((Split-Path -Parent $Path)) | Out-Null
+        [IO.File]::Copy($draft, $Path, $true)
+    } finally { Remove-Item -LiteralPath $draft -Force -ErrorAction SilentlyContinue }
+}
+# The app itself is in place, or gone, by now: a shortcut that fails is said in the log and stops nothing.
+function Invoke-ForShortcut([string]$Path, [string]$Done, [scriptblock]$Step) {
+    try { & $Step } catch { Write-Output "The $(if ($Path -eq $desktopPath) { 'desktop' } else { 'Start menu' }) shortcut could not be ${Done}: $($_.Exception.GetBaseException().Message)" }
+}
 if ($Action -eq 'Install') {
-    $wanted = @(); $unwanted = @()
-    if ($NoStartMenuShortcut) { $unwanted += $shortcutPath } else { $wanted += $shortcutPath }
-    if ($DesktopShortcut) { $wanted += $desktopPath } elseif ($NoDesktopShortcut) { $unwanted += $desktopPath }
-    foreach ($path in $wanted) {
-        New-Item -ItemType Directory -Path (Split-Path -Parent $path) -Force | Out-Null
-        $shortcut = $shell.CreateShortcut($path)
-        $shortcut.TargetPath = $appPath
-        $shortcut.IconLocation = $appPath + ',0'
-        $shortcut.WorkingDirectory = $installRoot
-        $shortcut.Save()
-    }
-    # Shortcuts the pilot no longer wants: only ones that open this installation.
-    foreach ($path in $unwanted) {
-        if ((Test-Path -LiteralPath $path) -and $shell.CreateShortcut($path).TargetPath -eq $appPath) { Remove-Item -LiteralPath $path }
-    }
-    # The Apps & features entry (per user): Uninstall runs the installation's own files\Uninstall.cmd, which removes the
-    # owned files, the shortcuts and this entry. The setup then points it at its own uninstaller (Uninstall DCS Control.exe).
+    # The Apps & features entry (per user), before the shortcuts: Windows has no other way to uninstall the app. Uninstall
+    # runs the installation's own files\Uninstall.cmd, which removes the owned files, the shortcuts and this entry. The
+    # setup then points it at its own uninstaller (Uninstall DCS Control.exe).
     $manifest = Get-Content -LiteralPath (Join-Path $payloadRoot 'release-manifest.json') -Raw | ConvertFrom-Json
     $bytes = [long](($manifest.files | Measure-Object -Property bytes -Sum).Sum)
     New-Item -Path $UninstallKey -Force | Out-Null
@@ -201,6 +214,14 @@ if ($Action -eq 'Install') {
     foreach ($name in $entry.Keys) { New-ItemProperty -Path $UninstallKey -Name $name -Value $entry[$name] -PropertyType String -Force | Out-Null }
     foreach ($name in 'NoModify','NoRepair') { New-ItemProperty -Path $UninstallKey -Name $name -Value 1 -PropertyType DWord -Force | Out-Null }
     New-ItemProperty -Path $UninstallKey -Name EstimatedSize -Value ([int][Math]::Ceiling($bytes / 1KB)) -PropertyType DWord -Force | Out-Null
+    $wanted = @(); $unwanted = @()
+    if ($NoStartMenuShortcut) { $unwanted += $shortcutPath } else { $wanted += $shortcutPath }
+    if ($DesktopShortcut) { $wanted += $desktopPath } elseif ($NoDesktopShortcut) { $unwanted += $desktopPath }
+    foreach ($path in $wanted) { Invoke-ForShortcut $path 'made' { New-AppShortcut $path } }
+    # Shortcuts the pilot no longer wants: only ones that open this installation.
+    foreach ($path in $unwanted) {
+        if ((Get-ShortcutTarget $path) -eq $appPath) { Invoke-ForShortcut $path 'removed' { Remove-Item -LiteralPath $path } }
+    }
     Write-Output "Installed DCS Control in $installRoot. No game or VR driver settings changed."
     # DCS Control was called DCS VR Control before 0.5.0: its default install and Start menu entry are replaced by this
     # one when this one goes to the default folder. Only that app's own files go (its uninstaller checks each one); your
@@ -216,14 +237,14 @@ if ($Action -eq 'Install') {
     # Its Start menu entry goes only with it: when that install was removed, or when the entry points nowhere.
     $earlierShortcut = Join-Path $StartMenuFolder 'DCS VR Control.lnk'
     if (Test-Path -LiteralPath $earlierShortcut) {
-        $earlierTarget = $shell.CreateShortcut($earlierShortcut).TargetPath
-        if ($earlierRemoved -or -not $earlierTarget -or -not (Test-Path -LiteralPath $earlierTarget)) { Remove-Item -LiteralPath $earlierShortcut }
+        $earlierTarget = Get-ShortcutTarget $earlierShortcut
+        if ($earlierRemoved -or -not $earlierTarget -or -not (Test-Path -LiteralPath $earlierTarget)) { Remove-Item -LiteralPath $earlierShortcut -ErrorAction SilentlyContinue }
     }
 } else {
     # Only shortcuts and an Apps & features entry that belong to this installation.
     $applicationPaths = @($applicationRoots | ForEach-Object { Join-Path $_ 'DcsControl.exe' })
     foreach ($path in $shortcutPath, $desktopPath) {
-        if ((Test-Path -LiteralPath $path) -and $applicationPaths -contains $shell.CreateShortcut($path).TargetPath) { Remove-Item -LiteralPath $path }
+        if ($applicationPaths -contains (Get-ShortcutTarget $path)) { Invoke-ForShortcut $path 'removed' { Remove-Item -LiteralPath $path } }
     }
     $location = if (Test-Path -LiteralPath $UninstallKey) { (Get-ItemProperty -LiteralPath $UninstallKey -Name InstallLocation -ErrorAction SilentlyContinue).InstallLocation }
     if ($location -and $applicationRoots -contains [IO.Path]::GetFullPath($location).TrimEnd('\','/')) { Remove-Item -LiteralPath $UninstallKey -Recurse }
