@@ -9,7 +9,7 @@ $BuildStampInputs = @{
     # Its tests too: a test added after the build means the DLL has not passed it (build-quadviews.ps1 then only tests).
     # OFXR's foveated_compose.hlsl: the composition test compares with it.
     quadviews = @('scripts/build-quadviews.ps1', 'scripts/layer-source.ps1', 'scripts/build-depthwarp-test.ps1', 'native/quadviews', 'native/ofxr/source/src/d3d12/foveated_compose.hlsl', 'tests/quadviews-composition',
-        'tests/quadviews-gaze', 'tests/quadviews-locate', 'tests/quadviews-frame', 'tests/quadviews-turbo', 'tests/quadviews-live', 'tests/quadviews-paths', 'tests/perception', 'tests/threeviews', 'tests/depthwarp')
+        'tests/quadviews-gaze', 'tests/quadviews-locate', 'tests/quadviews-frame', 'tests/quadviews-turbo', 'tests/quadviews-live', 'tests/quadviews-paths', 'tests/quadviews-edge', 'tests/perception', 'tests/threeviews', 'tests/depthwarp')
     ofxr      = @('scripts/build-ofxr-djules75.ps1', 'scripts/layer-source.ps1', 'native/ofxr/source')
     cheeky    = @('scripts/build-upstream.ps1', 'scripts/cheeky-source.ps1', 'scripts/layer-source.ps1', 'scripts/cheeky-stereo-runtime.py', 'native/cheeky/source')
 }
