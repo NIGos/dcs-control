@@ -14,7 +14,7 @@
 //   W  the write ledger: only a grant's range can be written; anything else is a violation
 // Oracles: the RVAs the per-stamp tables held for 2.9.32 / 2.9.33 (frame_start.h kVisBuilds, kTramp, cockpit_mask.h
 // kXeTrampRva, cockpit_time.h kLvTrampRva, cascade_cache.h).
-// Included from test_main.cpp.
+// Included from part_resolve.cpp and part_view.cpp.
 #pragma once
 
 #include <d3d11.h>

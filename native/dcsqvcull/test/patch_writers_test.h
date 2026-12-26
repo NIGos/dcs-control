@@ -1,4 +1,4 @@
-// Review 2026-12-22, engine-core #1 and #2, each in a process of its own (test_main.exe --child <what>, before any group
+// Review 2026-12-22, engine-core #1 and #2, each in a process of its own (DcsQvCullTests_base.exe --child <what>, before any group
 // runs): what is tested there can end in a process whose threads are all suspended, or latches the engine off for good.
 //   writers    two threads that write code sites with the other threads suspended, at the same time: patch_threads.h
 //              against itself (both PatchModes), the profiler's suspension. Two of them that suspend each

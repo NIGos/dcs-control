@@ -2,7 +2,7 @@
 // effect cache, our compile pipeline against it, and the instancing source
 // edits on the real model shader sources. Inputs are copied into a temp
 // folder first; the originals are only read by the copy.
-// Included from test_main.cpp after Check() is defined.
+// Included from part_models.cpp after Check() is defined.
 #pragma once
 
 #include <wincrypt.h>  // MD5 of a cached effect's recorded source files (StaleDeps)

@@ -8,7 +8,7 @@
 //  - a device proxy's wrapper (ProxyGuard 1 and 0): nothing hooked, the wrapper's table untouched; a wrapper's table
 //    keeps an entry across d3d11's rewrite of the real context's table (why ChainFast runs fully there);
 //  - the D3D meter: refused; no lever, or the kill switch: nothing written, d3d11's table byte for byte as it was.
-// Included from test_main.cpp after r146_test.h (its fake proxy class) and split_filter_test.h (the fake module).
+// Included from the parts (part_*.cpp) after r146_test.h (its fake proxy class) and split_filter_test.h (the fake module).
 #pragma once
 
 #include <d3d11_4.h>  // ID3D11Multithread

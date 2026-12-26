@@ -1,5 +1,5 @@
 // [D3D] HookLean (config.inc kHl*): the set against the code it replaces, on WARP. In QV_PLEAN_ONLY=1.
-// QV_HOOK_LEAN=n (test_main.cpp): the whole suite on the HookLean=n paths.
+// QV_HOOK_LEAN=n (qv_main.h): every part on the HookLean=n paths.
 #pragma once
 
 namespace hleantest {

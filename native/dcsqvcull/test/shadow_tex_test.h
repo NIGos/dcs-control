@@ -4,7 +4,7 @@
 // read set checked against D3DReflect of every shader of every pass, the
 // render-thread query and mask build on a fake DX11Shader, and how the skip
 // composes with shadow batching's grouping.
-// Included from test_main.cpp after shadow_inst_test.h.
+// Included from part_models.cpp after shadow_inst_test.h.
 #pragma once
 
 namespace sttest {

@@ -9,7 +9,7 @@
 //   M2 one hashed byte (or one byte of an exact leaf) changed; M3 a learnt field changed in every use (learnt),
 //   M3b in one use (refused); our own earlier patches in place (still verified); W the grants cover exactly the
 //   bytes each lever writes.
-// Then the payload path on the loader-mapped modules. Included from test_main.cpp after robust_w1b_test.h.
+// Then the payload path on the loader-mapped modules. Included from part_resolve.cpp after robust_w1b_test.h.
 #pragma once
 
 #include <string>

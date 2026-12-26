@@ -2330,7 +2330,7 @@ void StopGrace() {
 
 #include "audio_space_test.h"  // cockpit space, the module's side (namespace audiotest::spacetest)
 
-// Three groups of the suite (test_main.cpp): what reads no clock against a bound, beside other work (kFunctional); the
+// Three groups of the suite (part_audio.cpp): what reads no clock against a bound, beside other work (kFunctional); the
 // 20 s stress, which needs load rather than quiet (kStress: counts well over its floors, no upper bound); and what the
 // wall clock decides (kClock, alone): the overrun and CPU budget shares of a block's time, the ages of a head pose and
 // of an aircraft frame, the stop's grace, the room's cost.

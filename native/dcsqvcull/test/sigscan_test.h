@@ -1,5 +1,5 @@
 // Unit tests for src/sigscan.h. Built standalone by build_sigscan_test.bat
-// (sigscan_test_main.cpp); not part of test_main.cpp.
+// (sigscan_test_main.cpp); not part of DcsQvCullTests.
 //
 //   1. pattern parsing;
 //   2. pattern search in a buffer: function bytes placed at another offset,

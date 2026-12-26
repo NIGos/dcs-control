@@ -12,7 +12,7 @@ std::string ReadAllSources() {
   GetModuleFileNameW(nullptr, p, MAX_PATH);
   std::wstring dir(p);
   dir = dir.substr(0, dir.find_last_of(L"\\/") + 1) + L"..\\src\\";
-  // DCSQV_SRC_DIR overrides the layout (DCS Control's build tree has test_main in <build>\test).
+  // DCSQV_SRC_DIR overrides the layout (DCS Control's build tree has the programs in <build>\test).
   wchar_t env[MAX_PATH] = {};
   const DWORD envLen = GetEnvironmentVariableW(L"DCSQV_SRC_DIR", env, MAX_PATH);
   if (envLen > 0 && envLen < MAX_PATH) {

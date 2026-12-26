@@ -488,7 +488,7 @@ void Groups() {
   if (QvTimingGroup("lstest")) lstest::Run();
   if (QvGroup("r133test")) r133test::Run();  // R133: the recorder's motion vectors (exec-time freshness on WARP, the verify's bracket, dump)
   if (QvGroup("r59map")) r59map::Run();
-  if (QvGroup("r144test")) r144test::Run();  // R144: after the allocator test (it reads the global allocate counters)
+  if (QvGroup("r144test")) r144test::Run();  // R144: never in one program with "allocator slabs" (part_base.cpp), which reads the global allocate counters
 }
 
 }  // namespace

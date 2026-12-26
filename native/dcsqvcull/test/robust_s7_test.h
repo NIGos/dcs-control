@@ -6,7 +6,7 @@
 //   S7c  rs7ctest  terrain counters and diagnostics, empty skip, oracle items, motion probes (edterrainGraphics41,
 //                  dx11backend, Visualizer), with the zone-check refusals
 //   S7d  rs7dtest  g-buffer batching's build check (NGModel, dx11backend, ModelDesc)
-// Included from test_main.cpp after robust_s6_test.h.
+// Included from part_resolve.cpp after robust_s6_test.h.
 #pragma once
 
 #include <fstream>
@@ -30,7 +30,7 @@
 //   M3           a field shifted in every use: learnt, then refused by the compare (never used); M3b in one use only:
 //                refused (the uses disagree);
 //   W            the grants are exactly the slots / bytes written, and a recorded write through them is no violation.
-// Then the payload path on the loader-mapped modules. Included from test_main.cpp after robust_s6_test.h.
+// Then the payload path on the loader-mapped modules. Included from part_resolve.cpp after robust_s6_test.h.
 
 
 namespace rs7atest {
@@ -359,7 +359,7 @@ void Run() {
 //   M0 restamp;  M1 a relied-on function moved (callers, vtable slot, .pdata follow): found there; M2 one hashed or
 //   leaf byte changed: refused, naming it; M3 a field shifted in every use: learnt, then refused by the compare;
 //   W            the grants are exactly the slots written (8 bytes each).
-// Then the payload path on the loader-mapped modules. Included from test_main.cpp after robust_s6_test.h.
+// Then the payload path on the loader-mapped modules. Included from part_resolve.cpp after robust_s6_test.h.
 
 
 namespace rs7btest {
@@ -566,7 +566,7 @@ void Run() {
 //             dependency of edterrainGraphics41 is Forbidden and the terrain levers refuse (the protection never
 //             depends on finding the helper), while the dx11backend / Visualizer probes still resolve;
 //   W         the writes go only to the verified slots (8-byte grants); a write past them is a ledger violation.
-// Then the payload path on the loader-mapped modules. Included from test_main.cpp after robust_s6_test.h.
+// Then the payload path on the loader-mapped modules. Included from part_resolve.cpp after robust_s6_test.h.
 
 
 namespace rs7ctest {
