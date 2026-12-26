@@ -97,7 +97,7 @@ public static class ProfileMigrations
     /// Released and its version, with its tag's time.</summary>
     private static readonly DateTime Released071 = new(2026, 11, 27, 0, 21, 39, DateTimeKind.Utc), Released075 = new(2026, 12, 7, 13, 42, 59, DateTimeKind.Utc),
         Released076 = new(2026, 12, 12, 10, 27, 25, DateTimeKind.Utc),
-        ReleasedAfter081 = new(2026, 12, 25, 0, 0, 0, DateTimeKind.Utc);
+        ReleasedAfter081 = new(2026, 12, 26, 6, 0, 0, DateTimeKind.Utc);
 
     private static readonly string[] KeysAfter081 =
         ["evenLightsCity", "evenLightsStars", "evenLightsSun", "quadHeadFocus", "quadHeadYawGain", "quadHeadPitchGain", "quadHeadYawDeadzone", "quadHeadPitchDeadzone",
