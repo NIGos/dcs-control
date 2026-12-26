@@ -282,8 +282,10 @@ static class InterfaceTests
             var constants = json.RootElement.GetProperty("constants");
             var kinds = constants.GetProperty("kinds").EnumerateArray().Select(x => x.GetString()).ToArray();
             if (!kinds.SequenceEqual(["function", "function", "function", "function", "function", "object", "object"])) mismatches.Add("the Node-tested rules are not all in <uses-rules> regions: " + string.Join(",", kinds));
-            var quest = JsonData.ProfileNode(HeadsetRoute.WithQuest3Focus(new VrProfile()));
-            var uiFocus = constants.GetProperty("quest3Focus").EnumerateObject().ToArray(); Require(uiFocus.Length == 7, "QUEST3_FOCUS keys: " + uiFocus.Length);
+            // From a focus moved by hand: the position is one of the values a headset starts with.
+            var moved = new VrProfile { QuadVerticalOffset = -.25, QuadHorizontalOffset = -.3 };
+            var quest = JsonData.ProfileNode(HeadsetRoute.WithQuest3Focus(moved));
+            var uiFocus = constants.GetProperty("quest3Focus").EnumerateObject().ToArray(); Require(uiFocus.Length == 9, "QUEST3_FOCUS keys: " + uiFocus.Length);
             foreach (var item in uiFocus)
             {
                 var csValue = quest[item.Name]; var uiValue = item.Value;
@@ -291,12 +293,12 @@ static class InterfaceTests
                 if (!same) mismatches.Add($"QUEST3_FOCUS.{item.Name}: UI={item.Value.GetRawText()} C#={csValue}");
             }
             // Every field HeadsetRoute.WithQuest3Focus changes is in the page's object (the object may not miss one).
-            var csChanged = new[] { "foveaSource", "gaze", "foveaWidth", "foveaHeight", "peripheralScale", "quadFocusScale", "quadEdgeBlend" };
-            var csDefault = JsonData.ProfileNode(new VrProfile());
+            var csChanged = new[] { "foveaSource", "gaze", "foveaWidth", "foveaHeight", "peripheralScale", "quadFocusScale", "quadEdgeBlend", "quadVerticalOffset", "quadHorizontalOffset" };
+            var csDefault = JsonData.ProfileNode(moved);
             foreach (var key in csChanged.Where(k => quest[k]?.ToJsonString() != csDefault[k]?.ToJsonString()))
                 if (!constants.GetProperty("quest3Focus").TryGetProperty(key, out _)) mismatches.Add($"QUEST3_FOCUS lacks {key}, which WithQuest3Focus sets");
             var uiRates = constants.GetProperty("quest3Refresh").EnumerateArray().Select(x => x.GetDouble()).ToArray();
-            var pro = JsonData.ProfileNode(HeadsetRoute.WithQuestProFocus(new VrProfile()));
+            var pro = JsonData.ProfileNode(HeadsetRoute.WithQuestProFocus(moved));
             foreach (var item in constants.GetProperty("questProFocus").EnumerateObject())
                 if (!(item.Value.ValueKind == System.Text.Json.JsonValueKind.String ? item.Value.GetString() == pro[item.Name]?.ToString() : pro[item.Name] is { } n && Math.Abs(item.Value.GetDouble() - (double)n) < 1e-9)) mismatches.Add($"QUESTPRO_FOCUS.{item.Name}: UI={item.Value.GetRawText()} C#={pro[item.Name]}");
             // Link and a SteamVR headset start from the values C# gives them (HeadsetRoute.WithMetaLinkFocus, WithSteamVrHeadsetFocus).
@@ -305,7 +307,7 @@ static class InterfaceTests
                 var given = JsonData.ProfileNode(first);
                 foreach (var item in constants.GetProperty("routeFocus").GetProperty(id).EnumerateObject())
                     if (!(item.Value.ValueKind == System.Text.Json.JsonValueKind.String ? item.Value.GetString() == given[item.Name]?.ToString() : given[item.Name] is { } n && Math.Abs(item.Value.GetDouble() - (double)n) < 1e-9)) mismatches.Add($"ROUTE_FOCUS.{id}.{item.Name}: UI={item.Value.GetRawText()} C#={given[item.Name]}");
-                if (constants.GetProperty("routeFocus").GetProperty(id).EnumerateObject().Count() != 7) mismatches.Add("ROUTE_FOCUS." + id + " misses a value");
+                if (constants.GetProperty("routeFocus").GetProperty(id).EnumerateObject().Count() != 9) mismatches.Add("ROUTE_FOCUS." + id + " misses a value");
             }
             if (!constants.GetProperty("questProRefresh").EnumerateArray().Select(x => x.GetDouble()).SequenceEqual(ProfileValidation.QuestProRefreshHz)) mismatches.Add("QUESTPRO_REFRESH differs from ProfileValidation.QuestProRefreshHz");
             if (!uiRates.SequenceEqual(ProfileValidation.Quest3RefreshHz)) mismatches.Add($"QUEST3_REFRESH: UI={string.Join(",", uiRates)} C#={string.Join(",", ProfileValidation.Quest3RefreshHz)}");
@@ -340,6 +342,16 @@ static class InterfaceTests
             }
             Require(mismatches.Count == 0, "The page differs from C#:\n  " + string.Join("\n  ", mismatches));
         });
+        Test("The headset button follows the headset software after an edit, as the checks do (Node)", () =>
+        {
+            var page = File.ReadAllText(Path.Combine(workspace, "src/DcsVr.App/ui/page.js")); var start = page.IndexOf("function applyChanged(r) {", StringComparison.Ordinal);
+            var rule = page[start..(page.IndexOf("\n}", start, StringComparison.Ordinal) + 2)];
+            const string setup = "let drawn = null, engineStatus = null; const renderAddOns = () => {}, renderFeatures = () => {}, renderEngine = () => {}, renderEdits = () => {}, updateControls = () => { drawn = state.activeRoute?.route; }; let profile, state = {activeRoute:{route:'SteamVr'}};\n";
+            if (InPageRules(setup + rule, "[[{issues:[],activeRoute:{route:null}}, null], [{issues:[],activeRoute:{route:'VirtualDesktop'}}, 'VirtualDesktop'], [{issues:[]}, 'VirtualDesktop'], [{invalidated:true}, 'VirtualDesktop']].map(([reply, want]) => { applyChanged(reply); return drawn === want; })") is not { } output) { Skip("node is not on PATH"); return; }
+            Require(output == "[true,true,true,true]", output);
+            // The reply carries the look at this PC its checks were made with.
+            Require(SourceOf("DcsVr.App", "WebBridge").Contains("issues, activeRoute = new { route = route.Id", StringComparison.Ordinal), "the reply to an edit names the route");
+        });
         Test("Checks: every issue code ProfileValidation and the bridge emit has a title and a way to its fix in app.js", () =>
         {
             // Without an entry a check shows under the generic title "Profile" with no button (CHECK_INFO, checkItems).
@@ -372,6 +384,33 @@ static class InterfaceTests
                 Require(node.ExitCode == 0, "node: " + error.Result); return output.Result;
             }
         }
+        Test("Guided setup looks at a headset as often as it likes: a Pimax still gets its own focus back (Node)", () =>
+        {
+            var features = File.ReadAllText(Path.Combine(workspace, "src/DcsVr.App/ui/features.js"));
+            const string own = "{runtime:'Pimax', quadViews:'QuadViewsFoveated', foveaSource:'Profile', gaze:'EyeTracked', foveaWidth:.4, foveaHeight:.3, peripheralScale:.25, quadFocusScale:1.3, quadEdgeBlend:.1, headsetRefreshHz:144}";
+            const string run = """
+                ;process.stdout.write(JSON.stringify(['VirtualDesktop','QuestPro','MetaLink','SteamVr'].map(away => {
+                  const keys = ['runtime','foveaSource','gaze','foveaWidth','foveaHeight','peripheralScale','quadFocusScale','quadEdgeBlend','headsetRefreshHz'], seen = p => keys.map(k => p[k]).join(' ');
+                  preVdFocus = null; const p = {...OWN}, want = seen(p); switchRoute(p, away);
+                  const none = gazeBefore(p, away), choice = {route:'Pimax', features:{quad:true}, gaze:gazeBefore(p, 'Pimax')};
+                  const preview = seen(withFeatures(p, choice)), next = seen(withFeatures(p, choice));
+                  switchRoute(p, 'Pimax');
+                  return none === null && preview === want && next === want && seen(p) === want && gazeBefore(p, 'Pimax') === null ? '' : [away, none, preview, next, seen(p)].join(' | ');
+                })));
+                """;
+            ProcessStartInfo start = new("node") { UseShellExecute = false, RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true, CreateNoWindow = true };
+            Process node;
+            try { node = Process.Start(start)!; } catch (System.ComponentModel.Win32Exception e) when (e.NativeErrorCode == 2) { Skip("node is not on PATH"); return; }
+            using (node)
+            {
+                var output = node.StandardOutput.ReadToEndAsync(); var error = node.StandardError.ReadToEndAsync();
+                node.StandardInput.Write(features + "\nvar state = null, lastProvider = 'QuadViewsFoveated', lastFrameGen = 'Nvidia', FEATURES = [['quad']], clone = structuredClone, quad = p => p.quadViews === 'QuadViewsFoveated', nr = p => p.neuralRendering;\nconst OWN = " + own + run);
+                node.StandardInput.Close();
+                if (!node.WaitForExit(30000)) { node.Kill(true); throw new Exception("node timed out"); }
+                Require(node.ExitCode == 0, "node: " + error.Result);
+                Require(output.Result == "[\"\",\"\",\"\",\"\"]", output.Result);
+            }
+        });
         Test("A recorded key: the page takes AltGr as Alt, as every part that reads the keys does (Node)", () =>
         {
             // native/dcsqvcull/src/dcsvr_keys.h: AltGr is Right Alt with a Left Ctrl of Windows' own, and counts as Alt alone.

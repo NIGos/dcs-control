@@ -620,6 +620,15 @@ static class DlssTests
             Require(Has(fixes, "dlss-improvements-dlss", With("\"TAA\"")) && !Has(fixes, "dlss-improvements-dlss", With("\"DLSS\"")) && !Has(fixes, "dlss-improvements-dlss", With(null))
                 && Has(fixes with { EngineOptimizations = false }, "dlss-improvements-dlss", With("\"TAA\"")) && Has(fixes with { EngineOptimizations = false, Desktop = true }, "dlss-improvements-dlss", With("\"TAA\"")),
                 "DLSS improvements: warned only when DCS's Upscaling is known not to be DLSS (with or without Engine Optimizations, in VR or on a monitor)");
+            // Without an NVIDIA RTX card DCS's DLSS cannot be turned on: the card is named, not the DCS setting.
+            var adapters = GpuInfo.Adapters;
+            try
+            {
+                GpuInfo.Adapters = () => [new("AMD Radeon RX 7900 XTX", "AMD", "32.0.1.0")];
+                foreach (var (p, code) in new[] { (on, "periphery-preset-dlss"), (fixes, "dlss-improvements-dlss") })
+                    Require(ProfileValidation.Validate(p, With("\"FSR\"")).Single(i => i.Code == code) is { Severity: IssueSeverity.Warning } card && card.Message.Contains("needs an NVIDIA RTX graphics card; this PC has AMD Radeon RX 7900 XTX.") && !card.Message.Contains("DLAA"), code + " on a Radeon");
+            }
+            finally { GpuInfo.Adapters = adapters; }
             var vapourOnly = fixes with { DlssEdgeRepair = false, DlssLightMotion = false, DlssEdgeRepairGlass = false, DlssEdgeRepairEffects = true };
             Require(new[] { fixes, fixes with { EngineOptimizations = false }, fixes with { EngineOptimizations = false, Desktop = true }, vapourOnly with { EngineOptimizations = false } }.All(x => x.UsesDlssImprovements
                     && !ProfileValidation.Validate(x).Any(i => i.Code.StartsWith("dlss-improvements") || i.Code is "edge-trails-needs" or "dlss-auto-exposure-needs"))

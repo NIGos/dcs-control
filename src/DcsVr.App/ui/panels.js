@@ -93,7 +93,7 @@ const dcsSetting = key => String(state?.inventory?.dcsSettings?.[key] ?? '').rep
 const dlssOffInDcs = p => { const upscaling = dcsSetting('graphics.Upscaling'); return Boolean(upscaling && upscaling !== 'dlss' && dcsSetting('graphics.AA') !== 'dlaa' && (p.desktop || !nr(p) && !foveatedSr(p))); };
 /** What keeps a feature that is on (or a whole tab) from running: [text, setting to open], else null. */
 function groupNeed(id, p) {
-  if (p && id === 'dlss') return dlssOffInDcs(p) ? ['DLSS is off in DCS, so these settings do nothing now. In DCS, set Anti-aliasing to DLAA or Upscaling to DLSS.'] : null;
+  if (p && id === 'dlss') return dlssOffInDcs(p) ? [state?.gpu?.nvidiaRtx === false ? `DLSS needs an NVIDIA RTX graphics card, so these settings do nothing here. This PC has ${state.gpu.names}.` : 'DLSS is off in DCS, so these settings do nothing now. In DCS, set Anti-aliasing to DLAA or Upscaling to DLSS.'] : null;
   if (!p || p.desktop) return null; const vd = noEyes(p), quadNeed = ['Needs the bundled Quad Views.','quadViews'];
   const eyes = vd ? [NO_EYES] : p.quadViews === 'None' ? ['Needs Quad Views.','quadViews'] : ['Needs eye tracking.','gaze'];
   if (id === 'fsr') return p.quadViews === 'None' ? null : ['Works without Quad Views only.','quadViews'];

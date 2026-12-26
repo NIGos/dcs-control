@@ -101,7 +101,7 @@ internal sealed partial class WebBridge
     {
         var presets = Presets; var name = PresetStore.Clean(data.GetProperty("name").GetString());
         if (!presets.Exists(name)) throw new InvalidDataException($"The preset {name} no longer exists.");
-        lock (_draftLock) { _profile = service.LoadProfile(presets.PathOf(name), keepDeveloper: _profile.DeveloperOptions); presets.SetActive(name); presets.KeepOpened(name); _presetHeld = false; Drafts.Save(_profile, _dcs, _options); }
+        lock (_draftLock) { _profile = service.LoadProfile(presets.PathOf(name), keepDeveloper: _profile.DeveloperOptions, keepErrors: true); presets.SetActive(name); presets.KeepOpened(name); _presetHeld = false; Drafts.Save(_profile, _dcs, _options); }
         Invalidate(); _status = $"Preset {name} loaded. Launch DCS applies it.";
     }
     private void RenamePreset(JsonElement data)
@@ -130,7 +130,7 @@ internal sealed partial class WebBridge
         {
             object? Content(string? path)
             {
-                try { return path is not null && File.Exists(path) ? JsonData.ProfileNode(service.LoadProfile(path, keepDeveloper: developer)) : null; }
+                try { return path is not null && File.Exists(path) ? JsonData.ProfileNode(service.LoadProfile(path, keepDeveloper: developer, keepErrors: true)) : null; }
                 catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException or JsonException or NotSupportedException or ArgumentException) { return null; }
             }
             return new { items = presets.List().Select(name => new { name, profile = Content(presets.PathOf(name)) }).ToArray(), opened = Content(active is null ? null : presets.OpenedPath(active)) };

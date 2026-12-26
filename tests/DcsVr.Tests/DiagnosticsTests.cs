@@ -58,6 +58,17 @@ static class DiagnosticsTests
             Diagnostics.CreatePackage(new(null, managed, options, exe, RuntimeKind.VirtualDesktop, local, Path.Combine(root, "diag/roaming")), "{\"report\":1}", vdZip, headsetNow);
             using (var vdArchive = System.IO.Compression.ZipFile.OpenRead(vdZip))
                 Require(!vdArchive.Entries.Any(e => e.FullName.StartsWith("pimax/", StringComparison.OrdinalIgnoreCase)) && vdArchive.Entries.Any(e => e.FullName == "dcs/Logs/dcs.log"), "VD route: no Pimax logs, the rest as on Pimax");
+            // The headset was changed on the page after the flight: the logs of the one that flew go in too.
+            var steamVr = Make("diag/steam/config/steamvr.vrsettings", "{ }"); Make("diag/steam/logs/vrserver.txt", "server");
+            string[] Taken(string file, RuntimeKind page, bool steamHeadset, VrProfile? flown)
+            {
+                Diagnostics.CreatePackage(new(null, managed, options, exe, page, local, Path.Combine(root, "diag/roaming"), steamVr, SteamVrHeadset: steamHeadset, Applied: flown), "{}", zip + file, headsetNow);
+                using var made = System.IO.Compression.ZipFile.OpenRead(zip + file);
+                return [.. new[] { "pimax/", "steamvr/" }.Where(folder => made.Entries.Any(e => e.FullName.StartsWith(folder, StringComparison.Ordinal)))];
+            }
+            Require(Taken(".a.zip", RuntimeKind.Pimax, false, new VrProfile { Runtime = RuntimeKind.SboysSteamVr, SteamVrHeadset = true }).SequenceEqual(["pimax/", "steamvr/"]), "flew on SteamVR, the page is on Pimax again");
+            Require(Taken(".b.zip", RuntimeKind.VirtualDesktop, false, new VrProfile()).SequenceEqual(["pimax/"]), "flew on Pimax, the page is on a Quest");
+            Require(Taken(".c.zip", RuntimeKind.SboysSteamVr, true, null).SequenceEqual(["steamvr/"]) && Taken(".d.zip", RuntimeKind.Pimax, false, new VrProfile()).SequenceEqual(["pimax/"]), "the same headset: as before");
             string Read(string name) { using var reader = new StreamReader(archive.GetEntry(name)!.Open()); return reader.ReadToEnd(); }
             var summary = Read("summary.txt");
             Require(summary.Contains("CHANGED since the last flight") && summary.Contains("[DcsQvCull.log] 16:30:01.100 hotkey: engine optimizations OFF") && summary.Contains("(fps -27.9%)")

@@ -56,7 +56,7 @@ public static class Readiness
             Add("route-mismatch", running.SteamVrHeadset || profile.OnSteamVrHeadset || profile.OnMetaLink ? CheckState.Warning : CheckState.Error, "Headset route", running.Summary + " This profile uses " + HeadsetRoute.Describe(profile) + ". Change the headset in the top bar, or close the other headset software.");
         else if (running.Runs(profile)) Add("route-mismatch", CheckState.Pass, "Headset route", running.Summary);
         else if (profile.Runtime == RuntimeKind.VirtualDesktop && !profile.OnMetaLink && !profile.Desktop)
-            Add("virtual-desktop", CheckState.Warning, "Virtual Desktop", "Virtual Desktop is not streaming through VDXR. Connect the Quest, and set OpenXR Runtime to VDXR in the Streamer app.", "virtualdesktop");
+            Add("virtual-desktop", CheckState.Warning, "Virtual Desktop", running.PimaxBesideVirtualDesktop ? running.Summary : "Virtual Desktop is not streaming through VDXR. Connect the Quest, and set OpenXR Runtime to VDXR in the Streamer app.", "virtualdesktop");
         if (inventory.DcsExecutable?.Contains(@"\steamapps\", StringComparison.OrdinalIgnoreCase) == true)
             Add("steam-relaunch", CheckState.Manual, "Steam edition launch", "Keep Steam running and start DCS with Launch DCS in this app. DCS then starts with this profile instead of restarting through Steam without it.");
         if (profile.KeepDcsLauncher && LaunchSafety.LauncherRestartBlocked)
@@ -121,7 +121,9 @@ public static class Readiness
             var relative = json.RootElement.GetProperty("runtime").GetProperty("library_path").GetString();
             var dll = Path.GetFullPath(relative ?? throw new InvalidDataException("Runtime library path is empty."), Path.GetDirectoryName(manifest)!);
             if (!NativeBinary.IsX64(dll)) throw new InvalidDataException("The selected runtime library is missing or is not x64: " + dll);
-            Add("runtime", CheckState.Pass, "Selected OpenXR runtime", manifest! + " → " + dll);
+            // DCS's OpenXR loader opens the runtime's file as it opens the layers' (LayerLocation): plain ASCII paths only.
+            if (LayerLocation.IsAscii(manifest!) && LayerLocation.IsAscii(dll)) Add("runtime", CheckState.Pass, "Selected OpenXR runtime", manifest! + " → " + dll);
+            else Add("runtime", CheckState.Warning, "Selected OpenXR runtime", manifest! + " → " + dll + ". DCS's OpenXR loader cannot open a path with accents or other letters outside plain English, so DCS does not find the headset. Install the headset's software (for SteamVR: in another Steam library) in a folder without them.", HeadsetRoute.RuntimeGuide(profile));
         }
         catch (Exception e) when (e is IOException or InvalidDataException or UnauthorizedAccessException or JsonException or KeyNotFoundException or ArgumentException or InvalidOperationException)
         { Add("runtime", CheckState.Error, "Selected OpenXR runtime", e.Message, HeadsetRoute.RuntimeGuide(profile)); }

@@ -10,14 +10,20 @@ public static class SystemPaths
 {
     /// <summary>The Saved Games known folder (FOLDERID_SavedGames), which may be redirected to another drive; falls
     /// back to %USERPROFILE%\Saved Games.</summary>
-    public static string SavedGames()
+    public static string SavedGames() => KnownFolder(new("4C5C32FF-BB9D-43B0-B5B4-2D72E54EAAA4")) ?? DefaultSavedGames;
+
+    /// <summary>The Downloads known folder (FOLDERID_Downloads), which may be moved to another drive too; falls back to
+    /// %USERPROFILE%\Downloads.</summary>
+    public static string Downloads() => KnownFolder(new("374DE290-123F-4565-9164-39C4925E467B"))
+        ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads");
+
+    private static string? KnownFolder(Guid id)
     {
-        var id = new Guid("4C5C32FF-BB9D-43B0-B5B4-2D72E54EAAA4");
         var pointer = IntPtr.Zero;
         try { if (SHGetKnownFolderPath(ref id, 0x4000 /* KF_FLAG_DONT_VERIFY */, IntPtr.Zero, out pointer) == 0 && Marshal.PtrToStringUni(pointer) is { Length: > 0 } path) return path; }
         catch (Exception e) when (e is DllNotFoundException or EntryPointNotFoundException) { }
         finally { if (pointer != IntPtr.Zero) Marshal.FreeCoTaskMem(pointer); }
-        return DefaultSavedGames;
+        return null;
     }
 
     /// <summary>%USERPROFILE%\Saved Games, the location when the known folder is not redirected.</summary>

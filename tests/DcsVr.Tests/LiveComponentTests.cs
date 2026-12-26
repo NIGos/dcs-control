@@ -733,6 +733,18 @@ static class LiveComponentTests
             f.Service.SyncApplied(original, inventory); Require(Model(File.ReadAllText(ini)) == "1", "launched with Original again");
             Require(f.Service.RestoreOriginals().Complete && f.Service.Originals.Status() is { Count: 0, State: "clean" });
         });
+        Test("Round focus area changed in flight: DLSS 5's edge fade keeps the shape Quad Views runs with until the next launch", () =>
+        {
+            if (RealNeuralRuntime() is not { } real) { Skip("no signed nvngx_dlssnr.dll (set DCSVR_TEST_NEURAL_PATH)"); return; }
+            var f = E2e("live-round-focus"); var inventory = E2eInventory(f); f.Service.RememberNeuralRuntime(real);
+            var draft = ProfileValidation.ResolveFeatures(LiveDraft() with { NeuralRendering = true, NeuralRuntimePath = null });
+            CheekyRuntime(f, CheekyReloads()); f.Service.SyncApplied(draft, inventory);
+            var ini = LiveEntry(f, LiveSettings.NeuralFile).Path; string Roundness() => IniFile.Parse(File.ReadAllText(ini))["CheekyFoveatedDLSS.NrRoundness"];
+            Require(draft is { UsesNeuralEdgeFade: true, QuadRoundFocus: true } && Roundness() == "1", "launched round, with the edge fade: " + Roundness());
+            var changed = draft with { QuadRoundFocus = false }; var result = WhileDcsRuns(f, () => f.Service.ApplyLive(changed, inventory));
+            Require(result.Waiting.SequenceEqual(["quadRoundFocus"]) && result.Written.Count == 0 && Roundness() == "1", "waits as a whole: " + result.Message + " " + Roundness());
+            f.Service.SyncApplied(changed, inventory); Require(Roundness() == "0", "the next launch takes it");
+        });
         Test("Live phase 2: Cheeky's DLSS 5 tuning is written live into its own INI, its saves tolerated, a dropped value written once more", () =>
         {
             var f = E2e("live-cheeky"); var draft = LiveCheekyDraft(); var inventory = E2eInventory(f);

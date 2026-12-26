@@ -67,13 +67,13 @@ const HEADSETS = [['Pimax','Pimax headset','Connected through Pimax Play'],['Sbo
 const routeName = p => HEADSETS.find(h => h[0] === (p.desktop ? 'Desktop' : headsetOf(p)))?.[1] ?? 'Pimax headset';
 // <uses-rules>
 /** Quest 3 starting focus values, the same as C# HeadsetRoute.WithQuest3Focus (fixed focus 0.55 × 0.75, periphery 0.40). */
-const QUEST3_FOCUS = {foveaSource:'Profile', gaze:'Fixed', foveaWidth:.55, foveaHeight:.75, peripheralScale:.4, quadFocusScale:1, quadEdgeBlend:.2};
+const QUEST3_FOCUS = {foveaSource:'Profile', gaze:'Fixed', foveaWidth:.55, foveaHeight:.75, peripheralScale:.4, quadFocusScale:1, quadEdgeBlend:.2, quadVerticalOffset:0, quadHorizontalOffset:0};
 /** Quest 3 refresh rates in Virtual Desktop, the only ones the VD route accepts (C# ProfileValidation.Quest3RefreshHz); its slider snaps to them. */
 const QUEST3_REFRESH = [72, 80, 90, 120];
 /** The Quest 3 rate nearest to hz (144 becomes 120). */
 const questRefresh = (hz, rates = QUEST3_REFRESH) => rates.reduce((best, r) => Math.abs(r - hz) < Math.abs(best - hz) ? r : best);
 /** The same for a Quest Pro (C# HeadsetRoute.WithQuestProFocus, ProfileValidation.QuestProRefreshHz): the focus follows the eyes, 90 Hz at most. */
-const QUESTPRO_FOCUS = {foveaSource:'Profile', gaze:'EyeTracked', foveaWidth:.5, foveaHeight:.5, peripheralScale:.4, quadFocusScale:1, quadEdgeBlend:.2};
+const QUESTPRO_FOCUS = {foveaSource:'Profile', gaze:'EyeTracked', foveaWidth:.5, foveaHeight:.5, peripheralScale:.4, quadFocusScale:1, quadEdgeBlend:.2, quadVerticalOffset:0, quadHorizontalOffset:0};
 const QUESTPRO_REFRESH = [72, 80, 90];
 const questRates = p => p.questPro ? QUESTPRO_REFRESH : QUEST3_REFRESH;
 /** The starting focus values of each route without Pimax Play (C# HeadsetRoute.WithQuest3Focus, WithQuestProFocus, WithMetaLinkFocus, WithSteamVrHeadsetFocus). */
@@ -103,6 +103,8 @@ function switchRoute(p, target) {
     Object.assign(p, before || (target === 'Pimax' ? {foveaSource:'PimaxPlay', gaze:'EyeTracked'} : {foveaSource:'PimaxPlay'}));
   }
 }
+/** The focus movement that goes back to a Pimax with the rest of the focus from before; null when there is none to give back. */
+const gazeBefore = (p, target) => noPimax(p) && ['Pimax','SboysSteamVr'].includes(target) ? preVdFocus?.gaze ?? null : null;
 /** Profile name and id follow the route and the features, e.g. "Pimax · Quad Views + DLSS 5 + Frame generation + CPU Boost". */
 function deriveIdentity(p) {
   if (p.desktop) return {id:'desktop-optimizations',name:'Optimizations only'};  const route = routeOf(p).name, parts = [];
@@ -117,7 +119,8 @@ function deriveIdentity(p) {
 function withFeatures(source, {route, features, gaze}) {
   const p = clone(source);
   if (route === 'Desktop') p.desktop = true;
-  else if (route) { p.desktop = false; switchRoute(p, route); }
+  // This is a copy, and guided setup makes several: the focus to give back is not used up by it.
+  else if (route) { const kept = preVdFocus; p.desktop = false; switchRoute(p, route); preVdFocus ??= kept; }
   if (gaze) p.gaze = gaze;
   for (const [key] of FEATURES) setFeature(p, key, Boolean(features[key]));
   return Object.assign(p, deriveIdentity(p));

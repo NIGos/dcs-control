@@ -508,7 +508,9 @@ public sealed partial class ControlService(string distributionRoot, string state
     /// file, DLSS 5 runtime file, alternative Quad Views provider and developer payload stay only where this profile has
     /// the same path (<see cref="VrProfile.WithoutForeignPaths"/>); the names of the ones left out go to
     /// <paramref name="left"/> and <paramref name="log"/>.</param>
-    public VrProfile LoadProfile(string path, bool keepDeveloper = true, bool imported = false, Action<string>? log = null, VrProfile? current = null, ICollection<string>? left = null)
+    /// <param name="keepErrors">A preset of the pilot's: opened with the errors Checks lists, as the draft is
+    /// (<see cref="DraftStore.Load"/>), so they can be put right. Launch DCS has its own check.</param>
+    public VrProfile LoadProfile(string path, bool keepDeveloper = true, bool imported = false, Action<string>? log = null, VrProfile? current = null, ICollection<string>? left = null, bool keepErrors = false)
     {
         // Settled exactly like the interface's feature checklist, so a combination it fixes by itself is not an error here.
         VrProfile loaded;
@@ -525,6 +527,7 @@ public sealed partial class ControlService(string distributionRoot, string state
             if (leftOut.Count > 0) log?.Invoke("Import: not taken from the file, to be selected on this PC: " + string.Join(", ", leftOut));
         }
         var p = ProfileValidation.ResolveFeatures(loaded.ForImport(keepDeveloper));
+        if (keepErrors) return p.SchemaVersion == 1 ? p : throw new InvalidDataException("Unsupported profile version.");
         // A missing or wrong DLSS 5 runtime file is shown on the Checks list instead of blocking the load, so the profile
         // can be opened and the file chosen again on the DLSS page.
         var errors = ProfileValidation.Validate(p, checkRuntimeIdentity: false).Where(i => i.Severity == IssueSeverity.Error && i.Code is not ("neural-runtime" or "neural-runtime-identity")).ToArray();

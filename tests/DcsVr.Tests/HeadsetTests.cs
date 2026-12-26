@@ -466,6 +466,18 @@ static class HeadsetTests
             // Detection shows Pimax Play's own labels and values, not converted fractions.
             Require(result.Detected.Single(d => d.Label == "L-Eye Right → Center").Value == "10%" && result.Detected.Single(d => d.Label == "Center Resolution").Value == "113%" && result.Detected.All(d => d.Label != "Focus width"));
             Require(!ProfileValidation.Validate(p).Any(i => i.Code == "peripheral-scale"));
+            // Sboys runs headsets without eye tracking too: Fixed on this route is the pilot's choice and stays.
+            var kept = SetupDetection.Detect(p with { Gaze = GazeMode.Fixed }, inventory, sources);
+            Require(kept.Profile.Gaze == GazeMode.Fixed && kept.Detected.All(d => d.Field != "gaze") && kept.Notes.Any(n => n.StartsWith("Focus movement stays Fixed.", StringComparison.Ordinal)), "Fixed stays: " + kept.Profile.Gaze);
+            Require(SetupDetection.Detect(p, inventory, sources).Profile.Gaze == GazeMode.EyeTracked, "Eye tracked stays too");
+        });
+        Test("The DLSS 5 file is looked for in the Downloads folder Windows names, also when it was moved", () =>
+        {
+            // The registry's own entry, as Explorer's Location page writes it (%USERPROFILE%\Downloads unless moved).
+            using var folders = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders");
+            var named = folders?.GetValue("{374DE290-123F-4565-9164-39C4925E467B}") as string ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads");
+            Require(new DetectionSources().NeuralRuntimeFolders[0].Equals(named, StringComparison.OrdinalIgnoreCase), "Downloads");
+            Require(SystemPaths.SavedGames().Length > 3 && Path.IsPathRooted(SystemPaths.SavedGames()), "Saved Games is still found");
         });
         Test("Setup detection never infers the Pimax route from Pimax Play alone", () =>
         {
@@ -576,10 +588,20 @@ static class HeadsetTests
             var both = SetupDetection.Detect(new VrProfile { QuadViews = QuadProvider.QuadViewsFoveated }, new InventorySnapshot { VirtualDesktopRuntime = Vdxr },
                 sources with { ProcessRunning = name => name is "VirtualDesktop.Streamer" or "pi_server" });
             Require(both.Active.Route is null && both.Profile.Runtime == RuntimeKind.Pimax && both.Notes.Any(n => n.Contains("both running")), "VD and Pimax Play both running: ambiguous");
+            try
+            {
+                Readiness.ActiveRouteProvider = () => both.Active;
+                var beside = Readiness.Check(detected, new() { VirtualDesktopRuntime = Vdxr }, new ControlService(root, Path.Combine(root, "vd-route/state4"))).Checks.Single(c => c.Id == "virtual-desktop");
+                Require(beside.State == CheckState.Warning && beside.Detail.Contains("both running") && !beside.Detail.Contains("not streaming"), "Checks names Pimax Play, not VDXR: " + beside.Detail);
+            }
+            finally { Readiness.ActiveRouteProvider = previous; }
             // The refresh rate of another headset (144 Hz) moves to the nearest Quest 3 rate, so the detected profile validates.
             var fromPimax = SetupDetection.Detect(new VrProfile { QuadViews = QuadProvider.QuadViewsFoveated, HeadsetRefreshHz = 144 }, new InventorySnapshot { VirtualDesktopRuntime = Vdxr }, sources);
             Require(fromPimax.Profile.HeadsetRefreshHz == 120 && fromPimax.Detected.Any(d => d.Field == "headsetRefreshHz") && !ProfileValidation.Validate(fromPimax.Profile).Any(i => i.Code == "vd-refresh"), "144 Hz snapped to 120 Hz");
             Require(HeadsetRoute.NearestQuest3RefreshHz(85) == 80 && HeadsetRoute.NearestQuest3RefreshHz(60) == 72 && HeadsetRoute.NearestQuest3RefreshHz(100) == 90 && HeadsetRoute.NearestQuest3RefreshHz(90) == 90, "nearest Quest 3 rate (lower on a tie)");
+            // Another streaming program's runtime file, set by hand, stays and is named.
+            string[] Notes(string? file) => [.. SetupDetection.Detect(detected with { RuntimeManifestPath = file }, new InventorySnapshot { VirtualDesktopRuntime = Vdxr }, sources).Notes.Where(n => n.Contains("OpenXR runtime file"))];
+            Require(Notes(@"C:\Program Files\PICO Connect\pico_openxr.json") is [var pico] && pico.Contains("(PICO)") && Notes(null).Length == 0 && Notes(Vdxr).Length == 0, "PICO's runtime file is named");
             // Detecting again on a VD profile keeps the focus tuned in the headset; only the route change sets the starting values.
             var tuned = detected with { FoveaWidth = .62, FoveaHeight = .8, PeripheralScale = .35, HeadsetRefreshHz = 90 };
             var again = SetupDetection.Detect(tuned, new InventorySnapshot { VirtualDesktopRuntime = Vdxr }, sources).Profile;
@@ -678,6 +700,15 @@ static class HeadsetTests
             var tuned = toSteam with { FoveaWidth = .6, Gaze = GazeMode.EyeTracked };
             Require(SetupDetection.Detect(tuned, pc, index).Profile is { FoveaWidth: .6, Gaze: GazeMode.EyeTracked, SteamVrHeadset: true }, "a tuned focus survives");
             Require(SetupDetection.Detect(toLink with { FoveaHeight = .8 }, pc, meta).Profile is { FoveaHeight: .8, MetaLink: true }, "also over Link");
+            // With Quad Views off as well, as in the headset menu, and said only when something uses the focus.
+            var streamed = none with { ProcessRunning = name => name == "VirtualDesktop.Streamer", ActiveOpenXrRuntime = () => Vdxr };
+            foreach (var (sources, name) in new[] { (index, "SteamVR headset"), (meta, "Link"), (streamed, "Quest 3") })
+            {
+                var off = SetupDetection.Detect(pimax with { QuadViews = QuadProvider.None }, pc, sources);
+                Require(off.Profile == HeadsetRoute.WithQuest3Focus(off.Profile) && off.Profile.Runtime != RuntimeKind.Pimax && !off.Detected.Any(d => d.Field is "foveaSource" or "gaze"), name + ", Quad Views off: " + off.Profile.FoveaWidth + " x " + off.Profile.FoveaHeight);
+                Require(SetupDetection.Detect(pimax with { QuadViews = QuadProvider.None, NeuralRendering = true }, pc, sources).Detected.Any(d => d.Field == "foveaSource"), name + ", DLSS 5 without Quad Views: named");
+                Require(SetupDetection.Detect(off.Profile with { FoveaWidth = .6 }, pc, sources).Profile.FoveaWidth == .6, name + ", Quad Views off: a tuned focus survives");
+            }
             var pro = HeadsetRoute.WithQuestProFocus(quest);
             Require(SetupDetection.Detect(pro, pc, meta).Profile is { MetaLink: true, QuestPro: false, Gaze: GazeMode.Fixed }, "Virtual Desktop to Link");
             // Optimizations only is what these headsets were told to choose until now: it stays, and the note names the route.
@@ -687,12 +718,37 @@ static class HeadsetTests
                 Require(kept.Profile is { Desktop: true, Runtime: RuntimeKind.Pimax, SteamVrHeadset: false, MetaLink: false } && kept.Notes.Any(n => n.Contains("Optimizations only stays selected") && n.Contains(name)), "Optimizations only stays: " + name);
             }
         });
+        Test("SteamVR installed while the app is open: its refresh rate is read without a restart", () =>
+        {
+            var settings = HeadsetRefresh.SteamVrSettings; var openVr = DetectionSources.OpenVrFolder;
+            try
+            {
+                DetectionSources.OpenVrFolder = Path.Combine(root, "openvr-later"); HeadsetRefresh.SteamVrSettings = null;
+                Require(HeadsetRefresh.Detect(RuntimeKind.SboysSteamVr) is null, "no SteamVR yet");
+                var file = Make("openvr-steam/config/steamvr.vrsettings", "{\"steamvr\":{\"preferredRefreshRate\":120}}");
+                Make("openvr-later/openvrpaths.vrpath", JsonData.Serialize(new { config = new[] { Path.GetDirectoryName(file) } }));
+                Require(HeadsetRefresh.Detect(RuntimeKind.SboysSteamVr)?.Hz == 120, "read where SteamVR now says: " + HeadsetRefresh.SteamVrSettings);
+            }
+            finally { DetectionSources.OpenVrFolder = openVr; HeadsetRefresh.SteamVrSettings = settings; }
+        });
         Test("SteamVR route is found even when its HMD line is older than the log tail", () =>
         {
             var log = Path.Combine(root, "long-vrserver.txt");
             File.WriteAllText(log, "start [Info] - Active HMD set to CustomHeadsetOpenVR.PimaxSlamCustomHMD\n" + string.Concat(Enumerable.Repeat("[Info] - frame timing filler line for a long session\n", 20000)));
             var sources = new DetectionSources { SteamVrServerLog = log, ProcessRunning = name => name == "vrserver" };
             Require(SetupDetection.DetectActiveRoute(sources).Route == RuntimeKind.SboysSteamVr && new FileInfo(log).Length > 600 * 1024);
+        });
+        Test("An OpenXR runtime in a folder with accents is a warning in Checks, not a pass", () =>
+        {
+            ReadinessCheck Runtime(string folder)
+            {
+                var manifest = Make("runtime-path/" + folder + "/steamxr_win64.json", "{\"runtime\":{\"library_path\":\"bin/runtime.dll\"}}");
+                var dll = Path.Combine(Path.GetDirectoryName(manifest)!, "bin", "runtime.dll"); Directory.CreateDirectory(Path.GetDirectoryName(dll)!);
+                File.Copy(Path.Combine(Environment.SystemDirectory, "version.dll"), dll, true);
+                return Readiness.Check(new VrProfile { Runtime = RuntimeKind.SboysSteamVr, SteamVrHeadset = true }, new() { SteamVrRuntime = manifest }, new ControlService(root, Path.Combine(root, "runtime-path/state"))).Checks.Single(c => c.Id == "runtime");
+            }
+            Require(Runtime("Steam").State == CheckState.Pass, "plain: " + Runtime("Steam").Detail);
+            Require(Runtime("Jeux Vid\u00e9o") is { State: CheckState.Warning } accents && accents.Detail.Contains("Jeux Vid\u00e9o") && accents.Detail.Contains("another Steam library"), "accents: " + Runtime("Jeux Vid\u00e9o").Detail);
         });
         Test("Sboys versions newer than 1.3.0 pass, betas do not", () =>
         {

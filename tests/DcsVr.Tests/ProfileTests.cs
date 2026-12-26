@@ -14,6 +14,17 @@ static class ProfileTests
         Test("Unknown profile schema and invalid numbers rejected", () => { var p = new VrProfile { SchemaVersion = 99, FoveaWidth = double.NaN, NeuralIntensity = 2 }; Require(ProfileValidation.Validate(p).Count(i => i.Severity == IssueSeverity.Error) == 3); });
         Test("Profile JSON roundtrip", () => Require(JsonData.Deserialize<VrProfile>(JsonData.Serialize(ProfilePresets.All[1])) == ProfilePresets.All[1]));
         Test("Unknown JSON settings rejected", () => Throws<System.Text.Json.JsonException>(() => JsonData.Deserialize<VrProfile>("{\"fakeSetting\":1}")));
+        Test("A profile and a draft saved by 0.5.8, with its derived usesDepthGrid, still load", () =>
+        {
+            var saved = new VrProfile { QuadViews = QuadProvider.QuadViewsFoveated, FoveaWidth = .41 };
+            var profile = System.Text.Json.Nodes.JsonNode.Parse(JsonData.Serialize(saved))!.AsObject(); profile["usesDepthGrid"] = false;
+            Require(JsonData.Deserialize<VrProfile>(profile.ToJsonString()) == saved, "the profile");
+            var state = Path.Combine(root, "profile-058"); Directory.CreateDirectory(state); var drafts = new DraftStore(state);
+            drafts.Save(saved, null, null);
+            var draft = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(drafts.Path))!.AsObject(); draft["profile"]!["usesDepthGrid"] = true;
+            File.WriteAllText(drafts.Path, draft.ToJsonString());
+            Require(drafts.Load()?.Profile.FoveaWidth == .41 && Directory.GetFiles(state, "draft.unreadable-*").Length == 0, "the draft");
+        });
         Test("Importing a profile in the interface drops Developer options and the developer paths; the CLI keeps them", () =>
         {
             var dev = new VrProfile { DeveloperOptions = true, EngineOptimizations = true, EngineDevMode = true, EngineDevPayloadPath = @"\\server\share\payload.dll", EngineDevIniPath = @"C:\dev\DcsQvCull.ini" };
@@ -143,6 +154,20 @@ static class ProfileTests
             var withDev = dev with { DeveloperOptions = true };
             var kept = JsonData.Deserialize<VrProfile>(JsonData.Serialize(withDev))!;
             Require(JsonData.Serialize(withDev).Contains("\"developerOptions\": true") && kept == withDev, "with developerOptions the profile round-trips unchanged");
+        });
+        Test("A preset with a setting that Checks lists under To fix opens again; --profile and import still refuse it", () =>
+        {
+            var state = Path.Combine(root, "preset-error"); var presets = new PresetStore(state); Directory.CreateDirectory(presets.Root);
+            var service = new ControlService(root, Path.Combine(state, "service"));
+            var steam = new VrProfile { QuadViews = QuadProvider.QuadViewsFoveated, FreeVram = true, FreeVramApps = ["msedge", "steam"] };
+            Require(ProfileValidation.Validate(steam).Any(i => i.Code == "boost-launcher" && i.Severity == IssueSeverity.Error), "Checks lists it");
+            File.WriteAllText(presets.PathOf("A"), JsonData.Serialize(new VrProfile())); presets.SetActive("A");
+            Require(new DraftStore(state).SaveEdit(presets, false, steam, null, null) == "A", "the edit is saved into the preset");
+            Require(service.LoadProfile(presets.PathOf("A"), keepErrors: true).FreeVramApps.SequenceEqual(["msedge", "steam"]), "the preset opens with what it holds");
+            Throws<InvalidDataException>(() => service.LoadProfile(presets.PathOf("A")));
+            Throws<InvalidDataException>(() => service.LoadProfile(presets.PathOf("A"), imported: true));
+            File.WriteAllText(presets.PathOf("Newer"), JsonData.Serialize(new VrProfile { SchemaVersion = 2 }));
+            Throws<InvalidDataException>(() => service.LoadProfile(presets.PathOf("Newer"), keepErrors: true));
         });
         Test("Import settles feature combinations exactly like the interface checklist", () =>
         {
