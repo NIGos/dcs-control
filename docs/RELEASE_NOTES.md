@@ -56,6 +56,9 @@ City lights, stars and sun glare fixed with Quad Views, better DLSS 5 colors, an
 - Foveated frame generation drew the right eye too soft when its image is larger than the left one.
 - Changing a setting could show one black frame, the headset panel could show an old picture, and the smooth mouse cursor
   came back late after a pause.
+- On RTX 20 cards, NVIDIA frame generation could turn to FidelityFX when **Motion resolution** was too large for the card. It
+  now uses the next lower one that fits.
+- The headset panel said frames were not generated while DCS held the full frame rate by itself.
 
 **DLSS 5:**
 
@@ -86,6 +89,11 @@ City lights, stars and sun glare fixed with Quad Views, better DLSS 5 colors, an
 - **Leave out empty terrain items** cost frame time in flight. It now works only while you stand, taxi or hover.
 - **Cull hidden distant trees** kept turning itself on and off on slower graphics cards.
 - Light glare and night blur did not work at very high resolutions (more than 2560 pixels per view).
+- Sharp HUD could be missing when your headset's forward was far from the cockpit's, or cut after you centered the view.
+- **G vision** went on darkening while DCS was paused.
+- With **Enhanced** colors, the picture could stay too dark for some seconds after a mission restart.
+- After a jump into another aircraft, your own aircraft was drawn at the wrong depth.
+- After a DCS update that does not fit them, Depth boost and Color mode now switch off and say so.
 - The focus area could jump for a moment after a faulty reading from the eye tracker.
 - The picture and the focus area did not follow when the headset changed its field of view while DCS ran.
 - When video memory ran out for a moment, the picture in the headset could freeze until DCS was restarted, or DCS could
@@ -114,6 +122,12 @@ City lights, stars and sun glare fixed with Quad Views, better DLSS 5 colors, an
 - The **Live** tag was wrong for some headsets and setups, and a new key set in flight said it waits for the next launch.
 - Changes that wait for the next launch disappeared from the list while you fly.
 - Greyed-out settings did not always name what is missing.
+- Pupil shift, Depth boost and 3D audio stayed off when you switched them on in the app after turning them off with their key.
+- **Last flight** left out some time in Native, and judged the frame rate as if every headset ran at 90 Hz.
+- In a long flight, the Engine page and Checks forgot a part that had turned itself off early on.
+- Home's video memory line stayed after you closed the programs it names.
+- In-flight keys were shown with the names of a US keyboard.
+- The Steam edition started without your profile when you had chosen DCS through a link to its folder.
 - With **Optimizations only**, In flight showed settings that do nothing there.
 - **Go back** did not work after a setup that was interrupted at the very end and run again.
 - Home did not say that the headset panel is missing when DCS was started without **Launch DCS** (GitHub #90).
