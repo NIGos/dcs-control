@@ -36,7 +36,6 @@ size	native/dcsqvcull/src/bb_pack.h	2582
 size	native/dcsqvcull/src/cascade_cache.h	1605
 size	native/dcsqvcull/src/chain_fast.h	2123
 size	native/dcsqvcull/src/compute_cull_observe.h	1790
-size	native/dcsqvcull/src/dlss_views.h	2694
 size	native/dcsqvcull/src/early_shaders.h	2495
 size	native/dcsqvcull/src/empty_item_skip.h	2818
 size	native/dcsqvcull/src/empty_live.h	2729
