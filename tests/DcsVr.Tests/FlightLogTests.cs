@@ -633,6 +633,22 @@ static class FlightLogTests
             var text = Diagnostics.FormatRanTable(flat);
             Require(!text.Split('\n').Any(l => l.StartsWith("!! Quad Views", StringComparison.Ordinal)) && text.Contains(Diagnostics.NotExpectedIn2D), text);
         });
+        Test("Last flight: the engine test suite's own on and off is no time off with the key", () =>
+        {
+            const string on = "features: 2 of 3 configured on; FrameHeap=on ShadowRec=on GBufferRec=latched Prefetch=off(ini)", off = "features: 0 of 3 configured on; FrameHeap=off(killswitch) ShadowRec=off(killswitch) GBufferRec=latched Prefetch=off(ini)";
+            const string begin = "10:10:00.000 ==== DcsQvCull test suite 2026-12-01 10:10 ====", end = "10:12:02.000 ==== suite finished ====";
+            string[] flight = ["10:00:00.000 DcsQvCull loader started from x", "10:00:30.000 " + on, begin, "10:11:20.000 " + off, "10:11:30.000 " + on, "10:11:40.000 " + off, end, "10:12:05.000 " + on, "10:50:00.000 " + on];
+            Require(LastFlight.ParseEngine(flight) is { On: 2, OffSeconds: 0, OffAtExit: false, Toggles: 0 }, "the suite's blocks: " + LastFlight.ParseEngine(flight));
+            Require(LastFlight.ParseEngine(flight.Where(l => l != begin && l != end)) is { OffSeconds: 35, OffAtExit: false }, "without the suite's lines the time off ends when the parts run again");
+            // The key still counts: and a line with every part latched ends nothing.
+            Require(LastFlight.ParseEngine([.. flight, "10:51:00.000 hotkey: engine optimizations OFF", "10:51:10.000 " + off, "10:53:00.000 features: 0 of 1 configured on; GBufferRec=latched"]) is { OffSeconds: 120, OffAtExit: true, Toggles: 1 }, "off with the key after the suite");
+            // Read from the module's log: the lines the reader keeps include the suite's.
+            var folder = Path.Combine(root, "last-flight-suite/DCS"); var log = Path.Combine(folder, "Logs/dcs.log"); var module = LastFlight.ModuleLog(log)!;
+            var opened = new DateTimeOffset(2026, 12, 1, 9, 59, 0, TimeSpan.Zero);
+            AtomicFile.WriteText(log, "=== Log opened UTC 2026-12-01 09:59:00\n2026-12-01 10:50:10.000 INFO    VISUALIZER (1): render thread has stopped\n");
+            AtomicFile.WriteText(module, string.Join("\n", flight)); File.SetLastWriteTimeUtc(module, opened.AddMinutes(51).UtcDateTime);
+            Require(LastFlight.Read(new(log)) is { Engine: { OffSeconds: 0, OffAtExit: false } }, "read from the file");
+        });
         Test("Last flight: a finished session's headset frames are kept although Pimax keeps writing its log; not while DCS runs", () =>
         {
             var dir = Path.Combine(root, "pimax-finished"); Directory.CreateDirectory(dir);

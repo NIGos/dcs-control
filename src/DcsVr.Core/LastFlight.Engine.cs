@@ -63,6 +63,7 @@ public static partial class LastFlight
         || l.Contains("loader started", StringComparison.Ordinal) || l.Contains(" features: ", StringComparison.Ordinal)
         || l.Contains(" hotkey: engine optimizations ", StringComparison.Ordinal) || l.Contains(" warmup: ", StringComparison.Ordinal)
         || l.Contains("DriverCommandLists=0", StringComparison.Ordinal) || l.Contains(" audio: ", StringComparison.Ordinal)
+        || l.Contains(" ==== DcsQvCull test suite ", StringComparison.Ordinal) || l.Contains(" ==== suite ", StringComparison.Ordinal)
         || l.Contains(" dlss repair: summary (", StringComparison.Ordinal) || l.Contains("; create flags 0x", StringComparison.Ordinal);
 
     /// <summary>"perf: fps=35.4 … verdict=capped 36.0 fps = 72/2 (…)" every 10 s, and "governor: capped at 36.0 fps
@@ -110,20 +111,22 @@ public static partial class LastFlight
     /// <summary>The engine optimizations of one DCS start (the lines after the last "loader started"), from "HH:mm:ss.fff
     /// features: N of M configured on; AllocSlabs=on BigPages=idle(waiting) ShadowRec=latched … Prefetch=off(ini)",
     /// "hotkey: engine optimizations OFF | ON | back ON (…)" (the in-flight key, or an ini reload), "warmup: shader variants
-    /// compiling …" / "warmup: done after N s (…)" and the GPU line's "DriverCommandLists=0". Null without a features line
+    /// compiling …" / "warmup: done after N s (…)" and the GPU line's "DriverCommandLists=0". The test suite ("==== DcsQvCull test
+    /// suite …" to "==== suite finished|aborted") switches everything off and on for its comparison, without a hotkey line: that
+    /// is no time off. Null without a features line
     /// (an older module, or a DCS closed before the module reported).</summary>
     public static EngineFlight? ParseEngine(IEnumerable<string> lines)
     {
         var everOn = new HashSet<string>(StringComparer.Ordinal); var latched = new HashSet<string>(StringComparer.Ordinal);
         var configured = new HashSet<string>(StringComparer.Ordinal); var order = new List<string>();
-        int conf = -1, toggles = 0, warm = 0; bool warming = false, warmed = false, noLists = false, emulated = false, off = false;
+        int conf = -1, toggles = 0, warm = 0; bool warming = false, warmed = false, noLists = false, emulated = false, off = false, suite = false;
         double offSeconds = 0; TimeSpan? first = null, last = null, offSince = null, previous = null; var day = TimeSpan.Zero;
         foreach (var line in lines)
         {
             if (line.Contains("loader started", StringComparison.Ordinal))
             {
                 everOn.Clear(); latched.Clear(); configured.Clear(); order.Clear();
-                conf = -1; toggles = warm = 0; warming = warmed = noLists = emulated = off = false; offSeconds = 0; first = last = offSince = previous = null; day = TimeSpan.Zero;
+                conf = -1; toggles = warm = 0; warming = warmed = noLists = emulated = off = suite = false; offSeconds = 0; first = last = offSince = previous = null; day = TimeSpan.Zero;
                 continue;
             }
             var m = ModuleStampRegex().Match(line);
@@ -137,19 +140,22 @@ public static partial class LastFlight
             {
                 if (!int.TryParse(f.Groups[2].Value, NumberStyles.None, CultureInfo.InvariantCulture, out var count) || count > 64) continue;
                 conf = count; configured.Clear();
-                var killed = false;
+                bool killed = false, runs = false;
                 foreach (Match feature in FeatureStateRegex().Matches(f.Groups[3].Value))
                 {
                     var name = feature.Groups[1].Value; var state = feature.Groups[2].Value; var why = feature.Groups[3].Value;
                     if (!order.Contains(name)) order.Add(name);
                     if (state == "off" && why == "ini") continue;
                     configured.Add(name);
+                    runs |= state is "on" or "idle";
                     if (state == "on") everOn.Add(name);
                     else if (state == "latched") latched.Add(name);
                     else if (state == "off" && why == "killswitch") killed = true;
                 }
                 // Off with the switch before any hotkey line was read (a line beyond the read limit, for example).
-                if (killed && !off) { off = true; offSince = at; }
+                if (killed && !off && !suite) { off = true; offSince = at; }
+                // Parts that run again without a hotkey line (a suite whose lines were not read): the time off ends here.
+                else if (!killed && runs && off) { off = false; if (offSince is { } since) offSeconds += (at - since).TotalSeconds; offSince = null; }
                 continue;
             }
             if (EngineHotkeyRegex().Match(text) is { Success: true } h)
@@ -158,6 +164,8 @@ public static partial class LastFlight
                 else if (off) { off = false; if (offSince is { } since) offSeconds += (at - since).TotalSeconds; offSince = null; }
                 continue;
             }
+            if (text.StartsWith("==== DcsQvCull test suite ", StringComparison.Ordinal)) { suite = true; continue; }
+            if (text.StartsWith("==== suite ", StringComparison.Ordinal)) { suite = false; continue; }
             if (text.StartsWith("warmup: shader variants compiling", StringComparison.Ordinal)) { warming = true; continue; }
             if (WarmupDoneRegex().Match(text) is { Success: true } w)
             {
