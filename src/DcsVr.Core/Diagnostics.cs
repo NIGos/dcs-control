@@ -20,7 +20,13 @@ public sealed record DiagnosticEntry(string Name, string Source, long Bytes, boo
 
 /// <summary>Where the diagnostic package reads from. Null members are skipped.</summary>
 public sealed record DiagnosticSources(string? StateRoot, string? ManagedProfile, string? OptionsPath, string? DcsExecutable, RuntimeKind Runtime,
-    string? LocalAppData = null, string? RoamingAppData = null, string? SteamVrSettings = null, string? ProgramData = null, bool SteamVrHeadset = false);
+    string? LocalAppData = null, string? RoamingAppData = null, string? SteamVrSettings = null, string? ProgramData = null, bool SteamVrHeadset = false, VrProfile? Applied = null)
+{
+    /// <summary>SteamVR's files, Pimax's files: those of the headset chosen on the page and of the one DCS last started with
+    /// (<see cref="Applied"/>), which may be another by the time the package is made.</summary>
+    public bool TakesSteamVr => Runtime == RuntimeKind.SboysSteamVr || Applied?.Runtime == RuntimeKind.SboysSteamVr;
+    public bool TakesPimax => Runtime != RuntimeKind.VirtualDesktop && !SteamVrHeadset || Applied?.OnPimaxHeadset == true;
+}
 
 /// <summary>The Diagnostics page: DLSS 5 focus diagnosis and the diagnostic package (a ZIP of the logs and settings
 /// needed to understand a problem, with the Windows user and PC names removed).</summary>
@@ -362,7 +368,7 @@ public static partial class Diagnostics
             }
 
             // Headset software.
-            if (sources.Runtime == RuntimeKind.SboysSteamVr)
+            if (sources.TakesSteamVr)
             {
                 File_("steamvr/steamvr.vrsettings", sources.SteamVrSettings, kind: "headset");
                 if (sources.SteamVrSettings is { } settings && Path.GetDirectoryName(Path.GetDirectoryName(settings)) is { } steam)
@@ -371,7 +377,7 @@ public static partial class Diagnostics
             // Pimax's logs, except on the Quest 3 VD route: there they come from other sessions (a Pimax used another day)
             // and would mislead; nor with another headset on SteamVR. Virtual Desktop's own logs are not collected (their
             // location is not known here), nor Meta's (they name the pilot's account).
-            if (sources.Runtime != RuntimeKind.VirtualDesktop && !sources.SteamVrHeadset)
+            if (sources.TakesPimax)
             {
                 Folder("pimax/runtime", Path.Combine(local, "Pimax", "runtime"), "pvr_srv_log_*", 1, kind: "headset");
                 File_("pimax/runtime/pvr_client_DCS_log.txt", Path.Combine(local, "Pimax", "runtime", "pvr_client_DCS_log.txt"), kind: "headset");

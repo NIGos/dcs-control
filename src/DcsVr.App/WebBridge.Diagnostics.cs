@@ -108,10 +108,12 @@ internal sealed partial class WebBridge
         var packageDcs = packageApplied?.Executable ?? _dcs ?? CurrentInventory.DcsExecutable;
         var packageOptions = packageApplied?.OptionsPath ?? _options ?? CurrentInventory.OptionsPath;
         var packageSources = new DiagnosticSources(service.StateRoot, packageApplied?.Folder,
-            packageOptions, packageDcs, _profile.Runtime, SteamVrSettings: HeadsetRefresh.SteamVrSettings, SteamVrHeadset: _profile.OnSteamVrHeadset);
+            packageOptions, packageDcs, _profile.Runtime, SteamVrSettings: HeadsetRefresh.SteamVrSettings, SteamVrHeadset: _profile.OnSteamVrHeadset, Applied: packageApplied?.Profile);
+        // The headset the last flight ran on, not one chosen on the page since.
+        var flown = packageApplied?.Profile ?? _profile;
         var packageFocus = await Task.Run(() => Diagnostics.DiagnoseDlssFocus(packageDcs is null ? null : Path.GetDirectoryName(packageDcs)));
-        var packageRefresh = await Task.Run(() => HeadsetRefresh.Detect(_profile.Runtime));
-        var packageHeadset = await Task.Run(() => HeadsetRuntime.Read(CurrentInventory.PimaxVersion, CurrentInventory.ActiveRuntime, HeadsetRefresh.PimaxRuntimeFolder, service.StateRoot, _profile.Runtime, _profile.OnSteamVrHeadset));
+        var packageRefresh = await Task.Run(() => HeadsetRefresh.Detect(flown.Runtime));
+        var packageHeadset = await Task.Run(() => HeadsetRuntime.Read(CurrentInventory.PimaxVersion, CurrentInventory.ActiveRuntime, HeadsetRefresh.PimaxRuntimeFolder, service.StateRoot, flown.Runtime, flown.OnSteamVrHeadset));
         // Which build this is (version, commit, its release record, its files checked as app-verify does) and
         // what the applied profile asks for against what the logs say ran.
         var packageBuild = await Task.Run(() => Diagnostics.ReadAppIdentity(offline ? null : AppRoot));
