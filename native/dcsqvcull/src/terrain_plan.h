@@ -7,7 +7,8 @@
 //    a value or texture of the item's array for that type (ParamArray);
 //  - MaterialParamsArrayBinder: one buffer.
 // A shader with a binder of another class, or with a parameter that is a getter's (type 13), has no plan.
-// InitEnv finds the vtables at the analysed build's places and checks each by its RTTI name: another build of DCS gives false.
+// InitEnv finds the vtables at the analysed build's places and checks each by its RTTI name: another build of DCS gives false. What is called or
+// compared of DCS's textures comes from the resolver (found by content): after a DCS update it is right or missing, never a call into other code.
 //
 // Included once from main.cpp (main/features.inc) after alloc_slab.h (allocslab::RttiIs), shadow_tex.h and gb_batch.h (the texture classes).
 #pragma once
@@ -204,6 +205,22 @@ int BuildShaderPlanRaw(const Env& e, uint8_t* impl, ShaderPlan& p) {
   return kGOk;
 }
 
+// DCS's texture functions and classes as engine `r` found them in the image `dx`; false when one is not as analysed.
+bool TexFrom(const resolve::Engine& r, uint8_t* dx, gbbatch::TexEnv* t) {
+  namespace rg = resolve::gen;
+  bool ok = true;
+  auto at = [&](uint16_t dep) -> uint8_t* {
+    const resolve::Outcome& o = r.Dep(dep);
+    if (o.state == resolve::State::Verified && o.rva) return dx + o.rva;
+    ok = false;
+    return nullptr;
+  };
+  t->texVtbl = at(rg::DX_textureVtbl);
+  t->inner[0] = at(rg::DX_innerFileVtbl), t->inner[1] = at(rg::DX_innerArrayVtbl), t->inner[2] = at(rg::DX_innerDummyVtbl);
+  t->getDesc = reinterpret_cast<gbbatch::GetDescFn>(at(rg::DX_texGetDesc)), t->compat = reinterpret_cast<gbbatch::CompatFn>(at(rg::DX_texCompatible));
+  return ok;
+}
+
 bool InitEnv(Env& e) {
   e.etg = reinterpret_cast<uint8_t*>(GetModuleHandleW(L"edterrainGraphics41.dll"));
   e.ms = reinterpret_cast<uint8_t*>(GetModuleHandleW(L"metaShader.dll"));
@@ -221,13 +238,9 @@ bool InitEnv(Env& e) {
       allocslab::RttiIs(e.etg, static_cast<void**>(e.vtInst), ".?AVMetaMaterial_Instancer2@edtg41@@") &&
       allocslab::RttiIs(e.dx, reinterpret_cast<void**>(e.dx + kRendererVt), ".?AVDX11Renderer@RenderAPI@@");
   if (!ok) return false;
-  e.tex.texVtbl = e.dx + shadowtex::kTexVtbl;
-  e.tex.inner[0] = e.dx + shadowtex::kInnerFile;
-  e.tex.inner[1] = e.dx + shadowtex::kInnerArray;
-  e.tex.inner[2] = e.dx + shadowtex::kInnerDummy;
-  e.tex.getDesc = reinterpret_cast<gbbatch::GetDescFn>(e.dx + shadowtex::kGetDesc);
-  e.tex.compat = reinterpret_cast<gbbatch::CompatFn>(e.dx + shadowtex::kCompat);
-  e.texOk = allocslab::RttiIs(e.dx, static_cast<void**>(const_cast<void*>(e.tex.texVtbl)), ".?AVDX11Texture@RenderAPI@@");
+  std::lock_guard<std::mutex> lock(resolve::payload::Mu());
+  resolve::payload::Ensure(resolve::gen::kdx11backend);
+  e.texOk = TexFrom(resolve::payload::Get(), e.dx, &e.tex);
   return true;
 }
 
