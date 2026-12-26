@@ -30,7 +30,7 @@ static class InstallerTests
             Require(ControlService.StateRootIn(fresh) == Path.Combine(fresh, "DcsControl"));
             var earlier = Path.Combine(root, "rename/earlier"); Directory.CreateDirectory(Path.Combine(earlier, "DcsVrControl"));
             Require(ControlService.StateRootIn(earlier) == Path.Combine(earlier, "DcsVrControl"), "the backups of an existing install stay where they are");
-            Directory.CreateDirectory(Path.Combine(earlier, "DcsControl"));
+            Directory.CreateDirectory(Path.Combine(earlier, "DcsControl")); File.WriteAllText(Path.Combine(earlier, "DcsControl", "settings.json"), "{}");
             Require(ControlService.StateRootIn(earlier) == Path.Combine(earlier, "DcsControl"));
         });
         Test("Application install, upgrade, uninstall preserve unowned files", () =>

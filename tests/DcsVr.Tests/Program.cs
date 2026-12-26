@@ -56,6 +56,8 @@ DcsVr.Tests.EngineKeysTests.Register(Test, Require, workspace); // every Engine 
 DcsVr.Tests.VectorXrTests.Register(Test, Require, root, workspace);
 // The ASCII folder for DCS's OpenXR layers when the Windows user folder has other letters (LayerLocationTests.cs).
 DcsVr.Tests.LayerLocationTests.Register(Test, Require, root);
+// The state folder from before the rename against a DcsControl folder without a state (StateFolderTests.cs).
+DcsVr.Tests.StateFolderTests.Register();
 // Every preset, route and option: valid files, known keys, invariant culture, the round trip, Live mode (SettingsMatrixTests.cs).
 DcsVr.Tests.SettingsMatrixTests.Register(Test, Require, Skip, workspace, root);
 // Helpers merged by the technical-debt pass, each against a copy of the code it replaced (SharedHelperTests.cs).
