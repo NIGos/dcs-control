@@ -371,7 +371,7 @@ window.UI = (() => {
     dcs: {name:'DCS program', was:'DCS executable', lead:'DCS.exe in the bin folder of the game.', words:'path folder'},
     options: {name:'DCS settings file', lead:'options.lua in Saved Games\\DCS\\Config.', words:'path folder'},
     keepDcsLauncher: {name:'Show the DCS launcher', lead:'You start DCS there with Play.', needs:[]},
-    runtimeManifestPath: {name:'OpenXR runtime file', lead:'Empty: the runtime registered in Windows.', words:'openxr json'},
+    runtimeManifestPath: {name:'OpenXR runtime file', lead:'Empty: the runtime of the headset you chose.', words:'openxr json'},
     keepVectorXrHeadRotation: {name:'Keep VectorXR head rotation', lead:'VectorXR’s Pivot keeps turning your view further than your head.', more:'Turn off the other modules of VectorXR for DCS: DCS Control does their work. Its Quadviews can stay on when Quad Views is off here.'}
   };
 
