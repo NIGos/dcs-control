@@ -194,6 +194,11 @@ public static class SetupDetection
                 if (!profile.QuestPro) SetFocus("gaze", "Focus movement", "Fixed", "Quest 3 VD route (Quest 3 has no eye tracking)");
                 if (usesFocus && !profile.QuestPro) notes.Add("With a Quest Pro, choose Meta Quest Pro under Headset: the focus area then follows your eyes.");
             }
+            // The driver's version says nothing about the headset (Crystal Light and MeganeX have no eye tracking): a fixed
+            // focus chosen on this route stays.
+            else if (profile.Runtime == RuntimeKind.SboysSteamVr && GazeBridge.RuntimeProvidesGaze(inventory)
+                && current is { Runtime: RuntimeKind.SboysSteamVr, SteamVrHeadset: false, Gaze: GazeMode.Fixed })
+                notes.Add("Focus movement stays Fixed. If your headset has eye tracking, you can choose Eye tracked.");
             else if (profile.Runtime == RuntimeKind.SboysSteamVr && GazeBridge.RuntimeProvidesGaze(inventory))
             {
                 profile = profile with { Gaze = GazeMode.EyeTracked };

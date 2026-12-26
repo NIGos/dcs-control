@@ -466,6 +466,10 @@ static class HeadsetTests
             // Detection shows Pimax Play's own labels and values, not converted fractions.
             Require(result.Detected.Single(d => d.Label == "L-Eye Right → Center").Value == "10%" && result.Detected.Single(d => d.Label == "Center Resolution").Value == "113%" && result.Detected.All(d => d.Label != "Focus width"));
             Require(!ProfileValidation.Validate(p).Any(i => i.Code == "peripheral-scale"));
+            // Sboys runs headsets without eye tracking too: Fixed on this route is the pilot's choice and stays.
+            var kept = SetupDetection.Detect(p with { Gaze = GazeMode.Fixed }, inventory, sources);
+            Require(kept.Profile.Gaze == GazeMode.Fixed && kept.Detected.All(d => d.Field != "gaze") && kept.Notes.Any(n => n.StartsWith("Focus movement stays Fixed.", StringComparison.Ordinal)), "Fixed stays: " + kept.Profile.Gaze);
+            Require(SetupDetection.Detect(p, inventory, sources).Profile.Gaze == GazeMode.EyeTracked, "Eye tracked stays too");
         });
         Test("Setup detection never infers the Pimax route from Pimax Play alone", () =>
         {
