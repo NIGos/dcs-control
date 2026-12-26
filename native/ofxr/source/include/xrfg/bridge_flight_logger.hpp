@@ -1027,6 +1027,12 @@ enum class BridgeFlightOperation : std::uint32_t {
     //     give it (32-63, 0 off the NVIDIA backend; bits 24-31 are
     //     0); b= the application's
     //     swapchain; c= 1 a foveated periphery layer's swapchain, else 0.
+    //   result=6, the picture at nvidia_input_scale is larger than the card's
+    //     optical flow takes (RTX 20 cards): a= the scale asked for in percent
+    //     (bits 0-7) and the smaller one used instead (8-15; 0 none fits, and
+    //     FidelityFX takes over); b= the size asked for, c= the largest the
+    //     card takes, width in bits 32-63 and height in 0-31. Once per process
+    //     for each pair of scales.
     live_settings,
     // Foveated frame generation (`[ofxr] foveated_layers`): the session's
     // state, one record each time it changes (the application's xrEndFrame).

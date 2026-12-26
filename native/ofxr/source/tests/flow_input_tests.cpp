@@ -376,7 +376,10 @@ struct FidelityFxRun {
     std::uint32_t frame{};
     D3D12_RESOURCE_STATES rest;
 
-    explicit FidelityFxRun(D3D12_RESOURCE_STATES input_rest, bool timed = false) : rest(input_rest) {
+    // Or on another backend; with `made`, a refusal goes there.
+    explicit FidelityFxRun(D3D12_RESOURCE_STATES input_rest, bool timed = false,
+        xrfg::D3D12OpticalFlowBackend backend = xrfg::D3D12OpticalFlowBackend::fidelity_fx,
+        const xrfg::D3D12NvidiaOpticalFlowOptions& options = {}, HRESULT* made = nullptr) : rest(input_rest) {
         const D3D12_COMMAND_QUEUE_DESC description{D3D12_COMMAND_LIST_TYPE_DIRECT};
         require_hresult(fixture.device()->CreateCommandQueue(&description, IID_PPV_ARGS(queue.GetAddressOf())),
             "FidelityFX run: queue");
@@ -397,9 +400,13 @@ struct FidelityFxRun {
         }
         require_hresult(history->initialize(fixture.device(), fixture.queue(), source_images,
             D3D12_RESOURCE_STATE_RENDER_TARGET), "FidelityFX run: history");
-        require_hresult(synthesizer.initialize(fixture.device(), queue.Get(), history, current_images,
-            synthetic_images, kFormat, rest, xrfg::D3D12OpticalFlowBackend::fidelity_fx, {}, timed),
-            "FidelityFX run: synthesizer");
+        const HRESULT result = synthesizer.initialize(fixture.device(), queue.Get(), history, current_images,
+            synthetic_images, kFormat, rest, backend, options, timed);
+        if (made != nullptr) {
+            *made = result;
+        } else {
+            require_hresult(result, "FidelityFX run: synthesizer");
+        }
     }
     void capture() {
         require_hresult(synthesizer.wait_for_previous_submission(10'000), "FidelityFX run: wait");
@@ -598,8 +605,16 @@ void test_gpu_time_once_per_pair() {
 
 } // namespace
 
+#include "flow_size_limit.inc"
+
 int main(int argc, char** argv) {
     try {
+        constexpr std::string_view kFakeDriver = "-DFAKE_NVOFAPI="; // the form ctest-record.ps1 knows a file by
+        const std::string_view argument = argc > 1 ? argv[1] : "";
+        if (argument.starts_with(kFakeDriver)) {
+            run_flow_size_limit_tests(argument.substr(kFakeDriver.size()));
+            return 0;
+        }
         if (argc > 1) return run_fg_files(argv[1]);
         D3D12WarpFixture fixture;
         test_flow_input_fill(fixture);

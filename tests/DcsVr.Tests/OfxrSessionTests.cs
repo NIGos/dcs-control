@@ -79,6 +79,20 @@ static class OfxrSessionTests
                 && text.Contains("synthesis_pair failed (0x8007000E): 1 (at 21:15:00)"), text);
         });
 
+        test("OFXR summary: a picture too large for the card's optical flow (RTX 20) is told in plain words", () =>
+        {
+            const ulong limit = 4096UL << 32 | 4096;
+            var lines = Session(60);
+            lines.Insert(1, Rec(9000, 500, 'I', "live_settings", 6, 100 | 75UL << 8, 5000UL << 32 | 5000, limit));
+            var text = Diagnostics.FormatOfxrSession(Diagnostics.ParseOfxrSession([lines]));
+            require(text.Contains("Motion resolution 75 % used instead of 100 % (the graphics card's optical flow takes at most 4096 x 4096 pixels): 1", StringComparison.Ordinal), text);
+            lines[1] = Rec(9000, 500, 'I', "live_settings", 6, 50, 5000UL << 32 | 5000, limit);
+            text = Diagnostics.FormatOfxrSession(Diagnostics.ParseOfxrSession([lines]));
+            require(text.Contains("FidelityFX used instead of NVIDIA Optical Flow (the graphics card's", StringComparison.Ordinal), text);
+            lines[1] = Rec(9000, 500, 'I', "live_settings", 5, 100 | 75UL << 8, 1, 0);
+            require(Diagnostics.ParseOfxrSession([lines]).Warnings.Count == 0, "the other live_settings records say nothing");
+        });
+
         test("OFXR summary: a rotated log is read from both parts; a lost start and a missing close record are said", () =>
         {
             var earlier = Session(600, 0, close: false);

@@ -90,7 +90,8 @@ public static partial class Diagnostics
 
     /// <summary>The report from the log's parts, oldest first, each read to its end. Errors are failed calls (an end
     /// record with a negative result) and a failed log wrap; warnings are the log losing lines, the refresh rate dropping,
-    /// frame generation not applied to a frame, and the GPU not finishing a frame within a second.</summary>
+    /// frame generation not applied to a frame, a picture too large for the card's optical flow, and the GPU not finishing a
+    /// frame within a second.</summary>
     public static OfxrSessionReport ParseOfxrSession(IReadOnlyList<IEnumerable<string>> parts, DateTime? started = null, bool guardOff = false)
     {
         var kept = new List<string>();
@@ -158,6 +159,9 @@ public static partial class Diagnostics
                     case "foveated_mode" when result == 2:
                         Add(warnings, "frame generation not applied to a frame", ms);
                         break;
+                    case "live_settings" when result == 6:
+                        Add(warnings, SmallerFlowText(a, c), ms);
+                        break;
                     case "frame_gpu" when c == 1:
                         Add(warnings, "the GPU did not finish a frame within 1 s", ms);
                         break;
@@ -175,6 +179,16 @@ public static partial class Diagnostics
             drops, refused, paused, guardOff, List(errors), List(warnings),
             frames == 0 ? null : new(frames, stalled, TimeSpan.FromMicroseconds(stalledUs), TimeSpan.FromMicroseconds(stalledRunUs), sawRunning, sawReady, sawWaiting,
                 waits.Count == 0 ? null : waits.OrderByDescending(w => w.Value).ThenBy(w => w.Key, StringComparer.Ordinal).First().Key), edgesNow ?? edges);
+    }
+
+    /// <summary>The card's optical flow does not take the picture at the chosen Motion resolution (RTX 20 cards): what OFXR
+    /// used instead. asked: percent asked for and used (0: none fits); largest: width and height the card takes.</summary>
+    private static string SmallerFlowText(ulong asked, ulong largest)
+    {
+        var limit = string.Create(CultureInfo.InvariantCulture, $"the graphics card's optical flow takes at most {largest >> 32} x {largest & 0xFFFFFFFF} pixels");
+        var used = (asked >> 8) & 0xFF;
+        return used == 0 ? $"FidelityFX used instead of NVIDIA Optical Flow ({limit})"
+            : string.Create(CultureInfo.InvariantCulture, $"Motion resolution {used} % used instead of {asked & 0xFF} % ({limit})");
     }
 
     /// <summary>Windows' reason for a thread's wait (KWAIT_REASON) in words.</summary>

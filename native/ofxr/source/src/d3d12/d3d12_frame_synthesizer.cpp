@@ -2,6 +2,7 @@
 #include "xrfg/bridge_flight_logger.hpp"
 #include "xrfg/copy_gpu_timer.hpp" // DCS Control (0156)
 #include "xrfg/hud_symbology.hpp" // DCS Control (0049)
+#include "xrfg/adapter_vendor.hpp"
 #include "xrfg/helmet_head_lock.hpp" // DCS Control (0230)
 #include "xrfg/implicit_layer.hpp" // DCS Control (0104): kFgQualityKeys
 
@@ -193,6 +194,9 @@ constexpr UINT kFidelityFxFlowBlockSize = 8;
 constexpr UINT kNvidiaFlowBlockSize = 4;
 constexpr UINT kEyeGapPixels = 64;
 constexpr UINT kMinimumFlowDimension = 64;
+// The optical-flow engine takes no input this large, not even at 50 %: told
+// apart from an engine that is not there (E_NOTIMPL).
+const HRESULT kFlowInputTooLarge = HRESULT_FROM_WIN32(ERROR_BAD_LENGTH);
 // Keep only one complete OFXR transaction resident on the graphics queue.  A
 struct NvidiaInputScaleRatio {
     UINT numerator;
@@ -375,18 +379,10 @@ constexpr D3D12_RESOURCE_STATES kShaderReadState =
         std::chrono::steady_clock::now().time_since_epoch()).count();
 }
 
-// DCS Control (0266): the vendor of the device's adapter, 0 when it cannot be
-// told.
-[[nodiscard]] UINT adapter_vendor(ID3D12Device* device) noexcept {
-    ComPtr<IDXGIFactory4> factory;
-    ComPtr<IDXGIAdapter1> adapter;
-    DXGI_ADAPTER_DESC1 description{};
-    if (FAILED(CreateDXGIFactory2(0, IID_PPV_ARGS(factory.GetAddressOf()))) ||
-        FAILED(factory->EnumAdapterByLuid(device->GetAdapterLuid(), IID_PPV_ARGS(adapter.GetAddressOf()))) ||
-        FAILED(adapter->GetDesc1(&description))) {
-        return 0;
-    }
-    return description.VendorId;
+// The optical-flow input scale in percent, for the flight log.
+[[nodiscard]] constexpr std::uint64_t input_scale_percent(D3D12OpticalFlowInputScale scale) noexcept {
+    const NvidiaInputScaleRatio ratio = nvidia_input_scale_ratio(scale);
+    return 100U * ratio.numerator / ratio.denominator;
 }
 
 [[nodiscard]] bool copy_compatible(
@@ -1968,6 +1964,9 @@ struct D3D12FrameSynthesizer::Impl {
     bool barrier_synthetic_draws{}; // DCS Control (0266): synthetic_draws_need_barriers
     UINT descriptor_increment{};
     UINT rtv_increment{};
+    // What the flow input is packed at: nvidia_options.input_scale, or the
+    // next smaller scale the card's optical flow takes (fit_nvidia_input).
+    D3D12OpticalFlowInputScale flow_input_scale{};
     UINT packed_width{};
     UINT packed_height{};
     UINT packed_eye_stride{};
@@ -3792,11 +3791,14 @@ struct D3D12FrameSynthesizer::Impl {
         }
     }
 
-    [[nodiscard]] bool nvidia_dimension_supported(
+    // The smallest and the largest input the card's optical flow takes on one
+    // axis; false when the driver does not say.
+    [[nodiscard]] bool nvidia_dimension_limits(
         NvOFHandle context,
         NV_OF_CAPS minimum_capability,
         NV_OF_CAPS maximum_capability,
-        std::uint32_t value) const noexcept {
+        std::uint32_t& minimum,
+        std::uint32_t& maximum) const noexcept {
         std::uint32_t minimum_count = 0;
         std::uint32_t maximum_count = 0;
         if (nvidia_api.nvOFGetCaps(
@@ -3812,8 +3814,6 @@ struct D3D12FrameSynthesizer::Impl {
             minimum_count != 1 || maximum_count != 1) {
             return false;
         }
-        std::uint32_t minimum = 0;
-        std::uint32_t maximum = 0;
         return nvidia_api.nvOFGetCaps(
                    context,
                    minimum_capability,
@@ -3823,8 +3823,69 @@ struct D3D12FrameSynthesizer::Impl {
                    context,
                    maximum_capability,
                    &maximum,
-                   &maximum_count) == NV_OF_SUCCESS &&
-               value >= minimum && value <= maximum;
+                   &maximum_count) == NV_OF_SUCCESS;
+    }
+
+    // An RTX 20 card's optical flow takes smaller pictures than later cards.
+    // An input over the card's limit is packed at the next smaller scale (100,
+    // 75, 50 %) that fits, and NVIDIA goes on; refusing it here would hand the
+    // whole session to FidelityFX. An input that fits is left as it is.
+    // kFlowInputTooLarge: not even 50 % fits.
+    [[nodiscard]] HRESULT fit_nvidia_input(NvOFHandle context) noexcept {
+        std::uint32_t minimum_width = 0;
+        std::uint32_t maximum_width = 0;
+        std::uint32_t minimum_height = 0;
+        std::uint32_t maximum_height = 0;
+        if (!nvidia_dimension_limits(context, NV_OF_CAPS_WIDTH_MIN, NV_OF_CAPS_WIDTH_MAX,
+                minimum_width, maximum_width) ||
+            !nvidia_dimension_limits(context, NV_OF_CAPS_HEIGHT_MIN, NV_OF_CAPS_HEIGHT_MAX,
+                minimum_height, maximum_height)) {
+            return E_NOTIMPL;
+        }
+        const std::uint64_t wanted_size = (static_cast<std::uint64_t>(packed_width) << 32) | packed_height;
+        HRESULT result = S_OK;
+        while (packed_width > maximum_width || packed_height > maximum_height) {
+            if (flow_input_scale == D3D12OpticalFlowInputScale::half) {
+                result = kFlowInputTooLarge;
+                break;
+            }
+            result = set_flow_input_size(flow_input_scale == D3D12OpticalFlowInputScale::full
+                ? D3D12OpticalFlowInputScale::three_quarter
+                : D3D12OpticalFlowInputScale::half);
+            if (FAILED(result)) {
+                return result;
+            }
+        }
+        if (FAILED(result) || flow_input_scale != nvidia_options.input_scale) {
+            log_smaller_flow_input(SUCCEEDED(result), wanted_size,
+                (static_cast<std::uint64_t>(maximum_width) << 32) | maximum_height);
+        }
+        if (FAILED(result)) {
+            return result;
+        }
+        return packed_width >= minimum_width && packed_height >= minimum_height ? S_OK : E_NOTIMPL;
+    }
+
+    // live_settings result=6 (bridge_flight_logger.hpp), once per process for
+    // each pair of scales asked for and used: every eye, layer and rebuild
+    // comes to the same answer.
+    void log_smaller_flow_input(bool fits, std::uint64_t wanted_size, std::uint64_t largest_size) const noexcept {
+        static std::atomic<std::uint32_t> logged{0};
+        if (!bridge_flight_logger().enabled()) {
+            return;
+        }
+        const std::uint32_t used = fits ? static_cast<std::uint32_t>(flow_input_scale) : 3U;
+        const std::uint32_t bit = 1U << (static_cast<std::uint32_t>(nvidia_options.input_scale) * 4U + used);
+        if ((logged.fetch_or(bit) & bit) != 0U) {
+            return;
+        }
+        bridge_flight_logger().event(
+            BridgeFlightOperation::live_settings,
+            6,
+            input_scale_percent(nvidia_options.input_scale) |
+                ((fits ? input_scale_percent(flow_input_scale) : 0U) << 8U),
+            wanted_size,
+            largest_size);
     }
 
     [[nodiscard]] HRESULT register_nvidia_resource(
@@ -3901,6 +3962,19 @@ struct D3D12FrameSynthesizer::Impl {
             }
         }
 
+        // The first context, before any texture: the first point the driver
+        // can be asked what it accepts.
+        result = nvidia_result(nvidia_api.nvCreateOpticalFlowD3D12(
+            device.Get(),
+            &nvidia_contexts[0]));
+        if (FAILED(result) || nvidia_contexts[0] == nullptr) {
+            return FAILED(result) ? result : E_FAIL;
+        }
+        result = fit_nvidia_input(nvidia_contexts[0]);
+        if (FAILED(result)) {
+            return result;
+        }
+
         flow_width =
             (packed_width + kNvidiaFlowBlockSize - 1U) /
             kNvidiaFlowBlockSize;
@@ -3909,8 +3983,7 @@ struct D3D12FrameSynthesizer::Impl {
             kNvidiaFlowBlockSize;
         const D3D12_HEAP_PROPERTIES heap_properties =
             default_heap_properties(node_mask);
-        // Settled below against the first context, which is the first point
-        // the driver can be asked what it accepts.
+        // The format is settled below against the first context.
         D3D12_RESOURCE_DESC input_description = texture2d_description(
             packed_width,
             packed_height,
@@ -3958,13 +4031,14 @@ struct D3D12FrameSynthesizer::Impl {
              eye_index < image_description.DepthOrArraySize;
              ++eye_index) {
             NvOFHandle& context = nvidia_contexts[eye_index];
-            result = nvidia_result(nvidia_api.nvCreateOpticalFlowD3D12(
-                device.Get(),
-                &context));
-            if (FAILED(result) || context == nullptr) {
-                return FAILED(result) ? result : E_FAIL;
-            }
-            if (eye_index == 0) {
+            if (eye_index != 0) {
+                result = nvidia_result(nvidia_api.nvCreateOpticalFlowD3D12(
+                    device.Get(),
+                    &context));
+                if (FAILED(result) || context == nullptr) {
+                    return FAILED(result) ? result : E_FAIL;
+                }
+            } else {
                 nvidia_input_format = nvidia_surface_format_supported(
                         context,
                         NV_OF_BUFFER_USAGE_INPUT,
@@ -3992,17 +4066,7 @@ struct D3D12FrameSynthesizer::Impl {
                 !nvidia_capability_contains(
                     context,
                     NV_OF_CAPS_SUPPORTED_OUTPUT_GRID_SIZES,
-                    kNvidiaFlowBlockSize) ||
-                !nvidia_dimension_supported(
-                    context,
-                    NV_OF_CAPS_WIDTH_MIN,
-                    NV_OF_CAPS_WIDTH_MAX,
-                    packed_width) ||
-                !nvidia_dimension_supported(
-                    context,
-                    NV_OF_CAPS_HEIGHT_MIN,
-                    NV_OF_CAPS_HEIGHT_MAX,
-                    packed_height)) {
+                    kNvidiaFlowBlockSize)) {
                 return E_NOTIMPL;
             }
             result = nvidia_result(
@@ -8998,6 +9062,55 @@ struct D3D12FrameSynthesizer::Impl {
         }
     }
 
+    // The flow input's size at `input_scale` (packed_width and the rest).
+    [[nodiscard]] HRESULT set_flow_input_size(D3D12OpticalFlowInputScale input_scale) noexcept {
+        const bool separate_nvidia_eyes =
+            backend == D3D12OpticalFlowBackend::nvidia;
+        // One input scale for whichever backend is running. The FidelityFX
+        // path packs both eyes into one texture, so its stride and packed
+        // height come from the scaled per-eye height, not the source.
+        const NvidiaInputScaleRatio scale =
+            nvidia_input_scale_ratio(input_scale);
+        const auto scaled = [&](UINT64 value) -> UINT64 {
+            return (value * scale.numerator + scale.denominator - 1U) /
+                scale.denominator;
+        };
+        const UINT64 flow_input_width = scaled(image_description.Width);
+        const UINT64 flow_input_height =
+            scaled(image_description.Height);
+        const UINT64 stride = separate_nvidia_eyes
+            ? 0U
+            : (flow_input_height + kEyeGapPixels +
+               flow_block_size - 1U) /
+                  flow_block_size * flow_block_size;
+        const UINT64 unaligned_packed_height = separate_nvidia_eyes
+            ? flow_input_height
+            : stride * (image_description.DepthOrArraySize - 1U) +
+                  flow_input_height;
+        const UINT64 packed_height_value = std::max<UINT64>(
+            (unaligned_packed_height + flow_block_size - 1U) /
+                flow_block_size * flow_block_size,
+            kMinimumFlowDimension);
+        const UINT64 packed_width_value = std::max<UINT64>(
+            (flow_input_width + flow_block_size - 1U) /
+                flow_block_size * flow_block_size,
+            kMinimumFlowDimension);
+        if ((!separate_nvidia_eyes &&
+             image_description.Height >
+                 D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION - kEyeGapPixels) ||
+            stride > std::numeric_limits<UINT>::max() ||
+            unaligned_packed_height > std::numeric_limits<UINT>::max() ||
+            packed_width_value > D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION ||
+            packed_height_value > D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION) {
+            return E_INVALIDARG;
+        }
+        packed_width = static_cast<UINT>(packed_width_value);
+        packed_height = static_cast<UINT>(packed_height_value);
+        packed_eye_stride = static_cast<UINT>(stride);
+        flow_input_scale = input_scale;
+        return S_OK;
+    }
+
     [[nodiscard]] HRESULT initialize(
         ID3D12Device* input_device,
         ID3D12CommandQueue* input_queue,
@@ -9111,54 +9224,16 @@ struct D3D12FrameSynthesizer::Impl {
             synthetic_destinations.push_back(std::move(destination));
         }
 
-        const UINT width = static_cast<UINT>(description.Width);
+        backend = input_backend;
+        image_description = description;
         flow_block_size =
-            input_backend == D3D12OpticalFlowBackend::nvidia
+            backend == D3D12OpticalFlowBackend::nvidia
                 ? kNvidiaFlowBlockSize
                 : kFidelityFxFlowBlockSize;
-        const bool separate_nvidia_eyes =
-            input_backend == D3D12OpticalFlowBackend::nvidia;
-        // One input scale for whichever backend is running. The FidelityFX
-        // path packs both eyes into one texture, so its stride and packed
-        // height come from the scaled per-eye height, not the source.
-        const NvidiaInputScaleRatio scale =
-            nvidia_input_scale_ratio(input_nvidia_options.input_scale);
-        const auto scaled = [&](UINT64 value) -> UINT64 {
-            return (value * scale.numerator + scale.denominator - 1U) /
-                scale.denominator;
-        };
-        const UINT64 flow_input_width = scaled(width);
-        const UINT64 flow_input_height =
-            scaled(description.Height);
-        const UINT64 stride = separate_nvidia_eyes
-            ? 0U
-            : (flow_input_height + kEyeGapPixels +
-               flow_block_size - 1U) /
-                  flow_block_size * flow_block_size;
-        const UINT64 unaligned_packed_height = separate_nvidia_eyes
-            ? flow_input_height
-            : stride * (description.DepthOrArraySize - 1U) +
-                  flow_input_height;
-        const UINT64 packed_height_value = std::max<UINT64>(
-            (unaligned_packed_height + flow_block_size - 1U) /
-                flow_block_size * flow_block_size,
-            kMinimumFlowDimension);
-        const UINT64 packed_width_value = std::max<UINT64>(
-            (flow_input_width + flow_block_size - 1U) /
-                flow_block_size * flow_block_size,
-            kMinimumFlowDimension);
-        if ((!separate_nvidia_eyes &&
-             description.Height >
-                 D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION - kEyeGapPixels) ||
-            stride > std::numeric_limits<UINT>::max() ||
-            unaligned_packed_height > std::numeric_limits<UINT>::max() ||
-            packed_width_value > D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION ||
-            packed_height_value > D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION) {
-            return E_INVALIDARG;
+        result = set_flow_input_size(input_nvidia_options.input_scale);
+        if (FAILED(result)) {
+            return result;
         }
-        packed_width = static_cast<UINT>(packed_width_value);
-        packed_height = static_cast<UINT>(packed_height_value);
-        packed_eye_stride = static_cast<UINT>(stride);
 
         device = input_device;
         queue = input_queue;
@@ -9169,12 +9244,10 @@ struct D3D12FrameSynthesizer::Impl {
             }
         }
         history = std::move(input_history);
-        image_description = description;
         view_format = input_view_format;
         release_state = input_release_state;
         barrier_synthetic_draws = release_state == D3D12_RESOURCE_STATE_COMMON && // DCS Control (0266)
-            synthetic_draws_need_barriers(release_state, adapter_vendor(device.Get()));
-        backend = input_backend;
+            synthetic_draws_need_barriers(release_state, adapter_vendor(device->GetAdapterLuid()));
         nvidia_options = input_nvidia_options;
         // Timing is no longer NVIDIA only: the span marks below are written by
         // both backends, and FidelityFX is the one that had no measurement.
@@ -13138,6 +13211,7 @@ D3D12FrameSynthesizer::FgSettings D3D12FrameSynthesizer::fg_settings() const noe
                 !impl_->extras_build->done.load(std::memory_order_acquire);
             settings.extras_build_us = impl_->extras_build_microseconds;
             settings.extras_binds = impl_->extras_binds;
+            settings.flow_input_scale = impl_->flow_input_scale;
         }
     } catch (...) {
     }
