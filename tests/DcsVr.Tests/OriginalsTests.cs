@@ -259,6 +259,35 @@ static class OriginalsTests
             store.Apply(Plan("c", Settings(("graphics.maxFPS", "89", "60"))));
             Require(store.RestoreOriginals().Complete && File.ReadAllText(path) == Lua);
         });
+        // Audit 2026-12-26 F-A1: only a complete apply recorded the values it set, so after a stopped one its own value counted
+        // as the pilot's, stayed in options.lua, and nothing was left recorded.
+        Test("Back to stock DCS after an apply that stopped half way puts the original options.lua settings back", () =>
+        {
+            var config = Path.Combine(root, "originals/lua-half/Config"); var state = Path.Combine(root, "originals/lua-half/state");
+            var path = Make("originals/lua-half/Config/options.lua", Lua); var second = Path.Combine(config, "second.txt");
+            FileMutation Fps(string value) => new(path, Hashing.FileSha256(path), Encoding.UTF8.GetBytes(new LuaOptions(File.ReadAllText(path)).SetLiteral(["graphics", "maxFPS"], value)), "options",
+                [new("graphics.maxFPS", "89", value)], Root: config);
+            string? Now() => new LuaOptions(File.ReadAllText(path)).Get("graphics", "maxFPS");
+            void Stopped(OriginalsStore store, string value)
+            {
+                Throws<IOException>(() => store.Apply(Plan("stopped", Fps(value), Write(second, "never written", config)), i => { if (i == 1) throw new IOException("the disk is full"); }));
+                Require(Now() == value && !File.Exists(second), "options.lua was written, the file after it was not");
+            }
+            foreach (var before in new[] { "72", null })
+            {
+                AtomicFile.WriteText(path, Lua);
+                var store = new OriginalsStore(state);
+                if (before is not null) store.Apply(Plan("a", Fps(before)));
+                Stopped(store, "90");
+                Require(store.RestoreOriginals().Complete && Now() == "89" && store.Status().Count == 0, $"after {before ?? "no apply"}: 89 comes back, maxFPS is {Now()}");
+                // What the pilot sets after the stop is still the pilot's.
+                AtomicFile.WriteText(path, Lua);
+                if (before is not null) store.Apply(Plan("a", Fps(before)));
+                Stopped(store, "90");
+                AtomicFile.WriteText(path, new LuaOptions(File.ReadAllText(path)).SetLiteral(["graphics", "maxFPS"], "144"));
+                Require(store.RestoreOriginals().Complete && Now() == "144", $"after {before ?? "no apply"}: the pilot's 144 stays, maxFPS is {Now()}");
+            }
+        });
         Test("Originals: Back to stock DCS counts restored files apart from files left as changed and files in a folder that is gone", () =>
         {
             // Review 10: "Restored 2 original files; 1 left as you changed it; 1 in a folder that no longer exists".

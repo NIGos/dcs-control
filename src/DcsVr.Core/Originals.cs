@@ -42,8 +42,8 @@ public sealed record OriginalsBaseline
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public Dictionary<string, HashSet<string>>? LastInstalled { get; set; }
     /// <summary>The options.lua values the last complete apply installed (path → setting → value), kept like
-    /// <see cref="LastInstalled"/>: a resumed Back to stock DCS still leaves a setting the pilot changed since. Not
-    /// written while null.</summary>
+    /// <see cref="LastInstalled"/>: a resumed Back to stock DCS still leaves a setting the pilot changed since. An apply
+    /// that stops after writing options.lua leaves the values it wrote. Not written while null.</summary>
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public Dictionary<string, Dictionary<string, string>>? LastInstalledSettings { get; set; }
 }
@@ -272,6 +272,13 @@ public sealed class OriginalsStore(string directory, Func<IEnumerable<string>>? 
                 else if (!HoldsAlready(full, file.Source.Length, installed)) file.Source.WriteTo(full);
                 // Settings set back are forgotten only once the file says so: a failed write keeps their originals.
                 foreach (var key in released) original.Settings!.Remove(key);
+                // Recorded with the write, not only when every file is done: after an apply that stops here, Back to stock DCS
+                // must know these values as DCS Control's own and not take them for the pilot's.
+                if (file.LuaChanges is { } written)
+                {
+                    (baseline.LastInstalledSettings ??= new(StringComparer.OrdinalIgnoreCase))[SystemPaths.Canonical(full)] = InstalledValues(written);
+                    Save(baseline);
+                }
                 entries.Add(new() { Path = full, InstalledSha256 = installed, PreviousSha256 = original.OriginalSha256, LuaChanges = file.LuaChanges, IniValues = file.IniValues, RuntimeLogs = file.RuntimeLogs, Root = file.Root is null ? null : System.IO.Path.GetFullPath(file.Root), Applied = true });
             }
             baseline.Current = new() { Id = Guid.NewGuid().ToString("N"), ProfileId = plan.ProfileId, AppVersion = ProductInfo.Version, Status = "applied", Entries = entries };
@@ -1107,10 +1114,16 @@ public sealed class OriginalsStore(string directory, Func<IEnumerable<string>>? 
         foreach (var entry in journal.Entries.Where(e => e.LuaChanges is { Count: > 0 }))
         {
             var path = SystemPaths.Canonical(entry.Path);
-            if (!installed.TryGetValue(path, out var values)) installed[path] = values = new(StringComparer.Ordinal);
-            foreach (var change in entry.LuaChanges!) values[change.Path] = change.InstalledRaw;
+            if (!installed.TryGetValue(path, out var values)) installed[path] = InstalledValues(entry.LuaChanges!);
+            else foreach (var change in entry.LuaChanges!) values[change.Path] = change.InstalledRaw;
         }
         return installed;
+    }
+    private static Dictionary<string, string> InstalledValues(IReadOnlyList<LuaValueChange> changes)
+    {
+        var values = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var change in changes) values[change.Path] = change.InstalledRaw;
+        return values;
     }
 
     private static bool PilotsNewerFile(Dictionary<string, HashSet<string>>? installed, OriginalFile original, IReadOnlySet<string> own)
