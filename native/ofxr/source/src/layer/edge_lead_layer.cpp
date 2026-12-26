@@ -33,6 +33,9 @@ struct Next {
     std::atomic<PFN_xrCreateReferenceSpace> create_space{};
     std::atomic<PFN_xrDestroySpace> destroy_space{};
     std::atomic<CounterToTime> to_time{}; // only with its extension (the layer asks for it if the option is on at the start)
+    std::atomic<PFN_xrGetVisibilityMaskKHR> mask{}; // likewise
+    std::atomic<PFN_xrGetSystem> system{};
+    std::atomic<PFN_xrGetViewConfigurationProperties> view_properties{};
 } g_next;
 
 // Whether some session turns, calculates or still has answers to keep.
@@ -85,6 +88,7 @@ public:
         const bool view = XR_SUCCEEDED(create(handle_, &info, &view_));
         info.referenceSpaceType = XR_REFERENCE_SPACE_TYPE_LOCAL;
         open_ = XR_SUCCEEDED(create(handle_, &info, &local_)) && view;
+        rim_fits_ = open_ && rim_fits();
     }
     // Before the runtime's xrDestroySession.
     void close() {
@@ -121,6 +125,8 @@ public:
         }
         return true;
     }
+
+    [[nodiscard]] double rim() const noexcept { return rim_.load(std::memory_order_relaxed); }
 
     void recentred(XrTime change) {
         std::scoped_lock lock(mutex_);
@@ -239,6 +245,24 @@ private:
         XrTime expected{};             // when its picture should be handed over, 0 without a forecast
         std::array<Given, 2> given{};  // what DCS got, in up to two spaces
     };
+
+    [[nodiscard]] bool rim_fits() const noexcept {
+        constexpr auto kStereo = XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
+        XrVisibilityMaskKHR mesh{XR_TYPE_VISIBILITY_MASK_KHR};
+        if (const auto mask = g_next.mask.load();
+            mask != nullptr && XR_SUCCEEDED(mask(handle_, kStereo, 0, XR_VISIBILITY_MASK_TYPE_HIDDEN_TRIANGLE_MESH_KHR, &mesh)) && mesh.indexCountOutput != 0) {
+            return false;
+        }
+        const auto instance = g_next.instance.load();
+        const auto system = g_next.system.load();
+        const auto properties = g_next.view_properties.load();
+        XrSystemGetInfo headset{XR_TYPE_SYSTEM_GET_INFO};
+        headset.formFactor = XR_FORM_FACTOR_HEAD_MOUNTED_DISPLAY;
+        XrSystemId id = XR_NULL_SYSTEM_ID;
+        XrViewConfigurationProperties view{XR_TYPE_VIEW_CONFIGURATION_PROPERTIES};
+        return system == nullptr || properties == nullptr || XR_FAILED(system(instance, &headset, &id)) ||
+            XR_FAILED(properties(instance, id, kStereo, &view)) || view.fovMutable == XR_TRUE;
+    }
 
     // The runtime's clock for a time of the performance counter; 0 while it is not known.
     [[nodiscard]] XrTime time_of(std::int64_t ticks) const noexcept {
@@ -419,7 +443,9 @@ private:
             off_frames_ = 0;
         }
         keys_ = keys;
-        settings_ = keys.rim > 0 ? Settings::calm() : Settings::designed();
+        const int rim = rim_fits_ ? keys.rim : 0;
+        rim_.store(keys.mode == modes::on ? rim : 0, std::memory_order_relaxed);
+        settings_ = rim > 0 ? Settings::calm() : Settings::designed();
         settings_.light_ms = keys.light_ms;
         lead_.settings(settings_);
         if (block_.get() != nullptr) {
@@ -431,7 +457,7 @@ private:
             static_cast<std::uint64_t>(keys.mode) | (static_cast<std::uint64_t>(static_cast<std::uint16_t>(keys.light_ms)) << 16) |
                 (static_cast<std::uint64_t>(keys.rim) << 32),
             static_cast<std::uint64_t>(from),
-            (g_next.to_time.load() != nullptr ? 1U : 0U) | (block_.get() != nullptr ? 2U : 0U) | (open_ ? 0U : 4U));
+            (g_next.to_time.load() != nullptr ? 1U : 0U) | (block_.get() != nullptr ? 2U : 0U) | (open_ ? 0U : 4U) | (rim_fits_ ? 0U : 8U));
     }
     [[nodiscard]] static std::wstring block_suffix() { // the tests' own block, as for the perception block
         std::array<wchar_t, 64> text{};
@@ -472,7 +498,8 @@ private:
 
     const XrSession handle_;
     XrSpace view_{XR_NULL_HANDLE}, local_{XR_NULL_HANDLE};
-    bool open_{};
+    bool open_{}, rim_fits_{};
+    std::atomic<int> rim_{};
     std::atomic<XrViewConfigurationType> configuration_{XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO}; // DCS's
     std::atomic<std::int64_t> clock_{}; // the runtime's clock minus the counter's, ns; 0 unknown
     std::mutex mutex_; // everything below; never held across a call to the runtime
@@ -639,6 +666,9 @@ void attach(XrInstance instance, PFN_xrGetInstanceProcAddr next) noexcept {
     load("xrCreateReferenceSpace", g_next.create_space);
     load("xrDestroySpace", g_next.destroy_space);
     load("xrConvertWin32PerformanceCounterToTimeKHR", g_next.to_time);
+    load("xrGetVisibilityMaskKHR", g_next.mask);
+    load("xrGetSystem", g_next.system);
+    load("xrGetViewConfigurationProperties", g_next.view_properties);
 }
 
 PFN_xrVoidFunction intercept(const char* name) noexcept {
@@ -711,6 +741,18 @@ void submitted(XrSession handle, const XrFrameEndInfo* frame) noexcept {
             }
         });
     }
+}
+
+double rim(XrSession handle) noexcept {
+    double degrees = 0.0;
+    if (active()) {
+        guarded([&] {
+            if (const auto session = find_session(handle)) {
+                degrees = session->rim();
+            }
+        });
+    }
+    return degrees;
 }
 
 std::int64_t handing_over() noexcept { return active() ? counter() : 0; }

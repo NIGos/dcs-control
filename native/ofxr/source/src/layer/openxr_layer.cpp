@@ -2192,8 +2192,9 @@ struct SessionState {
     XrSwapchain composed_swapchain{XR_NULL_HANDLE};
     std::vector<XrSwapchain> retired_composed_swapchains;
     std::vector<ID3D12Resource*> composed_images;
-    std::uint32_t composed_width{};
+    std::uint32_t composed_width{}; // the picture's; the images are wider by its rim
     std::uint32_t composed_height{};
+    std::array<xrfg::edge_rim::Pixels, 2> composed_rims{}; // of "Clear edges", per eye; both add up to the same
     std::uint32_t composed_array_size{};
     std::int64_t composed_format{};
     // The last foveated_mode result=4 record: a | b << 8 (UINT32_MAX: none).
@@ -8207,7 +8208,6 @@ XrResult layer_create_api_layer_instance_impl(
                     create_info->enabledExtensionNames + create_info->enabledExtensionCount);
                 bridged_create_info = *create_info;
             }
-        }
             bridged_extensions.push_back(name);
             bridged_create_info.enabledExtensionNames = bridged_extensions.data();
             bridged_create_info.enabledExtensionCount = static_cast<std::uint32_t>(bridged_extensions.size());
@@ -8216,6 +8216,7 @@ XrResult layer_create_api_layer_instance_impl(
         };
         if (asked_d3d11 && !asked_d3d12 && bridge_requested_by_ini) {
             bridge_extension_added = add("XR_KHR_D3D12_enable");
+        }
         // DCS VR Control (0008): the runtime's visibility mask, for the
         // generated frames' final draw, when it lists the extension and the
         // ini leaves it on (`[ofxr] visibility_mask`).
@@ -12489,7 +12490,7 @@ void note_single_layer(SessionState& session, std::uint32_t state, std::uint32_t
 // left to the session's end, a repeat may still name it).
 [[nodiscard]] bool ensure_composed_swapchain(
     SessionState& session, std::int64_t format, std::uint32_t array_size,
-    std::uint32_t width, std::uint32_t height) noexcept {
+    std::uint32_t width, std::uint32_t height, std::array<xrfg::edge_rim::Pixels, 2> rims) noexcept {
     try {
         if (session.composed_swapchain != XR_NULL_HANDLE && session.composed_format == format &&
             session.composed_array_size == array_size) {
@@ -12503,16 +12504,25 @@ void note_single_layer(SessionState& session, std::uint32_t state, std::uint32_t
         info.usageFlags = XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT | XR_SWAPCHAIN_USAGE_SAMPLED_BIT;
         info.format = format;
         info.sampleCount = 1;
-        info.width = width;
+        if (rims[0].both() != 0 && FAILED(session.foveated_composer->prepare_rim(static_cast<DXGI_FORMAT>(format)))) {
+            rims = {};
+        }
+        info.width = width + rims[0].both();
         info.height = height;
         info.faceCount = 1;
         info.arraySize = array_size;
         info.mipCount = 1;
         XrSwapchain handle = XR_NULL_HANDLE;
         const xrfg::vram::Scope vram_scope(xrfg::vram::Category::composite); // DCS Control (0180)
-        const XrResult result = with_runtime_entry(&session, [&] {
-            return dispatch->create_swapchain(session.handle, &info, &handle);
-        });
+        const auto create = [&] {
+            return with_runtime_entry(&session, [&] { return dispatch->create_swapchain(session.handle, &info, &handle); });
+        };
+        XrResult result = create();
+        if (XR_FAILED(result) && rims[0].both() != 0) { // too wide for this runtime: the picture without a rim
+            rims = {};
+            info.width = width;
+            result = create();
+        }
         if (XR_FAILED(result) || handle == XR_NULL_HANDLE) {
             xrfg::bridge_flight_logger().event(xrfg::BridgeFlightOperation::foveated_mode, 5, 0,
                 static_cast<std::uint64_t>(static_cast<std::int64_t>(result)), 0);
@@ -12545,6 +12555,7 @@ void note_single_layer(SessionState& session, std::uint32_t state, std::uint32_t
         }
         session.composed_width = width;
         session.composed_height = height;
+        session.composed_rims = rims;
         session.composed_array_size = array_size;
         session.composed_format = format;
         // DCS Control (0182): `[ofxr] residency_priority`.
@@ -12554,8 +12565,12 @@ void note_single_layer(SessionState& session, std::uint32_t state, std::uint32_t
         }
         note_private_image(handle, 0, true); // the submission log's image table
         xrfg::bridge_flight_logger().event(xrfg::BridgeFlightOperation::foveated_mode, 5,
-            static_cast<std::uint64_t>(format), (static_cast<std::uint64_t>(width) << 32) | height,
+            static_cast<std::uint64_t>(format), (static_cast<std::uint64_t>(info.width) << 32) | height,
             (static_cast<std::uint64_t>(array_size) << 32) | images.size());
+        if (rims[0].both() != 0) {
+            xrfg::bridge_flight_logger().event(xrfg::BridgeFlightOperation::edge_lead, 9,
+                (static_cast<std::uint64_t>(rims[0].right) << 32) | rims[0].left, (static_cast<std::uint64_t>(height) << 32) | width, 0);
+        }
         return true;
     } catch (...) {
         return false;
@@ -12582,6 +12597,29 @@ void note_single_layer(SessionState& session, std::uint32_t state, std::uint32_t
     // DCS Control (0103): a field of view that is not finite gives the periphery image's size (foveated_composed_side).
     return {xrfg::foveated_composed_side(px, fx, focus.subImage.imageRect.extent.width, periphery.subImage.imageRect.extent.width, scale),
         xrfg::foveated_composed_side(py, fy, focus.subImage.imageRect.extent.height, periphery.subImage.imageRect.extent.height, scale)};
+}
+
+// The rim of "Clear edges" for composed images `width` pixels wide, none while it is off. Decided when the images are made: they
+// keep their size, so a session that began without it gets none. The eyes share a texture size, so the smaller rim is filled up.
+[[nodiscard]] std::array<xrfg::edge_rim::Pixels, 2> composed_rims(
+    const SessionState& session, std::span<const xrfg::D3D12FoveatedComposeView> views, std::uint32_t width) noexcept {
+    const double degrees = xrfg::edge_lead::layer::rim(session.handle);
+    std::array<xrfg::edge_rim::Pixels, 2> rims{};
+    std::uint32_t both = 0;
+    for (std::size_t v = 0; v < views.size(); ++v) {
+        rims[v] = xrfg::edge_rim::pixels(views[v].periphery.tangents, width, degrees);
+        if (rims[v].both() == 0) {
+            return {};
+        }
+        both = std::max(both, rims[v].both());
+    }
+    if (width + both > 8192) {
+        return {};
+    }
+    for (auto& rim : rims) {
+        rim.right = both - rim.left;
+    }
+    return rims;
 }
 
 [[nodiscard]] bool compose_foveated_single_layer(
@@ -12707,10 +12745,17 @@ void note_single_layer(SessionState& session, std::uint32_t state, std::uint32_t
         const auto [width, height] = xrfg::foveated_shared_size(std::span(eye_sizes).first(view_count));
         if (!ensure_composed_swapchain(session, format, static_cast<std::uint32_t>(view_count),
                 session.composed_swapchain != XR_NULL_HANDLE ? session.composed_width : width,
-                session.composed_swapchain != XR_NULL_HANDLE ? session.composed_height : height)) {
+                session.composed_swapchain != XR_NULL_HANDLE ? session.composed_height : height,
+                session.composed_swapchain != XR_NULL_HANDLE ? session.composed_rims
+                                                             : composed_rims(session, std::span(views).first(view_count), width))) {
             session.foveated_composer_failed = true;
             note_single_layer(session, 2, 3);
             return false;
+        }
+        if (session.composed_rims[0].both() != 0 && xrfg::edge_lead::layer::rim(session.handle) != 0) {
+            for (std::size_t v = 0; v < view_count; ++v) {
+                views[v].rim = session.composed_rims[v];
+            }
         }
         const auto& dispatch = session.dispatch;
         const XrSwapchain composed = session.composed_swapchain;
@@ -12809,9 +12854,15 @@ void note_single_layer(SessionState& session, std::uint32_t state, std::uint32_t
         for (std::size_t v = 0; v < view_count; ++v) {
             XrSwapchainSubImage& sub_image = periphery.views[v].subImage;
             sub_image.swapchain = composed;
+            const xrfg::edge_rim::Pixels& rim = views[v].rim;
             sub_image.imageRect = {{0, 0},
-                {static_cast<std::int32_t>(session.composed_width), static_cast<std::int32_t>(session.composed_height)}};
+                {static_cast<std::int32_t>(session.composed_width + rim.both()), static_cast<std::int32_t>(session.composed_height)}};
             sub_image.imageArrayIndex = static_cast<std::uint32_t>(v);
+            if (rim.both() != 0) {
+                const auto wide = xrfg::edge_rim::widened(views[v].periphery.tangents, session.composed_width, rim);
+                periphery.views[v].fov.angleLeft = std::atan(wide[0]);
+                periphery.views[v].fov.angleRight = std::atan(wide[1]);
+            }
         }
         const std::uint32_t focus_layer_index = frame.projections[focus_index].layer_index;
         std::vector<const XrCompositionLayerBaseHeader*> pointers;

@@ -523,6 +523,21 @@ if(WIN32 AND XRFG_BUILD_LAYER)
             "${CMAKE_CURRENT_SOURCE_DIR}/src/d3d12/foveated_compose.hlsl"
         DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/d3d12/foveated_compose.hlsl"
         VERBATIM)
+    # The soft edge of "Clear edges" at the composed picture's sides (docs/EDGE_LEAD.md).
+    foreach(pass Reduce Paint)
+        string(TOLOWER ${pass} name)
+        set(header "${XRFG_GENERATED_SHADER_DIR}/edge_rim_${name}_pixel_shader.hpp")
+        add_custom_command(
+            OUTPUT "${header}"
+            COMMAND "${CMAKE_COMMAND}" -E make_directory "${XRFG_GENERATED_SHADER_DIR}"
+            COMMAND "${XRFG_FXC_EXECUTABLE}" /nologo /T ps_5_1 /E EdgeRim${pass}PS
+                /O3 /WX /Ges /Qstrip_debug /Qstrip_reflect
+                /Fh "${header}" /Vn g_xrfg_edge_rim_${name}_pixel_shader
+                "${CMAKE_CURRENT_SOURCE_DIR}/src/d3d12/edge_rim.hlsl"
+            DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/d3d12/edge_rim.hlsl"
+            VERBATIM)
+        list(APPEND XRFG_FOVEATED_COMPOSE_HEADERS "${header}")
+    endforeach()
     add_custom_command(
         OUTPUT
             "${XRFG_PACK_INPUT_HEADER}"
@@ -695,6 +710,7 @@ if(WIN32 AND XRFG_BUILD_LAYER)
         src/d3d12/smooth_cursor_templates.cpp
         src/d3d12/cockpit_mask.cpp
         src/d3d12/hud_symbology.cpp # DCS Control (0049)
+        src/d3d12/d3d12_edge_rim.cpp
         src/d3d12/d3d12_foveated_composer.cpp # DCS Control (0099)
         src/common/dlss_motion_vectors.cpp
         "${XRFG_PACK_INPUT_HEADER}"

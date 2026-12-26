@@ -27,6 +27,10 @@ void waited(XrSession session, const XrFrameState& frame) noexcept;
 // DCS's xrEndFrame: whether it sends the views it was given.
 void submitted(XrSession session, const XrFrameEndInfo* frame) noexcept;
 
+// The soft edge a composed picture gets at its left and right side, degrees; 0: none. Never where it could not show: a runtime that
+// hides the edges of the view by a mesh, or one that takes no other field of view than its own.
+[[nodiscard]] double rim(XrSession session) noexcept;
+
 // Around the runtime's xrEndFrame for one picture. handing_over() is the time of it, 0 with the option off.
 [[nodiscard]] std::int64_t handing_over() noexcept;
 struct HandOver {

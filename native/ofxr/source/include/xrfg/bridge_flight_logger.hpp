@@ -1213,7 +1213,8 @@ enum class BridgeFlightOperation : std::uint32_t {
     // 10 s and before each new 1, and count from the last 1. "x, y" is x in bits 0-31, y in bits 32-63.
     //   result=1, the keys as followed from here on: a= edge_lead (0-15), edge_lead_light_ms (16-31, signed), edge_rim
     //     (32-39); b= the display time they count from; c= 1 the runtime tells its clock (else it is estimated), 2 the block
-    //     for the other layers is there, 4 the runtime gave no spaces to ask the head in: nothing is done.
+    //     for the other layers is there, 4 the runtime gave no spaces to ask the head in: nothing is done, 8 the runtime
+    //     leaves no room for a rim.
     //   result=2, the forecast: a= display times answered, of them turned; b= the turn's mean, its most (1/1000 degree);
     //     c= the head's noise at rest (1/1000000 degree), the share of the way the runtime predicts itself (1/1000; 1000
     //     also while it is not known: move the head).
@@ -1224,7 +1225,10 @@ enum class BridgeFlightOperation : std::uint32_t {
     //     space or display time); b= eye places changed, directions changed; c= the most, 1/1000000 m, 1/1000 degree.
     //   results 6, 7, 8, the strip without a picture at the worse side of the view, at 20-60, 60-100 and over 100 deg/s of
     //     head speed (missing_strip, xrfg/edge_lead_stats.hpp), 1/1000 degree: dur_us= pictures, repeats included; a= as
-    //     without the option, median, worst tenth; b= with the forecast, the same; c= the widest, without and with.
+    //     without the option, median, worst tenth; b= with the forecast, the same; c= the widest, without and with. A rim
+    //     covers its width of it.
+    //   result=9, the composed images were made with a rim: a= pixels left, right of the left eye's picture; b= the picture's
+    //     own width, height.
     edge_lead,
 };
 
