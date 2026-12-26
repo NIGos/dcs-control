@@ -6,7 +6,6 @@
 #   plean        Q63, [D3D] PayloadLean                                                                         ~40 min
 #   ccull-low    [D3D] ComputeCull, low mission                                                                  ~9 min
 #   ccull-heavy  the same, heavy mission                                                                         ~9 min
-#   tprefetch    [D3D] TerrainPrefetch                                                                          ~29 min
 #   thold        [TerrainHold] with the Q62 rider                                                               ~13 min
 #   fgoffset     OFXR 0237, [ofxr] release_offset_unfit, fixed 2X on the ramp (cand-res2 on)                ~24 min
 #   fgcpu        what the render thread does more at 2X than in Native, a report (cand-res2 on)     ~12 min; its read-out (43 min and more) runs behind the queue
@@ -38,7 +37,6 @@ $Parts = [ordered]@{
   'plean'       = @('fly-r12-fiq.ps1', 'plean', @('-Item', 'plean'), 'plean')
   'ccull-low'   = @('fly-r12-ccull.ps1', 'ccull-low', @('-Repo', $Repo, '-Mission', 'low'), 'ccull')
   'ccull-heavy' = @('fly-r12-ccull.ps1', 'ccull-heavy', @('-Repo', $Repo, '-Mission', 'heavy'), 'ccull')
-  'tprefetch'   = @('fly-r12-tprefetch.ps1', 'tprefetch', @(), 'tprefetch')
   'thold'       = @('fly-r12-thold.ps1', 'thold', @(), 'thold')
   'fgoffset'    = @('fly-r12-fgoffset.ps1', 'fgoffset', @(), '')
   'fgcpu'       = @('fly-r12-fgcpu.ps1', 'fgcpu', @('-ReadLater'), '')

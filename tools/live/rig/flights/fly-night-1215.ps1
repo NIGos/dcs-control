@@ -5,7 +5,7 @@
 #           open by then, fgoffset-nodlss and tcull-low. TEST-METHOD.md 4, 2026-12-16
 #   rel     rcsmoke, verify, defprofile, stock, soak: the gates of fly-r12k-queue.ps1 (smoke PASS and check_treeswait, then verify PASS).
 #           -Release last (default), first (before the research), after:<part>, none
-#   only with -With: smoke-census, towncensus, tprefetch, plean, fgoffset, thold
+#   only with -With: smoke-census, towncensus, plean, fgoffset, thold
 #   second pass, one time only: a part that the A/A, a window in front of DCS or user input spoiled; then a part whose gate is open only now
 # A start that fails its first three minutes or loses the view is flown once more at once, then the next question comes.
 # Headset: it stays awake between the rounds (DCSC_HEADSET_FILE, go-fgdiag.ps1); headset-back.ps1 puts it back at the end and after a part that failed.
@@ -48,7 +48,7 @@ function New-Part([string]$Name, [string]$Kind, [string]$Item, [double]$Extra) {
 }
 $Research = @((New-Part 'smoke-ramp' 'res' 'keysmoke' 6), (New-Part 'owncockpit' 'res' 'owncockpit' 15), (New-Part 'rampfg' 'res' 'fgoffset' 6), (New-Part 'scope' 'res' 'scope' 6),
   (New-Part 'fgcpu' 'res' 'fgcpu' 16), (New-Part 'ccull-heavy' 'res' 'ccull-heavy' 6), (New-Part 'ccull-low' 'res' 'ccull-low' 6), (New-Part 'fgoffset-nodlss' 'res' 'fgoffset' 6), (New-Part 'tcull-low' 'res' 'tcull-low' 6))
-$More = @((New-Part 'smoke-census' 'res' 'keysmoke' 6), (New-Part 'towncensus' 'res' 'towncensus' 8), (New-Part 'tprefetch' 'res' 'tprefetch' 6), (New-Part 'plean' 'res' 'plean' 6), (New-Part 'thold' 'res' 'thold' 6), (New-Part 'fgoffset' 'res' 'fgoffset' 6))
+$More = @((New-Part 'smoke-census' 'res' 'keysmoke' 6), (New-Part 'towncensus' 'res' 'towncensus' 8), (New-Part 'plean' 'res' 'plean' 6), (New-Part 'thold' 'res' 'thold' 6), (New-Part 'fgoffset' 'res' 'fgoffset' 6))
 $Rel = @((New-Part 'rcsmoke' 'r12k' 'rcsmoke' 6), (New-Part 'verify' 'r12k' 'verifyr12' 8), (New-Part 'defprofile' 'r12k' 'defprofile' 6), (New-Part 'stock' 'r12k' 'stockall' 6), (New-Part 'soak' 'r12k' 'soak' 6))
 $Needs = @{ towncensus = 'smoke-census'; scope = 'smoke-ramp'; 'ccull-heavy' = 'smoke-ramp'; 'ccull-low' = 'ccull-heavy'; 'fgoffset-nodlss' = 'rampfg'; 'tcull-low' = 'rampfg'; verify = 'rcsmoke'; defprofile = 'verify'; stock = 'verify'; soak = 'verify' }
 $IfAsked = 'ccull-low', 'fgoffset-nodlss', 'tcull-low'   # another part's answer decides whether their question exists: not flown for that reason is not "not done"

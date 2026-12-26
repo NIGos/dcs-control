@@ -11,7 +11,7 @@ $was = @{}; foreach ($n in $names) { $was[$n] = [Environment]::GetEnvironmentVar
 $env:DCSC_DISTURBERS = 'no-such-hub'   # never the pilot's own programs: with one of them open, or a locked screen, the fake rounds did not start (2026-12-16)
 $live = Join-Path ([IO.Path]::GetTempPath()) "night-$(New-Guid)"; $lane = Join-Path $live 'lane'; $lock = Join-Path $lane 'quiet.lock'; $flag = Join-Path $lane 'pilot-busy.flag'
 $ran = Join-Path $live 'ran.txt'; $ev = Join-Path $live 'events.txt'; $inputFile = Join-Path $live 'input.txt'; $appdata = Join-Path $live 'appdata'; $module = Join-Path $live 'module'; $runs = Join-Path $live 'go\runs'; $slotFile = Join-Path $live 'slot.txt'
-$res = 'smoke-ramp', 'owncockpit', 'rampfg', 'scope', 'fgcpu', 'ccull-heavy', 'ccull-low', 'fgoffset-nodlss', 'tcull-low'; $opt = 'smoke-census', 'towncensus', 'tprefetch', 'plean', 'thold', 'fgoffset'; $rel = 'rcsmoke', 'verify', 'defprofile', 'stock', 'soak'; $all = $res + $opt + $rel
+$res = 'smoke-ramp', 'owncockpit', 'rampfg', 'scope', 'fgcpu', 'ccull-heavy', 'ccull-low', 'fgoffset-nodlss', 'tcull-low'; $opt = 'smoke-census', 'towncensus', 'plean', 'thold', 'fgoffset'; $rel = 'rcsmoke', 'verify', 'defprofile', 'stock', 'soak'; $all = $res + $opt + $rel
 $dirOf = @{ 'rcsmoke' = 'rel'; 'verify' = 'rel'; 'defprofile' = 'rel'; 'stock' = 'rel'; 'soak' = 'rel' }
 function Full([string[]]$Parts) { ($Parts | ForEach-Object { "$_@$(if ($dirOf[$_]) { $dirOf[$_] } else { 'two' })" }) -join ' ' }
 function New-Package([string]$Dir, [string]$Commit) {
@@ -85,7 +85,7 @@ try {
   Copy-Item (Join-Path $env:WINDIR 'System32\PING.EXE') (Join-Path $live 'NightTestDcs.exe')
   Set-Content (Join-Path $live 'check_treeswait.py') "import sys, os`nsys.exit(1 if '--run' in sys.argv and os.path.exists(os.path.join(sys.argv[-1], 'badtrees')) else 0)"
   . (Join-Path $live 'candidate.ps1'); . (Join-Path $live 'night-lib.ps1')
-  foreach ($f in @('tprefetch', 'tprefetch'), @('fiq', 'fiq'), @('smoke', 'keysmoke'), @('towncensus', 'towncensus'), @('fgoffset', 'fgoffset'), @('fgcpu', 'fgcpu'), @('thold', 'thold'), @('owncockpit', 'owncockpit'), @('rampfg', 'rampfg'), @('scope', 'scope'), @('ccull', 'ccull'), @('tcull', 'tcull'), @('rcsmoke', 'rcsmoke'), @('verify', 'verifyr12'), @('defprofile', 'defprofile'), @('stock', 'stockall'), @('soak', 'soak')) {
+  foreach ($f in @('fiq', 'fiq'), @('smoke', 'keysmoke'), @('towncensus', 'towncensus'), @('fgoffset', 'fgoffset'), @('fgcpu', 'fgcpu'), @('thold', 'thold'), @('owncockpit', 'owncockpit'), @('rampfg', 'rampfg'), @('scope', 'scope'), @('ccull', 'ccull'), @('tcull', 'tcull'), @('rcsmoke', 'rcsmoke'), @('verify', 'verifyr12'), @('defprofile', 'defprofile'), @('stock', 'stockall'), @('soak', 'soak')) {
     $stub.Replace('@@', $f[1]) | Set-Content (Join-Path $live "fly-r12-$($f[0]).ps1") }
   # One night. -Parts: the ones to fly (the others by -Skip). Returns its exit code and what flew, in order.
   function Night([hashtable]$Plan = @{}, [string[]]$Parts = $all, [string[]]$More = @(), [hashtable]$Need = @{}, [string]$C12 = 'cccc', [double]$UntilSec = 3000, [string[]]$End = @('-TestUntilSec', $UntilSec), [scriptblock]$Before) {
@@ -96,7 +96,7 @@ try {
     New-Item -ItemType Directory -Force $runs, (Join-Path $appdata 'presets'), $module | Out-Null
     foreach ($f in 'draft.json', 'live.json', 'settings.json', 'presets\Default.json') { Set-Content (Join-Path $appdata $f) '{}' }; Set-Content (Join-Path $module 'DcsQvCull.ini') "[D3D]`nTreesByLimit=3`n[OwnCensus]`nOn=0`n[Dev]`nPayloadPath="; Set-Content (Join-Path $module 'DcsQvCull.dll') 'm'
     Set-Content $ran ''; Set-Content $ev "$((Get-Date).AddHours(-1).ToString('o')) blue screen, old"; ConvertTo-Json $Plan -Depth 4 | Set-Content (Join-Path $live 'plan.json'); ConvertTo-Json $Need | Set-Content (Join-Path $live 'need.json')
-    foreach ($k in 'tprefetch', 'plean', 'thold', 'ccull', 'tcull', 'scope') { Add-Smoke $live $k 'WORKS' (Get-Candidate (Join-Path $live 'two')).payload 'r' }; Get-ChildItem $live -Directory -Filter 'bsod-*' | Remove-Item -Recurse
+    foreach ($k in 'plean', 'thold', 'ccull', 'tcull', 'scope') { Add-Smoke $live $k 'WORKS' (Get-Candidate (Join-Path $live 'two')).payload 'r' }; Get-ChildItem $live -Directory -Filter 'bsod-*' | Remove-Item -Recurse
     if ($Before) { & $Before }
     $a = @('-Res', (Join-Path $live 'two'), '-ResCommit', 'bbbb', '-With', ($opt -join ','), '-R12k', (Join-Path $live 'rel'), '-R12kCommit', $C12, '-TestRoot', $live, '-TestMinute', '0.3', '-Timings', $slotFile) + $End
     $out = @($all | Where-Object { $_ -notin $Parts -and -not ($More -contains 'none' -and $_ -in $rel) }); if ($out.Count) { $a += '-Skip', ($out -join ',') }
@@ -113,13 +113,13 @@ try {
 
   Case 'good' { $r = Night; Check ($r -eq "0 $(Full ($all | Where-Object { $_ -notin 'fgoffset-nodlss', 'tcull-low' }))" -and -not (Test-Path $lock) -and $sum -match '\*\*ended, every part done\*\*') 'every part in order, each from its own package, inside the lock; the lock given back' "$r $text $sum" }
   Case 'retry' {
-    $p = 'smoke-ramp', 'tprefetch', 'plean', 'rcsmoke', 'verify', 'stock'
-    $r = Night @{ plean = @('aa', 'aa', 'aa'); tprefetch = @('front'); verify = @('front') } $p; Check ($r -eq "1 $(Full 'smoke-ramp', 'tprefetch', 'plean', 'rcsmoke', 'verify', 'verify', 'stock', 'tprefetch', 'plean')") 'A/A and front: once more and only once, after the release block; the stock part flies when the second verify passes' "$r $sum"
+    $p = 'smoke-ramp', 'plean', 'thold', 'rcsmoke', 'verify', 'stock'
+    $r = Night @{ plean = @('aa', 'aa', 'aa'); thold = @('front'); verify = @('front') } $p; Check ($r -eq "1 $(Full 'smoke-ramp', 'plean', 'thold', 'rcsmoke', 'verify', 'verify', 'stock', 'plean', 'thold')") 'A/A and front: once more and only once, after the release block; the stock part flies when the second verify passes' "$r $sum"
     Check ($sum -match 'not done: plean\*\*') 'what is left is named' $sum
     $r = Night @{ plean = @('other') } 'plean'; Check ($r -eq "1 $(Full 'plean')") 'INVALID for another reason: not flown again' "$r $sum" }
-  Case 'verdict' {   # 2026-12-16: tprefetch's KILL was listed as not done
-    $r = Night @{ tprefetch = @('kill'); plean = @('killcrash'); thold = @('hitch') } 'tprefetch', 'plean', 'thold'
-    Check ($r -eq "0 $(Full 'tprefetch', 'plean', 'thold')" -and (SumRow 'tprefetch' 'done \| KILL') -and (SumRow 'plean' 'done \| KILL \(fault=1\)') -and $sum -match 'every part done') 'a research KILL ends its part, also the one of a runner that failed' "$r $sum"
+  Case 'verdict' {   # 2026-12-16: a KILL was listed as not done
+    $r = Night @{ fgoffset = @('kill'); plean = @('killcrash'); thold = @('hitch') } 'plean', 'thold', 'fgoffset'
+    Check ($r -eq "0 $(Full 'plean', 'thold', 'fgoffset')" -and (SumRow 'fgoffset' 'done \| KILL') -and (SumRow 'plean' 'done \| KILL \(fault=1\)') -and $sum -match 'every part done') 'a research KILL ends its part, also the one of a runner that failed' "$r $sum"
     Check (SumRow 'thold' 'stood still 1 time\(s\): newest perf line 13 s old') 'a stand-still of DCS is named beside the verdict' $sum
     $r = Night @{ stock = @('kill') } 'rcsmoke', 'verify', 'stock'; Check ($r -eq "1 $(Full 'rcsmoke', 'verify', 'stock')" -and $sum -match 'not done: stock') 'a release part with a KILL is not done' "$r $sum" }
   Case 'cleanup' {   # 2026-12-16: the blue screen of 04:18 left an open round, a dead lock and no one to finish
@@ -168,7 +168,7 @@ try {
     $r = Night -Parts 'plean', 'fgoffset' -Plan @{ plean = @('readinput') } -Before { $script:j = Start-Process pwsh -WindowStyle Hidden -PassThru -ArgumentList '-NoProfile', '-Command', "while (-not (Select-String -Path '$runs\*\steps-agent.log' -Pattern 'FLIGHT DONE' -Quiet -ErrorAction SilentlyContinue)) { Start-Sleep -Milliseconds 300 }; Start-Sleep 1; 1..90 | ForEach-Object { Set-Content '$inputFile' (Get-Date).ToString('o') -ErrorAction SilentlyContinue; Start-Sleep 1 }" }; $j | Stop-Process -Force -ErrorAction SilentlyContinue
     Check ($r -eq "2 $(Full 'plean')" -and $sum -match 'STOPPED waited 3 h in all[^\n]*Not done: fgoffset' -and -not (Test-Path $lock)) 'somebody stays at the PC between two parts: after 3 h the night ends, summary written, lock given back' "$r $text $sum" }
   Case 'stop' {
-    $r = Night @{ plean = @('event'); tprefetch = @('aa') } 'tprefetch', 'plean', 'thold'; Check ($r -eq "2 $(Full 'tprefetch', 'plean')" -and $sum -match 'STOPPED after plean: a new driver event' -and -not (Test-Path $lock)) 'a driver event in a research part: the night stops, no second tries' "$r $sum"
+    $r = Night @{ thold = @('event'); plean = @('aa') } 'plean', 'thold', 'fgoffset'; Check ($r -eq "2 $(Full 'plean', 'thold')" -and $sum -match 'STOPPED after thold: a new driver event' -and -not (Test-Path $lock)) 'a driver event in a research part: the night stops, no second tries' "$r $sum"
     $r = Night @{ rcsmoke = @('event') } 'rcsmoke', 'verify'; Check ($r -eq "2 $(Full 'rcsmoke')" -and $sum -match 'STOPPED after rcsmoke: a new driver event') 'and in a release part' "$r $sum"
     $r = Night @{ plean = @('broken') } 'plean', 'thold'; Check ($r -eq "2 $(Full 'plean')" -and $sum -match 'could not put the PC back' -and (Get-Content $lock -Raw) -match 'round interrupted') 'a round that could not put the PC back: stopped, its lock stays' "$r $sum"
     $r = Night @{ plean = @('pilot') } 'plean', 'thold'; Check ($r -eq "2 $(Full 'plean')" -and $sum -match 'the pilot uses the PC') 'pilot-busy.flag: stopped' "$r $sum"
