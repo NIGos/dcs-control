@@ -190,14 +190,32 @@ void Pure() {
   Check(Classify(1043, 1028, s) == kUnknown && Classify(1500, 1500, s) == kUnknown && Classify(0, 0, s) == kUnknown &&
             Classify(604, 596, s) == kUnknown && Classify(5424, 5356, s) == kUnknown,
         "R122 classify: any other size (render size, stereo, 2D) is unknown");
-  ViewSizes bad = s;
-  std::swap(bad.periph, bad.focus);
   ViewSizes zero;
   ViewSizes same = s;
   same.focus = same.periph;
-  Check(!SizesUsable(bad) && !SizesUsable(zero) && !SizesUsable(same) && Classify(1040, 1028, bad) == kUnknown &&
-            Classify(1040, 1028, zero) == kUnknown && Classify(1040, 1028, same) == kUnknown,
-        "R122 classify: sizes that make no sense (periphery not smaller, zero, equal) classify nothing");
+  Check(!SizesUsable(zero) && !SizesUsable(same) && Classify(1040, 1028, zero) == kUnknown && Classify(1040, 1028, same) == kUnknown,
+        "R122 classify: sizes that make no sense (zero, equal) classify nothing");
+  // A focus picture smaller than the periphery's (Pimax Play's Performance): Quad Views' log names which is which.
+  ViewSizes tight;
+  tight.periph = {1628, 1606}, tight.focus = {1452, 1604};
+  Check(SizesUsable(tight) && Classify(1628, 1606, tight) == kPeriph && Classify(1452, 1604, tight) == kFocus,
+        "R122 classify: a focus view smaller than the periphery's is told apart too");
+  // DCS's own pixel density (0.9 in a pilot's two flights): DLSS makes Quad Views' sizes times it.
+  struct Dense {
+    ViewSizes qv;
+    Size periph, focus;
+  };
+  bool dense = true;
+  for (const Dense& x : {Dense{{{1022, 976}, {5166, 7586}}, {920, 880}, {4652, 6828}}, Dense{{{1294, 1236}, {3882, 2210}}, {1164, 1112}, {3496, 1992}}}) {
+    const ViewSizes at = AtDensity(x.qv, 0.9), one = AtDensity(x.qv, 1);
+    dense = dense && at.periph.w == x.periph.w && at.periph.h == x.periph.h && at.focus.w == x.focus.w && at.focus.h == x.focus.h &&
+            Classify(x.periph.w, x.periph.h, at) == kPeriph && Classify(x.focus.w, x.focus.h, at) == kFocus && !at.periphRight.w && !at.focusRight.w &&
+            one.periph.w == x.qv.periph.w && one.periph.h == x.qv.periph.h && one.focus.w == x.qv.focus.w && one.focus.h == x.qv.focus.h;
+  }
+  Check(dense, "R122 classify: DCS's pixel density 0.9: its DLSS sizes are known as periphery and focus; density 1 leaves Quad Views' sizes");
+  Check(UsableDensity(0.9) == 0.9 && UsableDensity(1.5) == 1.5 && UsableDensity(0) == 1 && UsableDensity(-1) == 1 && UsableDensity(1e9) == 1 &&
+            UsableDensity(std::nan("")) == 1,
+        "R122 classify: a pixel density that DCS cannot have counts as 1");
 
   // QVFR's log.
   ViewSizes v;
@@ -207,9 +225,11 @@ void Pure() {
         "R122 QVFR log: the last session's sizes");
   ViewSizes u;
   Check(!ParseQvfrLog("Recommended peripheral resolution: 1040x1028\n", &u) && !ParseQvfrLog("", &u) &&
-            !ParseQvfrLog("Recommended peripheral resolution: 2028x2004\nRecommended focus resolution: 1040x1028\n", &u) &&
-            u.periph.w == 0,
-        "R122 QVFR log: a missing or inconsistent line gives no sizes");
+            !ParseQvfrLog("Recommended peripheral resolution: 1040x1028\nRecommended focus resolution: 1040x1028\n", &u) &&
+            u.periph.w == 0 &&
+            ParseQvfrLog("Recommended peripheral resolution: 2028x2004\nRecommended focus resolution: 1040x1028\n", &u) &&
+            u.periph.w == 2028 && u.focus.w == 1040,
+        "R122 QVFR log: a missing line or equal sizes give no sizes, a focus smaller than the periphery does");
   // Eyes of different sizes (GitHub #78): the right eye's follow on the same lines (Quad Views patch 0044).
   const char* const uneven =
       "x: Recommended peripheral resolution: 1828x1708 (0.320x density), right eye 1700x1708\r\n"
@@ -437,6 +457,22 @@ void Hooks() {
   Check(livePeriph && g_seenHint == 11 && liveAt != std::string::npos &&
             liveLog.find("changed live", liveAt + liveLine.size()) == std::string::npos,
         "R122 live change: F on the periphery and K on the focus from the next creation, one log line");
+  Tick(5, 0, false, false);
+
+  // DCS at pixel density 0.9: the same Quad Views sizes, its periphery features 936x928.
+  const auto at09 = [&](double density) {
+    Tick(5, 0, false, false, false, false, static_cast<int>(life::kRuleMinEvals), false, RepairConfig{}, density);
+    DcsFeature(p, 540, 536, 936, 928);
+    create(&ctxDummy, kFeatureSuperSampling, &p, &h);
+    return g_seenHint;
+  };
+  StartReportCapture();
+  const int before09 = at09(1), with09 = at09(0.9);
+  at09(0.9);
+  const std::string densLog = StopReportCapture();
+  const size_t densAt = densLog.find("dlss views: DCS's pixel density 0.90");
+  Check(before09 == 3 && with09 == 5 && densAt != std::string::npos && densLog.find("pixel density", densAt + 30) == std::string::npos,
+        "R122 hook: [DLSS] DcsPixelDensity 0.9: the periphery's features are known at DCS's sizes, one log line");
   Tick(5, 0, false, false);
 
   // A second payload generation (hot reload): the patch is found again and reused, not stacked.

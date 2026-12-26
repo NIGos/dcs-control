@@ -657,6 +657,7 @@ void TestPipeline() {
     out[2] = view == 2 ? 0.25f : 0.75f;
     out[3] = 1.0f;
   };
+  double jitterPart = 1.0;  // of a texel; the views here have a fourth of DCS's width, so a whole one is more tangent than in DCS
   auto frame = [&](const int order[4]) {
     ++jit;
     ob(&casc, true);
@@ -675,8 +676,8 @@ void TestPipeline() {
       float P[16];
       memcpy(P, baseP[i], sizeof(P));
       const double jx = ((jit * 7) % 16) / 16.0 - 0.5, jy = ((jit * 11) % 16) / 16.0 - 0.5;
-      P[8] += static_cast<float>(2.0 * jx / v[i].w);
-      P[9] += static_cast<float>(2.0 * jy / v[i].h);
+      P[8] += static_cast<float>(2.0 * jx * jitterPart / v[i].w);
+      P[9] += static_cast<float>(2.0 * jy * jitterPart / v[i].h);
       memcpy(frameP[k], P, sizeof(P));
       const std::vector<float> data = CbData(v[i], P);
       ob(&lights, true);
@@ -958,14 +959,56 @@ void TestPipeline() {
         "far depth: without WaterSeaPass -> FALLBACK_CAPTURE, no AFTER_WATER");
   sea = true;
 
-  // 5. Identity: views rendered in another order (FOV mismatch), a learned HMD offset.
+  // 5. Identity: views rendered in another order (FOV mismatch), a fast head turn, a learned HMD offset.
+  namespace ct = cmask::ctime;
+  ct::Rec ring0[ct::kRing];
+  std::copy(std::begin(ct::g_ring), std::end(ct::g_ring), ring0);
+  const uint32_t ringN0 = ct::g_ringN;
+  const auto located = [&](bool known) {  // DCS's own xrLocateViews calls: these frames' views, or nothing recorded
+    for (ct::Rec& r : ct::g_ring) r = ct::Rec{};
+    ct::g_ringN = 0;
+    if (!known) return;
+    ct::Rec r;
+    LARGE_INTEGER q;
+    QueryPerformanceCounter(&q);
+    r.q0 = q.QuadPart, r.q1 = q.QuadPart + 1, r.dt = 1, r.vn = 4;
+    for (int i = 0; i < 4; ++i)
+      for (int k = 0; k < 4; ++k) r.vfov[i][k] = static_cast<float>(std::atan(fovs[i][k]));
+    ct::Push(r);
+  };
+  jitterPart = 0.25;
   const int swapped[4] = {0, 1, 3, 2};
-  const uint64_t mm0 = fdexport::g_skipMismatch.load();
+  uint64_t mm0 = fdexport::g_skipMismatch.load();
   size_t pi = pushesNow();
+  located(true);
   frame(swapped);
   frame(swapped);
-  Check(fdexport::g_skipMismatch.load() >= mm0 + 4 && pushesNow() == pi,
-        "far depth: a view whose FOV matches the other focus view (GazeOut) is never pushed");
+  Check(fdexport::g_skipMismatch.load() == mm0 + 4 && pushesNow() == pi,
+        "far depth: a view that DCS never located with its FOV, and that fits the other focus view (GazeOut), is never pushed");
+  located(false);
+  for (int f = 0; f < 5; ++f) frame(swapped);
+  Check(fdexport::g_skipMismatch.load() == mm0 + 4 + 6 && pushesNow() == pi + 4,
+        "far depth: located views not known (no frame generation): refused from the third frame in a row that fits the other focus view");
+  // A fast head turn: the gaze record is the next frame's already, its focus views moved by as much as the two differ, so
+  // this frame's left one fits the record's right one.
+  GazeOut next = g;
+  for (int i = 2; i < 4; ++i) next.fovTan[i][0] -= 0.1f, next.fovTan[i][1] -= 0.1f;
+  SeqWrite(gview, next);
+  located(true);
+  mm0 = fdexport::g_skipMismatch.load(), pi = pushesNow();
+  for (int f = 0; f < 6; ++f) frame(order);
+  Check(fdexport::g_skipMismatch.load() == mm0 && pushesNow() == pi + 12,
+        "far depth: a fast head turn (the newest gaze record is the next frame's): both focus views are pushed in every frame");
+  located(false);
+  frame(order);
+  frame(order);
+  SeqWrite(gview, g);
+  frame(order);
+  Check(fdexport::g_skipMismatch.load() == mm0 && pushesNow() == pi + 18,
+        "far depth: located views not known: a mismatch of two frames is let through, and a matching frame ends the count");
+  std::copy(std::begin(ring0), std::end(ring0), ct::g_ring);
+  ct::g_ringN = ringN0;
+  jitterPart = 1.0;
   g_hmdOffset = 1;
   const uint64_t id0 = fdexport::g_skipIdentity.load();
   pi = pushesNow();

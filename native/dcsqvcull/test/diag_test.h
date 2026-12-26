@@ -526,17 +526,20 @@ void ItemsViewMap() {
   const uint32_t w3[5] = {512, 476, 476, 1176, 1176};
   const bool noLearn5 = !m.Learn(f3, w3, 5);
   const bool sensorOk = m.Lookup(sensor) == 4 && m.Lookup(pR) == 1 && m.learns == 1;
-  // wrong shape (focus not larger): refused
+  // the learnt pairs exchanged (a frame cut between its views): refused, however often
+  const uint64_t quad0 = g_quadFrame.load();
   const void* f4[4] = {fL, fR, pL, pR};
   const uint32_t w4[4] = {1176, 1176, 476, 476};
-  const bool noShape = !m.Learn(f4, w4, 4) && m.Lookup(fL) == 2;
+  bool noShape = true;
+  for (int i = 0; i < 200; ++i) ++g_quadFrame, noShape = !m.Learn(f4, w4, 4) && noShape;
+  noShape = noShape && m.Lookup(fL) == 2 && m.learns == 1;
   // resize: four new textures relearn
   const void* f5[4] = {&t[5], &t[6], &t[7], &t[8]};
   const uint32_t w5[4] = {500, 500, 1200, 1200};
   const bool relearn = m.Learn(f5, w5, 4) && m.learns == 2 && m.Lookup(&t[7]) == 2 && m.Lookup(fL) == 4;
   Check(before && learnt && noLearn3 && skipOk && noLearn5 && sensorOk && noShape && relearn,
         "diag: B1 views by depth texture identity: a skipped periphery view leaves focus L / R as views 2 / 3; a sensor "
-        "view is other and does not relearn; a wrong shape is refused; a resize relearns");
+        "view is other and does not relearn; the pairs exchanged are refused; a resize relearns");
 
   // Eyes of different widths (eye_layouts.h; GitHub #78: 1826 / 1700 and 1960 / 1824): the two widths of each pair are in
   // the same ratio. Learnt with small and large focus views; the shapes of other frames stay refused.
@@ -558,6 +561,39 @@ void ItemsViewMap() {
         ++n;
       }
   Check(!bad && learn(1826, 1700, 1960, 1824), "diag: B1 views by depth texture identity: eyes of different widths are learnt");
+
+  // A focus view narrower than the periphery (Pimax Play's Performance: 1452 against 1628). One such frame proves nothing (a
+  // wide one cut between its views, or stereo with two sensor pages behind the eyes, looks the same): learnt from the same
+  // order in many Quad Views frames running.
+  const auto narrow = [&](uint32_t a, uint32_t b, uint32_t c, uint32_t d, int frames, bool quad, ViewMap& q) {
+    const uint32_t w[4] = {a, b, c, d};
+    for (int i = 0; i < frames; ++i) {
+      if (quad) ++g_quadFrame;
+      if (q.Learn(f1, w, 4)) return i + 1;
+    }
+    return 0;
+  };
+  ViewMap q1, q2, q3, q4, q5, q6;
+  const int at = narrow(1628, 1628, 1452, 1452, 200, true, q1);
+  const bool roles = q1.Lookup(pL) == 0 && q1.Lookup(pR) == 1 && q1.Lookup(fL) == 2 && q1.Lookup(fR) == 3;
+  const bool uneven = narrow(1960, 1824, 1826, 1700, 200, true, q2) > 0 && q2.Lookup(fR) == 3;
+  const bool refused = !narrow(900, 900, 900, 900, 200, true, q3) && !narrow(1628, 1628, 1452, 1000, 200, true, q3) && !q3.learnt;
+  const bool stereo = !narrow(2000, 2000, 512, 512, 200, false, q4) && !q4.learnt;  // no Quad Views frame was culled
+  // An ordinary flight: a few frames cut between their views before the first whole one.
+  const uint32_t whole[4] = {476, 476, 1176, 1176};
+  const void* cut[4] = {fL, fR, pL, pR};
+  const uint32_t wc[4] = {1176, 1176, 476, 476};
+  bool few = true;
+  for (int i = 0; i < 5; ++i) ++g_quadFrame, few = !q5.Learn(cut, wc, 4) && few;
+  few = few && q5.Learn(f1, whole, 4) && q5.Lookup(fL) == 2 && q5.learns == 1;
+  // The narrow one, learnt: a frame cut between its views (the wide shape) teaches nothing either.
+  const uint32_t wn[4] = {1452, 1452, 1628, 1628};
+  narrow(1628, 1628, 1452, 1452, 200, true, q6);
+  const bool kept = q6.learnt && !q6.Learn(cut, wn, 4) && q6.Lookup(pL) == 0 && q6.Lookup(fL) == 2 && q6.learns == 1;
+  g_quadFrame = quad0;
+  Check(at > 10 && roles && uneven && refused && stereo && few && kept,
+        "diag: B1 views by depth texture identity: focus views narrower than the periphery are learnt after some Quad Views "
+        "frames in the same order; four equal widths and stereo are not, and a frame cut between its views changes nothing");
   Check(!learn(1826, 1960, 1700, 1824) && !learn(1960, 1824, 1826, 1700) && !learn(1826, 512, 1960, 1824) &&
             !learn(1826, 1700, 1824, 1960) && !learn(1700, 1700, 1960, 1824) && !learn(1826, 1700, 1960, 1960) &&
             !learn(1700, 1824, 1960, 512) && !learn(0, 0, 0, 0),

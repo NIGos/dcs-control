@@ -100,15 +100,25 @@ struct ViewSizes {
 enum Class { kUnknown = 0, kPeriph = 1, kFocus = 2 };
 constexpr uint32_t kSizeTolerance = 2;
 inline const char* ClassName(int c) { return c == kPeriph ? "periphery" : c == kFocus ? "focus" : "unknown view"; }
+inline bool Near(uint32_t a, uint32_t b) { return (a > b ? a - b : b - a) <= kSizeTolerance; }
 inline bool SizesUsable(const ViewSizes& s) {
   const auto ok = [](const Size& z) { return z.w >= 16 && z.h >= 16 && z.w <= 16384 && z.h <= 16384; };
-  const auto pair = [&](const Size& p, const Size& f) {
-    return ok(p) && ok(f) && static_cast<uint64_t>(p.w) * p.h < static_cast<uint64_t>(f.w) * f.h &&
-           (p.w + kSizeTolerance < f.w || p.h + kSizeTolerance < f.h);
-  };
+  // Different is enough: the log says which is which, and a focus view can be the smaller one (a small focus at a high
+  // periphery resolution, Pimax Play's Performance).
+  const auto pair = [&](const Size& p, const Size& f) { return ok(p) && ok(f) && !(Near(p.w, f.w) && Near(p.h, f.h)); };
   return pair(s.periph, s.focus) && pair(s.PeriphRight(), s.FocusRight());
 }
-inline bool Near(uint32_t a, uint32_t b) { return (a > b ? a - b : b - a) <= kSizeTolerance; }
+// DCS's own pixel density (its option VR.pixel_density): its DLSS makes Quad Views' size times it, cut to whole texels, then
+// up to the next multiple of 4 (measured: eight sizes of two flights at 0.9).
+inline Size AtDensity(const Size& z, double density) {
+  const auto at = [&](uint32_t v) { return density == 1 ? v : (static_cast<uint32_t>(v * density + 1e-6) + 3) & ~3u; };
+  return {at(z.w), at(z.h)};
+}
+inline ViewSizes AtDensity(const ViewSizes& s, double density) {
+  return {AtDensity(s.periph, density), AtDensity(s.focus, density), AtDensity(s.periphRight, density), AtDensity(s.focusRight, density)};
+}
+// [DLSS] DcsPixelDensity: 1 for anything DCS's option cannot be.
+inline double UsableDensity(double v) { return v >= 0.1 && v <= 10 ? v : 1; }
 inline Class Classify(uint32_t outW, uint32_t outH, const ViewSizes& s) {
   if (!SizesUsable(s) || !outW || !outH) return kUnknown;
   const auto is = [&](const Size& z) { return Near(outW, z.w) && Near(outH, z.h); };

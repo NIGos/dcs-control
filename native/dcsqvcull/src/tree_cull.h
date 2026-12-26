@@ -872,6 +872,7 @@ std::string LeverStatus(const Acc& a, const char* latch, bool psDepth, int prove
   }
   if (why(kCards)) return "NOT CULLING: the tree meshes are not the two cards it knows";
   if (a.unsettled) return "NOT CULLING: the packing has not settled which shader DCS draws some trees with, DCS draws those itself";
+  if (a.otherPasses && !a.views) return "idle: the views are not told apart (no Quad Views, or its focus as wide as its periphery)";
   return a.treeFrames ? "idle: no batch of trees in view is large enough" : "idle: no packed trees";
 }
 

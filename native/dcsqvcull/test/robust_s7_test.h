@@ -9,6 +9,8 @@
 // Included from test_main.cpp after robust_s6_test.h.
 #pragma once
 
+#include <fstream>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -867,7 +869,49 @@ void Payload() {
     if (h) FreeLibrary(h);
 }
 
+// The motion recording (run_motion.flag): a line has the header's columns, the last one the last probe's time.
+void MotionCsv() {
+  const std::wstring dir0 = g_dir;
+  const double toUs0 = g_qpcToUs, hz0 = motion::g_tscHz;
+  const bool counters0 = motion::g_counters;
+  wchar_t tmp[MAX_PATH] = {};
+  GetTempPathW(MAX_PATH, tmp);
+  g_dir = std::wstring(tmp) + L"qv_motion_" + std::to_wstring(GetCurrentProcessId()) + L"_";
+  g_qpcToUs = 0.1;
+  motion::g_counters = false;  // no hooks
+  motion::Start(1e9);
+  std::vector<ViewInfo> views(1);
+  views[0].role = 1, views[0].fr.valid = true;
+  views[0].fr.centerDir = Vec3{1, 0, 0};
+  motion::OnFrame(views, 1000000, 0, 0, 0, 0);
+  mprobe::Probe& last = mprobe::g_probes[mprobe::kProbes - 1];
+  const uint64_t cycles0 = last.cycles.fetch_add(5'000'000);  // 5 ms at 1 GHz
+  motion::OnFrame(views, 1100000, 0, 0, 0, 0);
+  last.cycles = cycles0;
+  motion::g_recording = false;
+  if (motion::g_csv) fclose(motion::g_csv), motion::g_csv = nullptr;
+  std::vector<std::string> row[2];
+  WIN32_FIND_DATAW fd{};
+  const HANDLE h = FindFirstFileW((g_dir + L"motion_*.csv").c_str(), &fd);
+  if (h != INVALID_HANDLE_VALUE) {
+    FindClose(h);
+    const std::wstring path = std::wstring(tmp) + fd.cFileName;
+    std::ifstream in(path);
+    std::string line, field;
+    for (auto& r : row)
+      if (std::getline(in, line))
+        for (std::istringstream s(line); std::getline(s, field, ',');) r.push_back(field);
+    in.close();
+    DeleteFileW(path.c_str());
+  }
+  g_dir = dir0, g_qpcToUs = toUs0, motion::g_tscHz = hz0, motion::g_counters = counters0;
+  if (!row[1].empty()) printf("     motion recording: %zu columns, %zu values, last %s = %s\n", row[0].size(), row[1].size(), row[0].back().c_str(), row[1].back().c_str());
+  Check(row[0].size() > 10 && row[1].size() == row[0].size() && row[0].back() == "terrain_spatial_ms" && row[1].back() == "5.000",
+        "motion recording: a line has the header's columns, the last one is the last probe's time");
+}
+
 void Run() {
+  MotionCsv();
   const bool saved = resolve::cache::g_disabled;
   resolve::cache::g_disabled = true;  // never the user's folder from a test
   if (!dcsinstall::Found()) {

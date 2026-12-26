@@ -21,8 +21,7 @@
 //     [Threads] [Governor] [Suite] [Bench] [Water] [Views] [ChainFast]: every optimization the kill switch gates (engine.inc SetEngineOff,
 //     worker.inc's retries), the governor that steps them, and the suite / benchmark keys; [GapDev] (the GPU map's
 //     development-only draw ablation, gap_ablate.h);
-//     [Views] LampLight and SunGlare are not (what the picture looks like, as [Color]; worker.inc TickViewFixes);
-//   - [General] LowPowerPacer and LowPowerPacerTimeoutUs (the pacer is gated by the kill switch).
+//     [Views] LampLight and SunGlare are not (what the picture looks like, as [Color]; worker.inc TickViewFixes).
 // Not engine keys (a change keeps the kill switch as it is): [Color] [ColorFix] [ColorEnhanced] [Night] [VrFx]
 // [DLSS] [Perception] [DepthBoost] [Log] [Perf] [Profile] [Hotkeys] [Dev] [Diag] (field instruments, measure only, main/diag.inc)
 // [Contract] (the frame contract, passive, contract_frame.h)
@@ -174,6 +173,7 @@ inline Class Classify(const std::wstring& sec, const std::wstring& key) {
              L"prefetch", L"threads", L"governor", L"suite", L"bench", L"water", L"views", L"chainfast",
              L"gapdev"}))
     return kEngine;
+  // The two keys of a removed lever (config.inc, the retired keys): a change of them in an old ini counts as it did.
   if (s == L"general") return In(k, {L"lowpowerpacer", L"lowpowerpacertimeoutus"}) ? kEngine : kNotEngine;
   if (In(s, {L"color", L"colorfix", L"colorenhanced", L"night", L"vrfx", L"dlss", L"perception", L"depthboost",
              L"log", L"perf", L"profile", L"hotkeys", L"dev", L"audio", L"diag", L"rtmeasure", L"owncensus", L"terraincensus", L"terrainrec", L"terrainhold",

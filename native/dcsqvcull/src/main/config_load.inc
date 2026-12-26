@@ -213,6 +213,7 @@ void LoadConfig(bool initial) {
     c.dlssPeripheryPreset = v;
     GetPrivateProfileStringW(L"DLSS", L"FocusPreset", L"0", v, 32, ini.c_str());
     c.dlssFocusPreset = v;
+    c.dlssDcsPixelDensity = qvini::Double(L"DLSS", L"DcsPixelDensity", 1, ini.c_str());
     c.dlssIgnoreDriverPreset = GetPrivateProfileIntW(L"DLSS", L"IgnoreDriverPreset", 0, ini.c_str()) != 0;
     c.dlssInstrument = GetPrivateProfileIntW(L"DLSS", L"Instrument", 0, ini.c_str()) != 0;  // R130 (dev, read-only)
     c.dlssReplayLegacy = GetPrivateProfileIntW(L"DLSS", L"ReplayLegacy", 0, ini.c_str()) != 0;  // R1-R2 A/B (dev)

@@ -34,14 +34,14 @@ int __cdecl CreateHook(void* ctx, int feature, NgxParam* params, void** handle) 
   const int periph = g_periph.load(), focus = g_focus.load();
   const bool killed = g_killed.load();
   const bool lifeOn = life::g_on.load();  // R130
-  if (((periph > 0 || focus > 0) && !killed) || lifeOn) {
-    try {
-      if (!SizesUsable(CurrentSizes())) RefreshSizes();  // mission load: QVFR's log is small and read once
-    } catch (...) {
-    }
+  // The view's class, with or without a preset: the repair's low-light gate goes by it. QVFR's log is small and read
+  // once; without its module nothing is read.
+  try {
+    if (!SizesUsable(CurrentSizes())) RefreshSizes();
+  } catch (...) {
   }
   const int driverPreset = HiddenThisSession() ? NameableForced() : 0;
-  Decide(params, periph, focus, killed, driverPreset, CurrentSizes(), &d);
+  Decide(params, periph, focus, killed, driverPreset, AtDensity(CurrentSizes(), g_density.load(std::memory_order_relaxed)), &d);
   char flagsNote[96] = {};
   // [DLSS] EdgeRepair: the flags DLSS was created with (default: depth inverted, as DCS creates it).
   uint32_t createFlags = life::drep::kNgxCreateDepthInverted;
