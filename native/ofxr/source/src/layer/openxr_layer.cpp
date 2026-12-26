@@ -23400,9 +23400,13 @@ void apply_live_frame_multiplier(
             return;
         }
         // DCS Control (0029): bounded; a presenter that did not drain in
-        // time (XR_TIMEOUT_EXPIRED) is one that did not drain.
-        if (use_continuous_presenter &&
-            wait_for_presenter_idle(state, true) != XR_SUCCESS) {
+        // time (XR_TIMEOUT_EXPIRED) is one that did not drain. Nor did one
+        // still in the runtime with a frame it shows again, which has the
+        // content lock.
+        std::unique_lock<std::timed_mutex> content_lock;
+        if ((use_continuous_presenter &&
+             wait_for_presenter_idle(state, true) != XR_SUCCESS) ||
+            !lock_presenter_content_bounded(*state, content_lock)) {
             // Nothing changed; the next call decides again (and a manual
             // change is still seen, its ini value not having been taken).
             // DCS VR Control (0008): except a probe, which the controller
@@ -23432,7 +23436,6 @@ void apply_live_frame_multiplier(
         xrfg::latency::Nanoseconds correction_before = 0;
         xrfg::latency::Nanoseconds correction = 0;
         {
-            std::scoped_lock content_lock(state->presenter_content_mutex);
             std::scoped_lock lock(state->presenter_mutex);
             state->frames_per_application_frame = target;
             // DCS VR Control (0007): deep_pipeline=1 applies to 3X as well,
@@ -23470,6 +23473,7 @@ void apply_live_frame_multiplier(
             state->cadence_slip = 0;
             state->cadence_resync.reset(); // DCS Control (0059)
         }
+        content_lock.unlock();
         clear_generation_continuity(state);
         if (adaptive) {
             std::scoped_lock adaptive_lock(state->adaptive_mutex);
@@ -24831,10 +24835,17 @@ XrResult layer_end_frame_impl(
         }
     }
     // Acquire, synthesis and release all ran without the content lock, so the
-    // presenter kept submitting throughout. Hold it only across the handoff.
-    if (use_continuous_presenter) {
-        presenter_content_lock =
-            std::unique_lock<std::timed_mutex>(state->presenter_content_mutex);
+    // presenter kept submitting throughout. Hold it only across the handoff,
+    // and wait for it no longer than for the presenter itself, which has it
+    // while the runtime's xrEndFrame runs.
+    if (use_continuous_presenter &&
+        !lock_presenter_content_bounded(*state, presenter_content_lock)) {
+        // This frame's images go nowhere, and no later one pairs with it.
+        run_private_releases(state.get(), synthetic_releases.releases);
+        run_private_releases(state.get(), extra_releases.releases);
+        run_private_releases(state.get(), current_releases.releases);
+        clear_generation_continuity(state);
+        return bypass_stalled(false);
     }
     GenerationPrepareReason prepare_reason = prepared.reason;
     XrSwapchain failed_prepare_swapchain = prepared.failed_swapchain;

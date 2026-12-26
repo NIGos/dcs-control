@@ -567,6 +567,11 @@ int g_late_gpu_ms = 0;
 // trip (result=950 still once).
 bool g_presenter_stall_mode = false;
 std::atomic<int> g_presenter_stall_ms{0};
+// dcs-presenter-stall-end: the same, the stall in the runtime's xrEndFrame of a
+// real frame, where the presenter holds what the application's frame needs to
+// be handed over.
+bool g_presenter_stall_end_mode = false;
+std::atomic<int> g_presenter_stall_end_ms{0};
 constexpr int kPresenterStallMs = 2500;
 // dcs-cadence (DCS Control, 0032): dcs-latency's shape under adaptive cadence
 // (`adaptive_frame_gen=1`, `adaptive_cadence=1` in the ini beside the layer):
@@ -2254,6 +2259,12 @@ XRAPI_ATTR XrResult XRAPI_CALL fake_end_frame(
     {
         std::scoped_lock lock(g_end_records_mutex);
         g_end_records.push_back(record);
+    }
+    if (record.target == SubmittedTarget::current &&
+        GetCurrentThreadId() != g_test_application_thread_id) {
+        if (const int stall = g_presenter_stall_end_ms.exchange(0); stall > 0) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(stall));
+        }
     }
     // DCS Control (0059): the presenter's submissions, timed.
     if (g_cadence_jitter_shape && GetCurrentThreadId() != g_test_application_thread_id) {
@@ -4891,8 +4902,10 @@ int call_chain_main(int argc, char** argv) {
         g_scenes_mode = g_scenes_adaptive || g_scenes_shrink ||
             (argc == 4 && std::strcmp(argv[3], "dcs-triple-scenes") == 0);
         // DCS Control (0029).
-        g_presenter_stall_mode =
-            argc == 4 && std::strcmp(argv[3], "dcs-presenter-stall") == 0;
+        g_presenter_stall_end_mode =
+            argc == 4 && std::strcmp(argv[3], "dcs-presenter-stall-end") == 0;
+        g_presenter_stall_mode = g_presenter_stall_end_mode ||
+            (argc == 4 && std::strcmp(argv[3], "dcs-presenter-stall") == 0);
         // DCS Control (0032).
         g_cadence_mode = argc == 4 && std::strcmp(argv[3], "dcs-cadence") == 0;
         // DCS Control (0160).
@@ -7413,7 +7426,8 @@ int call_chain_main(int argc, char** argv) {
                         record.target == SubmittedTarget::synthetic ? 1U : 0U;
                 }
             }
-            g_presenter_stall_ms = kPresenterStallMs;
+            (g_presenter_stall_end_mode ? g_presenter_stall_end_ms : g_presenter_stall_ms) =
+                kPresenterStallMs;
             const auto stall_until = std::chrono::steady_clock::now() +
                 std::chrono::milliseconds(kPresenterStallMs + 1000);
             while (sequence_succeeded &&
