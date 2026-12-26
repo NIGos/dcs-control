@@ -179,7 +179,7 @@ function picker(f) {
     const menu = $('pickMenu'), lines = new Map(f.choices.map(c => [String(c[0]), c]));
     menu.setAttribute('aria-labelledby','label-'+path);
     menu.innerHTML = [...select.options].filter(o => !o.hidden || o.selected).map(o => { const c = lines.get(o.value), on = o.value === select.value;
-      return `<button type="button" role="option" class="mi" data-value="${escape(o.value)}" aria-selected="${on}"${o.disabled ? ' disabled' : ''}>${on ? icon('check') : '<i></i>'}<span><b>${escape(o.textContent)}</b>${c?.[2] ? `<small>${escape(c[2])}</small>` : ''}</span>${c?.[3] ? `<em>${escape(c[3])}</em>` : ''}</button>`; }).join('');
+      const line = c && choiceLine(f, c); return `<button type="button" role="option" class="mi" data-value="${escape(o.value)}" aria-selected="${on}"${o.disabled ? ' disabled' : ''}>${on ? icon('check') : '<i></i>'}<span><b>${escape(o.textContent)}</b>${line ? `<small>${escape(line)}</small>` : ''}</span>${c?.[3] ? `<em>${escape(c[3])}</em>` : ''}</button>`; }).join('');
     menu.onclick = e => { const item = e.target.closest('[data-value]'); if (!item) return; const value = item.dataset.value; closeMenu(true); if (select.value !== value) { select.value = value; select.dispatchEvent(new Event('change',{bubbles:true})); } };
     openMenu(b, menu);
   });

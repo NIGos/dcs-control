@@ -244,7 +244,9 @@ window.UI = (() => {
     neuralRendering: {name:'DLSS 5', lead:'With Quad Views, on the focus area.', words:'neural rendering dlssnr'},
     neuralRuntimePath: {name:'DLSS 5 file', was:'Runtime file', lead:'NVIDIA’s nvngx_dlssnr.dll, version 310.8 or 310.9.', more:'This is not nvngx_dlss.dll, the DLSS file games ship. 310.9 is faster, 310.8 is tested longer. Patched files can support RTX 20, 30 and 40 cards. Empty: the saved, verified copy.', words:'nvngx runtime'},
     neuralModel: {name:'Model', choices:[['Faster','Faster','','Default'],['Original','Original','The model of version 310.8.']], words:'310.9 preset'},
-    neuralFocusArea: {name:'DLSS 5 area', more:'The rest uses standard DLSS. Times are for both eyes on an RTX 5090 at 1764×2480 per eye and full working scale.', choices:[[100,'Whole focus area','10.8 ms of GPU time.','Default'],[90,'Central 90%','About 9.3 ms of GPU time.'],[80,'Central 80%','7.9 ms of GPU time.'],[70,'Central 70%','6.4 ms of GPU time.'],[50,'Central 50%','4.8 ms of GPU time.']]},
+    neuralFocusArea: {name:'DLSS 5 area', more:'The rest uses standard DLSS. Times are for both eyes on an RTX 5090 at 1764×2480 per eye and full working scale.', choices:[[100,'Whole focus area','10.8 ms of GPU time.','Default'],[90,'Central 90%','About 9.3 ms of GPU time.'],[80,'Central 80%','7.9 ms of GPU time.'],[70,'Central 70%','6.4 ms of GPU time.'],[50,'Central 50%','4.8 ms of GPU time.']],
+      // The choices' times are the Original model's, measured. The faster model's come from them and the bench of both models (MEASUREMENTS #dlss-5-model).
+      withFasterModel:{100:'About 6.3 ms of GPU time.', 90:'About 5.4 ms of GPU time.', 80:'About 4.6 ms of GPU time.', 70:'About 3.6 ms of GPU time.', 50:'About 2.7 ms of GPU time.'}},
     neuralWorkingScale: {name:'Working scale', lead:'Lower values reduce GPU load and detail.'},
     neuralIntensity: {name:'Intensity', lead:'1 is full strength.'},
     neuralStyle: {name:'Style', was:'Model style', choices:[['Standard','Standard','','Default'],['Natural','Natural'],['Cinematic','Cinematic']]},

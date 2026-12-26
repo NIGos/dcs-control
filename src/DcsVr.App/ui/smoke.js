@@ -1175,6 +1175,16 @@ window.runWebSmoke = async function(userGuide) {
       edit('neuralModel','Original'); const original = ui.profile.neuralModel === 'Original'; edit('neuralModel','Faster');
       ui.state.savedRuntime = saved; edit('neuralRuntimePath',own);
       check('The DLSS 5 model is offered with version 310.9, not with 310.8 or without a file',shown === 'true,false,false,true' && original && ui.profile.neuralModel === 'Faster',shown); }
+    { // DLSS 5 area: the times shown are those of the model that runs. A 310.8 file has Original alone, whatever the profile says.
+      const saved = ui.state.savedRuntime, model = ui.profile.neuralModel, area = ui.profile.neuralFocusArea, got = [];
+      for (const [version,chosen] of [['310.9.16.0','Original'],['310.9.16.0','Faster'],['310.8.0.0','Faster']]) {
+        ui.state.savedRuntime = {...saved,version,path:'',originalPath:'',savedAt:0}; edit('neuralModel',chosen);
+        const ms = text => text.match(/([\d.]+) ms/)?.[1] ?? '-', under = [100,90,80,70,50].map(a => { edit('neuralFocusArea',a); return ms($('mean-neuralFocusArea').textContent); }).join();
+        $('pick-neuralFocusArea').click(); const listed = [...$('pickMenu').querySelectorAll('small')].map(e => ms(e.textContent)).join(); $('pick-neuralFocusArea').click();
+        got.push(under+(under === listed ? '' : ' but listed '+listed));
+      }
+      ui.state.savedRuntime = saved; edit('neuralModel',model); edit('neuralFocusArea',area);
+      check('DLSS 5 area shows the times of the chosen model, under it and in its list',got[0] === '10.8,9.3,7.9,6.4,4.8' && got[1] === '6.3,5.4,4.6,3.6,2.7' && got[2] === got[0],got.join(' / ')); }
     let failure = false; try { await ui.run('preview'); } catch(e) { failure = /nvngx_dlssnr/.test(e.message); }
     check('Missing neural DLL reported by Review files',failure && $('statusTitle').textContent === 'Needs attention');
     $('launch').click(); await waitIdle();
