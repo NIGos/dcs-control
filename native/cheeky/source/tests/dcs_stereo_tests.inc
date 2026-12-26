@@ -39,7 +39,9 @@ std::string dcs_stereo_value(const MockNgxParameters::Value& value) {
     }, value);
 }
 std::vector<std::string> dcs_stereo_calls; // this frame's evaluations
+ULONGLONG dcs_stereo_called_at{};          // and when the first of them came
 void dcs_stereo_note(const char* kind, const cheeky::foveated_dlss::NgxParameters* p) {
+    if (dcs_stereo_calls.empty()) dcs_stereo_called_at = GetTickCount64();
     std::vector<std::string> parts;
     for (const auto& [name, value] : static_cast<const MockNgxParameters*>(p)->values) {
         const auto text = dcs_stereo_value(value);
@@ -122,9 +124,10 @@ void record_dcs_stereo(CheekyRuntimeCommandFn command, CheekyRuntimeSnapshotFn g
     std::int64_t display_time{};
     bool published = true;
     // The runtime holds the last gaze for GazeHoldMs, a second at most, then looks straight ahead again. A PC that stops
-    // for longer between two frames therefore changes the areas, rightly; such a profile is flown once more (stalled).
-    bool stalled = false;
-    ULONGLONG shown_at{};
+    // for longer between two frames of an eye therefore changes the areas, rightly; such a profile is flown once more
+    // (stalled). So does a gaze older than 50 ms (gaze_stale_seconds) when the runtime reads it, before the first model call.
+    bool stalled = false, follows_gaze = false;
+    std::array<ULONGLONG, 2> shown_at{};
     const auto publish_stereo = [&](float u, float v) {
         if (!published) return publish(nullptr, nullptr);
         CheekyGazeSnapshotV1 sample{};
@@ -184,8 +187,9 @@ void record_dcs_stereo(CheekyRuntimeCommandFn command, CheekyRuntimeSnapshotFn g
         dcs_stereo_calls.clear();
         const auto before = parameters.values;
         require(ngx_succeeded(evaluate(context, eyes[eye], &parameters, nullptr)), "Stereo frame");
-        stalled = stalled || (shown_at != 0U && GetTickCount64() - shown_at > 800U);
-        if (published) shown_at = publishing;
+        stalled = stalled || (shown_at[eye] != 0U && GetTickCount64() - shown_at[eye] > 800U) ||
+            (follows_gaze && published && !dcs_stereo_calls.empty() && dcs_stereo_called_at - publishing > 40U);
+        if (published) shown_at[eye] = publishing;
         // The release leaves names of its own in the game's block; then DCS Control's runtime has to leave the same.
         for (const auto& [name, value] : parameters.values)
             if (!before.contains(name)) dcs_stereo_calls.push_back("game's parameters: " + name + "=" + dcs_stereo_value(value));
@@ -225,7 +229,8 @@ void record_dcs_stereo(CheekyRuntimeCommandFn command, CheekyRuntimeSnapshotFn g
     for (const auto& profile : profiles)
         for (const unsigned flags : {0x2BU, 0x6BU}) // DCS's own, and with DLSS auto exposure
             for (const bool tracked : {false, true}) for (unsigned attempt = 0;; ++attempt) {
-                require(attempt < 40U, "A PC that does not stop for a second in the middle of every stereo profile");
+                require(attempt < 40U, "A PC that does not stop in the middle of every stereo profile");
+                follows_gaze = tracked;
                 set(std::string(profile.body) + (tracked ? "\nCenterMode=1" : "\nCenterMode=0"));
                 parameters.Set("DLSS.Feature.Create.Flags", flags);
                 for (auto& eye : eyes) require(ngx_succeeded(create(context, 1, &parameters, &eye)) && eye, "Stereo eye feature");
@@ -250,7 +255,7 @@ void record_dcs_stereo(CheekyRuntimeCommandFn command, CheekyRuntimeSnapshotFn g
                 const auto end_attempt = [&] {
                     for (auto& eye : eyes) { require(ngx_succeeded(release(eye)), "Release the stereo eye feature"); eye = nullptr; }
                 };
-                stalled = false; shown_at = 0U;
+                stalled = false; shown_at = {};
                 const auto creates = sr_creates();
                 const auto run = [&](std::vector<std::string>& lines, std::vector<std::vector<std::uint8_t>>& pictures) {
                     published = true; session = 1U; gaze_u = gaze_v = 0.5F;
