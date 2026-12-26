@@ -422,6 +422,19 @@ static class InterfaceTests
             var wrong = pairs.Where(p => p.Page != NeuralHotkeys.AltGrWorksBoth(p.A, p.B)).Select(p => $"{p.A.Code} and {p.B.Code}").ToArray();
             Require(pairs.Count(p => p.Page) == 8 && wrong.Length == 0, string.Join("; ", wrong));
         });
+        Test("Last flight: a frame rate held at DCS's own frame limit names that limit, not motion smoothing (Node)", () =>
+        {
+            var output = InPageRules("const nodes = {}, $ = id => nodes[id] ??= {innerHTML:'',textContent:''}, escape = x => String(x), renderTrouble = () => {}, renderNavigation = () => {}, renderFlightChanges = () => {}; let state, flight, profile = {};\n"
+                + $"require('vm').runInThisContext(require('fs').readFileSync({System.Text.Json.JsonSerializer.Serialize(Path.Combine(workspace, "src/DcsVr.App/ui/flight.js"))},'utf8')); renderFlightStrip = renderShare = () => {{}};\n",
+                """
+                [{dcsSettings:{'graphics.maxFPS':'45'}},{dcsSettings:{'graphics.maxFPS':'180'}},{dcsSettings:{}},undefined,{dcsSettings:{'graphics.maxFPS':'45'},autoexecPath:'x',autoexecMaxFps:'90'}]
+                  .map(inventory => { state = {inventory}; flight = {flight:{start:'2026-12-01T10:00:00Z',end:'2026-12-01T10:30:00Z',closed:true,cap:{fps:45,refreshHz:90,divider:2,reports:10,cappedReports:9}}}; renderFlight(); return $('flightBody').innerHTML; })
+                """);
+            if (output is null) { Skip("node is not on PATH"); return; }
+            var got = System.Text.Json.JsonDocument.Parse(output).RootElement.EnumerateArray().Select(e => e.GetString()!).ToArray();
+            Require(got[0].Contains("by DCS's frame limit (45 FPS)") && got[0].Contains("Raise Frame limit") && !got[0].Contains("motion smoothing"), "held at DCS's limit: " + got[0]);
+            Require(got[1..].All(t => t.Contains("Frame rate held") && t.Contains("by the headset software (motion smoothing)") && !t.Contains("frame limit")), "another limit, none read, or one in autoexec.cfg: " + string.Join(" / ", got[1..]));
+        });
         Test("Far depth's help says it grows with Depth boost's eye distance (FAR_DEPTH.md section 1: the rendered IPD, Depth boost included)", () =>
         {
             var catalog = File.ReadAllText(Path.Combine(workspace, "src/DcsVr.App/ui/catalog.js"));
