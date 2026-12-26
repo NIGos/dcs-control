@@ -336,7 +336,7 @@ const LIVE_TABS = {
   color:['Color and night', () => ['colorMode', ...(profile.colorMode === 'Off' ? [] : [`color${profile.colorMode}ExposureEv`,`color${profile.colorMode}NightEv`,`color${profile.colorMode}Saturation`]),'nightVision','glare','evenLightsCity','evenLightsStars','evenLightsSun']],
   depth:['Depth', () => ['farDepth','farDepthPreset','depthBoost',profile.depthBoostMode === 'Enhanced' ? 'depthBoostMax' : 'depthBoostRealisticMax','gVision','gazeDof']],
   sharp:['Sharpness', () => ['quadSharpening','peripheryStability','peripheryStabilityStrength','dlssImprovements']],
-  smooth:['Smoothness', () => ['frameGenFactor','frameGenAdaptiveCadence','frameGen','clearEdges']]
+  smooth:['Smoothness', () => ['frameGenFactor','frameGenAdaptiveCadence','frameGen','headTurnCompensation']]
 };
 let liveTab = 'color';
 /** A tab's settings on this route, and the tabs that have one: on a monitor the VR pages are hidden, and so are their rows here. */

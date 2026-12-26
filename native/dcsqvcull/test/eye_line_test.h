@@ -1,4 +1,4 @@
-// "Clear edges" (docs/EDGE_LEAD.md) in the dual camera: DCS draws with views turned ahead by another turn in every frame,
+// "Fast head-turn compensation" (docs/EDGE_LEAD.md) in the dual camera: DCS draws with views turned ahead by another turn in every frame,
 // and the layer sends the line between the eyes with each record (src/cockpit_ipd/eye_line.inc). The render thread's own
 // steps of a frame (Poll's push, LatchFrame, VerifyFrame, ComputeDw) over the looks around of tests/edge-lead/looks.h:
 //   L1 the cockpit's cameras stand on the runtime's eyes, to 0.05 mm in 99.9 % of the views, at x1.25 and x1.4, however the
@@ -144,7 +144,7 @@ std::vector<edge_looks::Moment> Looks() {
 }
 
 void Run() {
-  printf("-- cockpit_ipd: the eye line of \"Clear edges\" --\n");
+  printf("-- cockpit_ipd: the eye line of \"Fast head-turn compensation\" --\n");
   const std::vector<edge_looks::Moment> looks = Looks();
   char text[260];
   const char* arrivals[] = {"in step", "one early now and then", "always one ahead"};

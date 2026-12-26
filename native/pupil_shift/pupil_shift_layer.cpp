@@ -148,7 +148,7 @@ std::uint64_t display_frames{};  // display times Depth boost has processed (the
 dcsvr_perception::SharedBlock<dcsvr_perception::GazeOut> gaze_block;
 dcsvr_perception::SharedBlock<dcsvr_perception::DepthIn> depth_block;
 wchar_t shm_suffix[64]{};
-// "Clear edges" (docs/EDGE_LEAD.md): OFXR gives DCS views that look where the head will look, by another turn in every frame.
+// "Fast head-turn compensation" (docs/EDGE_LEAD.md): OFXR gives DCS views that look where the head will look, by another turn in every frame.
 // The gaze is measured, filtered and judged in the views the runtime gave (`given` below), or the turn would read as a
 // movement of the eyes. What is a place on the picture (tangents, a shifted field of view, the engine's grid) belongs to
 // the views DCS draws. Opened with the instance; without the block nothing was turned.
@@ -1143,7 +1143,7 @@ bool cockpit_stereo_acked_locked() {
 
 // BoostOut for a display time, once per new time, while Depth boost is enabled (perception_shm.h): the true and the
 // rendered eye distance, for the engine's dual camera (the cockpit at the true distance). line: from the left eye to the
-// right one in view 0's axes while "Clear edges" is on (the engine cannot learn a direction that changes in every frame);
+// right one in view 0's axes while "Fast head-turn compensation" is on (the engine cannot learn a direction that changes in every frame);
 // places: the same between the places the views end up at.
 void write_boost_out_locked(XrTime time, float base_ipd_m, float rendered_ipd_m, Vec3 line = {0, 0, 0}, Vec3 places = {0, 0, 0}) {
     // Once the block exists, a record for every display time, Depth boost enabled or not (then flags 0, scale 1): the
@@ -2639,7 +2639,7 @@ XRAPI_ATTR XrResult XRAPI_CALL hook_CreateApiLayerInstance(const XrInstanceCreat
             }
             update_predict_wanted_locked();
             if (!GetEnvironmentVariableW(L"DCSVR_PERCEPTION_SHM_SUFFIX", shm_suffix, 64) || shm_suffix[0] == 0) shm_suffix[0] = 0;
-            if (!edge_turns.open(shm_suffix)) log("clear edges: shared memory %ls%ls FAILED\n", dcsvr_edge_lead::block_name, shm_suffix);
+            if (!edge_turns.open(shm_suffix)) log("head-turn compensation: shared memory %ls%ls FAILED\n", dcsvr_edge_lead::block_name, shm_suffix);
             // The engine's dual camera opens Local\DcsVrDepthBoost_v1 to read: created here, at instance creation, whenever
             // Depth boost is enabled (write_boost_out_locked retries about once a second if this fails).
             if (depth_settings.enabled && !boost_block.get()) {

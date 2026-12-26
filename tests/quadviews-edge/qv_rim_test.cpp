@@ -1,4 +1,4 @@
-// The soft edge of "Clear edges" (dcsvr_edge_rim, native/quadviews/dcsvr_edge_rim.h, docs/EDGE_LEAD.md): whole frames through
+// The soft edge of "Fast head-turn compensation" (dcsvr_edge_rim, native/quadviews/dcsvr_edge_rim.h, docs/EDGE_LEAD.md): whole frames through
 // the built Quad Views DLL, on a WARP device before a pretend runtime (on the graphics card with
 // DCSVR_QV_HARDWARE=1).
 //   - The pixels it adds and the field of view that belongs to them (no DLL).

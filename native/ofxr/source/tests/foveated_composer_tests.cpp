@@ -628,7 +628,7 @@ int run_bench() {
     struct Size {
         std::uint32_t w, h;
         const char* name;
-        double rim{}; // degrees, of "Clear edges"
+        double rim{}; // degrees, of "Fast head-turn compensation"
     };
     check(composer.prepare_rim(DXGI_FORMAT_R8G8B8A8_TYPELESS), "the rim");
     for (const Size size : {Size{5424, 5356, "100 % (runtime recommended)"}, Size{5424, 5356, "100 % with a rim of 2 degrees", 2.0}, Size{4068, 4017, "75 %"},
@@ -762,7 +762,7 @@ bool source_state_checks() {
         check(composer.compose(gpu.queue.Get(), {target.Get(), ow, oh}, views), "compose, two states");
     }
     check(composer.wait_idle(), "wait");
-    { // and with the soft edge of "Clear edges", whose pass has a texture of its own
+    { // and with the soft edge of "Fast head-turn compensation", whose pass has a texture of its own
         auto wide = make_texture(gpu, ow + 24, oh, 2, DXGI_FORMAT_R8G8B8A8_TYPELESS);
         check(composer.prepare_rim(DXGI_FORMAT_R8G8B8A8_TYPELESS), "the rim");
         auto with_rim = views;

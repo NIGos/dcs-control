@@ -241,7 +241,7 @@ namespace openxr_api_layer {
             m_needFocusFovCorrectionQuirk = GetApplicationName() == "DCS" || GetApplicationName() == "DCS World" ||
                                             GetApplicationExecutableName() == "DCS.exe";
 
-            // DCSVR clear edges: the turns OFXR gives the views. Without the block nothing was turned.
+            // DCSVR head-turn compensation: the turns OFXR gives the views. Without the block nothing was turned.
             wchar_t suffix[64]{};
             const DWORD suffixLength = GetEnvironmentVariableW(dcsvr::PerceptionShmSuffixVariable, suffix, (DWORD)std::size(suffix));
             m_dcsvrEdgeTurns.open(suffixLength < std::size(suffix) ? suffix : L"");
@@ -1212,7 +1212,7 @@ namespace openxr_api_layer {
                                         isGazeValid = getEyeGaze(
                                             viewLocateInfo->displayTime, false /* getStateOnly */, gazeUnitVector);
                                     }
-                                    // DCSVR clear edges: whether these views were turned. The gaze is in the head the
+                                    // DCSVR head-turn compensation: whether these views were turned. The gaze is in the head the
                                     // runtime gave, and so is all that is made of it up to the focus's place.
                                     dcsvr_edge_lead::Entry dcsvrTurned;
                                     const bool dcsvrIsTurned = dcsvr_edge_lead::find(m_dcsvrEdgeTurns.get(), viewLocateInfo->displayTime, dcsvrTurned);
@@ -1344,7 +1344,7 @@ namespace openxr_api_layer {
                                                 dcsvrOffset(stereoViewIndex, m_horizontalFocusOffset, m_verticalFocusOffset);
                                             m_dcsvrGivenGaze[stereoViewIndex] = projectedGaze + dcsvrFocusOffset;
                                             if (dcsvrIsTurned) {
-                                                // DCSVR clear edges: the same point of the world on the view DCS draws. A
+                                                // DCSVR head-turn compensation: the same point of the world on the view DCS draws. A
                                                 // focus on its way to the fixed one, which is fixed on the drawn view, lets
                                                 // go of that point as it goes.
                                                 const XrFovf& eyeFov = viewForGazeProjection.fov;
@@ -2734,7 +2734,7 @@ namespace openxr_api_layer {
 
                 unitVector = Normalize(
                     {gazeProjectedPoint.m128_f32[0], gazeProjectedPoint.m128_f32[1], gazeProjectedPoint.m128_f32[2]});
-                // DCSVR clear edges: located in VIEW, so seen from the turned head. (xrGetEyeGazesFB's is not.)
+                // DCSVR head-turn compensation: located in VIEW, so seen from the turned head. (xrGetEyeGazesFB's is not.)
                 m_dcsvrRuntimeGaze.Take(m_dcsvrEdgeTurns.get(), time, &unitVector.x);
             }
 
@@ -6315,7 +6315,7 @@ namespace openxr_api_layer {
         XrVector2f m_centerOfFov[xr::StereoView::Count]{};
         XrVector2f m_dcsvrUnit[xr::StereoView::Count]{{1.f, 1.f}, {1.f, 1.f}};  // DCSVR uneven eyes (dcsvrMeasureEyes)
         XrVector2f m_eyeGaze[xr::StereoView::Count]{};
-        // DCSVR clear edges (dcsvr_edge_gaze.h): the turns of the views, the gaze as the runtime's head sees it, and where
+        // DCSVR head-turn compensation (dcsvr_edge_gaze.h): the turns of the views, the gaze as the runtime's head sees it, and where
         // m_eyeGaze lies on the views the runtime gave (the same without a turn).
         dcsvr_edge_lead::Mapping m_dcsvrEdgeTurns;
         dcsvr::RuntimeGaze m_dcsvrRuntimeGaze;
@@ -6474,7 +6474,7 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD ul_reason_for_call, LPVOID lpReserv
 // DCSVR gaze export: the gaze Quad Views used for a display time, for DCS Control's pupil shift layer (found with
 // GetModuleHandle/GetProcAddress). Flags: 1 a sample, 2 a real gaze (not the fixed focus), 4 a saccade; left and right
 // receive the one combined gaze as a unit vector in each eye's view frame, of the head as the runtime gave it (also while
-// "Clear edges" turns the views DCS draws). See dcsvr_perception.h.
+// "Fast head-turn compensation" turns the views DCS draws). See dcsvr_perception.h.
 // The periphery stability's state for DCS Control's in-headset panel (OFXR): see dcsvr::PeripheryStatus.
 extern "C" __declspec(dllexport) uint64_t DcsVr_QuadViewsPeripheryStatus() noexcept {
     return dcsvr::PeripheryStatus().load(std::memory_order_relaxed);

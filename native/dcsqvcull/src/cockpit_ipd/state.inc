@@ -65,7 +65,7 @@ struct Frame {
   bool lighting = false;  // CockpitTrueIpdLighting at the latch (the split and its per-frame check agree)
   double cullSep = 0;  // the frame's eye separation from the culling call (NoteCullSep; 0: no single sample)
   double cullEyes[3] = {};  // the same as a vector; 0: not given
-  LinePick line;            // the line between the eyes, with "Clear edges" (eye_line.inc)
+  LinePick line;            // the line between the eyes, with "Fast head-turn compensation" (eye_line.inc)
   // Off (offNext, offMulti, offView0) with the gPrev tail still applied to views not patched in full (TailOff).
   bool offTail = false;
   double h = 0;

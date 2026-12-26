@@ -54,9 +54,9 @@ public sealed partial class ControlService
             && inventory.DcsSettings.TryGetValue("sound.main_layout", out var audioLayout) && Binaural.LayoutValue(audioLayout).Equals(Binaural.StereoLayout, StringComparison.OrdinalIgnoreCase);
         // DCS may run: the plan is built as for Launch, without the "close DCS" check (nothing outside the live files is written).
         var live = inventory with { DcsRunning = false };
-        // Keep the Lua hook as deployed. Switching head focus live changes only the Quad Views settings. Clear edges is
+        // Keep the Lua hook as deployed. Switching head focus live changes only the Quad Views settings. Fast head-turn compensation is
         // planned as DCS started too: OFXR, loaded for it alone, stays until DCS closes (EdgeLead.InFlight writes the switch).
-        var liveDraft = draft with { QuadHeadFocus = applied.Profile.QuadHeadFocus, ClearEdges = applied.Profile.ClearEdges };
+        var liveDraft = draft with { QuadHeadFocus = applied.Profile.QuadHeadFocus, HeadTurnCompensation = applied.Profile.HeadTurnCompensation };
         var plan = Preview(liveDraft, live, live: !FullLivePlans);
         var atStart = IniFile.Parse(ConfigurationWriters.DcsQvCull(applied.Profile.ForLaunch(), ShaderCacheDirectoryFor(inventory.OptionsPath),
             EngineOptimizations.EmulatedListsMatter(inventory.OptionsPath is null ? null : EngineOptimizations.ModuleDirectory(inventory.OptionsPath))));
@@ -69,7 +69,7 @@ public sealed partial class ControlService
         var effective = LiveRecords.InEffect(applied);
         var effectLaunch = JsonData.Deserialize<VrProfile>(effective.ToJsonString()).ForLaunch();
         var available = LiveSettings.AvailableFields(applied.Profile, journal, inventory.DcsSettings).ToHashSet(StringComparer.Ordinal);
-        var edges = (available.Contains("clearEdges") ? launchDraft : effectLaunch).UsesClearEdges;
+        var edges = (available.Contains("headTurnCompensation") ? launchDraft : effectLaunch).UsesHeadTurnCompensation;
         // The frame generation Fine-tune options run while the engine module does not run Canopy frame and aircraft trails
         // (VrProfile.UsesFrameGenFineTune). The module runs the draft's choice once DcsQvCull.ini is written live (it comes
         // first in LiveSettings.Files), otherwise the one in effect; OFXR's keys follow that.

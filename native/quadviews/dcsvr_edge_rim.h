@@ -1,4 +1,4 @@
-// DCS Control: the soft edge of "Clear edges" (docs/EDGE_LEAD.md) where Quad Views composes the picture itself: whole extra
+// DCS Control: the soft edge of "Fast head-turn compensation" (docs/EDGE_LEAD.md) where Quad Views composes the picture itself: whole extra
 // pixels at the left and right side of the picture handed to the runtime, painted by dcsvr_edge_rim_ps.hlsl. The picture's own
 // pixels stay where they were, so it stays as sharp and as large. OFXR does the same with its composed picture
 // (native/ofxr/source/include/xrfg/edge_rim.hpp and src/d3d12/edge_rim.hlsl): the two must look the same.

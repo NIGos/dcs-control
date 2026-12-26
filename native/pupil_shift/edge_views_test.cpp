@@ -1,4 +1,4 @@
-// "Clear edges" (docs/EDGE_LEAD.md) as the built pupil shift layer sees it: a pretend runtime with OFXR in it turns the
+// "Fast head-turn compensation" (docs/EDGE_LEAD.md) as the built pupil shift layer sees it: a pretend runtime with OFXR in it turns the
 // views to where the head will point, and the same looks around (tests/edge-lead/looks.h) are flown with and without it,
 // once for each place the layer has a gaze from: Quad Views' export, the OpenXR eye gaze, Pimax's own client, and the
 // focus views of a runtime that makes them itself.

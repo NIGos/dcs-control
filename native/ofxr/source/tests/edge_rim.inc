@@ -1,4 +1,4 @@
-// Part of foveated_composer_tests.cpp: the soft edge of "Clear edges" (docs/EDGE_LEAD.md).
+// Part of foveated_composer_tests.cpp: the soft edge of "Fast head-turn compensation" (docs/EDGE_LEAD.md).
 
 // The left and the right eye of a Pimax Crystal Super.
 constexpr std::array<xrfg::edge_rim::Tangents, 2> kRimEyes{{{-1.5293f, 1.0324f, 1.2648f, -1.2648f}, {-1.0324f, 1.5293f, 1.2648f, -1.2648f}}};

@@ -2,7 +2,7 @@
 // Part of cockpit_ipd.h, included there in its place (inside its namespace); not a header of its own.
 
 // ---------------------------------------------------------------------------
-// "Clear edges" (docs/EDGE_LEAD.md): DCS draws with views that are turned ahead,
+// "Fast head-turn compensation" (docs/EDGE_LEAD.md): DCS draws with views that are turned ahead,
 // another turn in every frame, while the eyes stay where they are. So the line
 // between them is no constant in view 0's axes any more and cannot be learnt
 // (Axis): the layer sends it with each record. It then matters which record is

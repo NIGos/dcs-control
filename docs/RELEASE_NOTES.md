@@ -17,7 +17,7 @@ City lights, stars and sun glare fixed with Quad Views, a faster DLSS 5, and the
   default, under Flight helpers.
 - **Unload the menu hangar:** removes DCS's VR menu hangar while you fly and brings it back after the mission. No DCS file is
   changed. Off by default, under Flight helpers.
-- **Clear edges:** keeps black strips away when you turn your head fast. Off by default, under Picture.
+- **Fast head-turn compensation:** fewer black edges when you turn your head quickly. Under Picture, off by default.
 - **Move focus with head angle:** the fixed focus area shifts as you turn or tilt your head. For Meta Quest and SteamVR
   headsets, off by default, under Quad Views, Advanced (GitHub #84).
 - **From Pimax Play** also takes over the position of your focus area: Vertical Offset, and Fine (Detail) sliders that differ
@@ -40,8 +40,8 @@ City lights, stars and sun glare fixed with Quad Views, a faster DLSS 5, and the
   and Sharp HUD in the wrong place.
 - After a hitch, the world could stay slightly ahead of or behind your head for up to 30 seconds, mostly on **Auto** with
   a Pimax.
-- Helmet symbols were doubled away from the middle of the picture with very large focus images, mostly with Pimax native
-  Quad Views.
+- With **Helmet symbols** on **Best**, symbols were doubled away from the middle of very large focus images, mostly with
+  Pimax native Quad Views.
 - The black rim of the AH-64D's monocle broke into blocks when you turned your head.
 - Changing a setting in flight turned off some picture improvements until DCS was restarted.
 - Changing **Motion resolution** or **Motion in both directions** in flight could freeze the picture.

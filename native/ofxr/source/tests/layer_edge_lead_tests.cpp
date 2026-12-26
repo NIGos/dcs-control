@@ -1,4 +1,4 @@
-// OFXR loaded for "Clear edges" with frame generation off (docs/EDGE_LEAD.md): the built layer over a fake runtime of its own,
+// OFXR loaded for "Fast head-turn compensation" with frame generation off (docs/EDGE_LEAD.md): the built layer over a fake runtime of its own,
 // a D3D11 session as DCS has it, and the ini DCS Control writes then (enabled=0, d3d11_bridge=0, visibility_mask=0).
 //   layer_edge_lead_tests <layer dll> off    the option off: the layer's frame hooks run, on the caller's thread, and views, spaces
 //                                            and submitted layers are the runtime's and the application's, byte for byte

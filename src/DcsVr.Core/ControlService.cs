@@ -278,7 +278,7 @@ public sealed partial class ControlService(string distributionRoot, string state
                 }
             }
             string? ofxrLayer = null;
-            // OFXR for frame generation, or for the in-headset panel or Clear edges alone (the fork does both; the upstream package neither).
+            // OFXR for frame generation, or for the in-headset panel or Fast head-turn compensation alone (the fork does both; the upstream package neither).
             if (DeploymentPlanner.LoadsOfxr(profile))
             {
                 // OFXR from the djules75 fork (DCS-compatible); see ComponentLocations.

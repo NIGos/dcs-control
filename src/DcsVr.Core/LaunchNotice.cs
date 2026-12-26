@@ -32,7 +32,7 @@ public sealed partial record LaunchNotice(bool Running, string Text, string Todo
             (p.QuadViews == QuadProvider.QuadViewsFoveated, "quad", "Quad Views"),
             (p.NeuralRendering && p.UsesQuadFocus, "dlss", "DLSS 5"),
             (p.FrameGen != FrameGeneration.Off, "framegen", "frame generation"),
-            (p.UsesClearEdges, "edges", "Clear edges"),
+            (p.UsesHeadTurnCompensation, "edges", "Fast head-turn compensation"),
             (p.UsesPupilShift, "pupil", "Pupil shift"),
             (p.UsesDepthBoost, "depth", "Depth boost"),
             (p.HeadsetPanel && (p.DiagnosticOverlayAtStart || NeuralHotkeys.Bound(p.DiagnosticOverlayKey, NeuralHotkeys.DiagnosticDefault)), "panel", "the headset panel"),

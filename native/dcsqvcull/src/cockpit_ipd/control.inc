@@ -342,7 +342,7 @@ void LogStats() {
       static_cast<unsigned long long>(m.early),
       static_cast<unsigned long long>(m.resyncs), u(g_st.offTail));
   if (g_st.lineFrames.load())
-    Log("cockpit ipd: clear edges: frames with the eye line from the layer %llu, another record's taken before the "
+    Log("cockpit ipd: head-turn compensation: frames with the eye line from the layer %llu, another record's taken before the "
         "frame %llu, only at view 1 %llu (records behind %d); culling line vs C1 - C0 %.3f deg",
         u(g_st.lineFrames), u(g_st.linePicked), u(g_st.lineLate), g_lineBehind, g_cullLineEma * 57.29577951308232);
   Log("cockpit ipd: G-buffer execs %llu (cockpit %llu, not HMD %llu, other tag %llu, no identity %llu) passes "

@@ -279,7 +279,7 @@ class GazeHistory {
 // has located that display time. Without a gaze Quad Views places the focus views at a fixed spot (the resting gaze
 // plus a per-eye horizontal offset), which a reader of the focus views would take for a real gaze; this says which it
 // is. Returns GazeExport flags; left and right receive the gaze as a unit vector in each eye's view frame (-Z forward),
-// the frame of the view the runtime gave, not of the one "Clear edges" turned for DCS (docs/EDGE_LEAD.md).
+// the frame of the view the runtime gave, not of the one "Fast head-turn compensation" turned for DCS (docs/EDGE_LEAD.md).
 // Quad Views has one combined gaze, so both are the same direction, each expressed in its own (canted) eye's frame.
 // Without a valid gaze they hold straight ahead (0, 0, -1): only the flags decide.
 enum GazeExport : uint32_t {

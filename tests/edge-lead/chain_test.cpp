@@ -1,4 +1,4 @@
-// "Clear edges" (docs/EDGE_LEAD.md) through the three built layers at once, as DCS loads them: pupil shift above Quad Views
+// "Fast head-turn compensation" (docs/EDGE_LEAD.md) through the three built layers at once, as DCS loads them: pupil shift above Quad Views
 // above OFXR, over a pretend runtime on a WARP device. The layers' own tests pretend their neighbours; here each one gets what
 // the one below really gives, and OFXR makes the forecast itself. The same looks around (looks.h) are flown with the option off
 // and on, with the keys DCS Control writes without frame generation, whole frames each time.
@@ -584,7 +584,7 @@ int wmain(int argc, wchar_t** argv) {
         return 1;
     }
     if (!has_key(argv[2], "dcsvr_edge_rim") || !has_key(argv[3], "edge_lead")) {
-        std::printf("SKIP: no Quad Views or OFXR DLL with Clear edges (scripts/build-quadviews.ps1, scripts/build-ofxr-djules75.ps1)\n");
+        std::printf("SKIP: no Quad Views or OFXR DLL with Fast head-turn compensation (scripts/build-quadviews.ps1, scripts/build-ofxr-djules75.ps1)\n");
         return 2;
     }
     const fs::path folder = argv[4];

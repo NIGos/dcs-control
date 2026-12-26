@@ -1,4 +1,4 @@
-// DCS Control: Local\DcsVrEdgeLead_v1, the turn OFXR gave the views of a display time ("Clear edges", docs/EDGE_LEAD.md).
+// DCS Control: Local\DcsVrEdgeLead_v1, the turn OFXR gave the views of a display time ("Fast head-turn compensation", docs/EDGE_LEAD.md).
 // Standalone contract header: the standard library, and <windows.h> before it for Mapping.
 //
 // OFXR answers xrLocateViews and xrLocateSpace with a head turned ahead. DCS draws and submits that turned view, so whoever

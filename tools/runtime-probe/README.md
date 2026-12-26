@@ -29,7 +29,7 @@ frame-generation layer) itself and submits one projection layer with four views.
 ## Edge probe
 
 `probe_run --edge` asks whether the compositor takes a picture that is wider than the display and handed over turned, for
-"Clear edges". `run-edge-probe.ps1` runs it, reads it and prints PASS or FAIL. See `EDGE.md`.
+"Fast head-turn compensation". `run-edge-probe.ps1` runs it, reads it and prints PASS or FAIL. See `EDGE.md`.
 
 ## Requirements
 

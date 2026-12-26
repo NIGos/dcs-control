@@ -1,5 +1,5 @@
 #pragma once
-// The soft edge of "Clear edges" (docs/EDGE_LEAD.md): how many whole pixels a finished picture gets at its left and right side,
+// The soft edge of "Fast head-turn compensation" (docs/EDGE_LEAD.md): how many whole pixels a finished picture gets at its left and right side,
 // and the field of view it then has. The picture's own pixels stay where they were, so it stays as sharp and its size in the
 // headset is the same.
 #include <algorithm>

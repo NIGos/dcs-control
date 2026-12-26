@@ -1,8 +1,8 @@
-# Clear edges: views turned ahead
+# Fast head-turn compensation: views turned ahead (first called "Clear edges")
 
 State: 2026-12-26, branch `feat/clear-edges`. Every part is here (OFXR, Quad Views, the pupil shift, the engine's dual camera, 3D
 audio, the app) and they pass their tests together, without a headset. Nothing has flown. Next:
-[the edge probe, then a flight](MEASUREMENTS.md#q-new-feat-clear-edges).
+[the edge probe, then a flight](MEASUREMENTS.md#q-new-feat-head-turn).
 
 ## What it is for
 
@@ -10,7 +10,7 @@ A finished picture is shown some time after DCS asked where the head is: about 4
 73 to 95 ms at 3X (measured on a Pimax Crystal Super at 90 Hz). The headset turns the picture to the newest head, so in a
 fast look a strip at the leading edge has no picture: 1 degree per 100 deg/s for each 10 ms. It is black.
 
-**Clear edges** (one switch, off by default) does two things:
+**Fast head-turn compensation** (one switch, off by default) does two things:
 
 1. DCS gets views that already point where the head will point when the picture lights up. This costs no GPU time.
 2. A soft edge of 2 degrees at the left and right side of the finished picture hides what the forecast misses.

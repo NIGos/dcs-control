@@ -24,7 +24,7 @@ namespace hp = dcsvr_headpose;
 // A located head pose in the base space of xrLocateViews (OpenXR axes, metres, rad/s, m/s).
 struct Sample {
     float orientation[4]{0, 0, 0, 1};  // x, y, z, w; as DCS draws with it
-    float turn[4]{};                   // orientation = the head's own * turn ("Clear edges"); 0, 0, 0, 0: not turned
+    float turn[4]{};                   // orientation = the head's own * turn ("Fast head-turn compensation"); 0, 0, 0, 0: not turned
     float position[3]{};
     float angular_velocity[3]{};
     float linear_velocity[3]{};

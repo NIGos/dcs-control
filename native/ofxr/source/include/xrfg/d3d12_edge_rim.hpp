@@ -1,5 +1,5 @@
 #pragma once
-// Paints the soft edge of "Clear edges" (docs/EDGE_LEAD.md) left and right of the pictures D3D12FoveatedComposer has just
+// Paints the soft edge of "Fast head-turn compensation" (docs/EDGE_LEAD.md) left and right of the pictures D3D12FoveatedComposer has just
 // composed, into the same command list. How it looks: src/d3d12/edge_rim.hlsl.
 #include <d3d12.h>
 #include <wrl/client.h>

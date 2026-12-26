@@ -197,7 +197,7 @@ Invoke-QvTest 'qv_composition_test' @((Join-Path $quadRoot 'openxr-api-layer'), 
 # view pose (0045); whole frames with one sharpened picture for both eyes and with one per eye, the submitted
 # images the same to the byte and the memory counted (0046), and with another frame's focus area handed back, as DCS
 # can (0054), and with other fields of view from the runtime in flight and in a new session (0055, also in
-# the focus views, with a session begun while nothing is tracked); with views turned ahead ("Clear edges") the gaze
+# the focus views, with a session begun while nothing is tracked); with views turned ahead ("Fast head-turn compensation") the gaze
 # filter decides as without, and the focus lies on the same point of the world; the soft edge beside the picture, which stays
 # the same to the byte; Turbo with one thread and with two, no call held up and every frame in the runtime's order (0053).
 $cpuOnly = @(@{ Name = 'qv_gaze_test' }, @{ Name = 'qv_live_test' }, @{ Name = 'qv_paths_test'; Arguments = @((Join-Path $qvTest 'paths')) },

@@ -1,4 +1,4 @@
-// "Clear edges" (docs/EDGE_LEAD.md) as the built Quad Views DLL sees it: a pretend OFXR below it turns the views and VIEW to
+// "Fast head-turn compensation" (docs/EDGE_LEAD.md) as the built Quad Views DLL sees it: a pretend OFXR below it turns the views and VIEW to
 // where the head will point, and the same looks around are flown with and without it (no loader, no headset, a WARP device).
 //
 //   The gaze the filter gets (DcsVr_QuadViewsGaze) is the same, to 0.001 degrees, and so is every eye jump it sees: a turn

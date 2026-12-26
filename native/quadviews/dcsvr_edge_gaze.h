@@ -1,4 +1,4 @@
-// DCS Control: Quad Views' gaze while "Clear edges" turns the views (docs/EDGE_LEAD.md; copied into Quad-Views-Foveated by
+// DCS Control: Quad Views' gaze while "Fast head-turn compensation" turns the views (docs/EDGE_LEAD.md; copied into Quad-Views-Foveated by
 // scripts/build-quadviews.ps1; tested by tests/quadviews-gaze and tests/quadviews-edge).
 //
 // OFXR gives DCS views that look where the head will look, and a gaze located in VIEW as seen from that turned head. The

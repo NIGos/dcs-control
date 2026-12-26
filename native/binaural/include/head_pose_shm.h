@@ -65,7 +65,7 @@ struct Entry {
     float position[3];                 // metres
     float angularVelocity[3];          // rad/s, axes of the base space
     float linearVelocity[3];           // m/s, base space
-    float turn[4];                     // "Clear edges" (docs/EDGE_LEAD.md): orientation = the head's own at displayTime * turn;
+    float turn[4];                     // "Fast head-turn compensation" (docs/EDGE_LEAD.md): orientation = the head's own at displayTime * turn;
                                        // 0, 0, 0, 0: not turned
     float reserved;                    // 0
 };

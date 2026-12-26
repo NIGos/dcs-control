@@ -1,4 +1,4 @@
-// Looks around for the tests of "Clear edges" (docs/EDGE_LEAD.md): the head's path, the eyes that hold points of the world
+// Looks around for the tests of "Fast head-turn compensation" (docs/EDGE_LEAD.md): the head's path, the eyes that hold points of the world
 // and jump between them, a tracker's noise, its repeated samples and its gaps, and the turn a forecast adds in each frame.
 // The same in every run and on every PC; made up, no recording. tests/quadviews-edge, native/pupil_shift and
 // native/dcsqvcull fly them.
@@ -59,7 +59,7 @@ struct Moment {
     float gaze[4]{0, 0, 0, 1};  // looks down its -Z, in the head the runtime knows
     bool gazeValid = true;
     bool jump = false;      // the eyes jumped here
-    Quat turn{0, 0, 0, 1};  // where Clear edges expects the head, seen from where the runtime has it
+    Quat turn{0, 0, 0, 1};  // where Fast head-turn compensation expects the head, seen from where the runtime has it
     float degrees = 0;      // of the turn; 0: nothing added
 };
 

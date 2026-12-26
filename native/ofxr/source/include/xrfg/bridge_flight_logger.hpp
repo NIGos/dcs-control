@@ -1219,7 +1219,7 @@ enum class BridgeFlightOperation : std::uint32_t {
     //   result=8, beside each 9: a= frames with such a pending GPU wait, b=
     //     stalled frames with one.
     stall_note,
-    // "Clear edges" (docs/EDGE_LEAD.md, xrfg/edge_lead_layer.hpp), nothing while it is off. Results 2 to 8 are written every
+    // "Fast head-turn compensation" (docs/EDGE_LEAD.md, xrfg/edge_lead_layer.hpp), nothing while it is off. Results 2 to 8 are written every
     // 10 s and before each new 1, and count from the last 1. "x, y" is x in bits 0-31, y in bits 32-63.
     //   result=1, the keys as followed from here on: a= edge_lead (0-15), edge_lead_light_ms (16-31, signed), edge_rim
     //     (32-39); b= the display time they count from; c= 1 the runtime tells its clock (else it is estimated), 2 the block

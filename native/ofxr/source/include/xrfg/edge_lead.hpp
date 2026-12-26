@@ -1,5 +1,5 @@
 #pragma once
-// "Clear edges" (docs/EDGE_LEAD.md): how far the head will have turned when the picture DCS is about to draw lights up.
+// "Fast head-turn compensation" (docs/EDGE_LEAD.md): how far the head will have turned when the picture DCS is about to draw lights up.
 //
 // Only directions are turned. A view keeps the place the runtime gave it, bit for bit, and its picture is submitted with
 // the turned pose: two pictures from one point differ by a turn alone, at every distance, so the runtime corrects a wrong

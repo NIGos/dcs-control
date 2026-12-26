@@ -53,7 +53,7 @@ struct D3D12FoveatedComposeView {
     D3D12FoveatedComposeSource focus;
     D3D12FoveatedFocusAlpha alpha{D3D12FoveatedFocusAlpha::unpremultiplied};
     std::uint32_t target_slice{};
-    edge_rim::Pixels rim{}; // the soft edge of "Clear edges": the picture starts at the target's pixel rim.left (prepare_rim first)
+    edge_rim::Pixels rim{}; // the soft edge of "Fast head-turn compensation": the picture starts at the target's pixel rim.left (prepare_rim first)
 };
 
 struct D3D12FoveatedComposeTarget { // width and height of the picture; the resource is wider by a view's rim

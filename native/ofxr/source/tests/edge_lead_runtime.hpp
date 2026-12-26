@@ -1,5 +1,5 @@
 #pragma once
-// A runtime for the tests of "Clear edges" (docs/EDGE_LEAD.md), the built layer loaded over it, and the readers of what the
+// A runtime for the tests of "Fast head-turn compensation" (docs/EDGE_LEAD.md), the built layer loaded over it, and the readers of what the
 // layer tells: the block for the other layers and the flight log.
 #include <windows.h>
 #include <d3d11.h>

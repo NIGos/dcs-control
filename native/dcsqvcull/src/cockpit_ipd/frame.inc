@@ -142,7 +142,7 @@ double g_cullDevEma = 0, g_cullDevMax = 0;
 uint64_t g_cullDevN = 0;
 std::atomic<uint64_t> g_pickMeas{0}, g_pickChanged{0}, g_pickNone{0};
 inline bool CullPrecise() { return g_cullDevN >= static_cast<uint64_t>(kCullPreciseN) && g_cullDevEma < kCullPreciseM; }  // at view 1: the sample vs |C1 - C0| within 0.3 mm
-// "Clear edges": how far the culling call's line lies from view 1's |C1 - C0| of the same frame (radians, an EMA); it
+// "Fast head-turn compensation": how far the culling call's line lies from view 1's |C1 - C0| of the same frame (radians, an EMA); it
 // names the frame's record only once that is established. And how many records the frame's own is behind the one the
 // matcher takes, as view 1 saw it: for frames without a sample.
 double g_cullLineEma = 0;
@@ -239,7 +239,7 @@ void LatchFrame(const uint8_t* s0) {
   }
   if (!f.lo.stale) f.line.Take(g_match, back);
   if (f.line.Has()) {
-    // "Clear edges": which record's line, also while the eye distance is the same in all of them.
+    // "Fast head-turn compensation": which record's line, also while the eye distance is the same in all of them.
     g_st.lineFrames++;
     if (NonZero(f.cullEyes) && CullLinePrecise()) {
       const int b = f.line.Better(f.v[0].R, f.cullEyes, h);

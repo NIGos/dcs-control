@@ -5,7 +5,7 @@ namespace DcsVr.Core;
 /// (ControlService.ApplyLive). Phase 1: the engine module's DcsQvCull.ini (re-read every second) and the pupil shift
 /// layer's PupilShift.ini (about every 90 frames). Phase 2: Quad Views' settings.cfg (about every second), OFXR's
 /// ofxr_bridge.ini (every 250 ms: NVIDIA flow keys; from 0.7 the headset panel's; with OFXR 0104/0123 the generated-frame
-/// quality options; with OFXR 0140/0157 the generated-frame mode, Auto or a fixed 2X or 3X; Clear edges) and Cheeky's CheekyFoveatedDLSS.ini
+/// quality options; with OFXR 0140/0157 the generated-frame mode, Auto or a fixed 2X or 3X; Fast head-turn compensation) and Cheeky's CheekyFoveatedDLSS.ini
 /// (about every second, DLSS 5 tuning). Phase 2 files are written only for a profile applied by an app whose bundled components reload them
 /// (<see cref="Reloads"/>). Everything else (options.lua, layers, DLLs, other keys) waits for the next launch. One table
 /// for the backend's whitelist and the interface's "Live" tags: the interface gets <see cref="AvailableFields"/>.
@@ -50,7 +50,7 @@ public static class LiveSettings
     /// parts in its Perception-only mode too (<see cref="DlssOutsideEngineInstalled"/>, 0.7.4), in VR or on a monitor.
     /// FgMode: OFXR's generated-frame mode (Auto, fixed 2X or 3X), with NVIDIA frame generation and an OFXR that takes it
     /// from its live watcher (<see cref="FgModeInstalled"/>), when the session can switch (<see cref="FgModeSwitchable"/>).
-    /// Edges: Clear edges, whenever an OFXR that has it runs (<see cref="EdgeLeadInstalled"/>); a part of it may wait for the
+    /// Edges: Fast head-turn compensation, whenever an OFXR that has it runs (<see cref="EdgeLeadInstalled"/>); a part of it may wait for the
     /// next start (<see cref="PartlyFields"/>).</summary>
     public enum Kind { Engine, Visual, Pupil, Quad, Flow, Neural, Panel, Audio, Dlss, FgMode, Edges }
 
@@ -121,9 +121,9 @@ public static class LiveSettings
         // triple_frame_gen and adaptive_frame_gen from the live watcher and switches (a manual switch, or adaptive control
         // turned on or off). Frame generation on or off, Only when needed and Stop generating are read at start.
         new("frameGenFactor", Kind.FgMode, FlowFile),
-        // Clear edges: OFXR reads its keys again while DCS runs, and Quad Views theirs. Without Quad Views' file the switch
+        // Fast head-turn compensation: OFXR reads its keys again while DCS runs, and Quad Views theirs. Without Quad Views' file the switch
         // is OFXR's alone, so it goes by that one.
-        new("clearEdges", Kind.Edges, FlowFile),
+        new("headTurnCompensation", Kind.Edges, FlowFile),
         N("neuralIntensity"), N("neuralLocalTone"), N("neuralLocalStructure"), N("neuralSkinStructure"), N("neuralStyle"), N("neuralModel"), N("neuralAutomaticMask"),
         N("neuralUiCorrection"), N("neuralColorStrength"), N("neuralTransferStrength"), N("neuralPaperWhiteScale"), N("neuralBrightnessMatch"), N("neuralDepth"),
         N("neuralMotionScaleX"), N("neuralMotionScaleY"),
@@ -307,7 +307,7 @@ public static class LiveSettings
     /// at start; NrGameExposure is the key that came with it.</summary>
     public static bool NeuralModelInstalled(TransactionJournal? journal) => LayerHas(journal, "CheekyFoveatedDLSSRuntime.dll", "NrGameExposure"u8, NeuralModelCache);
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, (long Length, DateTime Written, bool Has)> EdgeLeadCache = new(StringComparer.OrdinalIgnoreCase);
-    /// <summary>The installed OFXR layer has Clear edges: the name of its key is in it (docs/EDGE_LEAD.md).</summary>
+    /// <summary>The installed OFXR layer has Fast head-turn compensation: the name of its key is in it (docs/EDGE_LEAD.md).</summary>
     public static bool EdgeLeadInstalled(TransactionJournal? journal) => LayerHas(journal, OfxrLayerFile, System.Runtime.InteropServices.MemoryMarshal.AsBytes("edge_lead".AsSpan()), EdgeLeadCache);
     private static bool LayerHas(TransactionJournal? journal, string file, ReadOnlySpan<byte> marker, System.Collections.Concurrent.ConcurrentDictionary<string, (long Length, DateTime Written, bool Has)> cache)
     {
@@ -396,7 +396,7 @@ public static class LiveSettings
     /// always for phase 1; Quad Views, OFXR and Cheeky only when installed by a current app (<see cref="Current"/>); Cheeky
     /// only in the build that does it (<see cref="NeuralReloads"/>); OFXR
     /// when DCS started with NVIDIA frame generation (its flow keys), or, installed by a 0.7 app, whenever it runs (its
-    /// headset panel keys and Clear edges; <see cref="IsLiveKey"/> then takes the flow keys only with NVIDIA frame generation).</summary>
+    /// headset panel keys and Fast head-turn compensation; <see cref="IsLiveKey"/> then takes the flow keys only with NVIDIA frame generation).</summary>
     public static bool Reloads(string file, VrProfile applied, TransactionJournal journal)
     {
         if (file.Equals(EngineFile, StringComparison.OrdinalIgnoreCase) || file.Equals(PupilFile, StringComparison.OrdinalIgnoreCase)) return true;
@@ -404,7 +404,7 @@ public static class LiveSettings
         if (file.Equals(NeuralFile, StringComparison.OrdinalIgnoreCase)) return NeuralReloads(journal);
         if (!file.Equals(FlowFile, StringComparison.OrdinalIgnoreCase)) return true;
         var launch = applied.ForLaunch();
-        return launch.FrameGen == FrameGeneration.Nvidia || Current07(journal) && (launch.UsesHeadsetPanel || launch.UsesClearEdges);
+        return launch.FrameGen == FrameGeneration.Nvidia || Current07(journal) && (launch.UsesHeadsetPanel || launch.UsesHeadTurnCompensation);
     }
 
     /// <summary>The live settings for the applied profile: their components were installed with it (so they run in a DCS
@@ -472,9 +472,9 @@ public static class LiveSettings
     }
 
     /// <summary>The settings of <see cref="AvailableFields"/> of which a part comes only with the next DCS start: the soft
-    /// edge of Clear edges, where DCS started without it.</summary>
+    /// edge of Fast head-turn compensation, where DCS started without it.</summary>
     public static IReadOnlyList<string> PartlyFields(VrProfile? applied) =>
-        applied?.ForLaunch() is { UsesClearEdges: false } launch && (launch with { ClearEdges = true }).UsesEdgeRim ? ["clearEdges"] : [];
+        applied?.ForLaunch() is { UsesHeadTurnCompensation: false } launch && (launch with { HeadTurnCompensation = true }).UsesEdgeRim ? ["headTurnCompensation"] : [];
 
     /// <summary>What DCS and the layers take from a profile only when DCS starts and a live switch can change: which parts are
     /// installed at all, the pupil shift layer's keys read once (<see cref="ConfigurationWriters.LayerInstanceKeys"/>, the
@@ -595,7 +595,7 @@ public static class LiveSettings
     private static readonly HashSet<string> PanelKeys = new(StringComparer.OrdinalIgnoreCase)
     {
         "overlay.position", "overlay.panel_position", "ofxr.diag_vram",
-        // Clear edges: the look ahead, and the soft edge while DCS started with it (EdgeLead.InFlight writes them so, and
+        // Fast head-turn compensation: the look ahead, and the soft edge while DCS started with it (EdgeLead.InFlight writes them so, and
         // Quad Views' dcsvr_edge_rim). Only where the installed OFXR has the option (AvailableFields).
         "ofxr.edge_lead", "ofxr.edge_rim",
     };

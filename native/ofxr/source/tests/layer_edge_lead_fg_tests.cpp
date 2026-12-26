@@ -1,4 +1,4 @@
-// "Clear edges" with frame generation (docs/EDGE_LEAD.md): the built layer on a D3D12 device (WARP), DCS's order of calls (the
+// "Fast head-turn compensation" with frame generation (docs/EDGE_LEAD.md): the built layer on a D3D12 device (WARP), DCS's order of calls (the
 // next xrWaitFrame before xrEndFrame), and a runtime that shows 90 pictures a second. At 1X and 3X it has no clock to ask for.
 //   layer_edge_lead_fg_tests <layer dll> 1x|2x|3x    every picture that reaches the runtime, DCS's own, generated or repeated,
 //                                                    carries the views DCS was given for one of its frames, bit for bit; and those

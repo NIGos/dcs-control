@@ -147,7 +147,7 @@ if(XRFG_BUILD_TESTS)
         target_compile_definitions(xrfg_pose_drift_tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
     endif()
     add_test(NAME xrfg_pose_drift_tests COMMAND xrfg_pose_drift_tests)
-    # "Clear edges" (docs/EDGE_LEAD.md): the forecast of the head's turn and the block that tells the other layers of it.
+    # "Fast head-turn compensation" (docs/EDGE_LEAD.md): the forecast of the head's turn and the block that tells the other layers of it.
     add_executable(xrfg_edge_lead_tests tests/edge_lead_tests.cpp)
     target_include_directories(xrfg_edge_lead_tests PRIVATE include)
     target_compile_features(xrfg_edge_lead_tests PRIVATE cxx_std_20)
@@ -531,7 +531,7 @@ if(WIN32 AND XRFG_BUILD_LAYER)
             "${CMAKE_CURRENT_SOURCE_DIR}/src/d3d12/foveated_compose.hlsl"
         DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/d3d12/foveated_compose.hlsl"
         VERBATIM)
-    # The soft edge of "Clear edges" at the composed picture's sides (docs/EDGE_LEAD.md).
+    # The soft edge of "Fast head-turn compensation" at the composed picture's sides (docs/EDGE_LEAD.md).
     foreach(pass Reduce Paint)
         string(TOLOWER ${pass} name)
         set(header "${XRFG_GENERATED_SHADER_DIR}/edge_rim_${name}_pixel_shader.hpp")
@@ -1167,7 +1167,7 @@ if(WIN32 AND XRFG_BUILD_LAYER)
             # slow and it takes half a minute.
             set_tests_properties(xrfg_layer_bare_views_${mode} PROPERTIES TIMEOUT 180)
         endforeach()
-        # "Clear edges" (docs/EDGE_LEAD.md): the built layer over a runtime of the tests' own (edge_lead_runtime.hpp), without and
+        # "Fast head-turn compensation" (docs/EDGE_LEAD.md): the built layer over a runtime of the tests' own (edge_lead_runtime.hpp), without and
         # with frame generation.
         foreach(program layer_edge_lead_tests layer_edge_lead_fg_tests)
             add_executable(xrfg_${program} tests/${program}.cpp)
@@ -2968,7 +2968,7 @@ if(WIN32 AND XRFG_BUILD_LAYER)
         add_test(NAME xrfg_d3d12_fg_cover COMMAND xrfg_d3d12_history_tests)
         set_tests_properties(xrfg_d3d12_fg_cover PROPERTIES
             ENVIRONMENT "XRFG_TEST_FG_COVER=1" TIMEOUT 900 SKIP_RETURN_CODE 77)
-        # "Clear edges" (docs/EDGE_LEAD.md): generated pictures between views that lead the head (WARP, known motion).
+        # "Fast head-turn compensation" (docs/EDGE_LEAD.md): generated pictures between views that lead the head (WARP, known motion).
         add_test(NAME xrfg_d3d12_edge_lead_frames COMMAND xrfg_d3d12_history_tests)
         set_tests_properties(xrfg_d3d12_edge_lead_frames PROPERTIES
             ENVIRONMENT "XRFG_TEST_EDGE_LEAD_FRAMES=1" TIMEOUT 600)

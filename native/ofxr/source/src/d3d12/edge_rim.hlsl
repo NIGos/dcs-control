@@ -1,4 +1,4 @@
-// The soft edge of "Clear edges" (docs/EDGE_LEAD.md): what stands left and right of a finished picture, where DCS drew nothing.
+// The soft edge of "Fast head-turn compensation" (docs/EDGE_LEAD.md): what stands left and right of a finished picture, where DCS drew nothing.
 // A guess, not scenery: the light of the picture's nearest point, blurred more the farther out.
 //
 // EdgeRimReducePS makes a small copy of the periphery image, so the blur needs few taps. EdgeRimPaintPS draws the two strips.

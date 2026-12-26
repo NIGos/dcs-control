@@ -1,5 +1,5 @@
 #pragma once
-// "Clear edges" (docs/EDGE_LEAD.md): what a reader of the flight log needs to judge the forecast. Counted since the keys last
+// "Fast head-turn compensation" (docs/EDGE_LEAD.md): what a reader of the flight log needs to judge the forecast. Counted since the keys last
 // changed, so the last records before a change are the whole of that setting. Free of Windows and OpenXR; not thread safe.
 #include <algorithm>
 #include <array>

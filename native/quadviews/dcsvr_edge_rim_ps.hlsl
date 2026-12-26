@@ -1,4 +1,4 @@
-// The soft edge of "Clear edges" (docs/EDGE_LEAD.md): what stands left and right of a finished picture, where DCS drew nothing.
+// The soft edge of "Fast head-turn compensation" (docs/EDGE_LEAD.md): what stands left and right of a finished picture, where DCS drew nothing.
 // A guess, not scenery: the light of the picture's nearest point, blurred more the farther out. The same picture as OFXR's
 // edge_rim.hlsl paints: a change belongs into both. Drawn by dcsvr_edge_rim.h.
 //

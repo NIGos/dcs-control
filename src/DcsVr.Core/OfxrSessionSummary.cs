@@ -17,7 +17,7 @@ public sealed record OfxrEventCount(string What, long Count, TimeSpan First, Tim
 /// <param name="WaitKind">The kind of wait most of the waiting samples saw; null without one.</param>
 public sealed record OfxrStalls(long Frames, long Stalled, TimeSpan Time, TimeSpan Running, long SawRunning, long SawReady, long SawWaiting, string? WaitKind);
 
-/// <summary>What Clear edges did (OFXR's edge_lead records, docs/EDGE_LEAD.md), while it was on.</summary>
+/// <summary>What Fast head-turn compensation did (OFXR's edge_lead records, docs/EDGE_LEAD.md), while it was on.</summary>
 /// <param name="Views">Display times DCS asked its views for; <paramref name="Turned"/> of them turned ahead, by <paramref name="MostDegrees"/> at most.</param>
 /// <param name="NoSpaces">The runtime gave no spaces to ask for the head in: nothing is turned.</param>
 public sealed record OfxrEdgeLead(long Views, long Turned, double MostDegrees, bool NoSpaces);
@@ -238,8 +238,8 @@ public static partial class Diagnostics
                 : string.Create(CultureInfo.InvariantCulture, $"Stalled DCS frames: {stalls.Stalled:N0} of {stalls.Frames:N0} ({100.0 * stalls.Stalled / stalls.Frames:0.0} %), {stalls.Time.TotalSeconds:0.0} s; DCS's render thread ran {100.0 * stalls.Running.Ticks / Math.Max(1, stalls.Time.Ticks):0} % of it; samples: running {stalls.SawRunning}, no free core {stalls.SawReady}, waiting {stalls.SawWaiting}")
                     + (stalls.WaitKind is { } wait ? $" (mostly {wait})" : "") + ".");
         if (report.EdgeLead is { } edges)
-            Line(edges.NoSpaces ? "Clear edges: on, but the headset's runtime gave no way to ask for the head. No view was turned."
-                : string.Create(CultureInfo.InvariantCulture, $"Clear edges: {edges.Turned:N0} of {edges.Views:N0} views turned ahead, by {edges.MostDegrees:0.0} degrees at most."));
+            Line(edges.NoSpaces ? "Fast head-turn compensation: on, but the headset's runtime gave no way to ask for the head. No view was turned."
+                : string.Create(CultureInfo.InvariantCulture, $"Fast head-turn compensation: {edges.Turned:N0} of {edges.Views:N0} views turned ahead, by {edges.MostDegrees:0.0} degrees at most."));
         var offset = new List<string> { report.GuardOff ? "guard off" : "guard on" };
         if (report.OffsetDrops > 0) offset.Add("dropped to zero " + Times(report.OffsetDrops));
         if (report.OffsetStepsRefused > 0) offset.Add($"{report.OffsetStepsRefused} steps refused");

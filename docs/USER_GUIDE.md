@@ -16,7 +16,7 @@
 - [The pages](#the-pages), in the order of the page list:
   - [Home](#home)
   - Performance: [Engine Optimizations](#engine-optimizations), [CPU Boost](#cpu-boost), [Flight helpers](#flight-helpers)
-  - Picture: [Quad Views](#quad-views), [Frame generation](#frame-generation), [Clear edges](#clear-edges), [DLSS](#dlss), [DLSS 5](#dlss-5), [Foveated Super Resolution](#foveated-super-resolution)
+  - Picture: [Quad Views](#quad-views), [Frame generation](#frame-generation), [Fast head-turn compensation](#fast-head-turn-compensation), [DLSS](#dlss), [DLSS 5](#dlss-5), [Foveated Super Resolution](#foveated-super-resolution)
   - Color and vision: [Color](#color), [Light fixes](#light-fixes), [Night vision and glare](#night-vision-and-glare), [G vision](#g-vision), [Eye-focus blur](#eye-focus-blur)
   - Depth: [Far depth](#far-depth), [Depth boost](#depth-boost), [Eye distance](#eye-distance), [Pupil shift](#pupil-shift)
   - Sound: [3D headphone audio](#3d-headphone-audio)
@@ -35,7 +35,7 @@
 - **More headsets.** Quad Views, frame generation and DLSS 5 also run on a [SteamVR headset](#steamvr-headset), such as a Bigscreen Beyond, Valve Index, HTC Vive or PlayStation VR2, and on a Quest or Rift with [Meta Quest (Link)](#meta-quest-link). Both are **experimental**.
 - **DLSS 5 model.** With version 310.9 of the DLSS 5 file, **Faster** takes about 40 to 45% less graphics card time than **Original**. See [DLSS 5](#dlss-5).
 - **Less video memory.** **Low-memory frame generation** saves up to about 2 GB, and **Unload the menu hangar** removes DCS's VR menu hangar while you fly. See [Flight helpers](#flight-helpers). On AMD graphics cards, the multi-threaded shadows and G-buffer use far less.
-- **Clear edges** keeps black strips away when you turn your head fast. See [Clear edges](#clear-edges).
+- **Fast head-turn compensation** reduces the black edges you see when you turn your head quickly. See [Fast head-turn compensation](#fast-head-turn-compensation).
 - **Focus area.** **Move focus with head angle** shifts a fixed focus area as you turn or tilt your head, and **From Pimax Play** also takes over the position you set there. See [Quad Views](#quad-views).
 - **The manual in the app.** The **?** next to a page's title opens it at the section about that page.
 
@@ -423,7 +423,7 @@ When the graphics card is still busy as the next frame comes in, that frame wait
 
 ![Generated picture](screenshots/framegen-image-quality.png)
 
-- The **Helmet symbols** setting reduces double images on displays such as the Apache’s IHADSS, the A-10C II’s HMCS and the OH-58D’s ODA during head turns. It works with **Sharp HUD on or off**. **Best** (default) covers the whole sharp area of Quad Views. **Faster** saves video memory but can occasionally cut off symbols at the edge of the sharp area during fast head turns. With **Off**, symbols can double in head turns. The setting needs **MSAA** off in DCS, and **Color Grading** too except on the A-10C II and the OH-58D. A change applies at the next DCS start.
+- The **Helmet symbols** setting reduces double images on displays such as the Apache’s IHADSS, the A-10C II’s HMCS and the OH-58D’s ODA during head turns. It works with **Sharp HUD on or off**. **Best** (default) covers the symbols anywhere in the sharp area of Quad Views. **Faster** saves video memory but can occasionally cut off symbols at the edge of the sharp area during fast head turns. With **Off**, symbols can double in head turns. The setting needs **MSAA** off in DCS, and **Color Grading** too except on the A-10C II and the OH-58D. A change applies at the next DCS start.
 - **Sharp HUD** (off by default): a sharper HUD in fast motion. About 0.15 ms per frame and 160 MB of video memory. The symbols move at the rate DCS draws them, about 20 times a second. It needs **Color Grading** and **MSAA** off in DCS.
 - **Smooth mouse cursor** (off): the cursor moves at the headset's rate. Where you click does not change.
 
@@ -435,12 +435,12 @@ When the graphics card is still busy as the next frame comes in, that frame wait
 
 **Before you fly**, turn off other frame limiters and smoothing: *Max Frame Rate* in the NVIDIA settings, RTSS, Pimax Smart Smoothing and its half refresh rate lock, SteamVR motion smoothing. The app does not change these; Checks reminds you.
 
-### Clear edges
+### Fast head-turn compensation
 
-Keeps black strips away when you turn your head fast. DCS draws the picture for where your head is going, and the last 2 degrees at each side get a soft edge. Off by default.
+Reduces the black edges you see when you turn your head quickly. DCS renders each frame for where your head will be, and a soft edge covers the last 2 degrees on each side. Off by default.
 
-- You can switch it while DCS runs. If the tag says **Partly live**, the soft edge comes with the next start of DCS. If DCS started without frame generation and without the headset panel, all of it comes with the next start.
-- Some headset software hides the edges of the view or does not allow a wider one. There the soft edge is left out.
+- You can turn it on or off in flight. When the tag says **Partly live**, the soft edge is added the next time DCS starts. If DCS started without both frame generation and the headset panel, the whole option waits for the next start.
+- On headsets whose software masks the edges of the view, or does not accept a wider image, there is no soft edge.
 
 ### DLSS
 

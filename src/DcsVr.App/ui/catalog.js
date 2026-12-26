@@ -58,8 +58,8 @@ window.UI = (() => {
       main:['frameGenHelmetSymbols','frameGenHudSymbology','smoothCursor'], adv:[], dev:['frameGenSkyOcclusion','frameGenCover','frameGenHudGuard','frameGenEdgeChoice','frameGenMaskBand']},
     limit: {name:'DCS frame limit', line:'Applied at launch. Back to stock DCS restores the original limit.', vr:true,
       main:['fpsLimit','renderedFpsCap','refreshFromHeadset','headsetRefreshHz'], adv:['disableDcsVSync'], dev:[]},
-    edges: {name:'Clear edges', line:'Keeps black strips away when you turn your head fast.', get:'Less black at the sides when you look around fast.', cost:'The outermost edge can look soft.', picture:'Same', feature:'clearEdges', vr:true,
-      main:['clearEdges'], adv:[], dev:[]},
+    edges: {name:'Fast head-turn compensation', line:'Reduces the black edges you see when you turn your head quickly.', get:'A fuller view in quick head turns.', cost:'The outer edge can look slightly soft.', picture:'Same', feature:'headTurnCompensation', vr:true,
+      main:['headTurnCompensation'], adv:[], dev:[]},
     dlss: {name:'DLSS', line:'Upscaling presets, and fewer trails in motion.', get:'Far fewer trails behind canopy frames and aircraft.', cost:'About 0.3 ms per frame on an RTX 5090.', picture:'Cleaner', needs:'DLSS or DLAA on in DCS.', feature:'dlssImprovements',
       main:['dlssImprovements','focusDlssPreset','peripheryDlssPreset'], adv:['dlssEdgeRepair','dlssEdgeRepairLight','dlssLightMotion','dlssEdgeRepairEffects','dlssEdgeRepairGlass','dlssAutoExposure'], dev:[]},
     dlss5: {name:'DLSS 5', line:'NVIDIA neural rendering of light and materials.', get:'A more natural look of light and materials.', cost:'GPU time and about 1.5 GB of video memory.', picture:'Different look', needs:'An RTX card and your own nvngx_dlssnr.dll.', key:'neuralToggleKey', feature:'neuralRendering', vr:true,
@@ -202,7 +202,7 @@ window.UI = (() => {
     quadSharpenTaper: {name:'Less sharpening near the edge', was:'Reduce sharpening near the edge'},
     quadViewsLayerDirectory: {name:'Alternative Quad Views', was:'Alternative Quad Views provider', lead:'The folder of another Quad Views build.', more:'Empty: the bundled one, which DLSS 5 needs.'},
 
-    clearEdges: {name:'Clear edges', needs:[], words:'black strip strips bar bars border side flicker fast head turn look rotation'},
+    headTurnCompensation: {name:'Fast head-turn compensation', needs:[], words:'clear edges black strip strips bar bars border side flicker fast quick head turn movement look rotation'},
 
     peripheryStability: {name:'Periphery stability', words:'shimmer flicker shaking lines aliasing'},
     peripheryStabilityStrength: {name:'Periphery stability strength', lead:'0.5 is a good start.', cost:'High values leave faint trails.'},

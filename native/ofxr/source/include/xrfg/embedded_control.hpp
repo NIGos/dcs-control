@@ -144,7 +144,7 @@ int exchange_live_reset_prime_private(int value) noexcept;
 // its next xrWaitFrame (apply_live_free_cadence).
 [[nodiscard]] int live_free_cadence() noexcept;
 
-// "Clear edges" (docs/EDGE_LEAD.md): `[ofxr] edge_lead`, `edge_lead_light_ms` and `edge_rim` as the live watcher last read
+// "Fast head-turn compensation" (docs/EDGE_LEAD.md): `[ofxr] edge_lead`, `edge_lead_light_ms` and `edge_rim` as the live watcher last read
 // them, held inside their limits; all 0 before any read and with no watcher left. Followed at the next xrWaitFrame
 // (edge_lead_layer.hpp); the rim's width is the one of the session's start.
 struct EdgeLeadKeys {

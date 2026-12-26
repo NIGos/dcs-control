@@ -1,6 +1,6 @@
 # Edge probe
 
-"Clear edges" (`docs/EDGE_LEAD.md`) wants to hand over pictures that are two degrees wider than the display at both
+"Fast head-turn compensation" (`docs/EDGE_LEAD.md`) wants to hand over pictures that are two degrees wider than the display at both
 sides, with soft sides, and turned a few degrees ahead of the head. Whether the Pimax compositor takes a picture that is
 **both wider and turned** decides about the wider sides (`edge_rim`, `dcsvr_edge_rim`). This probe asks it. If the answer
 is no, the option goes without them.

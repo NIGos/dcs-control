@@ -1,5 +1,5 @@
 // Runtime probe, edge mode, reading side (EDGE.md): reads the captures of `probe_run --edge` and says PASS, FAIL or NO VERDICT
-// for each point of the plan for a picture with soft sides ("Clear edges").
+// for each point of the plan for a picture with soft sides ("Fast head-turn compensation").
 //   probe_edge <outdir>          exit code 0 all points pass, 1 one fails, 2 no verdict on one
 // Build with build.bat.
 #include "edge_read.h"

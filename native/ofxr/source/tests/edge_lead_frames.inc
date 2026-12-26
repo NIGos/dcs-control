@@ -1,5 +1,5 @@
 // Part of d3d12_history_tests.cpp (XRFG_TEST_EDGE_LEAD_FRAMES=1): what the larger steps between two frames cost a generated
-// picture when "Clear edges" (docs/EDGE_LEAD.md) leads their views. A head turns over the moving world of foveated_quality.inc,
+// picture when "Fast head-turn compensation" (docs/EDGE_LEAD.md) leads their views. A head turns over the moving world of foveated_quality.inc,
 // once with today's views and once with the forecast; the motion of every pixel is known, so NVIDIA's optical flow is not in here.
 // XRFG_TEST_EDGE_LEAD_HEAD: a text file "ms degrees" of a recorded turn instead of the made-up one.
 

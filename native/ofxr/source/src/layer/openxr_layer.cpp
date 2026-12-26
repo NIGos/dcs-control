@@ -2197,7 +2197,7 @@ struct SessionState {
     std::vector<ID3D12Resource*> composed_images;
     std::uint32_t composed_width{}; // the picture's; the images are wider by its rim
     std::uint32_t composed_height{};
-    std::array<xrfg::edge_rim::Pixels, 2> composed_rims{}; // of "Clear edges", per eye; both add up to the same
+    std::array<xrfg::edge_rim::Pixels, 2> composed_rims{}; // of "Fast head-turn compensation", per eye; both add up to the same
     std::uint32_t composed_array_size{};
     std::int64_t composed_format{};
     // The last foveated_mode result=4 record: a | b << 8 (UINT32_MAX: none).
@@ -8248,7 +8248,7 @@ XrResult layer_create_api_layer_instance_impl(
         if (!asked_visibility_mask && visibility_mask_enabled) {
             visibility_mask_added = add("XR_KHR_visibility_mask");
         }
-        // "Clear edges" asks the runtime for its time. Switched on later, without this, it estimates it.
+        // "Fast head-turn compensation" asks the runtime for its time. Switched on later, without this, it estimates it.
         constexpr const char* kRuntimeClock = "XR_KHR_win32_convert_performance_counter_time";
         if (xrfg::embedded::read_edge_lead(current_layer_directory() / L"ofxr_bridge.ini").mode != 0 &&
             std::none_of(create_info->enabledExtensionNames, create_info->enabledExtensionNames + create_info->enabledExtensionCount,
@@ -12626,7 +12626,7 @@ void note_single_layer(SessionState& session, std::uint32_t state, std::uint32_t
         xrfg::foveated_composed_side(py, fy, focus.subImage.imageRect.extent.height, periphery.subImage.imageRect.extent.height, scale)};
 }
 
-// The rim of "Clear edges" for composed images `width` pixels wide, none while it is off. Decided when the images are made: they
+// The rim of "Fast head-turn compensation" for composed images `width` pixels wide, none while it is off. Decided when the images are made: they
 // keep their size, so a session that began without it gets none. The eyes share a texture size, so the smaller rim is filled up.
 [[nodiscard]] std::array<xrfg::edge_rim::Pixels, 2> composed_rims(
     const SessionState& session, std::span<const xrfg::D3D12FoveatedComposeView> views, std::uint32_t width) noexcept {

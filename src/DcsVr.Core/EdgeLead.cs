@@ -4,7 +4,7 @@ using System.Text.RegularExpressions;
 
 namespace DcsVr.Core;
 
-/// <summary>Clear edges (docs/EDGE_LEAD.md) in the layers' files: OFXR turns DCS's views to where the head will point, and
+/// <summary>Fast head-turn compensation (docs/EDGE_LEAD.md) in the layers' files: OFXR turns DCS's views to where the head will point, and
 /// the layer that puts the picture together (OFXR, or Quad Views without frame generation) gives it a soft edge. The keys
 /// are written only while the option is on, so without it the files are what they were.</summary>
 internal static partial class EdgeLead

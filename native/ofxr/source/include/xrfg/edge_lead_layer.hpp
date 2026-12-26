@@ -1,5 +1,5 @@
 #pragma once
-// "Clear edges" (docs/EDGE_LEAD.md) in the layer: DCS asks where its views are and gets them turned to where the head will be
+// "Fast head-turn compensation" (docs/EDGE_LEAD.md) in the layer: DCS asks where its views are and gets them turned to where the head will be
 // when the picture is handed over. Everything about it is here; openxr_layer.cpp only calls these functions at its hooks.
 //
 // With the option off every one of them is one relaxed load (intercept, attach and the notes about spaces aside: they run
