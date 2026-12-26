@@ -289,7 +289,8 @@ costs about 10 ns on both sides and is charged to the ON side with 20.
 
 Refused item by item: another material, texture or binder class, a getter parameter, an empty parameter block, a place not in the list, another pass
 object than at the start of the loop. Off for a chain: 25 m, another origin, zoom or projection, an unknown block, whatever the guard refuses. Off with
-the key and the kill switch. A place whose type in DCS's table is not the one of its first look is DCS's. Off for the session: mission event, the guard's end, `EmptyOracle` off, `StreamDedupe` off (the requests run through its filter), a failed read, a count other than 0 or another bucket
+the key and the kill switch. A place whose type in DCS's table is not the one of its first look is DCS's. Off for the session: mission event, the guard's end, `EmptyOracle` off, `StreamDedupe` off (the requests run through its filter; for the lever DCS
+then makes every call itself, and it is the end only after 10 s: the engine key and the test suite take the filter out a moment before the lever), a failed read, a count other than 0 or another bucket
 read back (every left-out place, 1 frame in 8 in no fixed step, some frames later, the last ones before the end is said), one difference in the check.
 
 **The control** comes first: each terrain call of one frame is made twice as DCS does it, also where the proof does not hold. If those two differ, a difference says nothing about the items: INVALID. **The check**, before the first block and after the last: each terrain call of a frame, in 4 frames, is made twice in that frame into the same

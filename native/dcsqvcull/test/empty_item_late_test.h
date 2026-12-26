@@ -423,10 +423,46 @@ void Images() {
   eiimg::Clear();
   Check(!eiimg::g_held && g_pool.empty() && g_jobs.empty() && g_strips.empty(), "empty items images: nothing is held once it is out");
 }
+// The engine key, a suite's OFF block and a live change take StreamDedupe out before the worker takes the lever out.
+void FilterOut() {
+  const auto filter = [](bool on) { g_hookFlags.texDedupe = on, texbind::g_attached = on; };
+  LvBuild();
+  g_learn = true, LvFrame(), g_learn = false;  // the types at the places
+  g_next = NewList(270);
+  LvFrame(), Checked();
+  g_phase = kLvRun;
+  const uint64_t run = LvFrame();
+  filter(false);
+  bool dcs = true;
+  size_t calls = 0;
+  for (int n = 0; n < 5; ++n) g_noFilterAt = 0, dcs = !LvFrame() && g_calls.size() == kN && dcs, calls = g_calls.size();  // 0: however slow the PC is
+  filter(true);
+  const uint64_t back = LvFrame();
+  printf("     (left out %llu before, %llu after; DCS made all calls %d (%zu of %zu), dead %d, killed %d)\n", run, back, dcs, calls, static_cast<size_t>(kN), g_dead.load(), Say1("KILLED"));
+  Check(run && dcs && !g_dead.load() && !Say1("KILLED") && back == run, "empty items lever: while StreamDedupe is out DCS makes every call, and with it back items are left out again");
+  // a check on its way goes on, and compares nothing meanwhile
+  Start(271);
+  for (int n = 0; n < 1500 && InCheck() && g_checkRound < 1; ++n) Frame();
+  filter(false);
+  const uint64_t made = g_cost.made;
+  for (int n = 0; n < 40; ++n) g_noFilterAt = 0, Frame();
+  const bool held = g_cost.made == made && InCheck();
+  filter(true);
+  const bool through = RunCheck();
+  Use(), Frame();
+  Check(held && through && Frame() && !g_dead.load(), "empty items lever: ... a check waits for it and then comes to its end");
+  // it does not come back
+  filter(false);
+  Frame();
+  g_noFilterAt = __rdtsc() - static_cast<uint64_t>((kNoFilterSec + 1) * g_tscUs * 1e6);
+  Frame();
+  Check(g_dead.load() && Say1("StreamDedupe is off"), "empty items lever: ... and for good without it, it ends for the session");
+  filter(true);
+}
 }  // namespace late
 void Late() {
   late::Seen();
-  late::NeverCounted(), late::Doubt(), late::Behind(), late::Beside(), late::Pace(), late::Good(), late::Images();
+  late::NeverCounted(), late::Doubt(), late::Behind(), late::Beside(), late::Pace(), late::Good(), late::FilterOut(), late::Images();
   late::g_each = {}, tslots::g_terrOrig = &DcsTerr;
   LvEnd();
 }

@@ -29,7 +29,7 @@
 // origin, zoom or projection; a parser with another layout of the instances; a block the proof did not know, or one written to since the recordings began,
 // in the block table or in its instances, until the proof's own test of its new content says it can fill no proven place; a table written to or exchanged, another recording's list; another producer of the chain of a shape, a list or an
 // object type the proof does not cover. Then every item is DCS's.
-// Off at once, for the session: a mission event, StreamDedupe off, the guard's end, EmptyOracle off or a lever beside it, a fault, a count other than 0
+// Off at once, for the session: a mission event, StreamDedupe off (the lever: only when it stays off, NewFrame), the guard's end, EmptyOracle off or a lever beside it, a fault, a count other than 0
 // read back under an item left out (every place, one frame in 8 without a fixed step), one difference in the check while DCS's own calls beside it are equal (Check). A place whose type in DCS's table is
 // not the one of its first look is DCS's. Off with the key or the kill switch; the key starts it again from the first check.
 //
@@ -755,6 +755,8 @@ uint64_t g_blockT0 = 0, g_frame = ~0ull;
 std::atomic<bool> g_chainOk{false};
 bool g_on = false;                     // this frame leaves items out
 bool g_running = false;                // the lever: the list in use was checked and is used, also while another one is
+uint64_t g_noFilterAt = 0;             // the lever: since when StreamDedupe has been out (__rdtsc), 0: it is in
+constexpr double kNoFilterSec = 10;    // the worker takes the lever out within its next tick or two; longer: the filter does not come back
 uint64_t g_passes0 = 0;                // the guard's hook calls at the start of this frame
 constexpr double kApplyUs = 0.02;      // the Apply hook for the two levels of an item left out, rounded up
 constexpr double kPassUs = 0.016;      // ... what one costs where the buffer is not watched, with the look at D3D's update inside it, rounded up (the test prints it)
@@ -2168,8 +2170,12 @@ void NewFrame(uint64_t fc) {
   if (g_ctx && !g_dead.load()) Poll(g_ctx);
   if (g_leverRt && (ph == kCheck || ph == kCheck2)) CostFrame();  // of the frame that ran
   if (g_ctx && !g_dead.load() && !g_call) PumpImages(fc);
-  if (!g_dead.load(std::memory_order_relaxed) && (!texbind::g_attached.load() || !(HookFlagsWord() & kHfDedupe))) Kill("StreamDedupe is off");
-  if (g_dead.load(std::memory_order_relaxed)) return;
+  const bool filter = texbind::g_attached.load() && (HookFlagsWord() & kHfDedupe);
+  if (filter) g_noFilterAt = 0;
+  else if (!g_noFilterAt) g_noFilterAt = now;
+  // The engine key and a suite's OFF block take the filter out at once, the lever only at the worker's next tick: until then DCS makes every call itself.
+  if (!g_dead.load(std::memory_order_relaxed) && !filter && (!g_leverRt || static_cast<double>(now - g_noFilterAt) > kNoFilterSec * g_tscUs * 1e6)) Kill("StreamDedupe is off");
+  if (g_dead.load(std::memory_order_relaxed) || !filter) return;
   if (g_leverRt) {
     if (!g_call) LeverFrame(ph, now);
     if (const int at = g_phase.load(); at == ph && (at == kCheck || at == kCheck2)) CheckFrame(at, fc, now, all);
@@ -2667,6 +2673,7 @@ void ResetState() {  // no hook is in
   g_ordsMost = g_starts = 0;
   g_nSites = g_roundNow = g_checkCalls = 0, g_checkT0 = 0, g_whyNot = "";
   std::fill(std::begin(g_placeWhy), std::end(g_placeWhy), uint64_t{0});
+  g_noFilterAt = 0;
   g_split = Split{}, g_vertRest = false, g_vertMiss = g_vertMissed = 0, g_vertFrame = ~0ull, g_vertForget = false;
   { std::lock_guard<std::mutex> lock(g_vertMu); g_vertPlaces.clear(); }
   g_noBlocks = 0, std::fill(std::begin(g_missed), std::end(g_missed), uint64_t{0});
