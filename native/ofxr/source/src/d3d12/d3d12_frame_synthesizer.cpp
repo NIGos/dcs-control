@@ -851,6 +851,8 @@ static_assert(offsetof(CursorParameters, mappings) == sizeof(UINT) * 12U);
 static_assert(1U + 2U * 4U + kCursorConstantCount <= 64U);
 // DCS Control (0082): D3D12SmoothCursorOptions::follow_mouse.
 constexpr UINT kCursorFlagFollowMouse = 64U;
+// With it: the place the cursor is believed at is out of date (plan_cursor).
+constexpr UINT kCursorFlagBeliefStale = 128U;
 // Foveated layers: the pixels per tangent at which the game's cockpit cursor
 // image (32 texels over about 2 degrees) is 80 pixels across, scale step
 // 2.52 of the detection's ladder (plan_foveated_cursor).
@@ -2946,10 +2948,15 @@ struct D3D12FrameSynthesizer::Impl {
     std::uint64_t cursor_pointer_serial{};
     std::int32_t cursor_pointer_x{};
     std::int32_t cursor_pointer_y{};
+    // ... and for the last frame the detection judged: where its place of the
+    // cursor (kConfirmBase) stands.
+    std::int32_t cursor_judged_x{};
+    std::int32_t cursor_judged_y{};
     // This pair's plan: set by submit_pair, read by the recorders.
     struct CursorPlan {
         bool run{};
         bool detect_previous{};
+        bool belief_stale{};
         bool mouse_known{};
         UINT previous_entry{};
         UINT current_entry{1};
@@ -4640,6 +4647,13 @@ struct D3D12FrameSynthesizer::Impl {
                 static_cast<float>(cursor_x - cursor_pointer_x),
                 static_cast<float>(cursor_y - cursor_pointer_y)};
         }
+        // Frames without a detection lie between the last judged pair and
+        // this one, and the mouse moved in them (or, on a focus image, its
+        // view may have): the previous frame, searched anew, says where the
+        // cursor is, not the old place.
+        cursor_plan.belief_stale = cursor_plan.detect_previous &&
+            (!cursor_plan.mouse_known || foveated_focus_layer() ||
+                cursor_pointer_x != cursor_judged_x || cursor_pointer_y != cursor_judged_y);
     }
 
     // After a submission: which frames the ring now holds, and the pointer
@@ -4653,6 +4667,8 @@ struct D3D12FrameSynthesizer::Impl {
             if (submitted && slot.cursor_recorded) {
                 cursor_entry_serial[cursor_plan.previous_entry] = previous_serial;
                 cursor_entry_serial[cursor_plan.current_entry] = current_serial;
+                cursor_judged_x = cursor_x;
+                cursor_judged_y = cursor_y;
                 slot.cursor_order = cursor_next_order++;
                 if (slot.cursor_capture) {
                     cursor_capture_pending = true;
@@ -5275,7 +5291,8 @@ struct D3D12FrameSynthesizer::Impl {
             parameters.entry_index = entry;
             parameters.track_index = track;
             parameters.flags = base_flags | (previous ? kCursorFlagPrevious : 0U) |
-                (cursor_follow_mouse ? kCursorFlagFollowMouse : 0U); // DCS Control (0082)
+                (cursor_follow_mouse ? kCursorFlagFollowMouse : 0U) | // DCS Control (0082)
+                (cursor_plan.belief_stale ? kCursorFlagBeliefStale : 0U);
             parameters.mouse_delta = mouse;
             list->SetComputeRoot32BitConstants(5, kCursorConstantCount, &parameters, 0);
             list->SetPipelineState(cursor_begin_pipeline.Get());
