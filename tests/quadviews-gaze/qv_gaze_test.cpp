@@ -839,32 +839,6 @@ int main() {
             return e;
         };
         const lead::Entry five = turn(1000, 5.f);
-        turn(2000, 3.f);
-        const auto seen = [](const lead::Entry& e, float v[3]) { lead::in_head_to_drawn(e, v); };
-        dcsvr::RuntimeGaze gaze;
-        const float given[3]{0.1f, -0.2f, -std::sqrt(0.95f)};
-        float first[3]{given[0], given[1], given[2]}, again[3]{given[0], given[1], given[2]}, plain[3]{given[0], given[1], given[2]};
-        seen(five, first);
-        const float moved = std::fabs(first[0] - given[0]) / Rad;
-        gaze.Take(&block, 1000, first);
-        float off = 0.f;
-        for (int i = 0; i < 3; ++i) off = (std::max)(off, std::fabs(first[i] - given[i]));
-        Check(moved > 4.f && off < 1e-6f, "head-turn compensation: a gaze seen from the turned head is the runtime's again");
-        lead::Entry three{};
-        const bool found = lead::find(&block, 2000, three);
-        seen(three, again);
-        gaze.Take(&block, 2000, again);
-        Check(found && again[0] == first[0] && again[1] == first[1] && again[2] == first[2],
-              "head-turn compensation: the tracker's last sample seen from another turned head has the last one's bits");
-        gaze.Take(&block, 3000, plain);
-        Check(plain[0] == first[0] && plain[1] == first[1] && plain[2] == first[2], "head-turn compensation: and from the first head that is not turned any more");
-        float a[3]{given[0], given[1], given[2]}, b[3]{given[0] + 3e-6f, given[1], given[2]};
-        const float kept = b[0];
-        dcsvr::RuntimeGaze never;
-        never.Take(&block, 9000, a);
-        never.Take(nullptr, 9001, b);
-        Check(a[0] == given[0] && b[0] == kept, "head-turn compensation: without a turn a gaze passes to the bit, however near the last one");
-
         const dcsvr::EdgeView view{-HalfTan, HalfTan, -HalfTan, HalfTan};
         const dcsvr::GazeVec2 to = dcsvr::EdgeToDrawn(five, 0, view, {0.f, 0.f});
         const dcsvr::GazeVec2 half = dcsvr::EdgeToDrawn(five, 1, view, {0.f, 0.f}, 0.5f);

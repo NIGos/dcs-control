@@ -169,31 +169,16 @@ struct App {
                 }
             }
         }
-        const Pose drawn_head = place_of({Kind::view, {}}, t) * Pose{turn, {}};
-        const Pose world = place_of(g_runtime.made.at(local), t);
-        const auto check = [&](XrSpace space, XrSpace base, const Pose& wanted, const char* what) {
-            const XrPosef got = place(locate_space, space, base, t), was = place(runtime_locate_space, space, base, t);
-            if (seen.turned) {
-                alike(pose_of(got), wanted, what);
-            } else {
-                require(bytes_equal(got, was), "no entry: the runtime's place, byte for byte");
-            }
-            return std::pair(got, was);
+        // The head and everything located in it stay the runtime's, byte for byte: DCS draws the helmet's symbols with them.
+        const auto untouched = [&](XrSpace space, XrSpace base, const char* what) {
+            require(bytes_equal(place(locate_space, space, base, t), place(runtime_locate_space, space, base, t)), what);
         };
-        const auto [head, given_head] = check(view, local, inverse(world) * drawn_head, "VIEW in the world is the turned head");
-        require(std::memcmp(&head.position, &given_head.position, sizeof(XrVector3f)) == 0, "the head's place, bit for bit");
-        check(off_view, local, inverse(world) * drawn_head * off, "a VIEW space with an offset is fixed to the turned head");
-        const Pose gaze = place_of(g_runtime.made.at(kGaze), t);
-        check(kGaze, view, inverse(drawn_head) * gaze, "a gaze in VIEW is seen from the turned head");
-        check(kGaze, off_view, inverse(drawn_head * off) * gaze, "a gaze in a VIEW space with an offset");
-        check(local, view, inverse(drawn_head) * world, "the world in VIEW");
-        require(bytes_equal(check(kGaze, local, inverse(world) * gaze, "a gaze in the world").first, place(runtime_locate_space, kGaze, local, t)),
-                "nothing of the head in it: untouched");
-        require(bytes_equal(place(locate_space, off_view, view, t), place(runtime_locate_space, off_view, view, t)), "VIEW in VIEW: untouched");
-        XrSpaceVelocity velocity{XR_TYPE_SPACE_VELOCITY};
-        static_cast<void>(place(locate_space, kGaze, view, t, &velocity));
-        const Vec speed = rotate(conjugate(turn), {1.0, 2.0, 3.0});
-        require(length(Vec{velocity.linearVelocity.x, velocity.linearVelocity.y, velocity.linearVelocity.z} - speed) < 1e-5, "a speed in VIEW turns too");
+        untouched(view, local, "VIEW in the world is the runtime's head");
+        untouched(off_view, local, "a VIEW space with an offset");
+        untouched(kGaze, view, "a gaze in VIEW");
+        untouched(kGaze, off_view, "a gaze in a VIEW space with an offset");
+        untouched(local, view, "the world in VIEW");
+        untouched(kGaze, local, "a gaze in the world");
         const auto in_view = views(locate_views, view, t), in_view_was = views(runtime_locate_views, view, t);
         const auto past = views(locate_views, local, t - 150 * kMs), past_was = views(runtime_locate_views, local, t - 150 * kMs);
         for (std::uint32_t eye = 0; eye < 2; ++eye) {
@@ -343,8 +328,7 @@ void run_off(const char* dll) {
     const auto per_frame = [&](int now, int was) { return static_cast<double>(now - was) / kFrames; };
     std::cout << "calls to the runtime per frame: wait " << per_frame(g_runtime.waits, before.waits) << ", begin " << per_frame(g_runtime.begins, before.begins)
               << ", locate views " << per_frame(g_runtime.views, before.views) << ", locate space " << per_frame(g_runtime.spaces, before.spaces)
-              << ", end " << per_frame(g_runtime.ends, before.ends) << "; locate hooks are the layer's: views " << app.layer.own(app.locate_views) << ", space "
-              << app.layer.own(app.locate_space) << '\n';
+              << ", end " << per_frame(g_runtime.ends, before.ends) << "; locate hooks are the layer's: views " << app.layer.own(app.locate_views) << '\n';
     require(g_runtime.waits - before.waits == kFrames && g_runtime.begins - before.begins == kFrames && g_runtime.ends - before.ends == kFrames &&
                 g_runtime.views - before.views == kFrames && g_runtime.spaces - before.spaces == 2 * kFrames,
             "the option off: no call to the runtime the application did not make");

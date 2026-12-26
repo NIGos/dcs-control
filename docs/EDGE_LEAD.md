@@ -1,7 +1,8 @@
 # Fast head-turn compensation: views turned ahead (first called "Clear edges")
 
 State: 2026-12-26. Every part is here (OFXR, Quad Views, the pupil shift, the engine's dual camera, 3D audio, the app) and they
-pass their tests together, without a headset. The rim passed its probe in a Pimax Crystal Super the same day
+pass their tests together, without a headset. A first flight showed helmet symbols and the monocle moving in steps: since then
+the turn is in the views alone. The rim passed its probe in a Pimax Crystal Super the same day
 ([EDGE.md](../tools/runtime-probe/EDGE.md)). Next: [a flight](MEASUREMENTS.md#q-new-feat-head-turn).
 
 ## What it is for
@@ -28,17 +29,17 @@ With `turn` and `eyeTurn` from the contract, `*` the quaternion product, and `gi
 | Asked for one display time | Answer |
 |---|---|
 | Views in any space but VIEW | orientation = given * eyeTurn[eye], position = given |
-| VIEW in any space but VIEW | orientation = given * turn, position = given |
-| Anything else in VIEW: an eye tracker's gaze, a controller, LOCAL | position and orientation turned by inverse(turn) |
-| VIEW in VIEW, views in VIEW | given |
+| Everything else: the head (VIEW), an eye tracker's gaze or a controller in VIEW, views in VIEW | given |
 
-So the turned head is simply the head for everyone who asks through OpenXR, and code that knows nothing of this stays
-right. `eyeTurn` is `turn` in one eye's own axes (they differ on headsets with canted displays). Focus views use the turn
-of their eye: view 2 as 0, view 3 as 1. A VIEW space made with an offset is fixed to the head: its orientation uses the
-turn seen from the offset, its place moves about the head. Nothing is turned if the orientation is not valid, or if the
-display time is not ahead of now.
+`eyeTurn` is `turn` in one eye's own axes (they differ on headsets with canted displays). Focus views use the turn
+of their eye: view 2 as 0, view 3 as 1. Nothing is turned if the orientation is not valid, or if the display time is not ahead
+of now.
 
-`xrGetEyeGazesFB` and Pimax's own client do not pass through these calls. Their gaze is relative to the runtime's head.
+**Why not the head.** DCS places helmet symbols, the monocle and its camera's children by the head (VIEW). Until the first
+flight that one was turned too. The forecast is a little wrong in every frame, another way each time: in the world the
+headset takes that out exactly, but what is fixed to the head got the error as a movement of its own. Measured with the pilot's
+recorded head path in the AH-64D (round `20261226-2045`, one flight, 2X): the reticle's change of speed from image to image
+1.57 degrees instead of 0.33 without the option; with the head left alone it is as without.
 
 ## The rule for a gaze
 
@@ -47,7 +48,7 @@ display time is not ahead of now.
 The turn changes from frame to frame. A filter, an eye-jump test or a rest direction that saw it would take it for a
 movement of the eye. So:
 
-1. Bring the gaze and the views to the runtime's head (`in_head_to_given`, `view_to_given`).
+1. The gaze is in the runtime's head already; bring the views there (`view_to_given`).
 2. Compare, filter and decide there, as without the option.
 3. Turn only the result into the drawn view (`in_head_to_drawn`, `in_eye_to_drawn`) for a focus centre, a tangent or a
    pixel.
@@ -76,15 +77,14 @@ too) is y and z of the same vector between the places DCS draws from, which the 
 
 ## Quad Views, the pupil shift and the engine
 
-- **Quad Views** brings the gaze back to the runtime's head as it reads it, measures, filters and decides there, and turns only
-  the focus centre into the drawn view ([`dcsvr_edge_gaze.h`](../native/quadviews/dcsvr_edge_gaze.h)). A gaze that repeats the
-  tracker's last sample keeps that one's bits: the filter knows a repeated sample by them. The gaze that Quad Views hands to
-  the pupil shift layer is in the runtime's eye axes.
+- **Quad Views** measures, filters and decides in the runtime's head, and turns only the focus centre into the drawn view
+  ([`dcsvr_edge_gaze.h`](../native/quadviews/dcsvr_edge_gaze.h)). The gaze that Quad Views hands to the pupil shift layer is in
+  the runtime's eye axes.
 - **The pupil shift layer** works on the views as the runtime gave them: the pupils' rest direction, Pimax's own gaze, Depth
   boost's gaze and scale, the log. Only what the engine reads per pixel (`GazeOut`) and the pose of its depth grid are the
   drawn ones. It reads the focus views of a runtime with quad views of its own in the same way.
-- **3D audio** hears from the pose DCS drew with. The head's speed, for the pose a few milliseconds later, comes from the head
-  itself: each `HeadPoseShm` entry carries the turn (formerly unused bytes, 0 without one).
+- **3D audio** hears from the head itself. Where the pupil shift layer has only the views to know it by, the `HeadPoseShm`
+  entry carries their turn (formerly unused bytes, 0 without one).
 - **The engine's dual camera** moves the cockpit along the sent eye line and learns nothing while there is one
   ([`eye_line.inc`](../native/dcsqvcull/src/cockpit_ipd/eye_line.inc)). Which record a frame belongs to: the culling call gives
   both eyes' places before the frame renders, and the line between them lies along the right record's line, also while the
@@ -94,7 +94,7 @@ too) is y and z of the same vector between the places DCS draws from, which the 
   composed picture: the same pixels, the same shader. There is none with two layers (OFXR composes then), with a mesh over the
   view's edges, with a fixed field of view, or in a frame that carries depth or is see-through.
 - Nothing to change in: Cheeky (it finds the gaze through OpenXR in DCS's space and puts it into the view DCS drew), Far depth
-  (both eyes' submitted poses, those of the frame), OFXR's helmet symbols and smooth cursor (the submitted poses against the
+  (both eyes' submitted poses, those of the frame), OFXR's smooth cursor (the submitted poses against the
   runtime's own prediction), the headset panel (fixed to the runtime's head).
 - `[Cull]` (peripheral exclusion, off, developers only) goes on for 6 frames without its saving when the focus moves by over 1
   degree within the periphery. The turn does move it there, so that stays: 23 % of the frames instead of 12 on a recorded
@@ -137,10 +137,13 @@ It adds nothing, and the head comes back bit for bit, when
 
 ## OFXR's part
 
-[`edge_lead_layer.cpp`](../native/ofxr/source/src/layer/edge_lead_layer.cpp) answers `xrLocateViews` and `xrLocateSpace`. At the
+[`edge_lead_layer.cpp`](../native/ofxr/source/src/layer/edge_lead_layer.cpp) answers `xrLocateViews`. At the
 first question for a display time it asks the runtime for the head twice, now and at that time, and keeps the one answer for
 16 display times. OFXR's own questions go straight to the runtime and are never turned.
 
+- **The monocle** is drawn by DCS at the head, in views turned another way in every frame. The pass that keeps its rim whole
+  ([IHADSS.md](IHADSS.md#the-monocle-rim-0282)) knows each frame's turn (`D3D12ReprojectionView::ahead`) and looks for the rim
+  where the head has it.
 - **Keys** count from the display time of the next `xrWaitFrame`. Times DCS already asked for keep their answer, so switching
   the option while DCS runs never gives one frame two heads. 16 frames after it was switched off the hooks are one load again.
 - **The clock**: OFXR asks the runtime for `XR_KHR_win32_convert_performance_counter_time` if the option is on when DCS starts.
@@ -171,8 +174,8 @@ rim at the next start. Switched off, the same images are sent without their rim.
 `tests/layer_edge_lead_tests.cpp` runs the built layer over a fake runtime with the ini the app writes then: the hooks of
 `xrWaitFrame`, `xrBeginFrame` and `xrEndFrame` run inline on DCS's thread, make no call of their own, and pass both of Quad Views'
 layers on byte for byte. So OFXR sees every hand-over there, which is all the forecast needs besides the head, and a
-layer of its own would only add one more to the chain. `xrLocateViews` and `xrLocateSpace` were not hooked so far; with
-the option off their hooks cost one load each.
+layer of its own would only add one more to the chain. `xrLocateViews` was not hooked so far; with the option off its hook
+costs one load.
 
 ## Tests
 
@@ -193,15 +196,15 @@ the option off their hooks cost one load each.
 - `xrfg_layer_edge_lead_1x`, `_2x`, `_3x`, `_rim`: with frame generation. Every picture goes to the runtime with the pose DCS was
   given; the rim's pixels, field of view, and off and on. On a PC so busy that most display times are past when DCS asks, the
   first three cannot judge the lead and say skipped.
+- `xrfg_cockpit_mask_tests`, "turned ahead": the monocle's rim and glass between two frames with different turns.
 - `xrfg_foveated_composer_tests`: the rim at full size on the software GPU.
 - `xrfg_d3d12_edge_lead_frames`: generated pictures between views that lead the head, against today's, with known motion.
 
 ## Open
 
-Nothing here is proven in DCS yet.
+The turned views have flown; the last form, with the head left alone, has not.
 
 - What NVIDIA's optical flow makes of the larger steps between two frames. The offline test has known motion.
-- `xrLocateSpaces` (OpenXR 1.1), hand joints and `xrGetEyeGazesFB` are not turned.
 - When the panel really lights up after the hand-over (0 to 24 ms). Decides how good the forecast is, not whether it is
   safe.
 - How DLSS, DLSS 5 and optical flow take the larger steps of the drawn view.
@@ -215,8 +218,6 @@ Nothing here is proven in DCS yet.
 - A runtime's own quad views (Quad Views not in use): it places the focus on the view it gave, OFXR turns that view, and the
   focus then lies beside the gaze by the turn: a few degrees in a fast look, never at rest. Moving it back would hand the runtime
   a focus field of view it did not give; whether it takes that nobody has tried.
-- Layers above OFXR that ask for the head at the display time (Ultraleap's hands, for one) get the turned head. In the
-  drawn picture that is right; not tried.
 - VectorXR sits between Quad Views and OFXR and turns the views in the world. Undoing `eyeTurn` still gives its view of the
   runtime's head (it turns from the left, `eyeTurn` from the right); its Pivot then follows the forecast head. Not tried.
 - Other headsets than the Pimax. A runtime that predicts by itself gets no forecast.

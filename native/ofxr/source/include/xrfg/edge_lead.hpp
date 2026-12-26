@@ -8,8 +8,8 @@
 // The caller:
 //   sample()   with every answer for the head it gets, about one per refresh
 //   shown()    when a real picture is handed over: the display time DCS was told, and the time of the hand-over
-//   turn()     at xrLocateViews and xrLocateSpace: one answer per told display time, whoever asks and in whatever space
-//   turn_view(), turn_head(), turn_in_head()   put that answer into the three kinds of poses that carry the head
+//   turn()     at xrLocateViews: one answer per told display time, whoever asks and in whatever space
+//   turn_view()   puts that answer into a view. The head itself is never turned: what DCS fixes to it stays calm.
 // Header only, free of Windows, OpenXR and allocations. Not thread safe: the caller holds one lock.
 #include <algorithm>
 #include <array>
@@ -95,7 +95,7 @@ struct Turn {
 };
 
 // The turn of something fixed to the head at an angle of its own, in its own axes: `offset` is its orientation in the head
-// (an eye's of xrLocateViews in VIEW space, a VIEW space's own offset).
+// (an eye's, of xrLocateViews in VIEW space).
 [[nodiscard]] inline Quat turn_of(const Turn& t, Quat offset) noexcept {
     return multiply(multiply(conjugate(offset), t.by), offset);
 }
@@ -113,23 +113,6 @@ inline void store(Quat from, float q[4]) noexcept {
 inline void turn_view(const Turn& t, Quat eye_in_head, float orientation[4]) noexcept {
     if (t.on) {
         detail::store(multiply(detail::load(orientation), turn_of(t, eye_in_head)), orientation);
-    }
-}
-// VIEW located in the world: its place stays too.
-inline void turn_head(const Turn& t, float orientation[4]) noexcept {
-    if (t.on) {
-        detail::store(multiply(detail::load(orientation), t.by), orientation);
-    }
-}
-// Anything located in VIEW (a gaze, a controller, the world): the same thing seen from the turned head.
-inline void turn_in_head(const Turn& t, float position[3], float orientation[4]) noexcept {
-    if (t.on) {
-        const Quat back = conjugate(t.by);
-        const Vec p = rotate(back, {position[0], position[1], position[2]});
-        position[0] = static_cast<float>(p.x);
-        position[1] = static_cast<float>(p.y);
-        position[2] = static_cast<float>(p.z);
-        detail::store(multiply(back, detail::load(orientation)), orientation);
     }
 }
 

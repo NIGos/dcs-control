@@ -603,6 +603,8 @@ struct ProjectionSnapshot {
     // held for: frames_per_frame), 0 not known; the next frame's measured
     // fraction compares the release interval with it.
     std::uint32_t frames{};
+    // "Fast head-turn compensation": how far the left and right views of this frame were turned ahead (edge_lead::layer::ahead).
+    std::array<XrQuaternionf, 2> ahead{{{0.0F, 0.0F, 0.0F, 1.0F}, {0.0F, 0.0F, 0.0F, 1.0F}}};
 };
 
 struct ProjectionViewReference {
@@ -8627,7 +8629,7 @@ XrResult layer_create_session_impl(
             (GetPrivateProfileIntW(L"ofxr", L"hud_helmet_pair_relative", 0, ini.c_str()) ? hl0242::relative : 0u) |
             (xrfg::pose_drift::enabled() ? hl0242::diagnostics : 0u);
         state->helmet_turn_2x = // DCS Control (0274)
-            GetPrivateProfileIntW(L"ofxr", L"hud_helmet_head_turn_2x", 0, ini.c_str()) != 0;
+            GetPrivateProfileIntW(L"ofxr", L"hud_helmet_head_turn_2x", 1, ini.c_str()) != 0;
         hl0242::trial.reset();
         helmet_owner.store(state.get());
         helmet_control.store(state->helmet_options);
@@ -18831,6 +18833,8 @@ build_reprojection_views(
             : std::numeric_limits<std::uint32_t>::max();
         xrfg::mark_bare_view(destination, reference.view_index,
             snapshot.layers[reference.projection_index].views.size());
+        const XrQuaternionf& ahead = snapshot.ahead[reference.view_index % 2U];
+        destination.ahead = {ahead.x, ahead.y, ahead.z, ahead.w};
     }
     return output;
 }
@@ -20594,7 +20598,7 @@ void plan_helmet_display_poses(SessionState& state, const ProjectionSnapshot& sn
                 }
                 {
                     std::scoped_lock lock(state.helmet_shown_mutex);
-                    state.helmet_turn.align(pair, before, period, answered ? &answer : nullptr);
+                    state.helmet_turn.align(pair, before, period, answered ? &answer : nullptr, frames == 2U);
                 }
                 if (pair.source != hl::RealSource::none) {
                     const auto quaternion = [](const hl::Quat& q) {
@@ -24566,6 +24570,9 @@ XrResult layer_end_frame_impl(
     ProjectionSnapshot current_snapshot{};
     const bool has_projection =
         capture_projection_snapshot(end_info, &current_snapshot);
+    if (has_projection) {
+        current_snapshot.ahead = xrfg::edge_lead::layer::ahead(session, end_info->displayTime);
+    }
     // DCS Control (0029): the release that started this frame, taken before
     // any hold below moves it on to the next one's.
     if (state->application_released_at != std::chrono::steady_clock::time_point{}) {

@@ -76,7 +76,7 @@
         "native/pupil_shift/dcsvr_edge_lead.h",
         "native/quadviews/dcsvr_edge_lead.h"
       ],
-      "sha256": "F65D23E0701FEFC6EE99858BF1F45AAA57CD38CD08B806320C65905E0BD3FB23"
+      "sha256": "FC87B94637CCC56891191D663DEFA754EC7A02AD5122CF5FCDE0054335E4AB5B"
     },
     {
       "name": "dcsvr_frame_contract.h",

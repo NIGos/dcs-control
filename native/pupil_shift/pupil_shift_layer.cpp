@@ -1808,11 +1808,11 @@ void publish_head_pose(XrSession session, const XrViewLocateInfo* info, const Xr
         have = head_pose::from_views(ql, pl, qr, pr, (vf & XR_VIEW_STATE_ORIENTATION_VALID_BIT) != 0, (vf & XR_VIEW_STATE_POSITION_VALID_BIT) != 0,
             (vf & XR_VIEW_STATE_ORIENTATION_TRACKED_BIT) != 0, (vf & XR_VIEW_STATE_POSITION_TRACKED_BIT) != 0, s);
         if (have && f.fallbacks++ == 0) log("head pose: from the eye views (no VIEW space location)\n");
+        // The views may be turned ahead, VIEW never is: the turn goes along, for the reader to know the head's own.
+        dcsvr_edge_lead::Entry turned;
+        if (have && dcsvr_edge_lead::find(edge_turns.get(), info->displayTime, turned)) std::copy(turned.turn, turned.turn + 4, s.turn);
     }
     if (!have) return;
-    // Both ways to locate it give the head DCS draws with: the turn goes along, for the reader to know the head's own.
-    dcsvr_edge_lead::Entry turned;
-    if (dcsvr_edge_lead::find(edge_turns.get(), info->displayTime, turned)) std::copy(turned.turn, turned.turn + 4, s.turn);
     const std::int64_t qpc_locate = qpc_now();
     LARGE_INTEGER display{};
     const std::int64_t qpc_display = f.to_qpc && XR_SUCCEEDED(f.to_qpc(f.instance, info->displayTime, &display)) ? display.QuadPart : 0;

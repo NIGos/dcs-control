@@ -22,6 +22,9 @@ struct HeadMeshCase {
     int pairs{4};
     int off_from{-1};          // the key taken away live before this pair
     bool ring{true};
+    float ahead{};             // "Fast head-turn compensation": the last frame's views turned this far ahead of the head,
+    float ahead_before{};      // and the frames before it: the ring stands beside the middle of the view by it
+    float glass{1.0F};         // what the glass inside the ring leaves of the light behind it
 };
 
 struct HeadMeshRun {
@@ -29,6 +32,7 @@ struct HeadMeshRun {
     std::vector<std::uint8_t> current;
     std::array<float, 2> display_degrees{}; // of the last pair's outputs
     float current_degrees{};
+    float ahead{}, glass{1.0F};
     std::uint64_t head_pixels{}, beyond_pixels{}, views{};
 };
 
@@ -68,9 +72,14 @@ std::array<float, 3> head_scene(float x, float y, float z) {
 
 constexpr float kHeadRingValue = 0.09F;
 
+// Inside the ring: behind the glass.
+bool head_glass(float tx, float ty) {
+    return std::sqrt((tx - 0.03F) * (tx - 0.03F) + ty * ty * 1.2F) < 0.30F;
+}
+
 // One eye image pair (both eyes alike): the scene from a head at `degrees`,
 // with the ring where a head at `ring_degrees` has it.
-std::vector<std::uint8_t> head_image(float degrees, float ring_degrees, bool ring) {
+std::vector<std::uint8_t> head_image(float degrees, float ring_degrees, bool ring, float glass = 1.0F) {
     std::vector<std::uint8_t> image(static_cast<std::size_t>(kHeadWidth) * kHeadHeight * 4U, 255);
     const float c = std::cos(head_rad(degrees)), s = std::sin(head_rad(degrees));
     const float turn = head_rad(degrees - ring_degrees);
@@ -83,8 +92,9 @@ std::vector<std::uint8_t> head_image(float degrees, float ring_degrees, bool rin
             const auto scene = head_scene(c * tx - s, ty, -s * tx - c);
             const float hx = rc * tx - rs, hz = -rs * tx - rc;
             const float cover = ring && hz < 0.0F ? head_ring(hx / -hz, ty / -hz) : 0.0F;
+            const float light = glass < 1.0F && hz < 0.0F && head_glass(hx / -hz, ty / -hz) ? glass : 1.0F;
             for (std::size_t i = 0; i < 3; ++i) {
-                const float value = scene[i] * (1.0F - cover) + (kHeadRingValue + 0.01F * i) * cover;
+                const float value = scene[i] * light * (1.0F - cover) + (kHeadRingValue + 0.01F * i) * cover;
                 image[(static_cast<std::size_t>(y) * kHeadWidth + x) * 4U + i] =
                     static_cast<std::uint8_t>(std::lround(std::clamp(value, 0.0F, 1.0F) * 255.0F));
             }
@@ -95,19 +105,20 @@ std::vector<std::uint8_t> head_image(float degrees, float ring_degrees, bool rin
     return both;
 }
 
-std::array<xrfg::D3D12ReprojectionView, 2> head_views(float degrees) {
+std::array<xrfg::D3D12ReprojectionView, 2> head_views(float degrees, float ahead = 0.0F) {
     std::array<xrfg::D3D12ReprojectionView, 2> views{};
     for (UINT eye = 0; eye < 2; ++eye) {
         views[eye].pose.orientation = head_yaw(degrees);
         views[eye].pose.position.x = eye == 0 ? -0.032F : 0.032F;
         views[eye].fov = {-std::atan(kHeadTanX), std::atan(kHeadTanX), std::atan(kHeadTanY), -std::atan(kHeadTanY)};
         views[eye].array_slice = eye;
+        views[eye].ahead = head_yaw(ahead);
     }
     return views;
 }
 
 // The frame's mask and depth: all cockpit (0.8 m), the ring at its own depth.
-std::shared_ptr<xrfg::D3D12CockpitMaskFrame> head_frame(Gpu& gpu, const HeadMeshCase& test, float degrees,
+std::shared_ptr<xrfg::D3D12CockpitMaskFrame> head_frame(Gpu& gpu, const HeadMeshCase& test, float degrees, float ahead,
     const std::shared_ptr<xrfg::CockpitMaskPairCounters>& counters) {
     constexpr UINT columns = kHeadWidth / kHeadDivisor, rows = kHeadHeight / kHeadDivisor;
     auto frame = std::make_shared<xrfg::D3D12CockpitMaskFrame>();
@@ -122,8 +133,10 @@ std::shared_ptr<xrfg::D3D12CockpitMaskFrame> head_frame(Gpu& gpu, const HeadMesh
             float nearest = 0.8F;
             for (UINT y = row * kHeadDivisor; test.ring && y < (row + 1U) * kHeadDivisor; ++y) {
                 for (UINT x = column * kHeadDivisor; x < (column + 1U) * kHeadDivisor; ++x) {
-                    if (head_ring(kHeadTanX * (2.0F * (x + 0.5F) / kHeadWidth - 1.0F),
-                            kHeadTanY * (1.0F - 2.0F * (y + 0.5F) / kHeadHeight)) >= 0.5F) {
+                    const float tx = kHeadTanX * (2.0F * (x + 0.5F) / kHeadWidth - 1.0F);
+                    const float ty = kHeadTanY * (1.0F - 2.0F * (y + 0.5F) / kHeadHeight);
+                    const float c = std::cos(head_rad(ahead)), s = std::sin(head_rad(ahead)), hz = -s * tx - c;
+                    if (head_ring((c * tx - s) / -hz, ty / -hz) >= 0.5F) {
                         nearest = test.depth;
                     }
                 }
@@ -142,7 +155,7 @@ std::shared_ptr<xrfg::D3D12CockpitMaskFrame> head_frame(Gpu& gpu, const HeadMesh
     hud_upload(gpu, frame->depth_texture.Get(), depth, columns * 2U * 4U);
     frame->depth = true;
     frame->depth_space = 0x282;
-    const auto views = head_views(degrees);
+    const auto views = head_views(degrees, ahead);
     for (UINT eye = 0; eye < 2; ++eye) {
         frame->views[eye].valid = true;
         frame->views[eye].x = eye * columns;
@@ -186,17 +199,20 @@ HeadMeshRun head_run(Gpu& gpu, const HeadMeshCase& test,
     auto counters = std::make_shared<xrfg::CockpitMaskPairCounters>();
     HeadMeshRun run;
     for (int n = 0; n <= test.pairs; ++n) {
-        const float degrees = test.step_degrees * (n - test.pairs);
+        // The view's direction; the head's own is `ahead` behind it.
+        const float ahead = n == test.pairs ? test.ahead : test.ahead_before;
+        const float head = test.step_degrees * (n - test.pairs);
+        const float degrees = head + ahead;
         const UINT source = static_cast<UINT>(n) % 2U;
-        hud_upload(gpu, sources[source].Get(), head_image(degrees, degrees, test.ring), kHeadWidth * 4U,
+        hud_upload(gpu, sources[source].Get(), head_image(degrees, head, test.ring, test.glass), kHeadWidth * 4U,
             D3D12_RESOURCE_STATE_RENDER_TARGET);
         xrfg::D3D12HistoryCaptureTicket ticket{};
         xrfg::D3D12FrameSynthesisTicket output{};
         require_hresult(history->capture(source, &ticket), "head mesh: capture");
         require_hresult(history->commit(ticket), "head mesh: commit");
-        frames.push_back(head_frame(gpu, test, degrees, counters));
+        frames.push_back(head_frame(gpu, test, degrees, ahead, counters));
         synth.set_cockpit_mask(frames.back());
-        const auto views = head_views(degrees);
+        const auto views = head_views(degrees, ahead);
         if (n == 0) {
             require_hresult(synth.submit_prime(ticket, views, 0, &output), "head mesh: prime");
             hud_run(gpu, [](ID3D12GraphicsCommandList*) {});
@@ -212,14 +228,19 @@ HeadMeshRun head_run(Gpu& gpu, const HeadMeshCase& test,
             poses.requested = true;
             poses.valid = {true, test.triple};
             for (std::size_t which = 0; which < 2; ++which) {
-                run.display_degrees[which] = degrees - test.step_degrees * (1.0F - at[which]);
+                // Shown at `at` of the way, the real frame at its own head: the ring moves back by the head's turn between.
+                run.display_degrees[which] = head - test.step_degrees * (1.0F - at[which]);
                 poses.eyes[which] = {head_yaw(run.display_degrees[which]), head_yaw(run.display_degrees[which])};
             }
+            poses.relative = true;
+            poses.real = {head_yaw(head), head_yaw(head)};
             synth.set_hud_display_poses(poses);
         } else {
-            run.display_degrees = {degrees, degrees};
+            run.display_degrees = {head, head};
         }
         run.current_degrees = degrees;
+        run.ahead = ahead;
+        run.glass = test.glass;
         require_hresult(synth.submit_pair(ticket, views, views, 0, 0, &output, std::nullopt, {}, false, at[0],
                             test.triple ? std::optional<xrfg::D3D12ExtraSynthetic>(xrfg::D3D12ExtraSynthetic{1, at[1]})
                                         : std::nullopt),
@@ -242,8 +263,8 @@ HeadMeshRun head_run(Gpu& gpu, const HeadMeshCase& test,
 // current frame's pose, so its scene is that frame's; the ring stands where a
 // head at the display pose has it. Not the strip the previous frame misses.
 HeadMeshError head_error(const HeadMeshRun& run, std::size_t which, float step_degrees) {
-    const auto truth = head_image(run.current_degrees, run.display_degrees[which], true);
-    const auto bare = head_image(run.current_degrees, run.display_degrees[which], false);
+    const auto truth = head_image(run.current_degrees, run.display_degrees[which], true, run.glass);
+    const auto bare = head_image(run.current_degrees, run.display_degrees[which], false, run.glass);
     const UINT margin = 8U + static_cast<UINT>(head_rad(std::abs(step_degrees)) * kHeadWidth / (2.0F * kHeadTanX) * 1.6F);
     HeadMeshError error;
     std::size_t ring = 0, torn = 0, ghosts = 0, beside = 0;
@@ -324,6 +345,31 @@ void test_head_mesh_with(Gpu& gpu, xrfg::D3D12OpticalFlowBackend backend, const 
         const auto e = head_error(three, which, triple.step_degrees);
         show(which == 0 ? "3X first" : "3X second", e, three);
         require(e.torn < 0.5 && e.ghosts < 0.5, "head mesh: at 3X the ring is torn or doubled");
+    }
+    // The glass inside the ring darkens the scene: what is behind the ring's way comes from the frame that has it on the
+    // same side. And views turned ahead by another angle in every frame: the ring is found, drawn once and whole.
+    struct Turned {
+        float step, ahead, before;
+        const char* name;
+    };
+    for (const Turned& turned : {Turned{3.0F, 0.0F, 0.0F, "glass"}, Turned{3.0F, 4.0F, 2.5F, "turned ahead"},
+             Turned{3.0F, 1.0F, 4.0F, "turned ahead less"}, Turned{-3.0F, -5.0F, -2.0F, "turned ahead, other way"}}) {
+        HeadMeshCase glass;
+        glass.step_degrees = turned.step;
+        glass.ahead = turned.ahead;
+        glass.ahead_before = turned.before;
+        glass.glass = 0.75F;
+        glass.quality = 0U;
+        const float span = turned.step + turned.ahead - turned.before;
+        const auto without = head_error(head_run(gpu, glass, backend), 0, span);
+        glass.quality = xrfg::kFgQualityHeadMesh;
+        const auto run = head_run(gpu, glass, backend);
+        const auto e = head_error(run, 0, span);
+        show(turned.name, e, run);
+        head_dump(run, 0, turned.name);
+        std::cout << "head mesh: without the key torn " << without.torn << ", ghosts " << without.ghosts << ", beside " << without.beside << '\n';
+        require(e.torn < 0.5 && e.ghosts < 0.5, "head mesh: behind glass or turned ahead the ring is torn or doubled");
+        require(e.beside < without.beside, "head mesh: the scene beside the ring got worse");
     }
     // Without display poses: where the current frame has it, as its symbols.
     HeadMeshCase unposed;

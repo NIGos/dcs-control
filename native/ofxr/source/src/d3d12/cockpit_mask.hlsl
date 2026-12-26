@@ -111,6 +111,9 @@ cbuffer CockpitMaskParameters : register(b0) {
     // frame to the current one in the current camera's frame (metres), w the
     // synthetic's instant (XRFG_COCKPIT_DEPTH only).
     float4 DepthDelta;
+    // DCS Control (0282): a direction of the target view to the one that geometry fixed to the head had in the previous
+    // frame's: the same one, unless "Fast head-turn compensation" turned the two frames' views by different angles.
+    float4 HeadToPrevious;
 };
 
 float3 rotate_by_quaternion(float4 quaternion, float3 input_vector) {
@@ -263,7 +266,7 @@ float solve_cell(float2 tangent, float3 offset, bool previous_frame) {
 // DCS Control (0282): geometry that moves with the head (the AH-64D's monocle,
 // a helmet's visor frame). DCS draws it in the cockpit pass, so the mask calls
 // it cockpit and the compositions take it for still in tracking space; it is
-// not: it stays at the same tangent of the eye in every frame. It is known by
+// not: it stays at the same tangent of the eye in every frame (HeadToPrevious). It is known by
 // its depth: DCS's helmet models end about 8 cm in front of the eye, where no
 // part of a cockpit is. A cell with such depth in BOTH frames at the same raw
 // tangent (not the same place in the cockpit) is written z = w = -1024
@@ -300,8 +303,9 @@ bool4 head_texels(float4 depth) {
 // 0 none, 1 head-fixed geometry in this cell, 2 its inside.
 uint head_cell(float2 tangent) {
     uint state = 0u;
+    float3 before = rotate_by_quaternion(HeadToPrevious, float3(tangent, -1.0));
     if (any(head_texels(head_gather(CurrentDepth, CurrentRect, CurrentFov, tangent, float2(0.0, 0.0)))) &&
-        any(head_texels(head_gather(PreviousDepth, PreviousRect, PreviousFov, tangent, float2(0.0, 0.0))))) {
+        any(head_texels(head_gather(PreviousDepth, PreviousRect, PreviousFov, before.xy / max(-before.z, 1.0e-5), float2(0.0, 0.0))))) {
         bool inside = true;
         [unroll] for (uint corner = 0; corner < 4; ++corner) {
             float2 shift = float2((corner & 1u) != 0u ? 1.0 : -1.0, (corner & 2u) != 0u ? 1.0 : -1.0);

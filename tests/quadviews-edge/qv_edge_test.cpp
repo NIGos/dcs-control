@@ -59,17 +59,6 @@ namespace {
                                               : 0;
         memcpy(&location->pose.orientation, m.gaze, sizeof(m.gaze));
         location->pose.position = {0.003f, -0.002f, 0.001f};
-        Entry entry;
-        if (Turned(time, entry)) {
-            float back[4], q[4], p[3];
-            dcsvr_edge_lead::detail::inverse(entry.turn, back);
-            memcpy(q, &location->pose.orientation, sizeof(q));
-            memcpy(p, &location->pose.position, sizeof(p));
-            dcsvr_edge_lead::detail::multiply(back, q, q);
-            dcsvr_edge_lead::detail::rotate(back, p);
-            memcpy(&location->pose.orientation, q, sizeof(q));
-            memcpy(&location->pose.position, p, sizeof(p));
-        }
         return XR_SUCCESS;
     }
     PFN_xrVoidFunction MoreFunctions(const char* name) {

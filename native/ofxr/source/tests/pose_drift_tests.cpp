@@ -280,6 +280,17 @@ int main() {
             pair = pair_at(1, 1);
             head.align(pair, triple, 0, &same);
             require(pair.source == hl::RealSource::none, "head turn: no period");
+            // 2X, calm: nothing of the turn in a slow head, half of it at 27.5 degrees a second, all of it from 40 on.
+            for (const auto& [speed, share] : {std::pair{10.0, 0.0}, {27.5, 0.5}, {40.0, 1.0}, {150.0, 1.0}}) {
+                hl::HeadTurn slow;
+                slow.note(1, 1000 * ms, yaw(0));
+                slow.note(1, 1022 * ms, yaw(speed * 0.022));
+                pair = pair_at(speed * 0.022, 0, true, false);
+                const auto answer = yaw(speed * 0.022);
+                slow.align(pair, two, period, &answer, true);
+                require(pair.source == hl::RealSource::measured &&
+                    near_to(degrees(answer[0], pair.real[0]), speed * 0.011 * share), "head turn: calm at 2X");
+            }
             // A bad answer counts as none.
             const std::array<hl::Quat, 2> zero{bad, bad};
             pair = pair_at(1, 1);

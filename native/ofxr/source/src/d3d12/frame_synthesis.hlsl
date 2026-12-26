@@ -3122,10 +3122,12 @@ TripleOutputs SynthesizeNvidiaTripleFastBidirectionalMidpointPS(FullscreenVertex
 // at the image's own display time. So here, and only around such geometry:
 //  - the geometry itself from the current frame alone, read at that tangent
 //    (GameMotionScale, GameMotionJitterDelta: the rotation x y, z w; both
-//    unused by this pass otherwise);
+//    unused by this pass otherwise). GameMotionRect: cockpit_mask.hlsl's HeadToPrevious;
 //  - what it leaves free: the two frames at the very pixel (the cockpit is
 //    still, and the world is after the rotation), each only where it does not
-//    show the geometry itself.
+//    show the geometry itself, and the one that has the pixel on the same side
+//    of it as this image: the glass inside the monocle's rim darkens what is
+//    behind it, and a mix of both sides showed as blocks along the rim.
 // Everything else is discarded: the composition's pixel stays.
 // How far geometry covers a border texel of its depth the colours tell: at one
 // raw tangent the two frames agree on it, and what is behind it agrees between
@@ -3159,11 +3161,11 @@ float3 head_ray(float2 pixel) {
     return float3(lerp(tangents.x, tangents.y, uv.x), lerp(tangents.z, tangents.w, uv.y), -1.0);
 }
 
-// The previous frame at the tangent this view has at `pixel`: where geometry
-// fixed to the head was in it.
+// The previous frame where geometry fixed to the head, now at `pixel`, was in it.
 CameraSample head_previous(float2 pixel) {
     CameraMapping mapping = PreviousMappings[ViewIndex];
-    float2 tangent = head_ray(pixel).xy;
+    float3 ray = rotate_by_quaternion(GameMotionRect, head_ray(pixel));
+    float2 tangent = ray.xy / max(-ray.z, 1.0e-5);
     float2 uv = (tangent - mapping.SourceTangents.xz) / float2(
         mapping.SourceTangents.y - mapping.SourceTangents.x, mapping.SourceTangents.w - mapping.SourceTangents.z);
     CameraSample output = (CameraSample)0;
@@ -3210,21 +3212,30 @@ float head_cover(float2 pixel) {
     return cover;
 }
 
+// The strongest state on the way between two places, their ends left out.
+uint head_between(float2 from, float2 to) {
+    uint state = 0u;
+    [unroll] for (uint part = 1; part < 6; ++part) {
+        state = max(state, head_state(lerp(from, to, float(part) / 6.0)));
+    }
+    return state;
+}
+
 float4 HeadMeshPS(FullscreenVertex input) : SV_Target {
     float2 pixel = float2(uint2(input.position.xy));
     float3 ray = head_ray(pixel);
     float3 display = rotate_by_quaternion(float4(GameMotionScale, GameMotionJitterDelta), ray);
-    float3 before = rotate_by_quaternion(PreviousMappings[ViewIndex].TargetToSourceRotation, ray);
+    float3 before = rotate_by_quaternion(float4(-GameMotionRect.xyz, GameMotionRect.w),
+        rotate_by_quaternion(PreviousMappings[ViewIndex].TargetToSourceRotation, ray));
     // Where geometry fixed to the head stands in the current frame's own
     // tangents, seen here: in the generated image, and in the previous frame.
     float2 drawn = head_pixel(display);
     float2 previous = head_pixel(before);
     bool usable = display.z < -1.0e-5 && before.z < -1.0e-5;
-    uint here = max(head_state(pixel), max(head_state(drawn), head_state(previous)));
-    // And between its two places: a part thinner than the turn passed over.
-    [unroll] for (uint part = 1; part < 6; ++part) {
-        here = max(here, head_state(lerp(pixel, previous, float(part) / 6.0)));
-    }
+    // And between its places: a part thinner than the turn passed over.
+    uint passed_current = head_between(drawn, pixel);
+    uint passed_older = head_between(drawn, previous);
+    uint here = max(max(head_state(pixel), max(head_state(drawn), head_state(previous))), max(passed_current, passed_older));
     if (!usable || here == 0u) {
         discard;
     }
@@ -3241,6 +3252,9 @@ float4 HeadMeshPS(FullscreenVertex input) : SV_Target {
         // where they do not (what moves by itself: never doubled).
         float agree = saturate(2.0 - head_error(current.color, older.color) * 16.0);
         float fraction = lerp(t >= 0.5 ? 1.0 : 0.0, t, agree);
+        if ((passed_current != 0u) != (passed_older != 0u)) {
+            fraction = passed_older != 0u ? 1.0 : 0.0;
+        }
         float current_weight = max(fraction, 1.0e-3) * free_current;
         float older_weight = max(1.0 - fraction, 1.0e-3) * free_older;
         float sum = current_weight + older_weight;

@@ -154,10 +154,13 @@ public:
             }
         }
     }
-    // The turn for this display time; not on: leave everything as it is.
-    [[nodiscard]] Turn turn(XrTime told) {
-        Answer answer;
-        return answer_for(told, answer) && answer.drawn ? answer.turn : Turn{};
+
+    [[nodiscard]] std::array<XrQuaternionf, 2> ahead(XrTime told) {
+        std::scoped_lock lock(mutex_);
+        const Answer* const answer = find(told);
+        const Turn turn = answer != nullptr && answer->drawn && answer->turn.on ? answer->turn : Turn{};
+        return answer == nullptr ? std::array{kIdentity.orientation, kIdentity.orientation}
+                                 : std::array{quaternion(turn_of(turn, answer->eyes[0])), quaternion(turn_of(turn, answer->eyes[1]))};
     }
 
     void submitted(const XrFrameEndInfo& frame) {
@@ -527,7 +530,6 @@ private:
 struct ViewSpace {
     XrSpace space{};
     XrSession session{};
-    XrPosef offset{};
 };
 struct Known {
     std::shared_mutex mutex;
@@ -544,69 +546,9 @@ struct Known {
     }
     return {};
 }
-[[nodiscard]] bool is_view(XrSpace space, ViewSpace& out) {
+[[nodiscard]] bool is_view(XrSpace space) {
     std::shared_lock lock(g_known.mutex);
-    for (const ViewSpace& known : g_known.view_spaces) {
-        if (known.space == space) {
-            out = known;
-            return true;
-        }
-    }
-    return false;
-}
-
-// A VIEW space with an offset of its own moves about the head: the turn in its axes, and how far that carries its origin.
-struct OffsetTurn {
-    Quat by{};
-    Vec moved{};
-};
-[[nodiscard]] OffsetTurn offset_turn(const Turn& turn, const XrPosef& offset) noexcept {
-    const Quat o = quat(offset.orientation);
-    const Vec p = vec(offset.position);
-    return {turn_of(turn, o), rotate(conjugate(o), rotate(turn.by, p) - p)};
-}
-[[nodiscard]] bool same(const XrPosef& a, const XrPosef& b) noexcept { return std::memcmp(&a, &b, sizeof(XrPosef)) == 0; }
-
-void turn_space(XrSpace space, XrSpace base, XrTime time, XrSpaceLocation& location) {
-    ViewSpace head;
-    const bool in_view = is_view(base, head);
-    if (ViewSpace other; is_view(space, other)) {
-        if (in_view) {
-            return; // fixed to the head, both of them
-        }
-        head = other;
-    } else if (!in_view) {
-        return;
-    }
-    if ((location.locationFlags & XR_SPACE_LOCATION_ORIENTATION_VALID_BIT) == 0) {
-        return;
-    }
-    const auto session = find_session(head.session);
-    const Turn turn = session ? session->turn(time) : Turn{};
-    if (!turn.on) {
-        return;
-    }
-    XrPosef& pose = location.pose;
-    const Quat given = quat(pose.orientation);
-    const bool offset = !same(head.offset, kIdentity);
-    const OffsetTurn by = offset ? offset_turn(turn, head.offset) : OffsetTurn{turn.by, {}};
-    if (!in_view) {
-        pose.orientation = quaternion(multiply(given, by.by));
-        if (offset) {
-            pose.position = vector(vec(pose.position) + rotate(given, by.moved));
-        }
-        return;
-    }
-    const Quat back = conjugate(by.by);
-    pose.position = vector(rotate(back, vec(pose.position) - by.moved));
-    pose.orientation = quaternion(multiply(back, given));
-    for (auto* next = static_cast<XrBaseOutStructure*>(location.next); next != nullptr; next = next->next) {
-        if (next->type == XR_TYPE_SPACE_VELOCITY) {
-            auto& velocity = *reinterpret_cast<XrSpaceVelocity*>(next);
-            velocity.linearVelocity = vector(rotate(back, vec(velocity.linearVelocity)));
-            velocity.angularVelocity = vector(rotate(back, vec(velocity.angularVelocity)));
-        }
-    }
+    return std::ranges::any_of(g_known.view_spaces, [&](const ViewSpace& known) { return known.space == space; });
 }
 
 // Nothing of this may reach DCS as an exception: the runtime's answer stands then.
@@ -623,19 +565,11 @@ XRAPI_ATTR XrResult XRAPI_CALL locate_views(XrSession session, const XrViewLocat
     const XrResult result = g_next.locate_views.load(std::memory_order_relaxed)(session, info, state, capacity, count, views);
     if (active() && XR_SUCCEEDED(result) && capacity != 0 && (state->viewStateFlags & XR_VIEW_STATE_ORIENTATION_VALID_BIT) != 0) {
         guarded([&] {
-            ViewSpace head;
-            const auto known = is_view(info->space, head) ? nullptr : find_session(session);
+            const auto known = is_view(info->space) ? nullptr : find_session(session);
             if (known) {
                 known->views(*info, std::min(capacity, *count), views);
             }
         });
-    }
-    return result;
-}
-XRAPI_ATTR XrResult XRAPI_CALL locate_space(XrSpace space, XrSpace base, XrTime time, XrSpaceLocation* location) {
-    const XrResult result = g_next.locate_space.load(std::memory_order_relaxed)(space, base, time, location);
-    if (active() && XR_SUCCEEDED(result)) {
-        guarded([&] { turn_space(space, base, time, *location); });
     }
     return result;
 }
@@ -647,7 +581,7 @@ XRAPI_ATTR XrResult XRAPI_CALL create_reference_space(XrSession session, const X
             std::unique_lock lock(g_known.mutex);
             std::erase_if(g_known.view_spaces, [&](const ViewSpace& known) { return known.space == *space; });
             if (info->referenceSpaceType == XR_REFERENCE_SPACE_TYPE_VIEW) {
-                g_known.view_spaces.push_back({*space, session, info->poseInReferenceSpace});
+                g_known.view_spaces.push_back({*space, session});
             }
         });
     }
@@ -676,9 +610,6 @@ PFN_xrVoidFunction intercept(const char* name) noexcept {
         return std::strcmp(name, text) == 0 && next.load() != nullptr ? reinterpret_cast<PFN_xrVoidFunction>(function) : nullptr;
     };
     if (const auto function = own("xrLocateViews", g_next.locate_views, locate_views)) {
-        return function;
-    }
-    if (const auto function = own("xrLocateSpace", g_next.locate_space, locate_space)) {
         return function;
     }
     return own("xrCreateReferenceSpace", g_next.create_space, create_reference_space);
@@ -741,6 +672,18 @@ void submitted(XrSession handle, const XrFrameEndInfo* frame) noexcept {
             }
         });
     }
+}
+
+std::array<XrQuaternionf, 2> ahead(XrSession handle, XrTime told) noexcept {
+    std::array<XrQuaternionf, 2> turns{kIdentity.orientation, kIdentity.orientation};
+    if (active()) {
+        guarded([&] {
+            if (const auto session = find_session(handle)) {
+                turns = session->ahead(told);
+            }
+        });
+    }
+    return turns;
 }
 
 double rim(XrSession handle) noexcept {

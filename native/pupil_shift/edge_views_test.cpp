@@ -126,8 +126,8 @@ XrResult XRAPI_CALL locate_space(XrSpace space, XrSpace base, XrTime time, XrSpa
         XR_SPACE_LOCATION_POSITION_VALID_BIT | XR_SPACE_LOCATION_POSITION_TRACKED_BIT;
     const Dir p = place(time * 1e-9);
     location->pose.position = {float(p.x), float(p.y), float(p.z)};
-    if (space == kView) {  // VIEW is the head DCS draws with; no velocity, as some runtimes
-        Store(arm == Arm::on ? FromFloats(m.head) * m.turn : FromFloats(m.head), &location->pose.orientation.x);
+    if (space == kView) {  // never turned ahead; no velocity, as some runtimes
+        Store(FromFloats(m.head), &location->pose.orientation.x);
         location->locationFlags = all;
     } else if (space == kEyes) {
         Store(FromFloats(m.head) * FromFloats(m.gaze), &location->pose.orientation.x);
@@ -452,7 +452,7 @@ void compare(const std::string& name, const std::vector<Frame>& off, const std::
         line = std::max(line, std::fabs(size(l) - 1) < 1e-4 ? Between(Rotate(of(b.located[0].pose.orientation), l), apart(b.runtime[0], b.runtime[1])) : 180.0);
         const Dir between{std::sqrt(std::max(0.0, 1.0 - b.places[0] * b.places[0] - b.places[1] * b.places[1])), b.places[0], b.places[1]};
         places = std::max(places, Between(Rotate(of(b.located[0].pose.orientation), between), apart(b.located[0].pose.position, b.located[1].pose.position)));
-        const Quat want = FromFloats(all[i].head) * all[i].turn;
+        const Quat want = FromFloats(all[i].head);
         drawn = std::max(drawn, std::max(Between(Rotate(want, {0, 0, -1}), Rotate(FromFloats(b.drawn), {0, 0, -1})), Between(Rotate(want, {1, 0, 0}), Rotate(FromFloats(b.drawn), {1, 0, 0}))));
         const Quat pa{a.ahead[0], a.ahead[1], a.ahead[2], a.ahead[3]}, pb{b.ahead[0], b.ahead[1], b.ahead[2], b.ahead[3]};
         ahead = std::max(ahead, std::max(Between(Rotate(pa, {0, 0, -1}), Rotate(pb, {0, 0, -1})), Between(Rotate(pa, {1, 0, 0}), Rotate(pb, {1, 0, 0}))));
@@ -467,7 +467,7 @@ void compare(const std::string& name, const std::vector<Frame>& off, const std::
     check(view <= 0.001, text);
     std::snprintf(text, sizeof text, "%s: the line between the eyes, in every frame, to %.5f degrees, between their moved places to %.5f; %d lines without the option", name.c_str(), line, places, lines_off);
     check(line <= 0.001 && places <= 0.001 && lines_off == 0, text);
-    std::snprintf(text, sizeof text, "%s: 3D audio reads the pose DCS drew with to %.5f degrees and the head 10 ms on to %.5f; %d frames not read", name.c_str(), drawn, ahead, unread);
+    std::snprintf(text, sizeof text, "%s: 3D audio reads the head to %.5f degrees and the head 10 ms on to %.5f; %d frames not read", name.c_str(), drawn, ahead, unread);
     check(drawn <= 0.001 && ahead <= 0.01 && unread == 0, text);
 }
 }  // namespace

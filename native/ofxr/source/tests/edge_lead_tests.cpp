@@ -81,13 +81,8 @@ void still_head() {
         const Turn x = drive(e, [](double t) { return 0.01 * std::sin(t); });
         float q[4] = {0.1F, 0.2F, 0.3F, 0.9F};
         const float was[4] = {0.1F, 0.2F, 0.3F, 0.9F};
-        lead::turn_head(x, q);
         lead::turn_view(x, yaw(5.0), q);
-        float place[3] = {1.0F, 2.0F, 3.0F};
-        const float was_place[3] = {1.0F, 2.0F, 3.0F};
-        lead::turn_in_head(x, place, q);
-        require(!x.on && std::memcmp(q, was, sizeof q) == 0 && std::memcmp(place, was_place, sizeof place) == 0,
-                "a still head gets its pose back bit for bit");
+        require(!x.on && std::memcmp(q, was, sizeof q) == 0, "a still head gets its views back bit for bit");
     }
 }
 
@@ -285,18 +280,6 @@ void geometry() {
     as_float(view, q);
     lead::turn_view(t, cant, q);
     require(angle(as_quat(q), lead::multiply(turned_head, cant)) < 1e-4, "a canted view keeps its place on the head");
-    float h[4];
-    as_float(head, h);
-    lead::turn_head(t, h);
-    require(angle(as_quat(h), turned_head) < 1e-4, "the head turns about its own axes");
-    // A gaze located in VIEW, one metre ahead of the eyes and to the side.
-    const Quat gaze = lead::to_quat({0.1, 0.2, 0.0});
-    float g[4], place[3] = {0.3F, 0.1F, -1.0F};
-    as_float(gaze, g);
-    lead::turn_in_head(t, place, g);
-    require(angle(lead::multiply(as_quat(h), as_quat(g)), lead::multiply(head, gaze)) < 1e-4, "what is located in VIEW points to the same place in the world");
-    const Vec was = lead::rotate(head, {0.3, 0.1, -1.0}), is = lead::rotate(as_quat(h), {place[0], place[1], place[2]});
-    require(lead::length(was - is) < 1e-6, "and lies at the same place");
 }
 
 struct Row {
@@ -401,6 +384,7 @@ void block_undo() {
     block::Entry e{};
     require(block::find(&b, 9, e), "the entry");
     const auto apart = [](const float a[4], const Quat& q) { return angle({a[0], a[1], a[2], a[3]}, q); };
+    const Quat drawn = lead::multiply(head, t.by);
     for (std::uint32_t view = 0; view < 4; ++view) {
         const Quat given = lead::multiply(head, eyes[view % 2]);
         float q[4];
@@ -410,29 +394,19 @@ void block_undo() {
         block::view_to_given(e, view, q);
         require(apart(q, given) < 1e-4, "a view goes back to the runtime's");
     }
-    float h[4];
-    lead::detail::store(head, h);
-    lead::turn_head(t, h);
-    const Quat drawn{h[0], h[1], h[2], h[3]};
-    block::head_to_given(e, h);
-    require(apart(h, head) < 1e-4, "the head goes back to the runtime's");
     // One gaze: from the head the runtime gave to the world, and into the pixels of the view DCS draws.
     const Vec look{0.3, -0.2, -0.93};
     const Vec world = lead::rotate(head, look);
     const auto same = [](const Vec& a, const float v[3]) { return lead::length(a - Vec{v[0], v[1], v[2]}) < 1e-6; };
     float v[3] = {0.3F, -0.2F, -0.93F};
     block::in_head_to_drawn(e, v);
-    require(same(lead::rotate(lead::conjugate(drawn), world), v), "a gaze in the drawn head's axes");
-    block::in_head_to_given(e, v);
-    require(same(look, v), "and back");
+    require(same(lead::rotate(lead::conjugate(drawn), world), v), "a gaze in the axes of the turned views");
     for (std::uint32_t eye = 0; eye < 2; ++eye) {
         const Quat given = lead::multiply(head, eyes[eye]), turned = lead::multiply(drawn, eyes[eye]);
         const Vec in_eye = lead::rotate(lead::conjugate(given), world);
         float g[3] = {static_cast<float>(in_eye.x), static_cast<float>(in_eye.y), static_cast<float>(in_eye.z)};
         block::in_eye_to_drawn(e, eye, g);
         require(same(lead::rotate(lead::conjugate(turned), world), g), "a gaze in the drawn eye's axes");
-        block::in_eye_to_given(e, eye, g);
-        require(same(in_eye, g), "and back");
     }
 }
 

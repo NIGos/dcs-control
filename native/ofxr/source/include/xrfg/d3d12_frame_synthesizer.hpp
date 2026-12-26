@@ -63,6 +63,9 @@ struct D3D12ReprojectionView {
     std::uint32_t bare_eye{
         std::numeric_limits<std::uint32_t>::max()};
     bool bare_focus{};
+    // How far `pose` was turned ahead of the head the frame was drawn with, in the view's own axes ("Fast head-turn
+    // compensation", docs/EDGE_LEAD.md): pose.orientation = the runtime's * ahead. Geometry fixed to the head stands there.
+    Quaternion ahead{0.0F, 0.0F, 0.0F, 1.0F};
 };
 
 // Marks `view` as view `index` of a layer of `count` views (OpenXR's order:

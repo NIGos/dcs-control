@@ -7,13 +7,14 @@
 // The layer's own calls to the runtime (its presenter's, the panel's) do not pass these hooks and see the head unturned.
 #include <openxr/openxr.h>
 
+#include <array>
 #include <cstdint>
 
 namespace xrfg::edge_lead::layer {
 
 // The runtime below, with every instance made. Best effort: what it does not have is not intercepted.
 void attach(XrInstance instance, PFN_xrGetInstanceProcAddr next) noexcept;
-// The layer's own xrLocateViews, xrLocateSpace or xrCreateReferenceSpace; null for any other name.
+// The layer's own xrLocateViews or xrCreateReferenceSpace; null for any other name.
 [[nodiscard]] PFN_xrVoidFunction intercept(const char* name) noexcept;
 
 // Before the runtime destroys them.
@@ -26,6 +27,9 @@ void recentred(XrSession session, XrTime change) noexcept;
 void waited(XrSession session, const XrFrameState& frame) noexcept;
 // DCS's xrEndFrame: whether it sends the views it was given.
 void submitted(XrSession session, const XrFrameEndInfo* frame) noexcept;
+
+// How far the left and right views of this display time were turned ahead, each in its own axes; none: 0, 0, 0, 1.
+[[nodiscard]] std::array<XrQuaternionf, 2> ahead(XrSession session, XrTime told) noexcept;
 
 // The soft edge a composed picture gets at its left and right side, degrees; 0: none. Never where it could not show: a runtime that
 // hides the edges of the view by a mesh, or one that takes no other field of view than its own.

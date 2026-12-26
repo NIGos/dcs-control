@@ -1,20 +1,17 @@
 // DCS Control: Local\DcsVrEdgeLead_v1, the turn OFXR gave the views of a display time ("Fast head-turn compensation", docs/EDGE_LEAD.md).
 // Standalone contract header: the standard library, and <windows.h> before it for Mapping.
 //
-// OFXR answers xrLocateViews and xrLocateSpace with a head turned ahead. DCS draws and submits that turned view, so whoever
-// only wants to know what DCS draws needs nothing from here. This block is for the readers that need the head as the runtime
-// gave it: whoever compares or filters a gaze from frame to frame, and whoever takes a gaze that did not come through
-// OFXR (Pimax's PVR client, xrGetEyeGazesFB).
+// OFXR answers xrLocateViews with views turned ahead. DCS draws and submits those, so whoever only wants to know what DCS
+// draws needs nothing from here. This block is for the readers that need the views as the runtime gave them: whoever compares
+// or filters a place on them from frame to frame, and whoever brings a gaze, which is in the head's axes, onto the picture.
 //
-//   A gaze goes to the world through the head the runtime gave, and to pixels through the view DCS draws.
+//   A gaze goes to the world through the head, and to pixels through the view DCS draws.
 //
 // What OFXR turns, for one display time always by the same turn, whoever asks and in whatever space:
 //   views located in a space that is not VIEW        orientation only, drawn = given * eyeTurn[eye]; the places bit for bit
-//   VIEW located in a space that is not VIEW         orientation only, drawn = given * turn
-//   anything else located in VIEW (an eye tracker's  position and orientation, seen from the turned head: inverse(turn)
-//     gaze, a controller, the world)                   applied from the left
-// VIEW in VIEW and views located in VIEW stay as they are, and so does a display time that is not ahead of now. A VIEW space
-// with an offset of its own turns about the head, as anything fixed to it.
+// Everything else stays as the runtime gave it: the head (VIEW), whatever is located in VIEW (an eye tracker's gaze, a
+// controller), views located in VIEW, and a display time that is not ahead of now. DCS draws what is fixed to the head (helmet
+// symbols, the monocle) with the head, so those are right in the turned views too, with nothing of the forecast's error.
 //
 // Writer: OFXR only (one writer, under its own lock), in DCS's process. It writes an entry for each display time it turned,
 // complete before the first call for that time returns and never changed afterwards.
@@ -45,7 +42,7 @@ struct Entry {
     std::int64_t displayTime;  // XrTime, as the caller asked for it
     std::uint32_t reserved;    // 0
     float degrees;             // how far the head was turned
-    float turn[4];             // of the head, x y z w, in its own axes: drawn = given * turn
+    float turn[4];             // of the views, x y z w, in the head's axes
     float eyeTurn[2][4];       // of the left and the right eye's views, in the eye's own axes: drawn = given * eyeTurn
     float leadMs;              // how far ahead the forecast looked
     float speedDegS;           // how fast the head turned
@@ -127,25 +124,18 @@ inline void view_to_given(const Entry& e, std::uint32_t eye, float orientation[4
     detail::inverse(e.eyeTurn[eye & 1u], back);
     detail::multiply(orientation, back, orientation);
 }
-inline void head_to_given(const Entry& e, float orientation[4]) noexcept {
-    float back[4];
-    detail::inverse(e.turn, back);
-    detail::multiply(orientation, back, orientation);
-}
-// A direction or a place in the head's axes, from the head the runtime gave to the one DCS draws with, and back.
+// A direction in the head's axes, from the head to where the turned views show it.
 inline void in_head_to_drawn(const Entry& e, float v[3]) noexcept {
     float back[4];
     detail::inverse(e.turn, back);
     detail::rotate(back, v);
 }
-inline void in_head_to_given(const Entry& e, float v[3]) noexcept { detail::rotate(e.turn, v); }
 // The same for a direction in one eye's axes.
 inline void in_eye_to_drawn(const Entry& e, std::uint32_t eye, float v[3]) noexcept {
     float back[4];
     detail::inverse(e.eyeTurn[eye & 1u], back);
     detail::rotate(back, v);
 }
-inline void in_eye_to_given(const Entry& e, std::uint32_t eye, float v[3]) noexcept { detail::rotate(e.eyeTurn[eye & 1u], v); }
 
 // ---- Writer (OFXR) ---------------------------------------------------------------------------------------------------
 

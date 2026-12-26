@@ -241,7 +241,7 @@ inline std::optional<Quat> lookup(Quat synthetic, Quat target, const Quat* real)
 }
 
 // DCS Control (0274): the head's turn between a synthetic and its real frame, for the pair-relative lookup at 3X
-// (and at 2X with `[ofxr] hud_helmet_head_turn_2x`). lookup() needs only the turn from the synthetic's display to the
+// (and at 2X unless `[ofxr] hud_helmet_head_turn_2x=0`). lookup() needs only the turn from the synthetic's display to the
 // real frame's. Pimax's runtime answers xrLocateViews with nearly the same pose for both times (a pilot's flight of
 // 2026-12-18: 0.07-0.10 of the turn the head then made between the two), so the pair of locates 0242 makes cancels
 // little of it there. The head's turn rate is measured instead, from the poses located at successive frames, and
@@ -283,7 +283,7 @@ struct PairEyes {
 };
 
 // Whether a frame of `frames` refreshes takes its real pose from HeadTurn: 3X (its late-skip frames too), and 2X
-// only when asked. 2X otherwise keeps 0242's pair of locates.
+// unless switched off. 2X then keeps 0242's pair of locates.
 [[nodiscard]] constexpr bool uses_head_turn(std::uint32_t frames, bool at_2x) noexcept {
     return frames == 3U || (frames == 2U && at_2x);
 }
@@ -339,8 +339,10 @@ public:
     // Gives every synthetic of the pair the same real frame to be placed against. `before`: periods_before per
     // output; `runtime`: the runtime's answer for the real frame's display time, null when it gave none. With the
     // measured turn both synthetics are set back from that one real pose. Without either the source is none.
+    // `calm`: the measured turn counts only from kCalmFrom degrees a second on, whole at kCalmWhole. At 2X the step is one
+    // refresh, and in a slow head the turn's own change is as large as the step it takes away.
     void align(PairEyes& pair, const std::array<std::uint32_t, 2>& before, std::int64_t period,
-        const std::array<Quat, 2>* runtime) noexcept {
+        const std::array<Quat, 2>* runtime, bool calm = false) noexcept {
         pair.source = RealSource::none;
         const std::uint32_t base = nearest(pair.valid, before);
         if (base == 2U || period <= 0) {
@@ -373,7 +375,7 @@ public:
         if (rated_ && (runtime == nullptr || !predicts())) {
             PairEyes measured = pair;
             for (std::size_t eye = 0; eye < 2U; ++eye) {
-                const auto real = turned(from[eye], rate_[eye], ahead);
+                const auto real = turned(from[eye], rate_[eye], calm ? ahead * calm_share(rate_[eye]) : ahead);
                 if (!real) {
                     return;
                 }
@@ -414,6 +416,11 @@ public:
     }
 
 private:
+    static constexpr double kCalmFrom = 15.0, kCalmWhole = 40.0; // degrees a second
+    [[nodiscard]] static double calm_share(const Turn& rate) noexcept {
+        const double speed = std::sqrt(rate[0] * rate[0] + rate[1] * rate[1] + rate[2] * rate[2]) * 1.0e9 * 57.295779513082320877;
+        return std::clamp((speed - kCalmFrom) / (kCalmWhole - kCalmFrom), 0.0, 1.0);
+    }
     std::uint64_t space_{};
     std::int64_t at_{};
     std::array<Quat, 2> eyes_{};

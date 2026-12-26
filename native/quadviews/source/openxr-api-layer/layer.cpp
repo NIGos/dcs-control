@@ -2734,8 +2734,6 @@ namespace openxr_api_layer {
 
                 unitVector = Normalize(
                     {gazeProjectedPoint.m128_f32[0], gazeProjectedPoint.m128_f32[1], gazeProjectedPoint.m128_f32[2]});
-                // DCSVR head-turn compensation: located in VIEW, so seen from the turned head. (xrGetEyeGazesFB's is not.)
-                m_dcsvrRuntimeGaze.Take(m_dcsvrEdgeTurns.get(), time, &unitVector.x);
             }
 
             return true;
@@ -6318,7 +6316,6 @@ namespace openxr_api_layer {
         // DCSVR head-turn compensation (dcsvr_edge_gaze.h): the turns of the views, the gaze as the runtime's head sees it, and where
         // m_eyeGaze lies on the views the runtime gave (the same without a turn).
         dcsvr_edge_lead::Mapping m_dcsvrEdgeTurns;
-        dcsvr::RuntimeGaze m_dcsvrRuntimeGaze;
         XrVector2f m_dcsvrGivenGaze[xr::StereoView::Count]{};
         // DCSVR eye views (0055): the ones above are xrLocateViews' own; xrEndFrame takes its frame's from the history.
         static constexpr uint32_t MeasureTries = 100;

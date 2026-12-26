@@ -630,8 +630,10 @@ struct CockpitMaskParameters {
     // (current camera's frame, metres) and the instant the resample solves
     // the 6DoF reprojection for.
     std::array<float, 4> depth_delta{};
+    // DCS Control (0282): head_to_previous().
+    std::array<float, 4> head_to_previous{0.0F, 0.0F, 0.0F, 1.0F};
 };
-static_assert(sizeof(CockpitMaskParameters) == sizeof(UINT) * 48U);
+static_assert(sizeof(CockpitMaskParameters) == sizeof(UINT) * 52U);
 static_assert(sizeof(CockpitMaskParameters) <= sizeof(UINT) * 62U);
 // DCS Control (0034): cockpit_mask.hlsl's Flags bits 2 (the cockpit's
 // same-pixel rule off for the eye: head translation) and 3 (the focus band).
@@ -654,6 +656,14 @@ constexpr UINT kCockpitMaskDepthFlags = 48U;
 // origin, and DCS puts that 81 mm behind the eyes: nothing of it is further
 // than about 75 mm; no part of a cockpit is that near an eye.
 constexpr UINT kCockpitMaskHeadMeshFlag = 64U;
+// Where geometry fixed to the head stands in the previous frame's view, from its direction in the current one
+// (D3D12ReprojectionView::ahead): the same direction, bit for bit, while no view was turned ahead.
+[[nodiscard]] std::array<float, 4> head_to_previous(
+    const D3D12ReprojectionView& previous, const D3D12ReprojectionView& current) noexcept {
+    const auto turn = helmet_head_lock::target_to_display({previous.ahead.x, previous.ahead.y, previous.ahead.z, previous.ahead.w},
+        {current.ahead.x, current.ahead.y, current.ahead.z, current.ahead.w});
+    return turn ? std::array<float, 4>{turn->x, turn->y, turn->z, turn->w} : std::array<float, 4>{0.0F, 0.0F, 0.0F, 1.0F};
+}
 constexpr float kHeadMeshLimitMetres = 0.12F;
 // Pairs the head-mesh pass stays on after the resample last counted such
 // geometry (read back a pair or two later): without any, no pass is drawn.
@@ -2278,6 +2288,7 @@ struct D3D12FrameSynthesizer::Impl {
     // head-fixed geometry, and the pairs it is still drawn for.
     ComPtr<ID3D12PipelineState> head_mesh_pipeline;
     bool pair_head_mesh{};
+    std::array<std::array<float, 4>, kMaxReprojectionViews> pair_head_to_previous{};
     UINT head_mesh_pairs_left{};
     [[nodiscard]] ID3D12PipelineState* depth_pipeline(ID3D12PipelineState* pipeline) const noexcept {
         const std::array<std::pair<ID3D12PipelineState*, ID3D12PipelineState*>, 5> pairs{{
@@ -5974,6 +5985,8 @@ struct D3D12FrameSynthesizer::Impl {
                 if (head_mesh) { // DCS Control (0282)
                     parameters.flags |= kCockpitMaskHeadMeshFlag;
                     std::memcpy(&parameters.head_limit_bits, &kHeadMeshLimitMetres, sizeof(float));
+                    pair_head_to_previous[index] = head_to_previous(previous_source.views[index], target_views[index]);
+                    parameters.head_to_previous = pair_head_to_previous[index];
                 }
                 pair_depth_constants[index] = {delta.x, delta.y, delta.z, 1.0F};
                 // The instant: the outputs' middle (3X: between its two;
@@ -7931,6 +7944,7 @@ struct D3D12FrameSynthesizer::Impl {
                 }
                 parameters.game_motion_scale = {turn.x, turn.y};
                 parameters.game_motion_jitter_delta = {turn.z, turn.w};
+                parameters.game_motion_rect = pair_head_to_previous[index];
                 const D3D12_GPU_DESCRIPTOR_HANDLE block = offset_gpu_handle(
                     gpu_start, slice_blocks ? slice * kDescriptorBlockSize : 0U, descriptor_increment);
                 list->SetGraphicsRootDescriptorTable(0, block);
