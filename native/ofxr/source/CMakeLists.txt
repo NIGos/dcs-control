@@ -1675,7 +1675,8 @@ if(WIN32 AND XRFG_BUILD_LAYER)
                 -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/layer_adaptive_frame_gen.cmake")
         set_tests_properties(xrfg_layer_adaptive_frame_gen PROPERTIES TIMEOUT 120)
         # DCS Control (0048): the per-real-frame records, on (frame,
-        # frame_slot and frame_gpu with sane fields) and off (none).
+        # frame_slot and frame_gpu with sane fields); off, none, is
+        # checked on adaptive_frame_gen's log: the same scenario and ini.
         add_test(
             NAME xrfg_layer_frame_records
             COMMAND "${CMAKE_COMMAND}"
@@ -1687,20 +1688,9 @@ if(WIN32 AND XRFG_BUILD_LAYER)
                 "-DFRAME_RECORDS=1"
                 -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/layer_frame_records.cmake")
         set_tests_properties(xrfg_layer_frame_records PROPERTIES TIMEOUT 120)
-        add_test(
-            NAME xrfg_layer_frame_records_off
-            COMMAND "${CMAKE_COMMAND}"
-                "-DLAYER_DLL=$<TARGET_FILE:XR_APILAYER_XRFrameBridge_diagnostic>"
-                "-DCALL_CHAIN=$<TARGET_FILE:xrfg_layer_call_chain>"
-                "-DRECORDS_INI=${CMAKE_CURRENT_SOURCE_DIR}/tests/ofxr_bridge_adaptive.ini"
-                "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/frame-records-off"
-                "-DMODE=dcs-adaptive"
-                "-DFRAME_RECORDS=0"
-                -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/layer_frame_records.cmake")
-        set_tests_properties(xrfg_layer_frame_records_off PROPERTIES TIMEOUT 120)
         # DCS Control (0156): the copy GPU timers, on (copy_gpu records with
         # sane fields: history and current copies in dcs-adaptive, the
-        # bridge's own copy in d3d11-bridge) and off (none).
+        # bridge's own copy in d3d11-bridge); off as the frame records.
         add_test(
             NAME xrfg_layer_copy_timers
             COMMAND "${CMAKE_COMMAND}"
@@ -1725,18 +1715,6 @@ if(WIN32 AND XRFG_BUILD_LAYER)
                 "-DREQUIRED_KINDS=0,2"
                 -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/layer_copy_timers.cmake")
         set_tests_properties(xrfg_layer_copy_timers_bridge PROPERTIES TIMEOUT 120)
-        add_test(
-            NAME xrfg_layer_copy_timers_off
-            COMMAND "${CMAKE_COMMAND}"
-                "-DLAYER_DLL=$<TARGET_FILE:XR_APILAYER_XRFrameBridge_diagnostic>"
-                "-DCALL_CHAIN=$<TARGET_FILE:xrfg_layer_call_chain>"
-                "-DTIMERS_INI=${CMAKE_CURRENT_SOURCE_DIR}/tests/ofxr_bridge_adaptive.ini"
-                "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/copy-timers-off"
-                "-DMODE=dcs-adaptive"
-                "-DCOPY_TIMERS=0"
-                "-DREQUIRED_KINDS="
-                -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/layer_copy_timers.cmake")
-        set_tests_properties(xrfg_layer_copy_timers_off PROPERTIES TIMEOUT 120)
         # DCS Control (0081): the 2X release offset when the application's
         # frame changes weight, and `[ofxr] release_offset_guard`
         # (tests/layer_release_offset.cmake, the call chain's
@@ -3296,9 +3274,7 @@ set(XRFG_DCS_ALONE_ONLY_TESTS
         xrfg_layer_display_time_shallow
         xrfg_layer_display_time_triple
         xrfg_layer_frame_records
-        xrfg_layer_frame_records_off
         xrfg_layer_copy_timers
-        xrfg_layer_copy_timers_off
         xrfg_bridge_flight_logger_tests
         xrfg_stall_note_tests
         xrfg_layer_stall_note

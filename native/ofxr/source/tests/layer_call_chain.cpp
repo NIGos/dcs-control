@@ -7454,8 +7454,10 @@ int call_chain_main(int argc, char** argv) {
                 }
             }
             g_simulated_render_us = light_us;
+            // The shrink's two slots come back 5 and 8 s into this stretch (18 s);
+            // its last three whole seconds are judged.
             for (int index = 0; sequence_succeeded &&
-                 index < (g_scenes_shrink ? 1000 : 330); ++index) {
+                 index < (g_scenes_shrink ? 540 : 330); ++index) {
                 sequence_succeeded = run_frame(true);
             }
             scene_marks[3] = scene_mark();
@@ -7852,7 +7854,8 @@ int call_chain_main(int argc, char** argv) {
                 g_c23_hold_ns.store(
                     g_c23_fixed_free_mode ? 0 : c23_fixed_hold_ms * 1'000'000LL,
                     std::memory_order_release);
-                c23_for(10'000, false);
+                // Where the detector arms, it has 1.5 s after the load began.
+                c23_for(5'000, false);
                 g_c23_held_long.store(0, std::memory_order_release);
                 const int frames_before = c23_frames;
                 const auto judged_from = std::chrono::steady_clock::now();
@@ -7874,7 +7877,7 @@ int call_chain_main(int argc, char** argv) {
                 g_simulated_render_us = 2'000;
                 g_late_gpu_ms = 8;
                 g_c23_hold_ns.store(30'000'000, std::memory_order_release);
-                c23_for(10'000, false);
+                c23_for(5'000, false); // the detector arms 1.5 s in
                 g_c23_held_long.store(0, std::memory_order_release);
                 c23_for(5'000, true);
                 g_c23_hold_ns.store(0, std::memory_order_release);
