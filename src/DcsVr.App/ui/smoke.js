@@ -1528,6 +1528,11 @@ window.runWebSmoke = async function(userGuide) {
           setHidden(false); const resumed = await until(() => ui.statusTimers.includes(id));
           if (!(armed && stopped && still && resumed)) failed.push(`${id} (armed ${armed}, stopped ${stopped}, still ${still}, resumed ${resumed})`);
         }
+        // The page change reads the flight too: its answer first, then none until the window comes back.
+        ui.navigate('home'); await waitIdle(); await sleep(1000); ui.flight = null; setHidden(true); await sleep(300);
+        if (ui.flight) throw new Error('The last flight was read while the window was hidden');
+        setHidden(false);
+        check('Back from the taskbar, Home reads the last flight again',await until(() => ui.flight));
       } finally { delete document.hidden; }
       ui.navigate('home'); await waitIdle();
       check(`The Engine, Pupil and Audio pages stop their 5 s status timer while the window is hidden and resume when it is shown${failed.length ? ': '+failed.join('; ') : ''}`,!failed.length && pages.includes('engine')); }

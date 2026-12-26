@@ -138,6 +138,8 @@ document.addEventListener('visibilitychange', () => {
   if (document.hidden) { clearTimeout(engineTimer); clearTimeout(pupilTimer); clearTimeout(audioTimer); engineTimer = pupilTimer = audioTimer = null; return; }
   pollDcs();
   if (!profile) return;
+  // A flight started outside the app can have begun and ended meanwhile: the poll sees no difference then.
+  if (page === 'home' || page === 'flight') loadFlight(); if (page === 'flight') refreshRan();
   if (page === 'engine') refreshEngine(); else if (PUPIL_TABS.includes(page)) refreshPupil(); else if (page === 'audio') refreshAudio();
 });
 // ---- Checks: one list, grouped Must fix / Check yourself / OK, each line with its way to the fix ---------------------
