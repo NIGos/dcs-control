@@ -7,7 +7,8 @@ namespace DcsVr.Core;
 public sealed record DetectedSetting(string Field, string Label, string Value, string Source);
 /// <param name="SteamVrHeadset">The route is the one of <see cref="VrProfile.SteamVrHeadset"/>.</param>
 /// <param name="MetaLink">The route is the one of <see cref="VrProfile.MetaLink"/>.</param>
-public sealed record ActiveRouteState(RuntimeKind? Route, string Summary, TrackingKind Tracking, bool SteamVrHeadset = false, bool MetaLink = false)
+/// <param name="PimaxBesideVirtualDesktop">No route, because Pimax Play runs beside Virtual Desktop streaming through VDXR.</param>
+public sealed record ActiveRouteState(RuntimeKind? Route, string Summary, TrackingKind Tracking, bool SteamVrHeadset = false, bool MetaLink = false, bool PimaxBesideVirtualDesktop = false)
 {
     /// <summary>The route as the page's headset menu knows it (ui/features.js HEADSETS).</summary>
     public string? Id => SteamVrHeadset ? "SteamVr" : MetaLink ? "MetaLink" : Route?.ToString();
@@ -75,7 +76,7 @@ public static class SetupDetection
             // Pimax Play running too: either headset may be the one in use (Pimax Play can switch the active runtime back
             // when its headset starts), so nothing is picked.
             if (sources.ProcessRunning("pi_server"))
-                return new(null, "Virtual Desktop (VDXR active) and Pimax Play are both running. Close the one you are not flying with, then press Read settings from this PC again.", TrackingKind.Unknown);
+                return new(null, "Virtual Desktop (VDXR active) and Pimax Play are both running. Close the one you are not flying with, then press Read settings from this PC again.", TrackingKind.Unknown, PimaxBesideVirtualDesktop: true);
             return new(RuntimeKind.VirtualDesktop, "Virtual Desktop is running and VDXR is the active OpenXR runtime.", TrackingKind.Unknown);
         }
         // Only SteamVR's own log is positive evidence. Pimax Play (pi_server) also runs underneath Sboys, so it

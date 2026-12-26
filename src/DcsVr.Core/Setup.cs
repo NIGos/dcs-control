@@ -56,7 +56,7 @@ public static class Readiness
             Add("route-mismatch", running.SteamVrHeadset || profile.OnSteamVrHeadset || profile.OnMetaLink ? CheckState.Warning : CheckState.Error, "Headset route", running.Summary + " This profile uses " + HeadsetRoute.Describe(profile) + ". Change the headset in the top bar, or close the other headset software.");
         else if (running.Runs(profile)) Add("route-mismatch", CheckState.Pass, "Headset route", running.Summary);
         else if (profile.Runtime == RuntimeKind.VirtualDesktop && !profile.OnMetaLink && !profile.Desktop)
-            Add("virtual-desktop", CheckState.Warning, "Virtual Desktop", "Virtual Desktop is not streaming through VDXR. Connect the Quest, and set OpenXR Runtime to VDXR in the Streamer app.", "virtualdesktop");
+            Add("virtual-desktop", CheckState.Warning, "Virtual Desktop", running.PimaxBesideVirtualDesktop ? running.Summary : "Virtual Desktop is not streaming through VDXR. Connect the Quest, and set OpenXR Runtime to VDXR in the Streamer app.", "virtualdesktop");
         if (inventory.DcsExecutable?.Contains(@"\steamapps\", StringComparison.OrdinalIgnoreCase) == true)
             Add("steam-relaunch", CheckState.Manual, "Steam edition launch", "Keep Steam running and start DCS with Launch DCS in this app. DCS then starts with this profile instead of restarting through Steam without it.");
         if (profile.KeepDcsLauncher && LaunchSafety.LauncherRestartBlocked)

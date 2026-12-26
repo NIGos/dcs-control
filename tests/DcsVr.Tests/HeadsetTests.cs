@@ -588,6 +588,13 @@ static class HeadsetTests
             var both = SetupDetection.Detect(new VrProfile { QuadViews = QuadProvider.QuadViewsFoveated }, new InventorySnapshot { VirtualDesktopRuntime = Vdxr },
                 sources with { ProcessRunning = name => name is "VirtualDesktop.Streamer" or "pi_server" });
             Require(both.Active.Route is null && both.Profile.Runtime == RuntimeKind.Pimax && both.Notes.Any(n => n.Contains("both running")), "VD and Pimax Play both running: ambiguous");
+            try
+            {
+                Readiness.ActiveRouteProvider = () => both.Active;
+                var beside = Readiness.Check(detected, new() { VirtualDesktopRuntime = Vdxr }, new ControlService(root, Path.Combine(root, "vd-route/state4"))).Checks.Single(c => c.Id == "virtual-desktop");
+                Require(beside.State == CheckState.Warning && beside.Detail.Contains("both running") && !beside.Detail.Contains("not streaming"), "Checks names Pimax Play, not VDXR: " + beside.Detail);
+            }
+            finally { Readiness.ActiveRouteProvider = previous; }
             // The refresh rate of another headset (144 Hz) moves to the nearest Quest 3 rate, so the detected profile validates.
             var fromPimax = SetupDetection.Detect(new VrProfile { QuadViews = QuadProvider.QuadViewsFoveated, HeadsetRefreshHz = 144 }, new InventorySnapshot { VirtualDesktopRuntime = Vdxr }, sources);
             Require(fromPimax.Profile.HeadsetRefreshHz == 120 && fromPimax.Detected.Any(d => d.Field == "headsetRefreshHz") && !ProfileValidation.Validate(fromPimax.Profile).Any(i => i.Code == "vd-refresh"), "144 Hz snapped to 120 Hz");
