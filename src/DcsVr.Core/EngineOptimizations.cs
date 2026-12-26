@@ -259,7 +259,7 @@ public static class EngineOptimizations
     }
 
     /// <summary>Leave out empty terrain items, from its last on, off or not-started line (empty_item_lever.h), or null when
-    /// it runs, was switched off, or waits for a mission. "DCS's classes are not where this build knows them"
+    /// it runs, rests in fast flight or a lasting turn, was switched off, or waits for a mission. "DCS's classes are not where this build knows them"
     /// (empty_item_skip.h Classes) means a DCS build the module does not know, but only from a module that says "not there
     /// yet" while no mission is loaded, or while a mission is drawn: an earlier module wrote the same line at DCS's menu, so
     /// without either nothing is said.</summary>
@@ -272,7 +272,7 @@ public static class EngineOptimizations
         if (last.Contains("ended for this session", StringComparison.Ordinal) || last.Contains("ended in this session", StringComparison.Ordinal)) return ($"{name} turned itself off: {CaughtProblem}.{rest}", false);
         if (last.Contains("classes are not where", StringComparison.Ordinal))
             return lines.Any(l => l.Contains(prefix + "not there yet", StringComparison.Ordinal)) || SeenInMission() ? ($"{name} is off: it does not support this DCS version.{rest}", true) : null;
-        if (new[] { "unloaded", "not loaded", "being unloaded", "DCS is closing" }.Any(w => last.Contains(w, StringComparison.Ordinal))) return null;
+        if (new[] { "unloaded", "not loaded", "being unloaded", "DCS is closing", "at rest in" }.Any(w => last.Contains(w, StringComparison.Ordinal))) return null;
         // Switched on in flight, no "not there yet" line comes: a mission is drawn (its scene is in the log) before the line,
         // and the part never ran on this DCS.
         bool SeenInMission()

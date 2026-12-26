@@ -441,8 +441,8 @@ public static class ConfigurationWriters
         return text.ReplaceLineEndings(newline);
     }
 
-    /// <summary>[D3D] EmptyItemSkipFlight, written with Leave out empty terrain items: 1 = also in fast flight, with lists
-    /// made ahead along the way. GO in flight 2026-12-23; this is the one place to change.</summary>
+    /// <summary>[D3D] EmptyItemSkipFlight, written with Leave out empty terrain items: 1 = also while the aircraft
+    /// moves slowly, with lists made ahead along the way; it rests from 10 m/s and in lasting turns. This is the one place to change.</summary>
     internal const int EmptyItemSkipFlight = 1;
 
     // Two levers without a switch of their own (0.8), each written with the part it belongs to:

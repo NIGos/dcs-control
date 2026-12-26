@@ -317,6 +317,9 @@ static class EnginePageTests
                 ("empty items lever: on, move=2 m flight=1 ahead=8 s view=1 build=0000000", null, false),
                 ("empty items lever: off", null, false),
                 ("empty items lever: off: DCS unloaded the terrain (the mission was left); in again with the next one", null, false),
+                // empty_item_lever.h TurnRest: it rests from 10 m/s and in lasting turns, as meant.
+                ("empty items lever: off: at rest in fast flight", null, false),
+                ("empty items lever: off: at rest in a turn", null, false),
                 ("empty items lever: not started: edterrainGraphics41.dll not loaded", null, false),
                 ("empty items lever: off: ended for this session (the line KILLED says why)", "Leave out empty terrain items turned itself off", false),
                 ("empty items lever: not started: it was ended in this session", "Leave out empty terrain items turned itself off", false),
