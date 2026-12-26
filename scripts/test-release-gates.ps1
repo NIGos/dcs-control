@@ -94,6 +94,12 @@ Intro text | not a table.
     Check 'queue: a file without the section is an error' (Throws { Get-OpenReleaseBlockers (Join-Path $scratch 'no-queue.md') } 'no ''## Retest queue''')
     Write-File (Join-Path $scratch 'no-columns.md') "## Retest queue`n| a | b |`n|---|---|`n| 1 | 2 |`n"
     Check 'queue: a table without Blocks release / State is an error, not an empty queue' (Throws { Get-OpenReleaseBlockers (Join-Path $scratch 'no-columns.md') } 'cannot read')
+    # A slip in the table (a cell forgotten, a bare | in a cell): the row is named, not passed over.
+    $rows = [IO.File]::ReadAllText($queue)
+    foreach ($slip in @{ What = 'a cell too few'; Row = '| 46 | yes |'; Now = '| yes |'; Cells = 9 }, @{ What = 'a cell too many'; Row = 'a \| b'; Now = 'a | b'; Cells = 11 }) {
+        Write-File (Join-Path $scratch 'slip.md') $rows.Replace($slip.Row, $slip.Now)
+        Check "queue: $($slip.What) is an error that names the row" (Throws { Get-OpenReleaseBlockers (Join-Path $scratch 'slip.md') } "line 9 (Q48) has $($slip.Cells) cells, its table 10")
+    }
     Check 'queue: accepted ids' (((ConvertTo-QueueIds 'q48, Q49;Q48') -join ',') -eq 'Q48,Q49')
 
     # ---- Native checks that did not run ----------------------------------------------------------------------------------------

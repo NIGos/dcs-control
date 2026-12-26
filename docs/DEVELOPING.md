@@ -327,7 +327,8 @@ next to a page's title opens. `UI.manual` in `catalog.js` names the section of e
     `QV_SHARD`, `QV_SF_STRESS`, `PUPIL_*_ONLY`, ...); a release also refuses `*_PERF` and `*_BENCH`. One group is run
     by starting the test program itself. Every `ctest` call has `--no-tests=error`.
   - `upload-release.ps1 -Tag` refuses while a Retest queue row has "Blocks release" yes and its State is not done,
-    closed or PASS. `-AcceptOpenBlockers "Q48, Q49"` accepts exactly those rows; any other open row still stops it.
+    closed or PASS. `-AcceptOpenBlockers "Q48, Q49"` accepts exactly those rows; any other open row still stops it. A row
+    with a wrong number of cells stops it too, by its number: its State would be read from another column.
     `-MatrixWaiver "<why>"` is recorded the same way, with the matrix failure it lifted.
   - Their tests are `scripts/test-release-gates.ps1`, `test-known-components.ps1`, `test-native-suites.ps1` and
     `test-release-command.ps1`, part of `scripts/test-scripts.ps1`. They build and upload nothing.
