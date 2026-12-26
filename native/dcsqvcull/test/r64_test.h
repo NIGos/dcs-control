@@ -395,6 +395,21 @@ inline void TestWhole() {
     }
     Check(ok, "helmet whole atlas: complete and disjoint");
   }
+  // A focus view too wide for a whole window (Pimax's own Quad Views, 4556 x 4500 px): the larger cut window, which holds
+  // the AH-64D's symbols there; the standard one cut them (round 20261226-0823).
+  sy::Learn big[4]{};
+  big[2].bw = big[3].bw = 4556, big[2].bh = big[3].bh = 4500;
+  const auto wide = sy::Wanted(sy::kWhole, 2u << 2, big, 1024);
+  const auto pk = sy::MakePack(512, 1024, wide);
+  Check(wide.side == sy::kWideCut && wide.eyes == 2 && pk.cap[3] == sy::kWideCut && pk.cap[2] == 1024 &&
+            !sy::WholeView(sy::kWhole, 2u << 2, 3, big[3], pk.cap[3]), "helmet window of a very wide focus view: 2048 px, not the whole view");
+  const uint32_t cap = sy::CutCap(3, big[3], 1024, pk.cap[3]);
+  const sy::Box ah{true, 1480, 1560, 2690, 2848};
+  Check(cap == sy::kWideCut && sy::ChooseWindow(ah, {}, 4556, 4500, 1024, 1024, 0).overflow &&
+            !sy::ChooseWindow({}, ah, 4556, 4500, cap, cap, 0).overflow, "the Apache's symbols fit it, and not the standard one");
+  sy::Learn fits[4]{};
+  fits[3].bw = 1952, fits[3].bh = 1928;
+  Check(sy::CutCap(3, fits[3], 1024, 1952) == 1024 && sy::CutCap(1, big[3], 512, 2048) == 512, "other views keep the standard window");
 }
 
 inline void Run() {
