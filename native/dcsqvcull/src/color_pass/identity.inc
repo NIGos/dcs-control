@@ -5,8 +5,8 @@
 // Update-robust F3: Mode 0 replaces DCS's tone-map pixel shader with our stock replica (ps / psFx / psFxStock / psSym,
 // all the same tone map with the effects or the HUD export added) only for a DCS shader object whose output was
 // proven equal to the replica's. At the first draw of each DCS shader object both are drawn on DCS's own
-// bound state (constants b0 / b8, t1 / t2, samplers) with t0 replaced by a synthetic HDR image (1e-3 .. 1e3, a hue
-// sweep) into two private 64 x 64 float targets, read back without waiting; until the verdict, and for ever after a
+// bound state (constants b0 / b8, t1, samplers) with t0 replaced by a synthetic HDR image (1e-3 .. 1e3, a hue
+// sweep) and no bloom (t2) into two private 64 x 64 float targets, read back without waiting; until the verdict, and for ever after a
 // mismatch, DCS draws its own tone map (no effects, no HUD export in Mode 0). An ED change to the tone map can no
 // longer be replaced silently by a replica of the old one. Mode 1 / 2 (Fix, Enhanced) build on the same tone map: they
 // are checked too. They keep their swap until the verdict, and end only after three checks in a row that differ.
@@ -84,6 +84,8 @@ inline void IdIssue(ID3D11DeviceContext* c, Objects* o, ID3D11PixelShader* dcsPs
   c->IAGetInputLayout(&il);
   ID3D11ShaderResourceView* t0 = nullptr;
   c->PSGetShaderResources(0, 1, &t0);
+  ID3D11ShaderResourceView* t2 = nullptr;
+  c->PSGetShaderResources(2, 1, &t2);
   ID3D11Buffer *b13 = nullptr, *b12 = nullptr;
   c->PSGetConstantBuffers(kPsCbSlot, 1, &b13);
   c->PSGetConstantBuffers(kPsViewSlot, 1, &b12);
@@ -106,6 +108,10 @@ inline void IdIssue(ID3D11DeviceContext* c, Objects* o, ID3D11PixelShader* dcsPs
   c->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
   c->IASetInputLayout(nullptr);
   c->PSSetShaderResources(0, 1, &o->idSrv);
+  // No bloom: DCS's shader takes its place in it from its own vertex shader (projPos.zw), which idVs does not give, so with
+  // DCS's Bloom on the two would read different texels. Its lens dirt is multiplied by the bloom: 0 too.
+  ID3D11ShaderResourceView* const noBloom = nullptr;
+  c->PSSetShaderResources(2, 1, &noBloom);
   const DrawFn draw = g_drawOrig ? g_drawOrig() : nullptr;
   auto drawIt = [&] {
     if (draw) draw(c, 3, 0);
@@ -139,6 +145,7 @@ inline void IdIssue(ID3D11DeviceContext* c, Objects* o, ID3D11PixelShader* dcsPs
   // Restore.
   c->PSSetShader(dcsPs, inst, instN);
   c->PSSetShaderResources(0, 1, &t0);
+  c->PSSetShaderResources(2, 1, &t2);
   c->PSSetConstantBuffers(kPsCbSlot, 1, &b13);
   c->PSSetConstantBuffers(kPsViewSlot, 1, &b12);
   c->PSSetShaderResources(kPsStateSlot, 1, &t16);
@@ -159,7 +166,7 @@ inline void IdIssue(ID3D11DeviceContext* c, Objects* o, ID3D11PixelShader* dcsPs
     if (p) p->Release();
   };
   for (auto* r : rtv) rel(r);
-  rel(dsv), rel(rs), rel(bs), rel(dss), rel(vs), rel(gs), rel(hs), rel(ds), rel(il), rel(t0), rel(b13), rel(b12);
+  rel(dsv), rel(rs), rel(bs), rel(dss), rel(vs), rel(gs), rel(hs), rel(ds), rel(il), rel(t0), rel(t2), rel(b13), rel(b12);
   rel(t16), rel(s15);
   for (auto* a : aux) rel(a);
   for (UINT k = 0; k < vsInstN; ++k) rel(vsInst[k]);
@@ -182,6 +189,8 @@ inline int IdVerdict(ID3D11DeviceContext* c, Objects* o, int v, bool colourMode 
   IdEntry* e = nullptr;
   for (IdEntry& x : g_id)
     if (x.ps == ps) e = &x;
+  // Mode 0's refusal comes from one check: a colour mode makes its own three.
+  if (e && e->state == kIdDiffers && colourMode && e->differed < kIdTries) e->state = kIdAgain;
   if (e && e->state == kIdAgain && g_rt.frame - e->frame < kIdAgainFrames) return done(kIdIssued);
   if (!e || e->state == kIdAgain) {
     // C2: one check at a time (one pair of idRt / idStage): a pending check's read-back is not overwritten.

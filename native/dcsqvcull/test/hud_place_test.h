@@ -24,25 +24,35 @@ inline void EncodeRows(uint32_t* w, const float rot[12], const float tan[4], dou
 // One focus view on a still, level HUD.
 struct Sim {
   static constexpr int v = 2;
+  ViewGeo g = kGeo[v];
+  double pitch = -3;
+  bool horizon = true;  // with the long horizon line (wider than a small focus view's window)
   sy::Field L;
   uint64_t frame = 0;
   struct Shot { sy::StatMeta m; uint32_t w[sy::kStatU] = {}; };
   std::deque<Shot> ring;
-  // A frame with the head at headAz and the HUD's middle at hudAz (degrees). True: the window holds all of the HUD in view.
-  bool Frame(double headAz, double hudAz) {
+  // A frame with the head at headAz and the HUD's middle at hudAz (degrees), hudEl higher than its usual place; with
+  // `other`, a second display of the same size there. True: the window holds all of the HUD in view.
+  bool Frame(double headAz, double hudAz, const std::array<double, 2>* other = nullptr) {
     ++frame;
-    const ViewGeo& g = kGeo[v];
     float q[4];
-    r95test::QuatYawPitch(-headAz, -3, 0, q);  // (its yaw turns to the left)
+    r95test::QuatYawPitch(-headAz, pitch, 0, q);  // (its yaw turns to the left)
     const Pose pose = PoseQ(q, g.tan);
     const bool scan = sy::ScanDue(L, frame, v, L.col.ok);
     if (scan) L.scanReq = false, L.lastScan = frame;
     const sy::WinOut w = sy::DecideWindow(L, pose, g.W, g.H, 1024, frame);
     std::vector<std::array<double, 2>> dirs;
     HudDirs(0, dirs);
-    for (auto& d : dirs) d[0] += hudAz;
+    if (!horizon) dirs.resize(31 * 31);
+    const size_t hud = dirs.size();
+    for (size_t i = 0; other && i < hud; ++i) dirs.push_back({dirs[i][0] + (*other)[0], dirs[i][1] + (*other)[1]});
+    for (size_t i = 0; i < hud; ++i) dirs[i][0] += hudAz;
     std::vector<Pt> all, in;
-    ViewPoints(dirs, q, v, all);
+    for (const auto& a : dirs) {
+      double d[3], x, y;
+      sy::DirOf(a[0] * kDeg, a[1] * kDeg, d);
+      if (sy::DirPixel(pose, g.W, g.H, d, x, y) && x >= 0 && y >= 0 && x < g.W && y < g.H) all.push_back({x, y});
+    }
     const bool present = w.any && !w.overflow;
     for (const Pt& p : all)
       if (present && p.x >= w.x && p.y >= w.y && p.x < w.x + w.w && p.y < w.y + w.h) in.push_back(p);
@@ -122,10 +132,59 @@ inline void Recentred() {
   Check(was.ok && sy::SameCone(was, s.L.col), "sharp HUD: a few stray observations elsewhere leave the learnt field alone");
 }
 
+// A second collimated display (C-130J: the copilot's HUD; M-2000C: the VTB), looked at to and fro: once both are
+// known, the window is there at once on either.
+inline void ToAndFro() {
+  struct Case {
+    const char* name;
+    uint32_t px;
+    double fov, az, el;
+  };
+  for (const Case& k : {Case{"60 deg beside, 1000 px", 1000, 36, 60, 0}, Case{"28 deg below, 1200 px", 1200, 30, 0, -28}, Case{"60 deg beside, 2000 px", 2000, 48, 60, 0}}) {
+    Sim s;
+    const float t = static_cast<float>(std::tan(k.fov / 2 * kDeg));
+    s.g = {k.px, k.px, {-t, t, t, -t}};
+    const std::array<double, 2> other{k.az, k.el};
+    const double mid = -13.8;  // the HUD's middle
+    s.pitch = mid, s.horizon = false;
+    for (int i = 0; i < 600; ++i) s.Frame(0, 0, &other);
+    int worst = 0;
+    for (int turn = 0; turn < 6; ++turn) {
+      s.pitch = mid + k.el;
+      int bad = 0;
+      for (int i = 0; i < 90 + 45 * (turn & 1); ++i) bad += !s.Frame(k.az, 0, &other) && turn;  // (the first time it is learnt)
+      s.pitch = mid;
+      for (int i = 0; i < 90 + 45 * (turn & 1); ++i) bad += !s.Frame(0, 0, &other);
+      printf("     there and back, a display %s: missing %d frames\n", k.name, bad);
+      worst = std::max(worst, bad);
+    }
+    char what[200];
+    sprintf_s(what, "sharp HUD, a second display %s, looked at to and fro: whole at once on both (%d frames missing)", k.name, worst);
+    Check(worst == 0, what);
+    // DCS centred anew in the same view (one HUD): whole again, looking about.
+    Sim r;
+    r.g = s.g, r.pitch = mid, r.horizon = false;
+    for (int i = 0; i < 600; ++i) r.Frame(0, 0);
+    for (int i = 0; i < 90; ++i) r.Frame(30, 0);
+    int first = -1, bad = 0;
+    for (int i = 0; i < 900; ++i) {
+      const bool ok = r.Frame(30 + (i < 200 ? 0 : 5 * std::sin(i * 0.02)), 30);
+      if (ok && first < 0) first = i;
+      if (first >= 0) bad += !ok;
+    }
+    // A look at the old place, empty now: the HUD is whole again at once.
+    for (int i = 0; i < 90; ++i) r.Frame(-15, 30);
+    for (int i = 0; i < 60; ++i) bad += !r.Frame(30, 30);
+    sprintf_s(what, "sharp HUD, DCS centred 30 deg to the side in a view of %u px: whole again (frame %d), never cut after (%d frames)", k.px, first, bad);
+    Check(first >= 0 && first < 120 && bad == 0, what);
+  }
+}
+
 inline void Run() {
   printf("-- Sharp HUD: where the HUD is --\n");
   Behind();
   Recentred();
+  ToAndFro();
 }
 
 }  // namespace hudplace

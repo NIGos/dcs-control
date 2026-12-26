@@ -584,11 +584,18 @@ struct ProjCache {
   uint32_t W = 0, H = 0;
   bool ok = false;
 };
+// A learnt field put aside (LearnStats): where a second collimated display is, or the HUD before DCS was centred anew.
+struct Place {
+  Cone col, rec;
+  AgedCone colAge, recAge;
+};
 struct Field {
   Cone col;              // the collimated field (R101: the long aging field's current extent)
   Cone rec;              // R101: the recent aging field's current extent (the fallback's)
   AgedCone colAge, recAge;
   int moved = 0;         // observations in a row that do not touch the long field (kMoved: the HUD is elsewhere now)
+  Place other;           // the field before the last move
+  ProjCache pcO;         // its projection
   bool recent = false;   // R101: the window comes from the recent field (the long one overflowed, even the HUD alone)
   int recFit = 0;        // frames in a row the long field's HUD fitted while recent
   // R101: the sides the frame's window / view showed (SideMask), long and recent, for the read-back's aging
@@ -781,6 +788,11 @@ inline WinOut DecideWindow(Field& L, const Pose& pose, uint32_t W, uint32_t H, u
   } else {
     L.visL = SideVis{};
   }
+  if (!col.ok && L.other.col.ok && pose.ok) {  // looking at the other place: its window at once, symbols there or not
+    SideVis vis;
+    col = ProjectCached(L.pcO, L.other.col, pose, W, H, vis);
+    if (col.ok) L.visL = vis, L.lastOk = false;
+  }
   const Box hel = noHelmet ? Box{} : placed ? HelmetPlaced(L, frame, pose, W, H) : HelmetExtent(L, frame);
   if (!col.ok && !hel.ok) {
     L.hold = Hold{};
@@ -917,8 +929,21 @@ struct LearnCount {
 };
 // DCS centred anew (or the headset) puts the HUD elsewhere in the tracking space. Joined with the old place the field
 // grew past the window's capacity, for the mission. This many observations in a row beside the field, each asking for the
-// next scan, and it starts again from where the HUD is.
+// next scan, and it starts again from where the HUD is. The old field is kept beside it (Field::other): the aircraft may
+// have a second collimated display (C-130J: the copilot's HUD, M-2000C: the VTB), and symbols seen there take it up again.
 constexpr int kMoved = 4;
+inline bool Touches(AngBox b, const Cone& c) {
+  if (!c.ok) return false;
+  NearBox(b, (c.az0 + c.az1) / 2);
+  return b.az0 <= c.az1 && b.az1 >= c.az0 && b.el0 <= c.el1 && b.el1 >= c.el0;
+}
+// The learnt field and the other one change places.
+inline void SwapPlaces(Field& L) {
+  std::swap(L.col, L.other.col), std::swap(L.rec, L.other.rec);
+  std::swap(L.colAge, L.other.colAge), std::swap(L.recAge, L.other.recAge);
+  L.recent = false, L.recFit = 0;
+  for (int a = 0; a < 2; ++a) L.lean[a] = 0, L.covLo[a] = L.covHi[a] = false;
+}
 // Learning from a read-back view (pure). Returns the view's alpha verdict (AlphaViewVerdict, 0 without a window).
 inline int LearnStats(Field& L, const StatMeta& m, const uint32_t* s, LearnCount& n) {
   // R101: every observation goes into both aging fields (the accumulation's with the window's sides, the scan's with the
@@ -927,7 +952,7 @@ inline int LearnStats(Field& L, const StatMeta& m, const uint32_t* s, LearnCount
   bool obs = false;
   double about = (L.col.az0 + L.col.az1) / 2;
   AngBox boxes[2];
-  bool touches = !L.col.ok;
+  bool touches = !L.col.ok, there = false;
   for (int i = 0; i < 2; ++i) {
     AngBox& b = boxes[i];
     b = m.angOk ? DecodeAng(s + (i ? kStScanAng1 : kStAng1))
@@ -937,19 +962,23 @@ inline int LearnStats(Field& L, const StatMeta& m, const uint32_t* s, LearnCount
     if (L.col.ok || obs) NearBox(b, about);
     about = (b.az0 + b.az1) / 2;
     obs = true;
-    touches = touches || (b.az0 <= L.col.az1 && b.az1 >= L.col.az0 && b.el0 <= L.col.el1 && b.el1 >= L.col.el0);
+    touches = touches || Touches(b, L.col);
+    there = there || Touches(b, L.other.col);
   }
   if (obs && touches) {
     L.moved = 0;
+  } else if (obs && there) {
+    L.moved = 0;
+    SwapPlaces(L);
+    for (AngBox& b : boxes)
+      if (b.ok) NearBox(b, (L.col.az0 + L.col.az1) / 2);
   } else if (obs && ++L.moved < kMoved) {
     obs = false;
     L.scanReq = true;
   } else if (obs) {
     L.moved = 0;
-    L.colAge = L.recAge = AgedCone{};
-    L.col = L.rec = Cone{};
-    L.recent = false, L.recFit = 0;
-    for (int a = 0; a < 2; ++a) L.lean[a] = 0, L.covLo[a] = L.covHi[a] = false;
+    L.other = Place{};
+    SwapPlaces(L);
   }
   for (int i = 0; obs && i < 2; ++i) {
     const AngBox& b = boxes[i];

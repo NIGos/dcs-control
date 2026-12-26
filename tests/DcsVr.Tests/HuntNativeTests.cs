@@ -30,6 +30,14 @@ static class HuntNativeTests
             Require(Share(Key(120000, 1, 0)) is { SecondsNative: 480 }, "Native to the end of the log");
             Require(Share(Key(120000, 0, 1), Second(121000)) is { SecondsNative: 120 or 121, Seconds2x: 1 }, "started in Native");
             Require(Share() is null, "no key and no second: nothing known");
+            // A mode picked in the app: bits 1 = 3x, 2 = Auto, 4 = Native. It ends the key's choice.
+            static string App(int ms, int now, int before) => $"seq=1 ms={ms}.500 tid=1 phase=I op=live_settings result=228 dur_us=0 a={now} b={before} c=0";
+            Require(Share(Second(1000), Key(100000, 1, 0), App(200000, 1, 0), Second(201000)) is { SecondsNative: 100, Seconds2x: 2, LiveChanges: 1 }, "the key to Native, then 3x in the app");
+            Require(Share(Second(1000), App(100000, 4, 0), App(250000, 0, 4), Second(251000)) is { SecondsNative: 150, Seconds2x: 2 }, "Native in the app, and back");
+            Require(Share(App(120000, 1, 4), Second(121000)) is { SecondsNative: 120 or 121 }, "started in Native, 3x picked in the app");
+            Require(Share(Key(100000, 0, 1), App(200000, 1, 4), Second(201000)) is { SecondsNative: 100 or 101 }, "started in Native, left by the key before the app's change");
+            Require(Share(Key(100000, 1, 0), App(200000, 4, 0)) is { SecondsNative: 500 }, "Native in the app while the key had it");
+            Require(LastFlight.OfxrKeep(App(1, 4, 0)) && !LastFlight.OfxrKeep(App(1, 4, 0).Replace("result=228", "result=1")), "the app's change reaches the parser");
             var profile = new VrProfile { FrameGen = FrameGeneration.Nvidia, FrameGenFactor = VrProfile.FrameGenNative, DiagnosticRecorder = true };
             var flight = new FlightSummary(DateTimeOffset.Now.AddMinutes(-10), DateTimeOffset.Now, true, null, null, null, null, null, null, null, FramegenLog: true);
             RanRow Row(VrProfile p, FlightSummary f) => Diagnostics.ConfiguredVsRan(p, f, null, null, null, null, null, null).Single(r => r.ToString().Contains("Frame generation (OFXR)", StringComparison.Ordinal));
