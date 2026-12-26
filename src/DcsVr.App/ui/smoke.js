@@ -203,9 +203,9 @@ window.runWebSmoke = async function(userGuide) {
         await replaced('previous'); const back = ui.updates.rollback;
         check('Go back names the version this installation replaced',back.available && !button.disabled && back.version !== ui.state.version && Boolean(back.short) && button.textContent === `Go back to ${back.short}` && text.textContent.includes('put back'));
         button.click();
-        check('Go back asks once, in place, and says in a sentence what happens to DCS and to the settings',button.textContent === `Go back to ${back.short}? Click again` && text.textContent.includes('DCS goes back to stock') && text.textContent.includes('Settings and presets made since are kept and come back when you update again'));
+        check('Go back asks once, in place, and says in a sentence what happens to DCS and to the settings',button.textContent === `Go back to ${back.short}? Click again` && text.textContent.includes('DCS goes back to stock') && text.textContent.includes('Settings changed since stay with this version. Presets made since come back when you update again'));
         document.body.click();
-        check('A click anywhere else takes the question back',button.textContent === `Go back to ${back.short}` && !text.textContent.includes('kept'));
+        check('A click anywhere else takes the question back',button.textContent === `Go back to ${back.short}` && !text.textContent.includes('made since'));
         await ui.request('dcsStatus',{simulate:true}); button.click(); button.click();
         check('Go back is refused while DCS runs',await until(() => text.classList.contains('error') && !ui.updates.rollingBack) && text.textContent.includes('Close DCS'));
         await waitIdle(); await ui.request('dcsStatus',{simulate:false}); ui.state.dcsRunning = false; ui.refreshWorkflow();

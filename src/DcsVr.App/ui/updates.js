@@ -164,7 +164,7 @@ function renderRollback() {
   const committed = going && (Boolean(u?.handedOff) || u?.cancellable === false);
   button.disabled = !r?.available || busy || committed || (Boolean(u?.installing) && !going);
   button.textContent = committed ? 'Going back…' : going ? 'Cancel' : rollbackArmed ? `Go back to ${name}? Click again` : `Go back to ${name}`;
-  const sentence = `DCS goes back to stock and DCS Control restarts as ${r?.short || 'the version before'} with ${r?.fresh ? 'its default settings' : 'the settings you had then'}. Settings and presets made since are kept and come back when you update again, unless a preset with the same name exists by then.`;
+  const sentence = `DCS goes back to stock and DCS Control restarts as ${r?.short || 'the version before'} with ${r?.fresh ? 'its default settings' : 'the settings you had then'}. Settings changed since stay with this version. Presets made since come back when you update again, unless a preset with the same name exists by then.`;
   text.textContent = rollbackError || (going && u.message) || rollbackDone || (!r ? '' : !r.available ? r.reason : rollbackArmed ? sentence : 'The previous version can be put back.');
   text.classList.toggle('error', Boolean(rollbackError));
 }
