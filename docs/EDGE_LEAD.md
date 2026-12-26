@@ -76,7 +76,7 @@ the right eye in the axes of view 0 as DCS draws it. In the engine's camera rows
 | Key | Default | Values | Live |
 |---|---|---|---|
 | ofxr_bridge.ini `[ofxr] edge_lead` | 0 | 0 off, 1 on, 2 calculate and log, turn nothing | yes |
-| `[ofxr] edge_lead_light_ms` | 0 | -30 to 60: how much later (or earlier) the panel lights up than the headset says | yes |
+| `[ofxr] edge_lead_light_ms` | 0 | -30 to 60 ms, added to the lead: from the hand-over of a picture to its light | yes |
 | `[ofxr] edge_rim` | 0 (app: 2) | 0 to 4 degrees at each side | off and back on: yes; a new width: next start |
 | Quad Views settings.cfg `dcsvr_edge_rim` | 0 (app: 2) | the same, where Quad Views composes the picture itself (frame generation off) | off and back on: yes |
 
@@ -91,8 +91,9 @@ at the next start.
 ## The forecast
 
 [`edge_lead.hpp`](../native/ofxr/source/include/xrfg/edge_lead.hpp). The head's angular velocity is fitted over the last
-33 ms (calm: 55), with a brake when it slows down, for a lead that is learnt: the median over the last 9 pictures of display
-time told minus time handed over. At most 15 degrees and 720 deg/s.
+33 ms (calm: 55), with a brake when it slows down. It looks ahead to the moment the picture will be handed over, which is
+learnt: display time told minus time handed over is a constant, whatever the cadence (the median of the last 9 pictures). At
+most 15 degrees; a head faster than 720 deg/s is taken for a recentre.
 
 It adds nothing, and the head comes back bit for bit, when
 
