@@ -48,6 +48,8 @@ internal sealed class AppBrowser : Border
     {
         var view = _view; var core = view.CoreWebView2; _bridge = bridge;
         await WebHost.ConfigureAsync(core, bridge);
+        // A window minimised while its browser was being made: there was nothing to put to sleep yet.
+        core.NavigationCompleted += async (_, _) => { if (_minimised && view == _view) await Sleep(true); };
         core.Navigate(WebHost.Address);
         // Later, on the window's thread: the browser must not be taken away inside its own event.
         core.ProcessFailed += (_, e) => { var (kind, reason, code) = (e.ProcessFailedKind, e.Reason, e.ExitCode); Dispatcher.BeginInvoke(() => { if (view == _view) Ended(kind, reason, code); }); };
@@ -101,14 +103,18 @@ internal sealed class AppBrowser : Border
     public async Task Minimised(bool minimised)
     {
         _minimised = minimised;
-        if (Core is { } core)
-            try
-            {
-                if (minimised) { _view.Visibility = Visibility.Hidden; await core.TrySuspendAsync(); }
-                else { core.Resume(); _view.Visibility = Visibility.Visible; }
-            }
-            catch (Exception e) when (e is InvalidOperationException or COMException) { /* Closing or recreating the browser. */ }
+        await Sleep(minimised);
         await _recovery.Recover();
+    }
+    private async Task Sleep(bool asleep)
+    {
+        if (Core is not { } core) return;
+        try
+        {
+            if (asleep) { _view.Visibility = Visibility.Hidden; await core.TrySuspendAsync(); }
+            else { core.Resume(); _view.Visibility = Visibility.Visible; }
+        }
+        catch (Exception e) when (e is InvalidOperationException or COMException) { /* Closing or recreating the browser. */ }
     }
 
     public void Close() { _closed = true; _view.Dispose(); }
