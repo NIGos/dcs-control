@@ -931,7 +931,7 @@ void WarpState() {
   const DWORD top = ptiming::g_topTid.load();
   ptiming::g_topTid = GetCurrentThreadId();
   if (const std::string why = Install(r.d, false); !why.empty()) printf("  %s\n", why.c_str()), Check(false, "ccull state: the observer installs");
-  for (int i = 0; i < 27; ++i) r.Frame();  // the patches are known
+  for (int i = 0; i < 80; ++i) r.Frame();  // the patches are known, and after a deep frame the main shader
   const uint64_t moved0 = r.Take().stMoved;
   for (int i = 0; i < 70; ++i) r.Frame();
   Acc a = r.Take();
