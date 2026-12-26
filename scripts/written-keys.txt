@@ -365,6 +365,8 @@ Ofxr	ofxr	dcs_motion_mask_band
 Ofxr	ofxr	dcs_motion_sky_occlusion
 Ofxr	ofxr	deep_pipeline
 Ofxr	ofxr	diag_vram
+Ofxr	ofxr	edge_lead
+Ofxr	ofxr	edge_rim
 Ofxr	ofxr	enabled
 Ofxr	ofxr	flow_fence_per_eye
 Ofxr	ofxr	flow_input_fill
@@ -434,6 +436,7 @@ PupilShift	PupilShift	VirtualImageM
 QuadViews	exe:DCS	dcsvr_band_match
 QuadViews	exe:DCS	dcsvr_band_match_color
 QuadViews	exe:DCS	dcsvr_edge_match
+QuadViews	exe:DCS	dcsvr_edge_rim
 QuadViews	exe:DCS	dcsvr_far_depth
 QuadViews	exe:DCS	dcsvr_far_depth_preset
 QuadViews	exe:DCS	dcsvr_far_depth_toggle
