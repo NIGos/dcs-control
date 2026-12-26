@@ -444,7 +444,8 @@ void block_torn_reads() {
         }
     });
     block::Entry in{};
-    for (std::int64_t t = 1; t <= 2'000'000; ++t) {
+    // On a busy PC the reader may get its first turn late: until it has read something, within reason.
+    for (std::int64_t t = 1; t <= 2'000'000 || (found < 1000 && t <= 1'000'000'000); ++t) {
         in.displayTime = t;
         const float f = static_cast<float>(t % 1000);
         in.degrees = in.leadMs = in.speedDegS = f;
