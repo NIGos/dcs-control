@@ -219,7 +219,8 @@ static class DeploymentTests
             // options.lua made read-only by the pilot: replaced, and still read-only.
             var file = Make("resilience/Config/options.lua", "old");
             File.SetAttributes(file, File.GetAttributes(file) | FileAttributes.ReadOnly);
-            AtomicFile.WriteText(file, "new");
+            AtomicFile.ForceToDisk = true;  // as in the app: written through to the disk
+            try { AtomicFile.WriteText(file, "new"); } finally { AtomicFile.ForceToDisk = false; }
             Require(File.ReadAllText(file) == "new" && File.GetAttributes(file).HasFlag(FileAttributes.ReadOnly), "read-only kept");
             File.SetAttributes(file, FileAttributes.Normal);
             // Another program holding the file (an antivirus scan) for a moment: the write waits for it.

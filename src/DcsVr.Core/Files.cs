@@ -109,6 +109,10 @@ public static class Hashing
 
 public static class AtomicFile
 {
+    /// <summary>False only in the test suite, whose folders need not outlive a power cut: a write through to the disk
+    /// costs 5-20 ms, and the suite makes thousands.</summary>
+    internal static bool ForceToDisk = true;
+
     /// <param name="durable">Written through to the disk before the rename (the default): false for a status file that
     /// is rewritten often and may be lost in a power cut (CPU Boost's status.json); the replace stays atomic.</param>
     public static void Write(string path, byte[] bytes, bool durable = true) => Write(path, stream => stream.Write(bytes), durable);
@@ -117,6 +121,7 @@ public static class AtomicFile
     /// temporary file: when it throws, nothing is replaced (a copied component whose bytes are checked as they stream).</summary>
     public static void Write(string path, Action<Stream> fill, bool durable = true)
     {
+        durable &= ForceToDisk;
         var directory = Path.GetDirectoryName(Path.GetFullPath(path))!;
         Directory.CreateDirectory(directory);
         var temporary = Path.Combine(directory, ".dcs-vr-" + Guid.NewGuid().ToString("N") + ".tmp");
