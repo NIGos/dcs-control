@@ -2894,8 +2894,9 @@ void head_pose_scenarios(const fs::path& dll, const fs::path& out) {
             const double us = 1e6 / static_cast<double>(fake.qpc_frequency);
             for (int i = 1; i <= 3000; ++i) {
                 const std::int64_t a = hp_qpc();
-                hp_locate(r, t0 + i * frame_ns, views, n);
+                hp_locate(r, t0 + i * frame_ns, views, n, false);
                 const double dt = static_cast<double>(hp_qpc() - a) * us;
+                wait_settings_check(r.layer.module); // the harness's own wait, 20 ms in 1 call of 100: not the layer's time
                 if (i > 100) (publish ? on : off).push_back(dt);  // after the first frames (space and block creation)
             }
             hp_finish(r);
