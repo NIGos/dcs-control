@@ -17,6 +17,11 @@ public sealed record OfxrEventCount(string What, long Count, TimeSpan First, Tim
 /// <param name="WaitKind">The kind of wait most of the waiting samples saw; null without one.</param>
 public sealed record OfxrStalls(long Frames, long Stalled, TimeSpan Time, TimeSpan Running, long SawRunning, long SawReady, long SawWaiting, string? WaitKind);
 
+/// <summary>What Clear edges did (OFXR's edge_lead records, docs/EDGE_LEAD.md), while it was on.</summary>
+/// <param name="Views">Display times DCS asked its views for; <paramref name="Turned"/> of them turned ahead, by <paramref name="MostDegrees"/> at most.</param>
+/// <param name="NoSpaces">The runtime gave no spaces to ask for the head in: nothing is turned.</param>
+public sealed record OfxrEdgeLead(long Views, long Turned, double MostDegrees, bool NoSpaces);
+
 /// <summary>The whole OFXR flight log of the last session (both parts when OFXR rotated it), boiled down for a report.</summary>
 /// <param name="Started">The log's start, local time (from its file name).</param>
 /// <param name="StartMissing">The session's first part is gone: OFXR rotated the log more than once.</param>
@@ -32,7 +37,7 @@ public sealed record OfxrStalls(long Frames, long Stalled, TimeSpan Time, TimeSp
 public sealed record OfxrSessionReport(DateTime? Started, TimeSpan Length, bool StartMissing, bool Closed, int Parts, long Records,
     FramegenShare? Share, int? RefreshHz, long RefreshDrops, long LateFrames, long HandOvers, OfxrEventCount? Busy,
     long OffsetDrops, long OffsetStepsRefused, long OffsetPaused, bool GuardOff,
-    IReadOnlyList<OfxrEventCount> Errors, IReadOnlyList<OfxrEventCount> Warnings, OfxrStalls? Stalls = null);
+    IReadOnlyList<OfxrEventCount> Errors, IReadOnlyList<OfxrEventCount> Warnings, OfxrStalls? Stalls = null, OfxrEdgeLead? EdgeLead = null);
 
 public static partial class Diagnostics
 {
@@ -95,6 +100,7 @@ public static partial class Diagnostics
             into[what] = into.TryGetValue(what, out var e) ? (e.Count + count, e.First, ms) : (count, ms, ms);
         double? firstMs = null; double lastMs = 0; long records = 0, late = 0, handOvers = 0, drops = 0, refused = 0, paused = 0, refreshDrops = 0;
         long busy = 0; double busyFirst = 0, busyLast = 0;
+        OfxrEdgeLead? edges = null, edgesNow = null; // the counts begin again with each change of the keys
         var perSecond = new List<long>();
         long frames = 0, stalled = 0, stalledUs = 0, stalledRunUs = 0, sawRunning = 0, sawReady = 0, sawWaiting = 0;
         var waits = new Dictionary<string, int>(StringComparer.Ordinal);
@@ -142,6 +148,13 @@ public static partial class Diagnostics
                         var kind = WaitText((int)((a >> 8) & 0xFF));
                         waits[kind] = waits.GetValueOrDefault(kind) + 1;
                         break;
+                    case "edge_lead" when result == 1:
+                        edges = edgesNow ?? edges;
+                        edgesNow = (a & 0xFFFF) == 1 ? new(edges?.Views ?? 0, edges?.Turned ?? 0, edges?.MostDegrees ?? 0, (c & 4) != 0) : null;
+                        break;
+                    case "edge_lead" when result == 2 && edgesNow is not null:
+                        edgesNow = new((edges?.Views ?? 0) + (long)(a & 0xFFFFFFFF), (edges?.Turned ?? 0) + (long)(a >> 32), Math.Max(edges?.MostDegrees ?? 0, (b >> 32) / 1000.0), edgesNow.NoSpaces);
+                        break;
                     case "foveated_mode" when result == 2:
                         Add(warnings, "frame generation not applied to a frame", ms);
                         break;
@@ -161,7 +174,7 @@ public static partial class Diagnostics
             busy == 0 ? null : new("busy refusals", busy, TimeSpan.FromMilliseconds(busyFirst), TimeSpan.FromMilliseconds(busyLast)),
             drops, refused, paused, guardOff, List(errors), List(warnings),
             frames == 0 ? null : new(frames, stalled, TimeSpan.FromMicroseconds(stalledUs), TimeSpan.FromMicroseconds(stalledRunUs), sawRunning, sawReady, sawWaiting,
-                waits.Count == 0 ? null : waits.OrderByDescending(w => w.Value).ThenBy(w => w.Key, StringComparer.Ordinal).First().Key));
+                waits.Count == 0 ? null : waits.OrderByDescending(w => w.Value).ThenBy(w => w.Key, StringComparer.Ordinal).First().Key), edgesNow ?? edges);
     }
 
     /// <summary>Windows' reason for a thread's wait (KWAIT_REASON) in words.</summary>
@@ -224,6 +237,9 @@ public static partial class Diagnostics
             Line(stalls.Stalled == 0 ? string.Create(CultureInfo.InvariantCulture, $"Stalled DCS frames: none of {stalls.Frames:N0}.")
                 : string.Create(CultureInfo.InvariantCulture, $"Stalled DCS frames: {stalls.Stalled:N0} of {stalls.Frames:N0} ({100.0 * stalls.Stalled / stalls.Frames:0.0} %), {stalls.Time.TotalSeconds:0.0} s; DCS's render thread ran {100.0 * stalls.Running.Ticks / Math.Max(1, stalls.Time.Ticks):0} % of it; samples: running {stalls.SawRunning}, no free core {stalls.SawReady}, waiting {stalls.SawWaiting}")
                     + (stalls.WaitKind is { } wait ? $" (mostly {wait})" : "") + ".");
+        if (report.EdgeLead is { } edges)
+            Line(edges.NoSpaces ? "Clear edges: on, but the headset's runtime gave no way to ask for the head. No view was turned."
+                : string.Create(CultureInfo.InvariantCulture, $"Clear edges: {edges.Turned:N0} of {edges.Views:N0} views turned ahead, by {edges.MostDegrees:0.0} degrees at most."));
         var offset = new List<string> { report.GuardOff ? "guard off" : "guard on" };
         if (report.OffsetDrops > 0) offset.Add("dropped to zero " + Times(report.OffsetDrops));
         if (report.OffsetStepsRefused > 0) offset.Add($"{report.OffsetStepsRefused} steps refused");
