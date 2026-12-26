@@ -526,7 +526,9 @@ void ItemsViewMap() {
   const uint32_t w3[5] = {512, 476, 476, 1176, 1176};
   const bool noLearn5 = !m.Learn(f3, w3, 5);
   const bool sensorOk = m.Lookup(sensor) == 4 && m.Lookup(pR) == 1 && m.learns == 1;
-  // the learnt pairs exchanged (a frame cut between its views): refused, however often
+  // the learnt pairs exchanged (a frame cut between its views): refused, however often, once many frames agreed
+  bool again = true;
+  for (int i = 0; i < 40; ++i) again = m.Learn(f1, w1, 4) && m.learns == 1 && again;
   const uint64_t quad0 = g_quadFrame.load();
   const void* f4[4] = {fL, fR, pL, pR};
   const uint32_t w4[4] = {1176, 1176, 476, 476};
@@ -537,7 +539,7 @@ void ItemsViewMap() {
   const void* f5[4] = {&t[5], &t[6], &t[7], &t[8]};
   const uint32_t w5[4] = {500, 500, 1200, 1200};
   const bool relearn = m.Learn(f5, w5, 4) && m.learns == 2 && m.Lookup(&t[7]) == 2 && m.Lookup(fL) == 4;
-  Check(before && learnt && noLearn3 && skipOk && noLearn5 && sensorOk && noShape && relearn,
+  Check(before && learnt && noLearn3 && skipOk && noLearn5 && sensorOk && again && noShape && relearn,
         "diag: B1 views by depth texture identity: a skipped periphery view leaves focus L / R as views 2 / 3; a sensor "
         "view is other and does not relearn; the pairs exchanged are refused; a resize relearns");
 
@@ -573,7 +575,7 @@ void ItemsViewMap() {
     }
     return 0;
   };
-  ViewMap q1, q2, q3, q4, q5, q6;
+  ViewMap q1, q2, q3, q4, q5, q6, q7;
   const int at = narrow(1628, 1628, 1452, 1452, 200, true, q1);
   const bool roles = q1.Lookup(pL) == 0 && q1.Lookup(pR) == 1 && q1.Lookup(fL) == 2 && q1.Lookup(fR) == 3;
   const bool uneven = narrow(1960, 1824, 1826, 1700, 200, true, q2) > 0 && q2.Lookup(fR) == 3;
@@ -590,10 +592,17 @@ void ItemsViewMap() {
   const uint32_t wn[4] = {1452, 1452, 1628, 1628};
   narrow(1628, 1628, 1452, 1452, 200, true, q6);
   const bool kept = q6.learnt && !q6.Learn(cut, wn, 4) && q6.Lookup(pL) == 0 && q6.Lookup(fL) == 2 && q6.learns == 1;
+  // One cut frame before the narrow one is learnt: taken for a wide one, the pairs the wrong way round, until as many
+  // frames in the right order, also with another cut one between them. A later one changes nothing.
+  narrow(1628, 1628, 1452, 1452, 10, true, q7);
+  const bool wrong = q7.Learn(cut, wn, 4) && !narrow(1628, 1628, 1452, 1452, 10, true, q7) && q7.Learn(cut, wn, 4) && q7.Lookup(pL) == 2;
+  const int back = narrow(1628, 1628, 1452, 1452, 200, true, q7);
+  const bool righted = back > 10 && !q7.Learn(cut, wn, 4) && q7.Lookup(pL) == 0 && q7.Lookup(fR) == 3 && q7.learns == 2;
   g_quadFrame = quad0;
   Check(at > 10 && roles && uneven && refused && stereo && few && kept,
         "diag: B1 views by depth texture identity: focus views narrower than the periphery are learnt after some Quad Views "
         "frames in the same order; four equal widths and stereo are not, and a frame cut between its views changes nothing");
+  Check(wrong && righted, "diag: B1 views by depth texture identity: pairs learnt from one cut frame are put right by the frames after it");
   Check(!learn(1826, 1960, 1700, 1824) && !learn(1960, 1824, 1826, 1700) && !learn(1826, 512, 1960, 1824) &&
             !learn(1826, 1700, 1824, 1960) && !learn(1700, 1700, 1960, 1824) && !learn(1826, 1700, 1960, 1960) &&
             !learn(1700, 1824, 1960, 512) && !learn(0, 0, 0, 0),

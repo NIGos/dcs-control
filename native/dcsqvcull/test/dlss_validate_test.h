@@ -2339,6 +2339,21 @@ void Lifecycle() {
   Check(Count(aLog, "dlss repair: first view") == 4 && Count(aLog, ", periphery): render") == 2 && Count(aLog, ", focus): render") == 2,
         "DLSS lifecycle: one 'first view' line per feature, two periphery and two focus");
 
+  // The low-light gate goes by the periphery: a dark scene with a bright cockpit under the gaze stays dark.
+  const float dark = 1.f / 1024, bright = 1.f;
+  for (const QvFeat& f : a) {
+    const std::vector<uint16_t> t(static_cast<size_t>(f.rw) * f.rh * 4, ToHalf(f.rw == a[2].rw ? bright : dark));
+    g_rig.c->UpdateSubresource(f.color, 0, nullptr, t.data(), f.rw * 8, 0);
+  }
+  for (int i = 0; i < 3; ++i) {  // a view's meter is read two evaluations later, without waiting
+    Frames(rig, {&a[0], &a[1], &a[2], &a[3]}, 1);
+    gpttest::WaitGpuIdle(g_rig.dev, g_rig.c);
+  }
+  const float level = drep::g_gateLevel.load(), all = drep::g_gateLevelAll.load();
+  printf("  scene level %.5f, over all views %.5f\n", level, all);
+  Check(std::fabs(level / dark - 1) < 0.02f && all > 100 * dark,
+        "DLSS lifecycle: the low-light gate's level is the periphery's, however bright the focus");
+
   // ---- mission change: new handles, the old idle; their slots freed on the render thread after 2 s ----
   dlssv::life::NoteMissionEvent();
   StartReportCapture();
