@@ -30,7 +30,12 @@ public static class SofaReader
     public static SofaReadResult Read(string path, string? name = null, string? source = null)
     {
         if (!File.Exists(path)) throw new HrtfConversionException("The SOFA file was not found.");
-        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+        FileStream opened;
+        // Windows' own message quotes the path, often a person's name, and the refusal goes to app.log.
+        try { opened = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        { throw new HrtfConversionException("The SOFA file is open in another program or cannot be read. Close it there and try again."); }
+        using var stream = opened;
         return Read(stream, name ?? Path.GetFileNameWithoutExtension(path), source);
     }
 

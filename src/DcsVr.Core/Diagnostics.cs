@@ -535,6 +535,7 @@ public static partial class Diagnostics
             text = HrtfQuotedNameRegex().Replace(text, m => m.Groups[1].Value + Label(m.Groups[2].Value) + m.Groups[3].Value);
             text = HrtfImportedRegex().Replace(text, m => m.Groups[1].Value + Label(m.Groups[2].Value));
             text = HrtfPathRegex().Replace(text, m => m.Groups[1].Value + Label(m.Groups[2].Value) + m.Groups[3].Value);
+            text = SofaPathRegex().Replace(text, "<SOFA file>");
             foreach (var (regex, label) in Words()) text = regex.Replace(text, label);
             return text;
         };
@@ -578,6 +579,8 @@ public static partial class Diagnostics
     [GeneratedRegex(@"(\bHRTF imported: )([^\r\n(]+?)(?= \(\d+ directions)")] private static partial Regex HrtfImportedRegex();
     // A set's file, in the library or next to the module: hrtf\My ears.dcshrtf (also / and JSON's \\).
     [GeneratedRegex(@"(\bhrtf(?:\\\\|[\\/]))([^\\/:*?""<>|\r\n]+?)(\.dcshrtf\b)", RegexOptions.IgnoreCase)] private static partial Regex HrtfPathRegex();
+    // Where a pilot's own SOFA file is ("The process cannot access the file 'D:\...\x.sofa' ..." in app.log of 0.8.1 and earlier).
+    [GeneratedRegex(@"(?:(?<![A-Za-z])[A-Za-z]:|\\)[\\/][^""<>|\r\n:*?]*?\.sofa\b", RegexOptions.IgnoreCase)] private static partial Regex SofaPathRegex();
 
     private static string Readme(IReadOnlyList<DiagnosticEntry> entries) =>
         $"DCS Control {ProductInfo.VersionAndCommit} diagnostic package, {DateTimeOffset.Now.ToString("yyyy-MM-dd HH:mm zzz", CultureInfo.InvariantCulture)}.\n"

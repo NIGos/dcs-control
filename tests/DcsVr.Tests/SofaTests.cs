@@ -258,6 +258,18 @@ static class SofaTests
             require(Run(out _, out _, path, target, "--bogus") == 1 && Run(out _, out _, path, path) == 1, "bad options");
         });
 
+        test("Import SOFA: a file another program holds is refused without its folder or name, and a path in an older app.log stays out of the package", () =>
+        {
+            Directory.CreateDirectory(Path.Combine(folder, "Jane Sample")); var held = Path.Combine(folder, "Jane Sample", "Jane Sample 2026.sofa"); File.WriteAllText(held, "open");
+            using (new FileStream(held, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite))
+                try { SofaReader.Read(held); throw new Exception("not refused"); }
+                catch (HrtfConversionException e) { require(!e.Message.Contains("Jane", StringComparison.Ordinal) && !e.Message.Contains(Path.GetFileName(folder), StringComparison.Ordinal), e.Message); }
+            var redact = Diagnostics.HrtfNameRedactor(null, null);
+            foreach (var path in new[] { @"D:\HRTF\Jane Sample 2026.sofa", @"D:\\Jane's\\a.b\\ears.sofa", @"\\nas\Jane\ears.SOFA" })
+                require(redact("HRTF import refused: The process cannot access the file '" + path + "' because it is being used.") == "HRTF import refused: The process cannot access the file '<SOFA file>' because it is being used.", redact(path));
+            require(redact("audio: HRTF default, no file at C:\\x.log") == "audio: HRTF default, no file at C:\\x.log", "other text stays");
+        });
+
         test("hrtf-convert: the app's Import SOFA through DcsVr.Cli.exe keeps a valid set with the report; a refused file keeps nothing", () =>
         {
             var cli = System.Reflection.Assembly.GetExecutingAssembly().GetCustomAttributes(typeof(System.Reflection.AssemblyMetadataAttribute), false)
