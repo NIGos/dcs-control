@@ -34,7 +34,7 @@
 - **Light fixes.** City lights, stars and sun glare look the same inside and outside the Quad Views focus area. They correct a bug in DCS and are on by default. See [Light fixes](#light-fixes).
 - **More headsets.** Quad Views, frame generation and DLSS 5 also run on a [SteamVR headset](#steamvr-headset), such as a Bigscreen Beyond, Valve Index, HTC Vive or PlayStation VR2, and on a Quest or Rift with [Meta Quest (Link)](#meta-quest-link). Both are **experimental**.
 - **DLSS 5 model.** With version 310.9 of the DLSS 5 file, **Faster** takes about 40 to 45% less graphics card time than **Original**. See [DLSS 5](#dlss-5).
-- **Less video memory.** **Low-memory frame generation** saves up to about 2 GB, and **Unload the menu hangar** removes DCS's VR menu hangar while you fly. See [Flight helpers](#flight-helpers). On AMD and Intel graphics cards, the multi-threaded shadows and G-buffer use up to about 0.9 GB less.
+- **Less video memory.** **Low-memory frame generation** saves up to about 2 GB, and **Unload the menu hangar** removes DCS's VR menu hangar while you fly. See [Flight helpers](#flight-helpers). On AMD graphics cards, the multi-threaded shadows and G-buffer use far less.
 - **Focus area.** **Move focus with head angle** shifts a fixed focus area as you turn or tilt your head, and **From Pimax Play** also takes over the position you set there. See [Quad Views](#quad-views).
 - **The manual in the app.** The **?** next to a page's title opens it at the section about that page.
 
@@ -299,7 +299,7 @@ The gains of single parts don't add up: the slower of processor and graphics car
 
 Each part looks for the DCS code it needs and stays off when it does not find it, for example after a DCS update. DCS then does that work as usual. When the graphics card is the slower one, the multi-threaded parts step back by themselves.
 
-- **The key in flight** (Alt+Shift+F11; AltGr+Shift+F11 works too) turns all parts off and on: one beep for off, two for on. **Key beeps** turns the sounds off.
+- **The key in flight** (Alt+Shift+F11) turns all parts off and on: one beep for off, two for on. **Key beeps** turns the sounds off.
 - **Status in DCS** says whether DCS loaded the module and which parts run. While shaders are being prepared it shows how far it is (see [the FAQ](#engine-opt-warming-up)).
 - **Prepare shaders in the main menu** (on) does that work after a DCS or app update while you are still in the menu. **Shader compile threads** sets how many threads it uses. **Clear cache** deletes the prepared shaders (only while DCS is closed).
 
@@ -314,7 +314,7 @@ DCS goes first while you fly. Off by default, and undone when DCS exits.
 - **DCS priority**: Above normal (default), Normal or High. High can leave too little processor time for sound, input and headset services.
 - **Move Pimax services** keeps them off the main DCS cores.
 - **Move background apps** runs the programs in your list, such as browsers or OneDrive, on slower cores at lower priority. It also moves Razer programs and SimHaptic off the cores DCS renders on, with their priority unchanged, where the processor has enough other cores.
-- **Administrator rights** lets it move system services too, and SimHaptic when it runs as administrator. Windows asks at launch. DCS still runs under your user account. Turn it on only on a PC whose programs you trust: its helper runs from DCS Control's folder, which any program of your Windows account can change.
+- **Administrator rights** lets it move system services too, and SimHaptic when it runs as administrator. Windows asks at launch. DCS still runs under your user account. Turn it on only on a PC whose programs you trust: any program of your Windows account could change the helper it starts.
 - **At launch on this PC** shows the plan before you launch: which programs, which cores and what needs administrator rights.
 
 DCS needs to have run once on this PC, because the ranking of the cores comes from its log. Until then only DCS's priority changes.
@@ -624,7 +624,7 @@ A preset is a named copy of all your settings: one for day flying, one for night
 
 ### VR add-ons
 
-Other programs that add to VR in every game, such as OpenKneeboard, OpenXR Toolkit, XRNeckSafer or motion compensation, and whether each works with your settings. **Off for DCS** turns one off only when DCS starts from DCS Control; other games keep it. It shows only for programs that allow this. An OpenXR frame generation (OFXR) of your own stays off for DCS in VR; use **Frame generation** under Picture instead. **Keep VectorXR head rotation** is explained in [VectorXR head rotation](#vectorxr-head-rotation).
+Other programs that add to VR in every game, such as OpenKneeboard, OpenXR Toolkit, XRNeckSafer or motion compensation, and whether each works with your settings. **Off for DCS** turns one off only when DCS starts from DCS Control; other games keep it. It shows only for programs that allow this. An OpenXR frame generation (OFXR) of your own stays off for DCS, except with **Optimizations only**; use **Frame generation** under Picture instead. **Keep VectorXR head rotation** is explained in [VectorXR head rotation](#vectorxr-head-rotation).
 
 ### Help
 
