@@ -151,10 +151,10 @@ $keyDll = [ordered]@{
 # block 4 (2026-12-08): the engine key edgepark switches inside stereonr
 $keyDll['dcsqvcull\DcsQvCullPayload.dll']['stereonr'] = @('EdgeRepairLowLightLevel', 'EdgeRepairParkAfter')
 $keyRow = $(if ($DryRun -or $PreflightOnly) { 'WARN' } else { 'FAIL' })
-$names = @($items | ForEach-Object { $_.name })
 # 2026-12-26: a key whose lever left the engine still stands in the payload, in the module's table of retired keys (Get-RetiredKeys): not there.
 . (@($PSScriptRoot, (Join-Path $PSScriptRoot '..\flights') | ForEach-Object { Join-Path $_ 'levers-list.ps1' } | Where-Object { Test-Path -LiteralPath $_ })[0])
 $retired = @(); try { $retired = @(Get-RetiredKeys (([string]$m.commit) -replace '-dirty$', '') | ForEach-Object { ($_ -split '/')[1] }) } catch { Row 'retired keys' $keyRow "which keys this package has retired is not known: $($_.Exception.Message)" }
+$names = @($items | ForEach-Object { $_.name })
 # rig audit 2026-12-08 M8: the Cheeky DLLs the item's profile actually deploys, as the app picks them (ControlService.cs:
 # components\cheeky-focus when UsesQuadFocus = (foveatedDlss or neuralRendering) and quadViews QuadViewsFoveated and
 # quadFocusAdapter, else components\cheeky; none when Cheeky is off). Profile = the pilot's draft (the rig flies the
