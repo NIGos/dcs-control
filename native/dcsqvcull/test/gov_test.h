@@ -934,6 +934,15 @@ void GpuBusy() {
   const bool second = perfmon::KmtSample(&a, &p);
   Check(!first && second && a >= 0 && a <= 100 && (p < 0 || (p >= 0 && p <= 100)),
         "gpu busy (D3DKMT): the first sample primes, the second is a percentage");
+  // The video memory of a second comes from D3DKMT too: DXGI's figures (their own reading, a moment later).
+  perfmon::g_vramSeen = perfmon::VramSeen();
+  perfmon::VramSecond();
+  const perfmon::Vram v = perfmon::ReadVram();
+  const perfmon::VramSeen seen = perfmon::g_vramSeen;
+  auto near64 = [](uint64_t x, uint64_t y) { return (x > y ? x - y : y - x) <= 64ull << 20; };
+  Check(!v.ok || (seen.seconds == 1 && near64(seen.peak, v.usage) && near64(seen.lowest, v.budget)),
+        "video memory (D3DKMT): usage and budget as DXGI gives them");
+  perfmon::g_vramSeen = perfmon::VramSeen();
   printf("     gpu busy: %s 3D engine %.0f%% (this process %.0f%%) on %zu node(s)\n",
          envinfo::Utf8(perfmon::g_ad.desc.Description).c_str(), a, p, perfmon::g_kmt.nodes.size());
   perfmon::Shutdown();
@@ -1893,7 +1902,11 @@ void LinesRun() {
   const bool ad = perfmon::OpenFirstAdapter();
   if (ad) {
     perfmon::LogGpuEnv();
+    perfmon::g_vramSeen = perfmon::VramSeen();
+    perfmon::g_vramSeen.Add(900000ull << 20, 3ull << 20);  // two seconds since the last line
+    perfmon::g_vramSeen.Add(800000ull << 20, 7ull << 20);
     perfmon::LogVram();
+    perfmon::LogVram();  // the next line starts over: no second between them
   }
   perfmon::OnToggle(true);
   perfmon::ToggleTick(perfmon::Now() + 13);
@@ -1977,6 +1990,16 @@ void LinesRun() {
   Check(has("quad views recognised yes") && has("quad views recognised NO (stereo"), "env views line: quad and stereo");
   Check(has("env: DCS ") && has("OpenXR runtime ") && has("streamers/runtimes running: "), "env start line");
   Check(!ad || (has("env: GPU ") && has("driver ") && has("VRAM budget")), "env GPU line (first adapter here)");
+  if (has("vram: DCS uses ")) {
+    // What the readers of the line parse stays in front (tools/vram/vramcount.py).
+    const auto at = text.find("vram: DCS uses "), next = text.find("vram: DCS uses ", at + 1);
+    const std::string line = at == std::string::npos ? "" : text.substr(at, text.find('\n', at) - at);
+    const std::string tail = "; since the last line: peak 900000 MB, lowest budget 3 MB";
+    Check(line.find(" MB local budget (") != std::string::npos && line.find("%), non-local ") != std::string::npos &&
+              line.size() > tail.size() && line.compare(line.size() - tail.size(), tail.size(), tail) == 0 &&
+              next != std::string::npos && text.substr(next, text.find('\n', next) - next).find("peak") == std::string::npos,
+          "vram line: ends with the peak use and the lowest budget of the seconds since the last one");
+  }
   Check(has("toggle: engine OFF; the 10 s before (engine ON)") && has("toggle: the 10 s after (engine OFF"),
         "toggle lines: before and after");
   Check(down == 1 && up == 0 && has("governor: on (") && has("governor: GPU-bound in") && has("-> stage 1") &&

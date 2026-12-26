@@ -13,7 +13,8 @@
 //               short reason, on change (at most every 10 s) and every 60 s
 //   warmup:     shader-variant compile start and end
 //   toggle:     kill switch: the 10 s before and the 10 s after (2 s settle)
-//   vram:       every [Log] VramIntervalSec (60 s): DXGI local budget/usage
+//   vram:       every [Log] VramIntervalSec (60 s): DXGI local budget/usage, then the peak use and the lowest budget
+//               of the seconds since the last line (D3DKMT)
 //   governor:   every stage change, with its evidence
 //
 // GPU busy: the 3D engine nodes' running time (D3DKMTQueryStatistics, the
@@ -158,7 +159,11 @@ struct Kmt {
   using OpenFn = NTSTATUS(APIENTRY*)(D3DKMT_OPENADAPTERFROMLUID*);
   using InfoFn = NTSTATUS(APIENTRY*)(const D3DKMT_QUERYADAPTERINFO*);
   using CloseFn = NTSTATUS(APIENTRY*)(const D3DKMT_CLOSEADAPTER*);
+  using VmFn = NTSTATUS(APIENTRY*)(D3DKMT_QUERYVIDEOMEMORYINFO*);
   QsFn qs = nullptr;
+  VmFn vm = nullptr;
+  CloseFn close = nullptr;
+  D3DKMT_HANDLE adapter = 0;  // open while the memory is sampled (VramSecond)
   bool ok = false;
   LUID luid{};
   std::vector<ULONG> nodes;  // 3D engine nodes (node 0 when the metadata is not available)
@@ -204,16 +209,26 @@ void KmtSetSelf(int kind) {
   g_kmt.selfKind = g_kmt.self ? 0 : 1;
 }
 
-bool KmtOpen(LUID luid) {
+void KmtClose() {
   if (g_kmt.self) CloseHandle(g_kmt.self);
+  if (g_kmt.adapter && g_kmt.close) {
+    D3DKMT_CLOSEADAPTER c{};
+    c.hAdapter = g_kmt.adapter;
+    g_kmt.close(&c);
+  }
   g_kmt = Kmt();
+}
+
+bool KmtOpen(LUID luid) {
+  KmtClose();
   HMODULE g = GetModuleHandleW(L"gdi32.dll");
   if (!g) g = LoadLibraryExW(L"gdi32.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
   if (!g) return false;
   g_kmt.qs = reinterpret_cast<Kmt::QsFn>(GetProcAddress(g, "D3DKMTQueryStatistics"));
   auto open = reinterpret_cast<Kmt::OpenFn>(GetProcAddress(g, "D3DKMTOpenAdapterFromLuid"));
   auto info = reinterpret_cast<Kmt::InfoFn>(GetProcAddress(g, "D3DKMTQueryAdapterInfo"));
-  auto close = reinterpret_cast<Kmt::CloseFn>(GetProcAddress(g, "D3DKMTCloseAdapter"));
+  g_kmt.close = reinterpret_cast<Kmt::CloseFn>(GetProcAddress(g, "D3DKMTCloseAdapter"));
+  g_kmt.vm = reinterpret_cast<Kmt::VmFn>(GetProcAddress(g, "D3DKMTQueryVideoMemoryInfo"));
   if (!g_kmt.qs) return false;
   D3DKMT_QUERYSTATISTICS q{};
   q.Type = D3DKMT_QUERYSTATISTICS_ADAPTER;
@@ -234,11 +249,7 @@ bool KmtOpen(LUID luid) {
       qi.PrivateDriverDataSize = sizeof(m);
       if (info(&qi) == 0 && m.NodeData.EngineType == DXGK_ENGINE_TYPE_3D) g_kmt.nodes.push_back(i);
     }
-    if (close) {
-      D3DKMT_CLOSEADAPTER c{};
-      c.hAdapter = o.hAdapter;
-      close(&c);
-    }
+    g_kmt.adapter = o.hAdapter;
   }
   if (g_kmt.nodes.empty()) g_kmt.nodes.push_back(0);
   g_kmt.luid = luid;
@@ -1237,12 +1248,39 @@ void SampleSecond(double t) {
   TreesByLimitTick(s);  // N4 (trees_by_limit.h)
 }
 
+// The seconds since the last vram line: a short peak, or a budget another program cut for a moment, shows in it.
+struct VramSeen {
+  uint64_t peak = 0, lowest = ~0ull;
+  uint32_t seconds = 0;
+  void Add(uint64_t usage, uint64_t budget) {
+    if (usage > peak) peak = usage;
+    if (budget < lowest) lowest = budget;
+    ++seconds;
+  }
+};
+VramSeen g_vramSeen;
+// Once per second, by the kernel's call and not DXGI's (ReadVram's threading note).
+void VramSecond() {
+  D3DKMT_QUERYVIDEOMEMORYINFO q{};  // hProcess null: this one
+  q.hAdapter = g_kmt.adapter;
+  q.MemorySegmentGroup = D3DKMT_MEMORY_SEGMENT_GROUP_LOCAL;
+  if (g_kmt.vm && g_kmt.adapter && g_kmt.vm(&q) == 0 && q.Budget) g_vramSeen.Add(q.CurrentUsage, q.Budget);
+}
+
+// Readers parse the line's start (tools/vram/vramcount.py, tools/rig/vramguard.ps1): new figures go to its end.
 void LogVram() {
   const Vram v = ReadVram();
-  if (v.ok && v.budget)
-    Log("vram: DCS uses %.0f of %.0f MB local budget (%.0f%%), non-local %.0f MB%s", v.usage / 1048576.0, v.budget / 1048576.0,
-        100.0 * v.usage / v.budget, v.nlUsage / 1048576.0,
-        v.usage * 10 >= v.budget * 9 ? "   <-- near the budget (textures may be demoted or paged)" : "");
+  if (!v.ok || !v.budget) return;
+  char seen[96] = "";
+  if (g_vramSeen.seconds) {
+    g_vramSeen.Add(v.usage, v.budget);
+    snprintf(seen, sizeof(seen), "; since the last line: peak %.0f MB, lowest budget %.0f MB", g_vramSeen.peak / 1048576.0,
+             g_vramSeen.lowest / 1048576.0);
+  }
+  g_vramSeen = VramSeen();
+  Log("vram: DCS uses %.0f of %.0f MB local budget (%.0f%%), non-local %.0f MB%s%s", v.usage / 1048576.0, v.budget / 1048576.0,
+      100.0 * v.usage / v.budget, v.nlUsage / 1048576.0,
+      v.usage * 10 >= v.budget * 9 ? "   <-- near the budget (textures may be demoted or paged)" : "", seen);
 }
 
 // The process's handle and thread counts and private memory, for the perf line: a leak over a long session (a handle
@@ -1405,6 +1443,7 @@ void Tick() {
       g_leverT = t, g_leverPrev = TakeLevers();  // no frames yet or a bench: the window restarts
   }
   const int vramSec = g_cfg.vramIntervalSec;
+  if (vramSec > 0) VramSecond();
   if (vramSec > 0 && g_ad.a3 && t - g_lastVramT >= vramSec) {
     g_lastVramT = t;
     LogVram();
@@ -1424,8 +1463,7 @@ void Shutdown() {
   g_rtTid = 0;
   if (g_ad.a3) g_ad.a3->Release();
   g_ad.a3 = nullptr;
-  if (g_kmt.self) CloseHandle(g_kmt.self);
-  g_kmt.self = nullptr;
+  KmtClose();
 }
 
 }  // namespace perfmon
