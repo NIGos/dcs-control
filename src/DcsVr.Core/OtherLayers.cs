@@ -67,17 +67,22 @@ public static class OtherLayers
     }
 
     /// <summary>A layer the app itself turns off, moves or loads for DCS (VectorXR, Ultraleap, the eye-tracker bridge, the
-    /// pilot's own Quad Views, and a registered Cheeky while the profile loads its own, which turns the registered one
-    /// off): its own settings decide, never <see cref="VrProfile.LayersOffForDcs"/>.</summary>
+    /// pilot's own Quad Views, and a Cheeky or OFXR of the pilot's own that the launch turns off): its own settings decide,
+    /// never <see cref="VrProfile.LayersOffForDcs"/>.</summary>
     public static bool HandledByApp(LayerFact layer, VrProfile profile) =>
         VectorXr.Is(layer) || GazeBridge.IsGazeLayer(layer) || layer.Name is { } name && AppLayers.Contains(name, StringComparer.OrdinalIgnoreCase)
-        || CheekyReplaced(layer, profile);
+        || CheekyReplaced(layer, profile) || OfxrReplaced(layer, profile);
     private static readonly string[] AppLayers = [DeploymentPlanner.QuadViewsLayerName, HandTrackingLayer.LayerName];
     internal const string CheekyLayerName = "XR_APILAYER_CHEEKY_foveated_dlss", OfxrLayerName = "XR_APILAYER_XRFrameBridge_diagnostic";
     /// <summary>A registered Cheeky that the profile's own Cheeky turns off (CHEEKY_OPENXR_LAYER_DISABLE, DeploymentPlanner).</summary>
     private static bool CheekyReplaced(LayerFact layer, VrProfile profile) =>
         string.Equals(layer.Name, CheekyLayerName, StringComparison.OrdinalIgnoreCase) && !profile.Desktop && profile.UsesCheeky
         && string.Equals(DisableVariable(layer), "CHEEKY_OPENXR_LAYER_DISABLE", StringComparison.Ordinal);
+    /// <summary>A registered OFXR that every VR launch turns off (XRFG_DISABLE_OFXR_BRIDGE, DeploymentPlanner), with DCS
+    /// Control's frame generation on or off.</summary>
+    private static bool OfxrReplaced(LayerFact layer, VrProfile profile) =>
+        string.Equals(layer.Name, OfxrLayerName, StringComparison.OrdinalIgnoreCase) && !profile.Desktop
+        && string.Equals(DisableVariable(layer), "XRFG_DISABLE_OFXR_BRIDGE", StringComparison.Ordinal);
 
     /// <summary>The registrations of one layer name (HKLM and HKCU) can be turned off for DCS alone: every one on in Windows
     /// that loads names its disable variable and none is <see cref="HandledByApp"/>. One without the variable would still
@@ -147,6 +152,10 @@ public static class OtherLayers
                 lines.Add(new(name, title, "Loaded where eye tracking needs it.", "ok", false));
             else if (CheekyReplaced(layer, profile))
                 lines.Add(new(name, title, "Its own copy stays off for DCS: DCS Control loads its own.", "ok", false));
+            // Every registration that loads: a second one without the variable would still run beside DCS Control's.
+            else if (group.Where(l => l.LibraryExists).All(l => OfxrReplaced(l, profile)))
+                lines.Add(profile.FrameGen != FrameGeneration.Off ? new(name, title, "Its own copy stays off for DCS: DCS Control loads its own.", "ok", false)
+                    : new(name, title, "Its own copy stays off for DCS. Use Frame generation under Picture instead.", "info", false));
             else
             {
                 var can = CanTurnOff(group, profile);
