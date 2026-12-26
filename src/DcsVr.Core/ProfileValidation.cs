@@ -19,12 +19,12 @@ public static class ProfileValidation
     ], StringComparer.OrdinalIgnoreCase);
 
     /// <summary>The route's own streaming processes, protected like <see cref="BoostProtectedProcesses"/> on that route:
-    /// on Quest 3 VD, Virtual Desktop's streamer (it encodes the image) and its service; over Link, Meta's; on another
-    /// SteamVR headset, SteamVR's.</summary>
+    /// on Quest 3 VD, Virtual Desktop's streamer (it encodes the image) and its service; over Link, Meta's; SteamVR's
+    /// wherever SteamVR shows the image: on another SteamVR headset and on the Pimax through SteamVR.</summary>
     public static IReadOnlyList<string> RouteProtectedProcesses(VrProfile profile) =>
         profile.Desktop ? []
         : profile.OnMetaLink ? ["OVRServer_x64", "OVRServiceLauncher", "OVRRedir"]
-        : profile.OnSteamVrHeadset ? ["vrserver", "vrcompositor", "vrmonitor"]
+        : profile.Runtime == RuntimeKind.SboysSteamVr ? ["vrserver", "vrcompositor", "vrmonitor"]
         : profile.Runtime == RuntimeKind.VirtualDesktop ? ["VirtualDesktop.Streamer", "VirtualDesktop.Service"] : [];
 
     /// <summary>Settles feature combinations that cannot run, exactly like the interface's checklist (resolveFeatures in
@@ -174,7 +174,7 @@ public static class ProfileValidation
                     // Wildcards are matched exactly as at run time, so "D*" or "s*" is refused like "DCS" or "steam".
                     var hit = BoostProtectedProcesses.FirstOrDefault(p => BoostPlanner.MatchesProcessName(name, p));
                     if (hit is null && RouteProtectedProcesses(profile).FirstOrDefault(p => BoostPlanner.MatchesProcessName(name, p)) is { } stream)
-                        Error("boost-vd-stream", $"{feature} cannot {label} '{name}': {stream} {(profile.OnSteamVrHeadset ? "shows the image in the headset" : "streams the image to the Quest")}. Remove it from {list}.");
+                        Error("boost-vd-stream", $"{feature} cannot {label} '{name}': {stream} {(profile.Runtime == RuntimeKind.SboysSteamVr ? "shows the image in the headset" : "streams the image to the Quest")}. Remove it from {list}.");
                     else if (hit is not null)
                         Error("boost-launcher", (string.Equals(hit, name, StringComparison.OrdinalIgnoreCase)
                             ? $"{feature} cannot {label} {name}: it "

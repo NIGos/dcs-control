@@ -603,6 +603,13 @@ static class HeadsetTests
                 // Its own streaming or compositor processes are not to be ended by CPU Boost.
                 Require(ProfileValidation.RouteProtectedProcesses(route).Count == 3 && ProfileValidation.RouteProtectedProcesses(route with { Desktop = true }).Count == 0, name + ": protected processes");
             }
+            // SteamVR shows the image on both of its routes: a SteamVR headset, and Pimax through SteamVR.
+            var sboys = new VrProfile { Runtime = RuntimeKind.SboysSteamVr, QuadViews = QuadProvider.QuadViewsFoveated, CpuBoost = true, BoostMoveBackgroundApps = true, FreeVram = true };
+            Require(!sboys.OnSteamVrHeadset && ProfileValidation.RouteProtectedProcesses(sboys).SequenceEqual(ProfileValidation.RouteProtectedProcesses(steam)) && ProfileValidation.RouteProtectedProcesses(sboys).Contains("vrserver")
+                && !ProfileValidation.RouteProtectedProcesses(sboys with { Runtime = RuntimeKind.Pimax }).Contains("vrserver"), "Pimax through SteamVR: SteamVR's processes are protected too");
+            foreach (var listed in new[] { sboys with { BoostBackgroundApps = ["vrcompositor.exe"] }, sboys with { FreeVramApps = ["vrserver"] } })
+                Require(ProfileValidation.Validate(listed).Single(i => i.Code == "boost-vd-stream") is { Severity: IssueSeverity.Error } refused && refused.Message.Contains("shows the image in the headset"), "listed by hand: refused with the reason");
+            Require(!ProfileValidation.Validate(sboys).Any(i => i.Code == "boost-vd-stream"), "the default lists name none of them");
             // The marks go with their route.
             Require(ProfileValidation.ResolveFeatures(steam with { Runtime = RuntimeKind.Pimax }) is { SteamVrHeadset: false } && ProfileValidation.ResolveFeatures(link with { Runtime = RuntimeKind.Pimax }) is { MetaLink: false }
                 && ProfileValidation.ResolveFeatures(link with { QuestPro = true }) is { QuestPro: false, MetaLink: true }, "a mark off its route is cleared");
