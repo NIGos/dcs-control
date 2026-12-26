@@ -103,7 +103,7 @@ if ($Component -eq 'cheeky') {
 if ($timingSkip -and @(Get-CtestTimingTests ($testOptions + @('-L', 'alone'))).Count) { return }   # timing tests not run: nothing recorded
 if ($Component -ne 'cheeky') { Save-NativeTestsPassed $nativeBuild $testFingerprint; return }
 # Not run: what ctest skipped, and the tests left out above (every overlay test shows a window). release-gates.ps1 asks for each.
-$notRun = @(Get-TestSkips $testLines) + @(& $ctest --test-dir $nativeBuild -N --no-tests=error -R '[Oo]verlay' | ForEach-Object { if ($_ -match '^\s*Test\s+#\d+:\s+(\S+)') { "SKIP $($Matches[1]) (excluded)" } })
+$notRun = @(Get-TestSkips $testLines) + @(& $nativeWrapper ctest --test-dir $nativeBuild -N --no-tests=error -R '[Oo]verlay' | ForEach-Object { if ($_ -match '^\s*Test\s+#\d+:\s+(\S+)') { "SKIP $($Matches[1]) (excluded)" } })
 if ($LASTEXITCODE -ne 0) { throw 'ctest did not list the tests left out.' }
 $notRun = if ($notRun.Count) { $notRun -join '; ' } else { 'none' }
 if ($notRun -ne 'none') { Write-Warning "Cheeky tests not run, recorded in the build stamp: $notRun" }

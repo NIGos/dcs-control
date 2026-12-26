@@ -16,9 +16,10 @@ try {
     Write-File 'scripts/cheeky-stereo-runtime.py' ''
     Write-File 'scripts/layer-source.ps1' "function Get-CheekyLayer { 'cheeky' }`nfunction Get-LayerSourceDrift { if (Test-Path -LiteralPath '$ws/drift') { 'different: src/a.cpp' } }"
     Write-File 'scripts/quiet-lock-gate.ps1' "function Get-TimingSkipReason { }`nfunction Get-CtestTimingTests { }`nfunction Get-CtestGateCode { 0 }"
-    Write-File 'scripts/msvc.cmd' "@echo off`r`nif `"%1`"==`"where`" echo $ws\ctest.ps1`r`nif `"%1`"==`"ctest`" echo 1/1 Test #11: CheekyMixedCalibrationTests ......   Passed    1.00 sec`r`nexit /b 0`r`n"
+    Write-File 'scripts/msvc.cmd' "@echo off`r`nif `"%1`"==`"where`" echo $ws\ctest.ps1`r`nif `"%1`"==`"ctest`" pwsh -NoProfile -File $ws\ctest.ps1 %*`r`nexit /b %errorlevel%`r`n"
     Write-File 'ctest.ps1' @"
 if (`$args -contains '-N') { 'Test project x', '  Test #106: CheekyOverlay-UI', '  Test #107: CheekyOverlay-dx11-sdr', '', 'Total Tests: 2'; exit 0 }
+if (`$args -contains 'MixedCalibration') { '1/1 Test  #11: CheekyMixedCalibrationTests ......   Passed    1.00 sec'; exit 0 }
 Add-Content -LiteralPath '$ws/runs.txt' 'run'
 ' 1/3 Test   #1: CheekyConfigTests ................   Passed    0.02 sec', ' 2/3 Test   #7: DcsObserver-near-block-low .......***Skipped   0.05 sec', ' 3/3 Test   #8: CheekyLoader-race .......   Passed    0.05 sec'
 if (Test-Path -LiteralPath '$ws/fail') { exit 8 }
