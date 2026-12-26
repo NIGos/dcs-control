@@ -40,6 +40,7 @@
 #include "dcsvr_depthwarp.h"
 #include "dcsvr_depth_import.h"
 #include "dcsvr_live.h"
+#include "dcsvr_keys.h"
 #include "dcsvr_threeviews.h"
 #include "dcsvr_bandmatch.h"
 #include "dcsvr_paths.h"
@@ -2964,14 +2965,14 @@ namespace openxr_api_layer {
                 m_dcsvrFarKeyDown = false;
                 return;
             }
-            const auto held = [](int key) { return (GetAsyncKeyState(key) & 0x8000) != 0; };
-            const int mods = (held(VK_CONTROL) ? 1 : 0) | (held(VK_MENU) ? 2 : 0) | (held(VK_SHIFT) ? 4 : 0);
+            const auto mods = dcsvr_keys::ReadModifiers(dcsvr_keys::KeyDown);
             // The key's own press, with the modifiers held at that moment, and at most one switch per 300 ms. Modifier
             // changes while the key is held do not count: Windows' Alt+Shift (input language) flickers the modifier
             // state, which used to read as a second press and switched straight back.
-            const bool down = held(m_dcsvrFarKeyVk);
+            const bool down = dcsvr_keys::KeyDown(m_dcsvrFarKeyVk);
             const auto now = std::chrono::steady_clock::now();
-            if (down && !m_dcsvrFarKeyDown && mods == m_dcsvrFarKeyMods && now - m_dcsvrFarKeyAt >= std::chrono::milliseconds(300)) {
+            if (down && !m_dcsvrFarKeyDown && dcsvr_keys::Match(mods, m_dcsvrFarKeyMods) && now - m_dcsvrFarKeyAt >= std::chrono::milliseconds(300) &&
+                dcsvr_keys::ForDcs(m_dcsvrFarKeyMods, dcsvr_keys::DcsInFront)) {
                 m_dcsvrFarKeyAt = now;
                 m_dcsvrFarKeyOff = !m_dcsvrFarKeyOff;
                 if (!m_dcsvrFarKeyOff) {

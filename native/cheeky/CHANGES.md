@@ -7,7 +7,7 @@ what the sources do not say themselves is written out here.
 |---|---|
 | Quad Views focus pair | `src/dcs_quad_focus_*`, `openxr_layer/openxr_layer.cpp`, `src/hooks.cpp` |
 | Status block, logs | `src/dcs_status_block.hpp`, `src/dcs_trace_ring.hpp`, `src/dcs_log_roll.hpp`, `uevr/runtime.cpp` |
-| DLSS 5 key, live settings | `standalone/dcs_nr_hotkey.hpp`, `uevr/dcs_session_settings.hpp`, `uevr/dcs_live_reload*` |
+| DLSS 5 key, live settings | `standalone/dcs_nr_hotkey.hpp`, `standalone/dcsvr_keys.h`, `uevr/dcs_session_settings.hpp`, `uevr/dcs_live_reload*` |
 | DCS's own focus feature not created | `src/dcs_deferred_feature.inc`, `src/dcs_feature_ledger.inc`, `src/dcs_hold_upscale.hpp` |
 | Transport textures | `src/d3d11_d3d12_transport.cpp`, `src/dcs_vram_probe.hpp` |
 | DLSS 5 area and cost | `src/dlss_nr.cpp`, `src/nr_codec_shader.hpp`, `src/d3d11_d3d12_transport.cpp` |

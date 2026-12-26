@@ -43,6 +43,7 @@
 
 #include "perception_shm.h"
 #include "dcsvr_drs_preset_filter.h"
+#include "dcsvr_keys.h"
 #include "dcsvr_pupil_fov.h"
 #include "gaze_ring.hpp"
 #include "head_pose_publisher.hpp"
@@ -102,11 +103,12 @@ struct Hotkey {
     bool off{}, down{};
     ULONGLONG at{};  // GetTickCount64 of the last switch
 };
-// A switch is the key's own press with exactly its modifiers held at that moment, at most once per 300 ms. Modifier
+// A switch is the key's own press with its modifiers held at that moment (dcsvr_keys.h), at most once per 300 ms. Modifier
 // changes while the key is held never count: Windows' Alt+Shift (input language) flickers the modifier state, which
 // read as a second press and switched straight back.
-bool hotkey_pressed(Hotkey& key, bool held, int mods) {
-    const bool pressed = held && !key.down && mods == key.mods && GetTickCount64() - key.at >= 300;
+bool hotkey_pressed(Hotkey& key, bool held, const dcsvr_keys::Modifiers& mods) {
+    const bool pressed = held && !key.down && dcsvr_keys::Match(mods, key.mods) && GetTickCount64() - key.at >= 300 &&
+        dcsvr_keys::ForDcs(key.mods, dcsvr_keys::DcsInFront);
     if (pressed) key.at = GetTickCount64();
     key.down = held;
     return pressed;
@@ -414,7 +416,7 @@ void update_predict_wanted_locked() {
 }
 
 // The in-flight switches turn the correction (default Ctrl+Shift+F10) or Depth boost (default Alt+Shift+F10) off and
-// on, for A/B comparison in the headset. The modifiers must match exactly, so Ctrl+Alt+Shift+F10 is a different key.
+// on, for A/B comparison in the headset.
 void beep(unsigned frequency, unsigned count = 1) {
     // Beep() blocks for its duration: off the render thread, so the switch itself causes no hitch. The thread holds
     // a reference to this DLL and drops it as it ends, so the loader unloading the layer can't remove its code first.
@@ -437,9 +439,9 @@ void beep(unsigned frequency, unsigned count = 1) {
         FreeLibrary(self);
 }
 
-void poll_hotkey_locked(Hotkey& key, int mods) {
+void poll_hotkey_locked(Hotkey& key, const dcsvr_keys::Modifiers& mods) {
     if (key.vk == 0) { key.down = false; return; }
-    if (hotkey_pressed(key, (GetAsyncKeyState(key.vk) & 0x8000) != 0, mods)) {
+    if (hotkey_pressed(key, dcsvr_keys::KeyDown(key.vk), mods)) {
         key.off = !key.off;
         log("hotkey: %s %s\n", key.name, key.off ? "OFF" : "ON");
         beep(key.off ? key.off_tone : key.on_tone);
@@ -447,15 +449,14 @@ void poll_hotkey_locked(Hotkey& key, int mods) {
 }
 
 void poll_hotkeys_locked() {
-    const auto held = [](int key) { return (GetAsyncKeyState(key) & 0x8000) != 0; };
-    const int mods = (held(VK_CONTROL) ? 1 : 0) | (held(VK_MENU) ? 2 : 0) | (held(VK_SHIFT) ? 4 : 0);
+    const auto mods = dcsvr_keys::ReadModifiers(dcsvr_keys::KeyDown);
     // A feature's keys only while it is on: a profile without it neither switches nor beeps on them (its keys are not
     // checked against DCS's bindings then).
     if (settings.enabled) poll_hotkey_locked(pupil_key, mods); else pupil_key.down = false;
     if (depth_settings.enabled) poll_hotkey_locked(depth_key, mods); else depth_key.down = false;
     // The transition key: gradual <-> predictive, one beep gradual, two beeps predictive.
     if (transition_key.vk == 0 || !depth_settings.enabled) { transition_key.down = false; update_predict_wanted_locked(); return; }
-    if (hotkey_pressed(transition_key, held(transition_key.vk), mods)) {
+    if (hotkey_pressed(transition_key, dcsvr_keys::KeyDown(transition_key.vk), mods)) {
         const auto next = selected_transition() == predictive::Transition::predictive ? predictive::Transition::gradual : predictive::Transition::predictive;
         transition_override = static_cast<int>(next);
         log("hotkey: transition %s\n", predictive::transition_name(next));

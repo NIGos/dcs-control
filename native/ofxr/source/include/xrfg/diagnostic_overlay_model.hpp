@@ -6,6 +6,7 @@
 // block the patched Cheeky runtime publishes in Local\DcsVrControlStatus-<pid>,
 // and this layer's own frame-generation state with application vs output rate.
 
+#include "xrfg/dcsvr_keys.h"
 #include "xrfg/fps_overlay_model.hpp"
 #include <atomic>
 #include <cstddef>
@@ -72,22 +73,26 @@ struct DiagnosticHotkey {
 };
 [[nodiscard]] bool parse_diagnostic_hotkey(std::string_view text, DiagnosticHotkey& hotkey) noexcept;
 [[nodiscard]] std::string diagnostic_hotkey_label(const DiagnosticHotkey& hotkey);
-// The key plus exactly the chosen modifiers, so Alt+Shift+F12 does not fire on
-// Ctrl+Alt+Shift+F12. key_down(virtual_key) reports the physical state.
+// The key plus exactly the chosen modifiers (xrfg/dcsvr_keys.h), so
+// Alt+Shift+F12 does not fire on Ctrl+Alt+Shift+F12.
+// key_down(virtual_key) reports the physical state.
 template<class KeyDown>
 bool diagnostic_hotkey_down(const DiagnosticHotkey& hotkey, KeyDown key_down) {
-    if (!hotkey.virtual_key || !key_down(hotkey.virtual_key)) return false;
-    constexpr unsigned modifier_keys[3]{0x11U /*VK_CONTROL*/, 0x12U /*VK_MENU*/, 0x10U /*VK_SHIFT*/};
-    for (unsigned bit = 0; bit < 3; ++bit)
-        if (key_down(modifier_keys[bit]) != (((hotkey.modifiers >> bit) & 1U) != 0)) return false;
-    return true;
+    return hotkey.virtual_key && key_down(hotkey.virtual_key) &&
+        dcsvr_keys::Match(dcsvr_keys::ReadModifiers(key_down), static_cast<int>(hotkey.modifiers));
+}
+// Whether its press can be meant for the game (dcsvr_keys.h): a simple key or
+// a joystick button only with the game in front, asked of in_front().
+template<class InFront>
+bool diagnostic_hotkey_for_dcs(const DiagnosticHotkey& hotkey, InFront in_front) {
+    return dcsvr_keys::ForDcs(static_cast<int>(hotkey.modifiers), in_front);
 }
 
 // Edge-triggered, session-only visibility. Never persisted.
 class DiagnosticToggle {
 public:
     explicit DiagnosticToggle(bool visible = false) noexcept : visible_(visible) {}
-    // `foreground`: the game owns the foreground window. True when toggled.
+    // `foreground`: the press is the game's (diagnostic_hotkey_for_dcs). True when toggled.
     bool poll(bool down, bool foreground) noexcept {
         const bool pressed = down && !was_down_;
         was_down_ = down;

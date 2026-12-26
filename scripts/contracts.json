@@ -1,5 +1,5 @@
 {
-  "comment": "Shared-memory contract headers between DCS Control's components and the DcsQvCull engine module. Each header has one canonical copy; every copy must be byte-identical to it once CR and a UTF-8 BOM are removed. sha256 is that normalised content's hash. scripts/check-contracts.ps1 checks this; -Update rewrites the hashes from the canonical copies (only after both sides agreed the change).",
+  "comment": "Headers that DCS Control's native components must have alike: the shared-memory contracts with the DcsQvCull engine module, and the rule of the in-flight keys (dcsvr_keys.h). Each header has one canonical copy; every copy must be byte-identical to it once CR and a UTF-8 BOM are removed. sha256 is that normalised content's hash. scripts/check-contracts.ps1 checks this; -Update rewrites the hashes from the canonical copies (only after both sides agreed the change).",
   "contracts": [
     {
       "name": "dcsvr_perception_shm.h",
@@ -8,6 +8,17 @@
         "native/pupil_shift/perception_shm.h"
       ],
       "sha256": "E26004131F1ACCB1062FFAA47E9AC3710BA7D704D6489BF22EFC4E0B896D7BAE"
+    },
+    {
+      "name": "dcsvr_keys.h",
+      "canonical": "native/dcsqvcull/src/dcsvr_keys.h",
+      "copies": [
+        "native/pupil_shift/dcsvr_keys.h",
+        "native/quadviews/dcsvr_keys.h",
+        "native/ofxr/source/include/xrfg/dcsvr_keys.h",
+        "native/cheeky/source/standalone/dcsvr_keys.h"
+      ],
+      "sha256": "A06FFC808FBAA21E6076317738B69B3C19A64B16E76647393FC7905AA6F147AF"
     },
     {
       "name": "dcsvr_cockpit_mask.h",

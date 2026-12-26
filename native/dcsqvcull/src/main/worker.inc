@@ -438,7 +438,7 @@ DWORD WINAPI WorkerThread(void*) {
     // Small RT 2 (config.inc kSr2ClRelease): recorder lists still queued (a recorder turned off, its workers idle) are
     // released here at the latest; a pool worker's job end takes them first in flight. One relaxed load when empty.
     defrec::DrainRetired(defrec::kDrainTick);
-    const HeldKeys keys = ReadKeys(g_cfg, po, &KeyDown);  // PerceptionOnly: the cockpit ipd toggle only
+    const HeldKeys keys = ReadKeys(g_cfg, po);  // PerceptionOnly: the cockpit ipd toggle only
     bool k9 = keys.f9;
     bool k10 = keys.f10;
     bool k11 = keys.f11;
@@ -482,7 +482,7 @@ DWORD WINAPI WorkerThread(void*) {
     fC = kC;
     {  // R42: [Color] ModeKey (default off, e.g. 120:6 = Alt+Shift+F9) cycles the colour mode: off -> Fix -> Enhanced -> off
       static bool fK = false;
-      const bool kK = g_colorKeyVk > 0 && KeyDown(g_colorKeyVk) && ModifiersMatch(g_colorKeyMods);
+      const bool kK = SavedKeyHeld(g_colorKeyVk, g_colorKeyMods);
       if (kK && !fK) {
         const int cur = g_colorKeyMode.load() >= 0 ? g_colorKeyMode.load() : g_colorCfg.mode;
         const int next = (cur + 1) % 3;

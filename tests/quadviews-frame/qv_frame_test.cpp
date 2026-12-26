@@ -7,10 +7,11 @@
 // little narrower than the left one: the warp must run on every frame that has depth (patch 0052). And with the focus
 // views' field of view handed back as DCS can: the next frame's, located while this one was drawn (patch 0054). And with
 // the runtime giving each eye another view from the fifth frame on (the lenses moved), in the same session or in a new one
-// (patch 0055): what is submitted must be the eye's view of that frame.
+// (patch 0055): what is submitted must be the eye's view of that frame. And Far depth's key on a pretend keyboard.
 // Usage: qv_frame_test <layer.dll> <empty folder>          every case, key 0 and key 1, each in a process of its own
 //        qv_frame_test <layer.dll> <folder> <case> <file>  one of them (settings.cfg in <folder>), its result to <file>
 #include "../quadviews-locate/pretend_runtime.h"
+#include "../native/fake_keys.h"
 #include "dcsvr_depth_export.h"
 #include "dcsvr_depthwarp.h"
 
@@ -54,6 +55,7 @@ namespace {
         Back back = Back::Own;
         const char* application = "DCS";
         Lenses lenses = Lenses::Still;
+        bool keys = false;  // Far depth's key is pressed (PressKeys)
     };
 #define COMMON "smoothen_focus_view_edges=0.2\ndcsvr_sharpen_taper=1\n"
     constexpr uint64_t Texels(Size s) { return uint64_t(s.w) * s.h * 8; }
@@ -99,6 +101,7 @@ namespace {
         LENSES(L"a+layers-lenses", LAYERS, true, Lenses::Moved), LENSES(L"b+far-lenses", FAR_DEPTH, true, Lenses::Moved),
         LENSES(L"f+tracked-lenses", STEADY, true, Lenses::Moved), LENSES(L"a+fixed-session", SCENE "force_no_eye_tracking=1\n", false, Lenses::MovedAnew),
         LENSES(L"b+tracked-session", STEADY, true, Lenses::MovedAnew), LENSES(L"a+far-session", FAR_DEPTH, true, Lenses::MovedAnew),
+        {L"a+far-key", FAR_DEPTH "dcsvr_far_depth_toggle=119:6\n", {}, {}, false, 0, "", true, true, Back::Own, "DCS", Lenses::Still, true},
     };
     constexpr int Frames = 9;
     const Case* g_test = nullptr;
@@ -345,6 +348,16 @@ namespace {
         }
     }
 
+    // The key saved as Alt+Shift+F8: AltGr+Shift+F8 in the third frame, then Alt+Shift+F8 in the sixth while another
+    // program's window is in front (the layer switches at most every 300 ms).
+    constexpr const char* KeyStates = "110001111";  // Far depth on (1) or off by its key, frame by frame
+    void PressKeys(int f) {
+        if (f == 2) fake_keys::Hold({VK_LCONTROL, VK_RMENU, VK_LSHIFT, VK_F8});
+        if (f == 3) fake_keys::Hold({}), Sleep(310);
+        if (f == 5) fake_keys::dcs_in_front = false, fake_keys::Hold({VK_LMENU, VK_LSHIFT, VK_F8});
+        if (f == 6) fake_keys::Hold({});
+    }
+
     int One(wchar_t** argv) {
         const Case* test = nullptr;
         for (const Case& c : Cases)
@@ -357,7 +370,7 @@ namespace {
             const std::wstring name(test->name);
             for (const auto& layout : layouts::All)
                 if (name.substr(0, name.find(L'+')) == layout.name) SetEyes(layout, 200);
-            farDepth = test->settings == std::string(FAR_DEPTH);
+            farDepth = test->keys || test->settings == std::string(FAR_DEPTH);
             g_tracker = test->tracked;
             g_gazeValid = true;
         }
@@ -372,6 +385,8 @@ namespace {
         g_endFrame = Submit;
         g_application = test->application;
         const Layer layer = StartLayer(argv[1]);
+        std::string keyStates;
+        if (test->keys) Need(fake_keys::Install(GetModuleHandleW(argv[1])), "the layer's keyboard is the test's");
         GET(xrGetSystem);
         GET(xrEnumerateViewConfigurationViews);
         GET(xrCreateSession);
@@ -507,9 +522,12 @@ namespace {
             XrCompositionLayerProjection projection{XR_TYPE_COMPOSITION_LAYER_PROJECTION, nullptr, 0, (XrSpace)3, 4, submitted};
             const XrCompositionLayerBaseHeader* layers[] = {reinterpret_cast<const XrCompositionLayerBaseHeader*>(&projection)};
             XrFrameEndInfo end{XR_TYPE_FRAME_END_INFO, nullptr, timeOf(f) + (test->back == Back::Unknown ? 3'000'000 : 0), XR_ENVIRONMENT_BLEND_MODE_OPAQUE, 1, layers};
-            if (farDepth) PushDepth(argv[1], located, sizes, uint64_t(f) + 1);
+            if (test->keys) PressKeys(f);
+            // No depth while the key holds it off: the engine stops its copies then.
+            if (farDepth && (keyStates.empty() || keyStates.back() == '1')) PushDepth(argv[1], located, sizes, uint64_t(f) + 1);
             Need(xrEndFrame(session, &end) == XR_SUCCESS, "the frame is submitted");
             if (farDepth) warped += (reinterpret_cast<uint32_t (*)()>(GetProcAddress(GetModuleHandleW(argv[1]), "DcsVr_QuadViewsDisparityStatus"))() & 2) != 0;
+            if (test->keys) keyStates += reinterpret_cast<uint64_t (*)()>(GetProcAddress(GetModuleHandleW(argv[1]), "DcsVr_QuadViewsDisparityStatus2"))() & 1 ? '1' : '0';
             g_context->Flush();
         }
         Need(g_submitted == Frames, "every frame reached the runtime");
@@ -532,7 +550,9 @@ namespace {
             if (farDepth) file << warped << " of " << Frames << " frames with the Far depth warp, focus " << sizes[2].w << "x" << sizes[2].h << " and " << sizes[3].w << "x" << sizes[3].h << "; ";
             file << (g_small ? "an eye's picture is smaller than its view asks for" : "each eye has the pixels its view asks for");
             if (g_other) file << "; a view was submitted that is not the eye's";
-            return file.good() && !g_small && !g_other && g_texels[0] && g_texels[1] && !g_far[0] && !g_far[1] && (!farDepth || warped == Frames) ? 0 : 1;
+            if (test->keys) file << "; Far depth by its key " << keyStates << ", wanted " << KeyStates;
+            const bool warps = test->keys ? keyStates == KeyStates && warped == std::count(keyStates.begin(), keyStates.end(), '1') : !farDepth || warped == Frames;
+            return file.good() && !g_small && !g_other && g_texels[0] && g_texels[1] && !g_far[0] && !g_far[1] && warps ? 0 : 1;
         }
         file.write(reinterpret_cast<const char*>(&live), sizeof(live));
         file.write(reinterpret_cast<const char*>(&left), sizeof(left));

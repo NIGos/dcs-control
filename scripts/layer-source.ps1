@@ -25,7 +25,7 @@ function Get-QuadViewsLayer {
     $root = Split-Path -Parent $PSScriptRoot
     $own = [ordered]@{}
     foreach ($name in 'dcsvr_gaze.h', 'dcsvr_focus_area.h', 'dcsvr_headtrack.h', 'dcsvr_perception.h', 'dcsvr_temporal_cs.hlsl', 'dcsvr_depthwarp.h', 'dcsvr_depthwarp_cs.hlsl', 'dcsvr_coverage_cs.hlsl',
-        'dcsvr_depthwarp_ps.hlsli', 'dcsvr_depth_import.h', 'dcsvr_depth_export.h', 'dcsvr_live.h', 'dcsvr_twolayer_ps.hlsl', 'dcsvr_threeviews.h', 'dcsvr_bandmatch.h', 'dcsvr_bandmatch_cs.hlsl', 'dcsvr_paths.h') {
+        'dcsvr_depthwarp_ps.hlsli', 'dcsvr_depth_import.h', 'dcsvr_depth_export.h', 'dcsvr_live.h', 'dcsvr_keys.h', 'dcsvr_twolayer_ps.hlsl', 'dcsvr_threeviews.h', 'dcsvr_bandmatch.h', 'dcsvr_bandmatch_cs.hlsl', 'dcsvr_paths.h') {
         $own["openxr-api-layer/$name"] = Join-Path $root "native/quadviews/$name"
     }
     [pscustomobject]@{

@@ -121,7 +121,7 @@ void present_frame(IDXGISwapChain* chain, UINT flags) noexcept {
             cheeky::standalone::overlay_set_color_space(chain,color);
         cheeky::standalone::OverlayRuntime ui{attachment, runtime_command, runtime_snapshot,
             active_host == 2 ? "OptiScaler" : "Standalone"};
-        // DCS VR Control: the chosen key toggles DLSS-NR while the game window is in front.
+        // DCS VR Control: the chosen key toggles DLSS-NR.
         static cheeky::standalone::DcsNrHotkey nr_hotkey;
         static const cheeky::standalone::DcsNrHotkeySpec nr_key = [] {
             cheeky::standalone::DcsNrHotkeySpec spec{};
@@ -130,11 +130,8 @@ void present_frame(IDXGISwapChain* chain, UINT flags) noexcept {
             if (length > 0 && length < sizeof(text)) cheeky::standalone::dcs_nr_parse_hotkey(text, spec);
             return spec;
         }();
-        const auto foreground = GetForegroundWindow();
-        DWORD foreground_process{};
-        const bool game_foreground = foreground && GetWindowThreadProcessId(foreground, &foreground_process) &&
-            foreground_process == GetCurrentProcessId();
-        nr_hotkey.poll(cheeky::standalone::dcs_nr_hotkey_down(nr_key, [](unsigned key) { return (GetAsyncKeyState(int(key)) & 0x8000) != 0; }), game_foreground,
+        nr_hotkey.poll(cheeky::standalone::dcs_nr_hotkey_down(nr_key, dcsvr_keys::KeyDown),
+            cheeky::standalone::dcs_nr_hotkey_for_dcs(nr_key, dcsvr_keys::DcsInFront),
             [](std::string& json) {
                 std::vector<char> buffer(32768);
                 if (!runtime_snapshot || !runtime_snapshot(buffer.data(), static_cast<std::uint32_t>(buffer.size()))) return false;

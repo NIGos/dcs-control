@@ -72,6 +72,7 @@
 #include "pupil_math.hpp"  // vector helpers only; the expectations below are computed independently of the layer
 #include "predictive_depth.hpp"  // the main sequence, for the synthetic saccades
 #include "pvr_gaze.hpp"    // the PVR ABI (the fake client's table)
+#include "../../tests/native/fake_keys.h"
 
 namespace fs = std::filesystem;
 using pupil_shift::Vec3;
@@ -2383,7 +2384,7 @@ std::string hp_ini(int publish) {
     return s;
 }
 // fake must be set up first (fake = Fake{}; pose, time_offered, view_fails).
-bool hp_start(const fs::path& dll, const fs::path& out, const std::string& name, int publish, HpRun& r) {
+bool hp_start(const fs::path& dll, const fs::path& out, const std::string& name, int publish, HpRun& r, const std::string& own_ini = {}) {
     scenario_name = name;
     LARGE_INTEGER f{}; QueryPerformanceFrequency(&f);
     fake.qpc_frequency = f.QuadPart;
@@ -2394,7 +2395,7 @@ bool hp_start(const fs::path& dll, const fs::path& out, const std::string& name,
     fs::create_directories(r.folder);
     const fs::path copy = r.folder / "XR_APILAYER_DCSVR_pupil_shift.dll";
     fs::copy_file(dll, copy, fs::copy_options::overwrite_existing);
-    { std::ofstream ini(r.folder / "PupilShift.ini", std::ios::binary); ini << hp_ini(publish); }
+    { std::ofstream ini(r.folder / "PupilShift.ini", std::ios::binary); ini << (own_ini.empty() ? hp_ini(publish) : own_ini); }
     if (!load_layer(copy, r.layer)) { fail("head pose: layer loads"); return false; }
     return true;
 }
@@ -2865,6 +2866,8 @@ void head_pose_scenarios(const fs::path& dll, const fs::path& out) {
     }
 }
 
+#include "harness_keys.inc"
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -3333,6 +3336,8 @@ int main(int argc, char** argv) {
         if (has_sweep120) CHECK(rs120.jumps.size() >= 12, "sweep: a 120 Hz tracker still steps on most saccades of 20 deg and more", static_cast<double>(rs120.jumps.size()), 12, -1);
         if (has_sweep) CHECK(rs.jumps.size() >= rs1.jumps.size() && rs.jumps.size() >= 16, "sweep: lead 0.5 steps on most saccades of 20 deg and more", static_cast<double>(rs.jumps.size()), static_cast<double>(rs1.jumps.size()), -1);
     }
+
+    key_scenarios(dll, out);
 
     // [DlssPreset] IgnoreDriverPreset (Periphery DLSS preset): none of the scenarios above set the key, so nvapi64.dll's
     // export is still NvAPI's own; with the key the layer installs the read-only DRS preset filter at xrCreateInstance

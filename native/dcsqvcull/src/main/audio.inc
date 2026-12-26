@@ -1651,7 +1651,7 @@ void ControlTick() {
     }
   }
   if (g_cfgRead.toggleVk > 0) {
-    const bool k = KeyDown(g_cfgRead.toggleVk) && ModifiersMatch(g_cfgRead.toggleMods);
+    const bool k = SavedKeyHeld(g_cfgRead.toggleVk, g_cfgRead.toggleMods);
     if (k && !L.keyWas) ToggleUser("[Hotkeys] AudioToggle");
     L.keyWas = k;
   }

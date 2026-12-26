@@ -71,6 +71,7 @@
 #include "dcsvr_motion.h"  // R70: its motion-vector companion (R68 Stage 2; cockpit_mask.h writes it)
 #include "dcsvr_symbology.h"  // R95: its symbology emission companion (R89; cockpit_mask.h's symbology.h writes it)
 #include "dcsvr_pupil_fov.h"  // R95: the pupil shift layer's FOV pairs (Dev's header, verbatim; the focus layout)
+#include "dcsvr_keys.h"  // the rule of the in-flight keys, the same text in every native part
 #include "dcsvr_perception_shm.h"  // Perception layer's shared blocks (verbatim copy of perception_shm.h; cockpit_ipd.h reads BoostOut)
 #include "color_grade.h"  // R40: [Color] opt-in post-tonemap grading keys (default 0; pure parts, pass not wired yet)
 #include "color_pass.h"   // R42: [Color] Mode 0/1/2 (off / Fix / Enhanced): tone-map pixel shader swap (default 0)

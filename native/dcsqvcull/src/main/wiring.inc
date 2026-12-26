@@ -474,8 +474,6 @@ bool Install() {
   return true;
 }
 
-bool KeyDown(int vk) { return (GetAsyncKeyState(vk) & 0x8000) != 0; }
-
 // Flips the in-flight kill switch. Refused while a suite or benchmark runs
 // (they toggle the optimizations themselves).
 void ApplyFrameHeap() { frameheap::Install(); }

@@ -8,6 +8,7 @@
 #pragma once
 
 #include "audio_rig.h"  // the fake ed_sound image, the hooked and reference worlds, the frame / block drivers
+#include "../../../tests/native/fake_keys.h"
 
 namespace audiotest {
 
@@ -725,6 +726,28 @@ void Fades() {
            static_cast<unsigned long long>(audio::g_cnt.steady.load()), static_cast<unsigned long long>(audio::g_cnt.passCandidates.load()));
   Check(onset, "audio onset: a voice owned at its creation (P3b) is binaural from its first sample");
   RigDown(q);
+}
+
+// [Hotkeys] AudioToggle on a pretend keyboard: the rule of every in-flight key (dcsvr_keys.h).
+void SwitchKey() {
+  const auto run = [](const char* key, std::initializer_list<int> keys, bool front) {
+    Rig r;
+    const bool up = RigUp(r, (std::string(kIniOn) + "[Hotkeys]\nAudioToggle=" + key + "\n").c_str()) &&
+                    fake_keys::Install(GetModuleHandleW(nullptr));
+    fake_keys::dcs_in_front = front;
+    fake_keys::Hold(keys);
+    Tick();
+    Tick();  // held on: no second switch
+    fake_keys::Hold({});
+    const bool switched = audio::g_userOff.load();
+    RigDown(r);
+    return up && switched;
+  };
+  Check(run("120:6", {VK_LCONTROL, VK_RMENU, VK_LSHIFT, VK_F9}, true) && run("120:7", {VK_LCONTROL, VK_RMENU, VK_LSHIFT, VK_F9}, true) &&
+            run("120:6", {VK_LMENU, VK_LSHIFT, VK_F9}, false) && !run("120:6", {VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_F9}, true) &&
+            run("36:0", {VK_HOME}, true) && !run("36:0", {VK_HOME}, false),
+        "audio key: AltGr is Alt and also reaches a key saved as Ctrl+Alt+Shift; Alt+Shift+F9 works whatever window is in "
+        "front, Home alone only while DCS is");
 }
 
 // Kill switch flag, ED overruns, offline path, budget.
@@ -2326,6 +2349,7 @@ inline void Run(int part = kEverything) {
   SteadyState();
   Fades();
   Config();
+  SwitchKey();
   TwoOutputs();
   TornSnapshot();
   StereoNull();

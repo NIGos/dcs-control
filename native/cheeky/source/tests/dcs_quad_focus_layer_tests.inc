@@ -210,6 +210,14 @@ void dcs_quad_focus_policy_unit_test() {
     require(cheeky::standalone::dcs_nr_hotkey_down(spec, held({123U, 0x11U, 0x10U})), "Ctrl+Shift+F12 not detected");
     require(!cheeky::standalone::dcs_nr_hotkey_down(spec, held({123U, 0x11U, 0x10U, 0x12U})), "Extra Alt accepted");
     require(!cheeky::standalone::dcs_nr_hotkey_down(spec, held({123U, 0x11U})), "Missing Shift accepted");
+    // The rule every in-flight key follows (standalone/dcsvr_keys.h). AltGr: Right Alt with a Left Ctrl of Windows' own.
+    const auto alt_gr_shift_f12 = held({123U, 0xA5U, 0x12U, 0xA2U, 0x11U, 0xA0U, 0x10U});
+    require(cheeky::standalone::dcs_nr_hotkey_down({123U, 6U}, alt_gr_shift_f12), "AltGr+Shift+F12 is not Alt+Shift+F12");
+    require(cheeky::standalone::dcs_nr_hotkey_down({123U, 7U}, alt_gr_shift_f12), "A key saved from AltGr as Ctrl+Alt+Shift+F12 stopped working");
+    require(!cheeky::standalone::dcs_nr_hotkey_down(spec, alt_gr_shift_f12), "AltGr+Shift+F12 fired Ctrl+Shift+F12");
+    const auto behind = [] { return false; };
+    require(cheeky::standalone::dcs_nr_hotkey_for_dcs(spec, behind) && !cheeky::standalone::dcs_nr_hotkey_for_dcs({0x24U, 0U}, behind) &&
+        cheeky::standalone::dcs_nr_hotkey_for_dcs({0x24U, 0U}, [] { return true; }), "Window in front: Ctrl+Shift+F12 needs none, Home needs DCS");
     cheeky::standalone::DcsNrHotkey hotkey;
     std::string state = R"({"settings":{"Enabled":false,"NrEnabled":true}})", sent, logged_text;
     unsigned commands{};
