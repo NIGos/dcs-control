@@ -26,7 +26,8 @@ City lights, stars and sun glare fixed with Quad Views, a faster DLSS 5, and the
   and the half refresh rate lock.
 - **Pimax through SteamVR** uses Sboys 1.3.1, which fixes black screens, a few crashes and the older Pimax P2 headsets. To
   update, press **Download and verify**, then **Install driver** in the Sboys tool.
-- The app tells you when DLSS is off in DCS, when the focus area is very large, and when no gaze arrived from the eye tracker.
+- The app tells you when DLSS is off in DCS, when MSAA in DCS stops Helmet symbols and Sharp HUD, when the focus area is very
+  large, and when no gaze arrived from the eye tracker.
 - Quad Views uses about 40 MB less video memory.
 - Diagnostic packages show long stalls in DCS, whether the headset panel was loaded, and which known tools run as administrator.
 
@@ -34,6 +35,10 @@ City lights, stars and sun glare fixed with Quad Views, a faster DLSS 5, and the
 
 **Frame generation:**
 
+- With Pimax native Quad Views, generated frames had wrong cockpit edges in the right eye's focus area, and helmet symbols
+  and Sharp HUD in the wrong place.
+- After a hitch, the world could stay slightly ahead of or behind your head for up to 30 seconds, mostly on **Auto** with
+  a Pimax.
 - The black rim of the AH-64D's monocle broke into blocks when you turned your head.
 - Changing a setting in flight turned off some picture improvements until DCS was restarted.
 - Changing **Motion resolution** or **Motion in both directions** in flight could freeze the picture.
@@ -41,11 +46,17 @@ City lights, stars and sun glare fixed with Quad Views, a faster DLSS 5, and the
 - The **Smoothness buffer** switched itself off while a kneeboard or panel was open.
 - 3× could stay off for the rest of the flight after one failed start.
 - Fixed 2× and 3× could lose their rhythm after a missed frame on SteamVR and Virtual Desktop.
-- Foveated frame generation could use more video memory for the rest of the flight after one late image.
+- Foveated frame generation at a fixed 2× left out many generated frames while the graphics card was at its limit.
+- Foveated frame generation on a Meta Quest made the focus area too bright with **Native**, and for a moment after a hitch.
 - Foveated frame generation drew the right eye too soft when its image is larger than the left one.
+- Changing a setting could show one black frame, the headset panel could show an old picture, and the smooth mouse cursor
+  came back late after a pause.
 
 **DLSS 5:**
 
+- With DLSS 5 or Foveated Super Resolution, F8 and the Far depth key (Alt+Shift+F8) opened a settings window that took the
+  mouse and keyboard away from DCS. Without Quad Views, Alt+Shift+. and Alt+Shift+/ switched the two features off.
+- With Quad Views, DLSS 5 stopped while the SteamVR dashboard or a headset menu was open.
 - Bright colors lost their hue: the sky turned pale and greenish, and green HUD symbols turned white.
 - The picture was less steady at dusk and at night.
 - Without Quad Views, changes made in flight were shown as applied but did nothing. The DLSS 5 key and **Match brightness** now
@@ -59,25 +70,50 @@ City lights, stars and sun glare fixed with Quad Views, a faster DLSS 5, and the
   (GitHub #85). The size is corrected at the next launch. If that would make your focus area larger, you keep yours.
 - With eyes of different image sizes, as with a lens offset in Pimax Play, the two eyes got different focus areas, and Far
   depth and several performance options did nothing (GitHub #78).
-- Several performance options did nothing with a very large focus area.
+- Several performance options did nothing with a very large focus area, or with a small one such as Pimax Play's
+  **Performance** preset. The focus and periphery DLSS presets did nothing with that small one either, nor with a DCS
+  **Pixel Density** other than 1.
+- With frame generation, Far depth could drop out for moments in fast head turns.
+- At dusk, **Fix canopy and aircraft trails** on **Low light only** switched on and off with where you looked. It now goes by
+  the brightness of the whole view.
 - **Leave out empty terrain items** cost frame time in flight. It now works only while you stand, taxi or hover.
 - **Cull hidden distant trees** kept turning itself on and off on slower graphics cards.
 - Light glare and night blur did not work at very high resolutions (more than 2560 pixels per view).
 - The focus area could jump for a moment after a faulty reading from the eye tracker.
 - The picture and the focus area did not follow when the headset changed its field of view while DCS ran.
-- Turbo mode could freeze DCS for a second or hang it.
-- DCS could hang at the start while the headset was not tracked yet.
+- When video memory ran out for a moment, the picture in the headset could freeze until DCS was restarted, or DCS could
+  close.
+- Turbo mode could freeze DCS for a second or hang it, and made long stutters longer on SteamVR.
+- DCS could hang at the start while the headset was not tracked yet, and freeze or not close when the headset software
+  stopped answering.
 - With Pimax native Quad Views, the app did not notice when Quad View was turned off on a game's page in Pimax Play.
+
+**Video memory:**
+
+- On AMD and Intel graphics cards, the multi-threaded shadows and G-buffer took up to about 0.9 GB more than they need
+  (GitHub #92).
+- Foveated Super Resolution without DLSS 5 kept the video memory of every finished mission until DCS was closed.
+- DLSS 5 without Quad Views and with **Process at render resolution** off used about 75 MB and some graphics card time
+  for nothing.
+- Foveated frame generation could use more video memory for the rest of the flight after one late image.
 
 **App:**
 
 - DCS could close or lose its picture with some overlays, recorders and mods.
+- The setup could fail at its last step when your Windows account name has letters such as Łukasz or Иван: no working
+  shortcuts, and no entry in Settings → Apps.
+- With AltGr, or with another window in front of DCS, some in-flight keys did nothing.
+- DCS Control's window could stay blank until you opened the app again. It now comes back by itself.
 - The **Live** tag was wrong for some headsets and setups, and a new key set in flight said it waits for the next launch.
 - Changes that wait for the next launch disappeared from the list while you fly.
 - Greyed-out settings did not always name what is missing.
 - With **Optimizations only**, In flight showed settings that do nothing there.
 - **Go back** did not work after a setup that was interrupted at the very end and run again.
 - Home did not say that the headset panel is missing when DCS was started without **Launch DCS** (GitHub #90).
+- **Back to stock DCS** could leave a changed DCS setting behind after an interrupted launch, or not put your own `dxgi.dll`
+  (ReShade) back when the file was in use.
+- In some Windows languages, such as Finnish, Thai or Arabic, the app could not tell how DCS was last started. VR add-ons said
+  the wrong thing about Ultraleap, OpenXR Toolkit and a frame generation layer of your own.
 - Diagnostic packages could contain a long PC name.
 
 # 0.8.1 preview
