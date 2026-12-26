@@ -4,8 +4,10 @@
 // noted. The application waits, begins and ends on one thread; waits for the next frame before it ends this one; or waits
 // on a second thread, as DCS does. In every case all frames must end, no call may take long, the runtime's rules must
 // hold, and the times Turbo makes up must be the runtime's own of that frame. Without Turbo every call goes to the runtime
-// from the application's own thread. Each case has a process and a time limit of its own. They run in real time and mostly
-// sleep; at high priority, so that a PC busy with other programs does not hold a call up.
+// from the application's own thread. No frame may be one that SteamVR would lose, also after a frame that took several
+// refreshes. When the headset software hangs in xrWaitFrame, the session must still come to its end, and the wait that
+// comes back later must touch nothing. Each case has a process and a time limit of its own. They run in real time and
+// mostly sleep; at high priority, so that a PC busy with other programs does not hold a call up.
 // Usage: qv_turbo_test <layer.dll> <empty folder>           every case
 //        qv_turbo_test <layer.dll> <folder> <case>          one of them
 #include "../quadviews-locate/pretend_runtime.h"
@@ -43,10 +45,13 @@ namespace {
         int inside = 0;
         bool two = false;                    // two xrWaitFrame at once
         int wrong = 0;                       // calls out of order
+        int lost = 0;                        // frames for a time before the runtime's own of the frame begun before: SteamVR's rule
         std::vector<XrTime> times;           // each frame's, as xrWaitFrame gave it
         std::vector<XrTime> submitted, meant;  // the time each ended frame was submitted for, and the runtime's
         std::vector<std::thread::id> waiters;
         std::string calls;
+        bool hang = false;                   // the next xrWaitFrame does not return
+        int hanging = 0, letGo = 0;          // so far, and those that may after all
     } g;
     XrResult XRAPI_CALL PacedBeginSession(XrSession, const XrSessionBeginInfo*) {
         std::lock_guard lock(g.mutex);
@@ -65,6 +70,14 @@ namespace {
     XrResult XRAPI_CALL PacedDestroySession(XrSession) { return Stop(), XR_SUCCESS; }
     XrResult XRAPI_CALL PacedWait(XrSession, const XrFrameWaitInfo*, XrFrameState* state) {
         std::unique_lock lock(g.mutex);
+        if (g.hang) {
+            g.hang = false;
+            const int own = ++g.hanging;
+            g.changed.wait(lock, [&] { return g.letGo >= own; });
+            state->predictedDisplayTime = 7;
+            state->predictedDisplayPeriod = 3;
+            return XR_SUCCESS;
+        }
         const int session = g.session;
         const auto over = [&] { return !g.running || g.session != session; };
         g.two = g.two || g.inside++ > 0;
@@ -101,6 +114,7 @@ namespace {
         g.ended = g.begun;
         g.submitted.push_back(frame->displayTime);
         g.meant.push_back(g.times[size_t(g.begun) - 1]);
+        if (g.begun > 1 && frame->displayTime < g.times[size_t(g.begun) - 2]) g.lost++;
         return XR_SUCCESS;
     }
 
@@ -138,7 +152,17 @@ namespace {
         const XrFrameEndInfo end{XR_TYPE_FRAME_END_INFO, nullptr, state.predictedDisplayTime, XR_ENVIRONMENT_BLEND_MODE_OPAQUE, 0, nullptr};
         Timed("xrEndFrame", [&] { return g_end(g_session, &end); });
     }
-    void Draw() { std::this_thread::sleep_for(std::chrono::milliseconds(5)); }
+    int g_late = -1;  // the frame that takes several refreshes
+    int g_back = -1;  // the one during which the xrWaitFrame that hung comes back
+    void LetGo() {
+        std::lock_guard lock(g.mutex);
+        g.letGo = g.hanging;
+        g.changed.notify_all();
+    }
+    void Draw(int frame) {
+        if (frame == g_back) LetGo();
+        std::this_thread::sleep_for(std::chrono::milliseconds(frame == g_late ? 110 : 5));
+    }
 
     enum class App {
         Single,  // waits, begins and ends one frame after the other
@@ -151,7 +175,7 @@ namespace {
             for (int i = 0; i < frames; i++) {
                 const XrFrameState state = Wait();
                 Begin();
-                Draw();
+                Draw(i);
                 End(state);
             }
             return;
@@ -160,7 +184,7 @@ namespace {
             XrFrameState state = Wait();
             for (int i = 0; i < frames; i++) {
                 Begin();
-                Draw();
+                Draw(i);
                 const XrFrameState next = i + 1 < frames ? Wait() : state;
                 End(state);
                 state = next;
@@ -198,7 +222,7 @@ namespace {
                 begun++;
                 changed.notify_all();
             }
-            Draw();
+            Draw(i);
             End(state);
         }
         second.join();
@@ -210,7 +234,7 @@ namespace {
         bool turbo;
         App app;
         int rate;  // refreshes per frame
-        enum { Frames, Restart, NewSession, Lock, Swapchain, Quit } kind = Frames;
+        enum { Frames, Late, Restart, NewSession, Lock, Swapchain, Quit, Hang } kind = Frames;
     };
     constexpr Case Cases[] = {
         {L"off", "Turbo off, one thread", false, App::Single, 1},
@@ -224,12 +248,15 @@ namespace {
         {L"second", "Turbo, waiting on a second thread", true, App::Second, 1},
         {L"second-half", "Turbo, waiting on a second thread, half the refresh rate", true, App::Second, 2},
         {L"ahead", "Turbo, a second thread two frames ahead", true, App::Ahead, 1},
+        {L"ahead-late", "Turbo, the same with one frame of 110 ms", true, App::Ahead, 1, Case::Late},
+        {L"late", "Turbo, one thread with one frame of 110 ms", true, App::Single, 1, Case::Late},
         {L"restart", "Turbo, the session ended and begun again", true, App::Single, 1, Case::Restart},
         {L"restart-second", "Turbo, the same with a second thread", true, App::Second, 1, Case::Restart},
         {L"new-session", "Turbo, a new session", true, App::Second, 1, Case::NewSession},
         {L"lock", "Turbo, the second thread waits while the first ends its frame", true, App::Early, 1, Case::Lock},
         {L"swapchain", "Turbo, a swapchain destroyed while Turbo starts", true, App::Early, 1, Case::Swapchain},
         {L"quit", "Turbo, the session destroyed while Turbo starts", true, App::Early, 1, Case::Quit},
+        {L"hang", "Turbo, the headset software hangs in its xrWaitFrame", true, App::Single, 1, Case::Hang},
     };
 
     int One(wchar_t** argv) {
@@ -260,6 +287,7 @@ namespace {
         GET(xrEndSession);
         GET(xrDestroySession);
         GET(xrDestroySwapchain);
+        GET(xrDestroyInstance);
         GET(xrEnumerateViewConfigurationViews);  // the layer resolves what the application asks for, and uses these itself
         GET(xrLocateViews);
         GET(xrWaitFrame);
@@ -284,7 +312,7 @@ namespace {
             Timed("xrBeginSession", [&] { return xrBeginSession(g_session, &beginInfo); });
             {
                 std::lock_guard lock(g.mutex);
-                g.wrong = 0;
+                g.wrong = g.lost = 0;
                 g.waiters.clear();
                 g.calls.clear();
                 g.submitted.clear();
@@ -297,6 +325,8 @@ namespace {
             const size_t ended = g.submitted.size();
             snprintf(text, sizeof(text), "%zu of %d frames ended, %d calls refused, %d out of order, two waits at once: %s", ended, count, g_refused.load(), g.wrong, g.two ? "yes" : "no");
             Check(ended == size_t(count) && g_refused == 0 && g.wrong == 0 && !g.two, text);
+            snprintf(text, sizeof(text), "%d frames for a time before the one the runtime gave the frame before", g.lost);
+            Check(g.lost == 0, text);
             size_t foreign = 0, right = 0, off = 0;
             for (const auto& id : g.waiters) foreign += !g_ids.count(id);
             for (size_t i = 0; i < ended; i++) {
@@ -305,15 +335,38 @@ namespace {
             }
             snprintf(text, sizeof(text), "%zu of %zu waits in the background; %zu of %zu frames for the runtime's time, %zu between two refreshes", foreign,
                      g.waiters.size(), right, ended, off);
-            Check(test->turbo ? foreign * 2 > g.waiters.size() && right * 3 >= ended * 2 : foreign == 0 && right == ended, text);
+            // Not in the cases about something else: after a late frame the times made up are off for a while.
+            const bool even = test->kind != Case::Late && test->kind != Case::Hang;
+            Check(test->turbo ? foreign * 2 > g.waiters.size() && (!even || right * 3 >= ended * 2) : foreign == 0 && right == ended, text);
             if (!test->turbo && test->app == App::Single) {
                 std::string plain;
                 for (int i = 0; i < count; i++) plain += "WBE";
                 Check(g.calls == plain, "the application's calls and no others, in its order");
             }
         };
+        // One frame whose end starts a wait that hangs; then the session goes, its swapchains first.
+        const auto hang = [&] {
+            const XrFrameState state = Wait();
+            Begin();
+            // The wait for this frame is in the background too: not that one, or its end would wait for it.
+            for (bool back = false; !back; std::this_thread::sleep_for(std::chrono::milliseconds(1))) {
+                std::lock_guard lock(g.mutex);
+                g.hang = back = g.waited > g.begun;
+            }
+            End(state);
+            const auto start = Clock::now();
+            g_doing = "xrDestroySwapchain";
+            for (uint64_t chain = 9; chain < 13; chain++) xrDestroySwapchain((XrSwapchain)chain);
+            g_doing = "xrDestroySession";
+            Check(xrDestroySession(g_session) == XR_SUCCESS, "the session is destroyed");
+            const int64_t took = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - start).count();
+            Check(took < 5000 + Long, "four swapchains and the session went in " + std::to_string(took) + " ms");
+        };
         Timed("xrCreateSession", [&] { return xrCreateSession(layer.instance, &sessionInfo, &g_session); });
         switch (test->kind) {
+        case Case::Late:
+            g_late = 20;
+            [[fallthrough]];
         case Case::Frames:
             play(40);
             break;
@@ -370,6 +423,26 @@ namespace {
             std::lock_guard lock(g.mutex);
             Check(g.submitted.size() == 3 && g_refused == 0 && !g.two, "all three frames ended");
             break;
+        }
+        case Case::Hang: {
+            play(6);
+            hang();
+            // It comes back in the next session, with a time of its own.
+            g_back = 5;
+            Timed("xrCreateSession", [&] { return xrCreateSession(layer.instance, &sessionInfo, &g_session); });
+            play(12);
+            // And when the layer is gone.
+            hang();
+            Check(xrDestroyInstance(layer.instance) == XR_SUCCESS, "the instance is destroyed");
+            FreeLibrary(GetModuleHandleW(argv[1]));
+            LetGo();
+            std::this_thread::sleep_for(std::chrono::milliseconds(300));
+            Check(GetModuleHandleW(argv[1]) != nullptr, "the layer's DLL stays for the thread");
+            Check(g_longest < Long, "the longest other call took " + std::to_string(g_longest) + " ms");
+            printf("done\n");
+            fflush(stdout);
+            // The device the layer held goes with the process.
+            TerminateProcess(GetCurrentProcess(), g_failed ? 1 : 0);
         }
         }
         Timed("xrDestroySession", [&] { return xrDestroySession(g_session); });

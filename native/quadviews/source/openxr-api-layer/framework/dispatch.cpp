@@ -79,55 +79,60 @@ namespace openxr_api_layer {
 
             if (XR_SUCCEEDED(apiLayerInfo->nextInfo->nextCreateApiLayerInstance(
                     &dummyCreateInfo, &chainApiLayerInfo, &dummyInstance))) {
-                PFN_xrDestroyInstance xrDestroyInstance;
-                CHECK_XRCMD(apiLayerInfo->nextInfo->nextGetInstanceProcAddr(
-                    dummyInstance, "xrDestroyInstance", reinterpret_cast<PFN_xrVoidFunction*>(&xrDestroyInstance)));
-                PFN_xrGetSystem xrGetSystem = nullptr;
-                CHECK_XRCMD(apiLayerInfo->nextInfo->nextGetInstanceProcAddr(
-                    dummyInstance, "xrGetSystem", reinterpret_cast<PFN_xrVoidFunction*>(&xrGetSystem)));
-                PFN_xrGetSystemProperties xrGetSystemProperties = nullptr;
-                CHECK_XRCMD(apiLayerInfo->nextInfo->nextGetInstanceProcAddr(
-                    dummyInstance,
-                    "xrGetSystemProperties",
-                    reinterpret_cast<PFN_xrVoidFunction*>(&xrGetSystemProperties)));
+                PFN_xrDestroyInstance xrDestroyInstance = nullptr;
+                // Nothing may be thrown out of this DLL. What could not be checked is not requested.
+                try {
+                    CHECK_XRCMD(apiLayerInfo->nextInfo->nextGetInstanceProcAddr(
+                        dummyInstance, "xrDestroyInstance", reinterpret_cast<PFN_xrVoidFunction*>(&xrDestroyInstance)));
+                    PFN_xrGetSystem xrGetSystem = nullptr;
+                    CHECK_XRCMD(apiLayerInfo->nextInfo->nextGetInstanceProcAddr(
+                        dummyInstance, "xrGetSystem", reinterpret_cast<PFN_xrVoidFunction*>(&xrGetSystem)));
+                    PFN_xrGetSystemProperties xrGetSystemProperties = nullptr;
+                    CHECK_XRCMD(apiLayerInfo->nextInfo->nextGetInstanceProcAddr(
+                        dummyInstance,
+                        "xrGetSystemProperties",
+                        reinterpret_cast<PFN_xrVoidFunction*>(&xrGetSystemProperties)));
 
-                // Check the available extensions.
-                PFN_xrEnumerateInstanceExtensionProperties xrEnumerateInstanceExtensionProperties;
-                CHECK_XRCMD(apiLayerInfo->nextInfo->nextGetInstanceProcAddr(
-                    dummyInstance,
-                    "xrEnumerateInstanceExtensionProperties",
-                    reinterpret_cast<PFN_xrVoidFunction*>(&xrEnumerateInstanceExtensionProperties)));
+                    // Check the available extensions.
+                    PFN_xrEnumerateInstanceExtensionProperties xrEnumerateInstanceExtensionProperties;
+                    CHECK_XRCMD(apiLayerInfo->nextInfo->nextGetInstanceProcAddr(
+                        dummyInstance,
+                        "xrEnumerateInstanceExtensionProperties",
+                        reinterpret_cast<PFN_xrVoidFunction*>(&xrEnumerateInstanceExtensionProperties)));
 
-                uint32_t extensionsCount = 0;
-                CHECK_XRCMD(xrEnumerateInstanceExtensionProperties(nullptr, 0, &extensionsCount, nullptr));
-                std::vector<XrExtensionProperties> extensions(extensionsCount, {XR_TYPE_EXTENSION_PROPERTIES});
-                CHECK_XRCMD(xrEnumerateInstanceExtensionProperties(
-                    nullptr, extensionsCount, &extensionsCount, extensions.data()));
+                    uint32_t extensionsCount = 0;
+                    CHECK_XRCMD(xrEnumerateInstanceExtensionProperties(nullptr, 0, &extensionsCount, nullptr));
+                    std::vector<XrExtensionProperties> extensions(extensionsCount, {XR_TYPE_EXTENSION_PROPERTIES});
+                    CHECK_XRCMD(xrEnumerateInstanceExtensionProperties(
+                        nullptr, extensionsCount, &extensionsCount, extensions.data()));
 
-                for (const std::string& extensionName : implicitExtensions) {
-                    const auto matchExtensionName = [&](const XrExtensionProperties& properties) {
-                        return properties.extensionName == extensionName;
-                    };
-                    if (std::find_if(extensions.cbegin(), extensions.cend(), matchExtensionName) != extensions.cend()) {
-                        filteredImplicitExtensions.push_back(extensionName);
-                    } else {
-                        Log(fmt::format("Cannot satisfy implicit extension request: {}\n", extensionName));
-                    }
-                }
-
-                // Workaround: the Vive runtime does not seem to like our flow of destroying the instance
-                // mid-initialization. We skip destruction and we will just create a second instance.
-                if (xrGetSystem && xrGetSystemProperties) {
-                    XrSystemGetInfo getInfo{XR_TYPE_SYSTEM_GET_INFO};
-                    getInfo.formFactor = XR_FORM_FACTOR_HEAD_MOUNTED_DISPLAY;
-                    XrSystemId systemId;
-                    if (XR_SUCCEEDED(xrGetSystem(dummyInstance, &getInfo, &systemId))) {
-                        XrSystemProperties systemProperties{XR_TYPE_SYSTEM_PROPERTIES};
-                        CHECK_XRCMD(xrGetSystemProperties(dummyInstance, systemId, &systemProperties));
-                        if (std::string(systemProperties.systemName).find("Vive Reality system") != std::string::npos) {
-                            xrDestroyInstance = nullptr;
+                    for (const std::string& extensionName : implicitExtensions) {
+                        const auto matchExtensionName = [&](const XrExtensionProperties& properties) {
+                            return properties.extensionName == extensionName;
+                        };
+                        if (std::find_if(extensions.cbegin(), extensions.cend(), matchExtensionName) != extensions.cend()) {
+                            filteredImplicitExtensions.push_back(extensionName);
+                        } else {
+                            Log(fmt::format("Cannot satisfy implicit extension request: {}\n", extensionName));
                         }
                     }
+
+                    // Workaround: the Vive runtime does not seem to like our flow of destroying the instance
+                    // mid-initialization. We skip destruction and we will just create a second instance.
+                    if (xrGetSystem && xrGetSystemProperties) {
+                        XrSystemGetInfo getInfo{XR_TYPE_SYSTEM_GET_INFO};
+                        getInfo.formFactor = XR_FORM_FACTOR_HEAD_MOUNTED_DISPLAY;
+                        XrSystemId systemId;
+                        if (XR_SUCCEEDED(xrGetSystem(dummyInstance, &getInfo, &systemId))) {
+                            XrSystemProperties systemProperties{XR_TYPE_SYSTEM_PROPERTIES};
+                            CHECK_XRCMD(xrGetSystemProperties(dummyInstance, systemId, &systemProperties));
+                            if (std::string(systemProperties.systemName).find("Vive Reality system") != std::string::npos) {
+                                xrDestroyInstance = nullptr;
+                            }
+                        }
+                    }
+                } catch (std::exception& exc) {
+                    ErrorLogText(fmt::format("Optional extensions not checked: {}\n", exc.what()));
                 }
 
                 if (xrDestroyInstance) {
