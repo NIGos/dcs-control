@@ -6,9 +6,9 @@
 >
 > **[☕ Buy me a coffee on Ko-fi](https://ko-fi.com/nigos)** · **[Support me on Patreon](https://www.patreon.com/NIG0sModding)**
 
-**A free, open source Windows app that gives DCS World more frames when your processor is the limit, on a monitor or in any VR headset.** For Pimax and Meta Quest headsets, and now for other SteamVR headsets too, it also runs Quad Views, frame generation and DLSS 5 together plus other stuff (Better Colors, Night Sky & Banding Fixes, 3D Audio, Perceptual Depth Boost, etc.)
+**A free, open source Windows app that gives DCS World more frames when your processor is the limit, on a monitor or in any VR headset.** For Pimax, Meta Quest and SteamVR headsets it also runs Quad Views, frame generation and DLSS 5 together plus other stuff (Better Colors, Night Sky & Banding Fixes, 3D Audio, Perceptual Depth Boost, etc.)
 
-**[Download](https://github.com/NIGos/dcs-control/releases)** · [Video tour](https://youtu.be/-GRmRwiYnNg) (10 min) · [Manual (PDF)](https://github.com/NIGos/dcs-control/releases/download/v0.8.1-preview/DcsControl-0.8.1-User-Manual.pdf) · [User Guide](docs/USER_GUIDE.md) · [Report a problem](docs/USER_GUIDE.md#reporting-a-problem)
+**[Download](https://github.com/NIGos/dcs-control/releases)** · [Video tour](https://youtu.be/-GRmRwiYnNg) (10 min) · [Manual (PDF)](https://github.com/NIGos/dcs-control/releases/download/v0.8.2-preview/DcsControl-0.8.2-User-Manual.pdf) · [User Guide](docs/USER_GUIDE.md) · [Report a problem](docs/USER_GUIDE.md#reporting-a-problem)
 
 ## Does it work for me?
 
@@ -26,9 +26,9 @@ Engine Optimizations work with every headset. The VR features are made for these
 | **Pimax** with Pimax Play | Pimax headset | Quad Views that follow your eyes, frame generation, DLSS 5 |
 | **Pimax** with SteamVR and the Sboys driver | Pimax through SteamVR | The same |
 | **Quest 3** with Virtual Desktop | Meta Quest 3 | Quad Views fixed in the center, frame generation, DLSS 5 |
-| **Quest Pro** with Virtual Desktop | Meta Quest Pro | Quad Views that follow your eyes, frame generation, DLSS 5 (new in 0.8: tell us how it flies) |
-| **Bigscreen Beyond**, Index, Vive, PS VR2, Reverb G2 with the Oasis driver, and others with SteamVR | SteamVR headset | Quad Views fixed in the center, or following your eyes if your headset has eye tracking, frame generation, DLSS 5 (new: tell us how it flies) |
-| **Quest 2, 3, 3S, Pro** or **Rift** with Link cable or Air Link | Meta Quest (Link) | Quad Views fixed in the center, frame generation, DLSS 5 (new: tell us how it flies) |
+| **Quest Pro** with Virtual Desktop | Meta Quest Pro | Quad Views that follow your eyes, frame generation, DLSS 5 |
+| **Bigscreen Beyond**, Index, Vive, PS VR2, Reverb G2 with the Oasis driver, and others with SteamVR | SteamVR headset | Quad Views fixed in the center, or following your eyes if your headset has eye tracking, frame generation, DLSS 5. **Experimental** |
+| **Quest 2, 3, 3S, Pro** or **Rift** with Link cable or Air Link | Meta Quest (Link) | Quad Views fixed in the center, frame generation, DLSS 5. **Experimental** |
 | **Pico 4** | Optimizations only, or [the Quest 3 setting](docs/USER_GUIDE.md#pico-4) | No setting of its own yet |
 | **Varjo**, Windows Mixed Reality without SteamVR, and any other headset | Optimizations only | Your own VR setup stays as it is |
 
@@ -54,14 +54,14 @@ To see your own gain, turn on Engine Optimizations, look at one view and press *
 
 ## Install and first flight
 
-1. Download `DcsControl-0.8.1-preview-Setup.exe` from the [Releases page](https://github.com/NIGos/dcs-control/releases) and open it. It adds the Microsoft components it needs if they are missing.
+1. Download `DcsControl-0.8.2-preview-Setup.exe` from the [Releases page](https://github.com/NIGos/dcs-control/releases) and open it. It adds the Microsoft components it needs if they are missing.
 2. **Monitor, or another headset?** Choose **Optimizations only** in the top bar. **Pimax, Quest or a SteamVR headset?** Choose your headset and start its software.
 3. Turn on **Engine Optimizations** on Home, then try the other features one at a time.
 4. Press **Launch DCS**. With the Steam edition, keep Steam running.
 
 Installing changes nothing in DCS; that happens when you press Launch DCS. Engine Optimizations, DLSS improvements and 3D headphone audio then stay on however you start DCS. The VR features and CPU Boost need the app to start it.
 
-Prefer a portable copy? Unzip `DcsControl-0.8.1-preview-win-x64.zip` and keep the `files` folder next to `DcsControl.exe`. [More about installing](docs/USER_GUIDE.md#install).
+Prefer a portable copy? Unzip `DcsControl-0.8.2-preview-win-x64.zip` and keep the `files` folder next to `DcsControl.exe`. [More about installing](docs/USER_GUIDE.md#install).
 
 ## What it does
 
@@ -71,13 +71,14 @@ Prefer a portable copy? Unzip `DcsControl-0.8.1-preview-win-x64.zip` and keep th
 - **CPU Boost** gives DCS priority and the best cores while it runs.
 - **DLSS improvements** leave fewer trails behind canopy frames, aircraft and lights when DCS uses DLSS, mostly at dusk and at night.
 - **3D headphone audio** lets you hear where a sound comes from.
-- **Flight helpers** free video memory before the flight.
+- **Flight helpers** free video memory before the flight, and use less of it while you fly.
 
 **For Pimax, Meta Quest and SteamVR headsets**
 
 - **Quad Views** draws a sharp focus area and a lighter periphery, which saves graphics card time. With a Pimax, keep Quad Views on in Pimax Play: the app uses the focus area you set there.
 - **Frame generation** on Auto steps in only while DCS can't keep up with the headset. **Sharp HUD** keeps the symbols clean.
 - **DLSS 5** adds NVIDIA's neural rendering to the focus area.
+- **Light fixes** correct city lights, stars and sun glare, which DCS draws differently inside and outside the focus area.
 - **Color, night vision, glare and depth** options make the picture more natural.
 - **The headset panel** shows frame rate, frame generation, DLSS 5 and video memory while you fly.
 
@@ -91,7 +92,7 @@ You can change settings while DCS runs, see how the last flight went, and keep p
 
 - **Windows 10 or 11, 64-bit**, and **DCS World 2.9**, Steam or standalone. Tested on Steam with 2.9.33.31054 and 2.9.34.31370.
 - **Any graphics card** for Engine Optimizations and CPU Boost.
-- **For the VR features**, a Pimax, Quest 3 or Quest Pro set up as in [the table above](#does-it-work-for-me). DLSS 5, Foveated Super Resolution and NVIDIA frame generation need an RTX card; FidelityFX frame generation works on any card.
+- **For the VR features**, a Pimax, Meta Quest or SteamVR headset set up as in [the table above](#does-it-work-for-me). DLSS 5, Foveated Super Resolution and NVIDIA frame generation need an RTX card; FidelityFX frame generation works on any card.
 
 ## Common questions
 
@@ -114,7 +115,7 @@ With 2× frame generation DCS renders 45 frames and the app makes the other 45. 
 Your graphics card or the headset's refresh rate is probably the limit: the app mostly saves processor time. Press **Alt+Shift+F11** with one view in sight to compare.
 
 **Can I keep my own Quad Views or VectorXR?**
-Yes. With **Optimizations only**, your whole VR setup stays as it is. With a Pimax or Quest setting, set **Quad Views** to **Off** to use the Quad-Views-Foveated you installed yourself, and turn on **Keep VectorXR head rotation** for VectorXR's Pivot. [Quad Views](docs/USER_GUIDE.md#quad-views) and [VectorXR](docs/USER_GUIDE.md#vectorxr-head-rotation) in the guide.
+Yes. With **Optimizations only**, your whole VR setup stays as it is. With any other headset setting, set **Quad Views** to **Off** to use the Quad-Views-Foveated you installed yourself, and turn on **Keep VectorXR head rotation** for VectorXR's Pivot. [Quad Views](docs/USER_GUIDE.md#quad-views) and [VectorXR](docs/USER_GUIDE.md#vectorxr-head-rotation) in the guide.
 
 **Can I keep Process Lasso, ReShade or OpenKneeboard?**
 Yes. CPU Boost does a similar job to Process Lasso: let only one of them manage DCS. For ReShade with DLSS 5, choose **Keep it working** when the app asks. The [VR add-ons page](docs/USER_GUIDE.md#vr-add-ons) can turn an add-on off for DCS only.
@@ -129,7 +130,9 @@ More answers: [Troubleshooting and FAQ](docs/USER_GUIDE.md#troubleshooting-and-f
 
 ## What's new
 
-**New in 0.8.1:** a small holiday update with snow in the app until 6 January, and the video tour on the Help page.
+**New in 0.8.2:** city lights, stars and sun glare look the same across the whole Quad Views picture, DLSS 5 has a faster model, and SteamVR headsets and Meta Quest (Link) get the VR features. Frame generation can use up to about 2 GB less video memory, and the manual opens inside the app.
+
+**0.8.1** put the video tour on the Help page.
 
 **0.8.0** brought better performance in heavy scenes, smoother frame generation, a redesigned interface with fewer pages, in-flight settings on one page, presets side by side, and the Quest Pro through Virtual Desktop.
 
