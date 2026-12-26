@@ -33,6 +33,15 @@ static class LiveWaitingTests
             var live = Live(f, draft with { FrameGenFactor = 2 }, inventory);
             Require(live.Applied.Contains("frameGenFactor") && Lead() == "55", live.Message);
         });
+        Test("Live: generated frames that switched are said to be live also while a Quad Views setting waits", () =>
+        {
+            var f = E2e("live-wait-mode"); var draft = Draft("live-wait-mode") with { FrameGenFactor = 3 }; var inventory = E2eInventory(f);
+            Require(f.Service.SyncApplied(draft, inventory).Kind == LaunchSyncKind.Applied, "applied");
+            OfxrSwitches(f);
+            var result = Live(f, draft with { FoveaWidth = draft.FoveaWidth - 0.05, FrameGenFactor = 2 }, inventory);
+            Require(result.Applied.SequenceEqual(["frameGenFactor"]) && result.Waiting.SequenceEqual(["foveaWidth"])
+                && IniFile.Parse(File.ReadAllText(LiveEntry(f, LiveSettings.FlowFile).Path))["ofxr.triple_frame_gen"] == "0", result.Message + " " + string.Join(", ", result.Waiting));
+        });
         Test("Live: Fixed focus or Quad Views off for the next launch leaves Depth boost and the light fixes of the running flight", () =>
         {
             var f = E2e("live-wait-gaze"); var draft = Draft("live-wait-gaze"); var inventory = E2eInventory(f);

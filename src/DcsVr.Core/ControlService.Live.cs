@@ -201,7 +201,11 @@ public sealed partial class ControlService
             var without = TryNonLiveSignature(Revert(liveDraft, applied.Profile, all), live, blocked, ignoreCap);
             if (without is null) fresh.Clear();
             else if (!InstalledComparison.SameSignature(without, planned))
-                fresh = [.. fresh.Where(p => TryNonLiveSignature(Revert(liveDraft, applied.Profile, all.Where(o => o != p)), live, blocked, ignoreCap) is { } one && InstalledComparison.SameSignature(one, without))];
+                fresh = [.. fresh.Where(p => TryNonLiveSignature(Revert(liveDraft, applied.Profile, all.Where(o => o != p)), live, blocked, ignoreCap) is { } one && InstalledComparison.SameSignature(Counted(p, one), Counted(p, without)))];
+            // Generated frames that OFXR switched live are in effect also while Quad Views' file waits for another setting: only
+            // the eye lead in it, which follows the mode, comes with that file.
+            Dictionary<string, string> Counted(string setting, Dictionary<string, string> signature) => setting == "frameGenFactor" && fgMode
+                ? signature.Where(p => !Path.GetFileName(p.Key).Equals(LiveSettings.QuadFile, StringComparison.OrdinalIgnoreCase)).ToDictionary() : signature;
         }
         var inEffect = fromApplied.Union(fromEffect).Where(p => already.Contains(p) || fresh.Contains(p)).ToArray();
         var waiting = fromEffect.Where(p => !fresh.Contains(p)).Union(dormant).ToArray();
