@@ -1,0 +1,39 @@
+using DcsVr.Core;
+
+namespace DcsVr.Tests;
+
+/// <summary>What the app says after a DCS update that changed code the engine module needs, from the module's own lines.</summary>
+static class DcsUpdateTests
+{
+    private const string Build = "2.9.35.40000";
+
+    private static EngineStatus Engine(string name, params string[] lines)
+    {
+        var options = Make(name + "/sg/DCS/Config/options.lua", "options={}");
+        File.SetLastWriteTimeUtc(Make(name + "/sg/DCS/Scripts/DcsQvCull/DcsQvCull.dll", "loader"), DateTime.UtcNow.AddMinutes(-5)); Make(name + "/sg/DCS/Scripts/Hooks/DcsQvCull.lua", "-- hook");
+        Make(name + "/sg/DCS/Scripts/DcsQvCull/DcsQvCull.log", string.Join("\n", ["21:40:32.000 loader: starting payload active_1.dll (generation 1)", "21:40:32.100 env: DCS " + Build + " (dcs.log: x)", .. lines]) + "\n");
+        return EngineOptimizations.Read(options, null, false);
+    }
+
+    public static void Register()
+    {
+        Test("After a DCS update, each engine part whose code changed is named and counted, from the resolver's own line", () =>
+        {
+            const string Why = "VIS_x changed: code differs at +0x12 (Visualizer.dll 0x6b200000)";
+            var status = Engine("resolver-refusals",
+                "21:40:33.000 model allocator: resolve: model allocator slabs off: " + Why + "; not installed",
+                "21:40:33.000 triangle counter: resolve: plain triangle counter off: " + Why + "; not installed",
+                "21:40:33.000 partition weights: resolve: partition weights (GraphSceneObject) off: " + Why + "; skipped",
+                "21:40:33.000 frame heap: resolve: frame heap slabs off: " + Why + "; not installed",
+                "21:40:33.000 resolve: task-queue clock off: ED_clock missing (edCore.dll 0x6b200000); skipped",
+                "21:40:33.000 resolve: split filter off: " + Why + "; +2 resting on them",
+                "21:40:33.000 resolve: cascade cache off: " + Why, "21:40:33.000 cascade cache: GraphicsCore.dll is not the analysed build (x); unavailable",
+                // Neither is a part turned off by this DCS version.
+                "21:40:33.000 resolve: g-buffer counter off: " + Why, "21:40:33.000 resolve: FX constant buffer skip off: DX_a not loaded (DX11Shader.dll 0x00000000)");
+            string[] parts = ["Balance culling by object cost", "Cache distant shadows", "Frame memory per thread", "Lock-free statistics counter", "Model data allocator", "Redundant state filter", "Task queue clock cache"];
+            Require(status.VersionWarnings.Order(StringComparer.Ordinal).SequenceEqual(parts.Select(p => p + " is off: it does not support this DCS version. The other optimizations still run.")), string.Join(" | ", status.VersionWarnings));
+            Require(status.Warnings.SequenceEqual(status.VersionWarnings), "nothing said twice or with another reason: " + string.Join(" | ", status.Warnings));
+            Require(DcsCompatibility.Assess(Build, Build, Build, status, true) is { Count: 7 } line && line.Text.StartsWith("DCS 2.9.35 detected. 7 engine optimizations could not find their code"), "Home counts them");
+        });
+    }
+}
