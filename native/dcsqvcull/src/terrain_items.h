@@ -55,6 +55,9 @@ const char* const kGroupNames[kGroups] = {"gbuffer", "cascades", "flat", "other"
 const char* const kClsNames[kCls] = {"patch", "inst"};
 const char* const kViewNames[kViews] = {"periph-L", "periph-R", "focus-L", "focus-R", "other"};
 
+// Why no lever acts by view, for the levers' status lines.
+constexpr char kNoViews[] = "the views are not told apart (not all four seen yet, no Quad Views, or its focus as wide as its periphery)";
+
 // Texture -> HMD view (pure; offline tested). See the header.
 struct ViewMap {
   static constexpr int kNarrowFrames = 30;
