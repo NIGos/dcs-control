@@ -210,18 +210,21 @@ std::string CentresText() {
   return t.empty() ? std::string("none yet") : t;
 }
 // The helmet symbols and crew menus DCS drew after the tone map (George's and Petrovich's VR menus are HELMET indicators
-// too): taken by view, left in the image by reason. Empty while the aircraft drew none.
+// too): taken by view, seen but not taken by reason. Empty while the aircraft drew none. Not a measure of what the image
+// kept: a view without a known place reports its runs on scan frames only (LateBegin), also when it shows nothing of them,
+// and a window cut to the capacity counts as taken (g_helClipViews).
 std::string LateText() {
   auto u = [](const std::atomic<uint64_t>& a) { return static_cast<unsigned long long>(a.load(std::memory_order_relaxed)); };
-  unsigned long long left = u(g_lateBad);
-  for (const auto& n : g_lateLeft) left += u(n);
-  if (!left && !u(g_lateRuns)) return {};
-  char b[640];
+  unsigned long long refused = u(g_lateBad);
+  for (const auto& n : g_lateLeft) refused += u(n);
+  if (!refused && !u(g_lateRuns)) return {};
+  char b[960];
   sprintf_s(b,
-            "helmet symbols and crew menus after the tone map: frames taken by view %llu left, %llu right, %llu left focus, "
-            "%llu right focus; runs taken %llu, left in the image %llu (place not known yet %llu, a tinted glass looked for "
-            "%llu, larger than the window %llu, the HUD kept instead %llu, no memory %llu, another target %llu)",
-            u(g_lateOf[0]), u(g_lateOf[1]), u(g_lateOf[2]), u(g_lateOf[3]), u(g_lateRuns), left, u(g_lateLeft[kLeftNew]),
+            "helmet symbols and crew menus after the tone map: frames taken by view: left eye %llu, right eye %llu, "
+            "left eye's focus %llu, right eye's focus %llu; runs taken %llu, seen but not taken %llu (no place known in the view, or "
+            "nothing shown there, counted on scan frames only %llu; a tinted glass looked for %llu; larger than the window %llu; "
+            "the HUD kept instead %llu; no memory %llu; another target %llu)",
+            u(g_lateOf[0]), u(g_lateOf[1]), u(g_lateOf[2]), u(g_lateOf[3]), u(g_lateRuns), refused, u(g_lateLeft[kLeftNew]),
             u(g_lateLeft[kLeftSearch]), u(g_lateLeft[kLeftLarge]), u(g_lateLeft[kLeftHud]), u(g_lateLeft[kLeftMemory]),
             u(g_lateBad));
   return b;

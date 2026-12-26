@@ -96,7 +96,7 @@ void CrewMenuTest(Pipe& p, int64_t& dt) {
               (helmetOnly ? beside.drawn[2] == 0 : true),
           what);
   }
-  // What stays in the image is counted by its reason, and the log says it.
+  // What is not taken is counted by its reason, and the log says it.
   const uint64_t memory = left(sy::kLeftMemory), target = sy::g_lateBad.load();
   sy::g_lateMemTest = 0;
   start(true, 1);
@@ -111,10 +111,10 @@ void CrewMenuTest(Pipe& p, int64_t& dt) {
   for (const auto& n : sy::g_lateLeft) all += n.load();
   const std::string text = sy::LateText();
   char expected[96];
-  sprintf_s(expected, "left in the image %llu (", static_cast<unsigned long long>(all));
+  sprintf_s(expected, "seen but not taken %llu (", static_cast<unsigned long long>(all));
   printf("     (%s)\n", text.c_str());
   Check(refused > 0 && sy::g_lateBad.load() > target && text.find(expected) != std::string::npos,
-        "crew menu: no memory and another target: left in the image, counted by reason in the log line");
+        "crew menu: no memory and another target: not taken, counted by reason in the log line");
   p.crewMenu = 0;
   cmask::ConfigureSymbology(true, true, false, false);
   sy::NoteMissionEvent();

@@ -111,9 +111,12 @@ DCS draws it for the right eye alone. Mended by 0d9b5fc6 (every image gets the s
 and plain stereo never had it. Tests on WARP: the engine's "crew menu" cases (the IHADSS and a menu in one view, the menu
 in the focus and beside it, Sharp HUD switched in flight).
 
-DcsQvCull.log counts them: `helmet symbols and crew menus after the tone map: frames taken by view ... left in the image
-... (reasons)`. The line is missing while the aircraft draws none. "Left" above 0 with a menu open says that DCS draws it
-for the left eye. A menu that opens stays in the image, at its own place, until a scan of the view has found it (up to
+DcsQvCull.log counts them: `helmet symbols and crew menus after the tone map: frames taken by view: left eye ...; runs
+taken ..., seen but not taken ... (reasons)`. The line is missing while the aircraft draws none. A "left eye" count that
+grows with a menu open says that DCS draws it for the left eye. "Seen but not taken" does not say how much stayed in the
+image: a view in which no place is known counts on its scan frames only, and also when it shows nothing of the menu (a focus
+image that looks elsewhere). A menu taken only in part counts as taken; its sign is "helmet windows cut to the capacity" in
+the line before. A menu that opens stays in the image, at its own place, until a scan of the view has found it (up to
 64 frames). No flight with a menu open has been read yet: [queue](MEASUREMENTS.md#q-new-fix-crew-menu-ghost).
 
 ## Real helmet evidence gate

@@ -324,7 +324,7 @@ struct LatePre {
 };
 LatePre g_lp;
 std::atomic<uint64_t> g_lateRuns{0}, g_lateBad{0}, g_lateViews{0}, g_lateAfter{0};
-// Its runs left in the image, by reason (another target: g_lateBad), and the frames with one taken, by view: which eye
+// Its runs seen but not taken, by reason (another target: g_lateBad), and the frames with one taken, by view: which eye
 // DCS draws a crew menu in, and what frame generation got of it (LateText).
 enum LateLeft : int { kLeftNew, kLeftSearch, kLeftLarge, kLeftHud, kLeftMemory, kLeftKinds };
 std::atomic<uint64_t> g_lateLeft[kLeftKinds] = {}, g_lateOf[kViews] = {};
