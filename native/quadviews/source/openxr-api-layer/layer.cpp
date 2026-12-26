@@ -6044,8 +6044,8 @@ namespace openxr_api_layer {
         // DCSVR two layers (dcsvr_two_layers_alpha): the focus layer's alpha convention. 0 colour not premultiplied
         // (SOURCE_ALPHA | UNPREMULTIPLIED, UNORM swapchain); 1 premultiplied on the encoded values (SOURCE_ALPHA alone,
         // UNORM); 2 the same bytes in an R8G8B8A8_UNORM_SRGB swapchain; 3 opaque focus (0024: no blend flags, the focus
-        // pass writes the composed result over the whole focus rectangle, UNORM). Read at start only (it picks the
-        // swapchain).
+        // pass writes the composed result over the whole focus rectangle, in the format of dcsvrFocusFormat). Read at
+        // start only (it picks the swapchain).
         int m_dcsvrTwoLayersAlpha{0};
         // DCSVR opaque focus (0034, dcsvr_two_layers_opaque_ramp, live): the width of the focus layer's alpha ramp in the
         // focus radius (0.4: 0031's ramp at edge blend 0.2); 0: alpha 1 everywhere and no blend flags (0024).

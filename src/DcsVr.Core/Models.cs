@@ -227,8 +227,8 @@ public sealed record VrProfile
     /// the composed full image; OFXR then joins them into one image per eye for the runtime (foveated_single_layer,
     /// patches 0099/0101; a refused join sends that frame as two layers). Measured 2026-11-15, before the join: about half the GPU time per generated pair and 4-5 GB less video
     /// memory. Probed and flown on the Pimax runtime with NVIDIA Optical Flow only; also offered on Quest 3 VD and on the
-    /// Sboys route (VDXR and SteamVR take projection layers like any OpenXR runtime, and nothing in the two halves depends
-    /// on the runtime), not yet flown there. The Smoothness buffer keeps the pilot's choice (fork patch 0080 tests it with
+    /// Sboys route (VDXR and SteamVR take projection layers like any OpenXR runtime; only the format of the focus image differs, sRGB
+    /// outside Pimax with the same bytes), not yet flown there. The Smoothness buffer keeps the pilot's choice (fork patch 0080 tests it with
     /// the buffer at fixed 2x, 3x and Auto between them). Off by default.</summary>
     public bool FrameGenFoveated { get; init; }
     /// <summary>The two halves (Quad Views and OFXR) are written together or not at all: two layers without OFXR's rule
@@ -470,13 +470,13 @@ public sealed record VrProfile
     /// 4-5 steps in 3X (the generated frames in between blend them). Off: dcsvr_lost_ease_ms=0, the jump.</summary>
     public bool QuadLostGazeEase { get; init; } = true;
     [JsonIgnore] public bool UsesQuadLostGazeEase => QuadLostGazeEase && Gaze == GazeMode.EyeTracked;
-    /// <summary>Quad Views turbo: DCS starts the next frame while the runtime still holds the previous one. Quad Views itself
-    /// enables it on most runtimes and disables it on SteamVR. Off by default: measured, it shows old frames when the head turns
+    /// <summary>Quad Views turbo: DCS starts the next frame while the runtime still holds the previous one. Quad Views' own
+    /// default is on for most runtimes and off on SteamVR; the app always writes turbo_mode, which goes before it. Off by default: measured, it shows old frames when the head turns
     /// (MEASUREMENTS #turbo-mode); a switch for every pilot since GitHub #66 (smoother without frame generation for some).</summary>
     public bool QuadTurbo { get; init; }
     /// <summary>Turbo runs only without frame generation: Turbo starts DCS's next frame without waiting for the headset,
     /// and frame generation paces those same waits. Together, on the Pimax runtime, frames stalled for up to seconds
-    /// (forum report, 2026-11-13; Quad Views' own settings already turn Turbo off on SteamVR). The saved choice is kept.</summary>
+    /// (forum report, 2026-11-13). The saved choice is kept.</summary>
     public bool UsesQuadTurbo => QuadTurbo && FrameGen == FrameGeneration.Off;
     public double NeuralWorkingScale { get; init; } = 0.75;
     public double NeuralIntensity { get; init; } = 1;
