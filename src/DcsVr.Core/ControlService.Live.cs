@@ -141,6 +141,8 @@ public sealed partial class ControlService
                 if (!IniFile.Matches(IniFile.Decode(bytes), entry.IniValues!)) { blocked.Add(name); continue; }
                 before = new(entry.IniValues!, StringComparer.OrdinalIgnoreCase); after = new(wanted.IniValues!, StringComparer.OrdinalIgnoreCase);
                 LiveSettings.KeepNeuralModel(after, before);
+                // Round focus area: Quad Views reads it at start, so DLSS 5's edge fade keeps the running shape until then too.
+                if (draft.QuadRoundFocus != applied.Profile.QuadRoundFocus && before.TryGetValue("CheekyFoveatedDLSS.NrRoundness", out var shape)) after["CheekyFoveatedDLSS.NrRoundness"] = shape;
             }
             else
             {
