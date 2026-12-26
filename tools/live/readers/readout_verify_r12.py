@@ -2,7 +2,7 @@
 
   py -3 -I readout_verify_r12.py --run <round> [--repo <checkout>] [--dcs-logs <dir>]
   py -3 -I readout_verify_r12.py --early --arm <run>\\early --item verifyr12 [--arm-name verify|vsound]   (the rig's watchdog)
-  py -3 -I readout_verify_r12.py --check-source [--repo <checkout>]
+  py -3 -I readout_verify_r12.py --check-source [--repo <checkout>] [--commit <the package's>]   (without --commit: the files on disk)
 
 Extends readout_verify2933.py (imported, not changed) for trial-r12 (r12/integ bc02bccf). Two arms, two DCS starts:
   verify   the pilot profile + the test flags, FG / DLSS / 3D audio as the pilot has them, census_f4_germany_f2 (F-4E ramp),
@@ -75,7 +75,7 @@ import readout_block1 as rb       # noqa: E402
 import readout_verify2933 as v33  # noqa: E402
 
 ITEM = 'verifyr12'
-REPO_DEFAULT = r'E:\Storage\Code Projects\DCSControl\.claude\worktrees\r12-integ'
+REPO_DEFAULT = r'E:\Storage\Code Projects\DCSControl'
 SCENE_OK = "scene: CollectionInfo and ClippingVolume layout verified from Scene.dll's code"
 SCENE_OFF_RX = re.compile(r'scene: .*; view classification, culling and the collection readers off')
 OVL_HOOK = 'cockpit ipd overlays (cpu): hooked the record replay'
@@ -297,17 +297,13 @@ def early_check(argv):
     return early.finish(probs, info)
 
 
-def check_source(repo):
+def check_source(repo, commit=''):
     out = []
     for k, _, f, lits in R12_ROWS:
-        p = os.path.join(repo, *f.split('/'))
-        try:
-            txt = open(p, encoding='utf-8', errors='replace').read()
-        except OSError:
-            txt = None
+        txt = v33.source_text(repo, f, commit)
         for s in lits:
             out.append((k, s, f, txt is not None and s in txt))
-    for k, s, f, ok in v33.check_source(repo):
+    for k, s, f, ok in v33.check_source(repo, commit):
         if k == 'reloc':
             continue
         out.append((k, s, f, ok))
@@ -324,14 +320,15 @@ def main(argv=None):
     ap.add_argument('--repo', default=REPO_DEFAULT)
     ap.add_argument('--dcs-logs', default=os.path.join(os.path.expanduser('~'), 'Saved Games', 'DCS', 'Logs'))
     ap.add_argument('--check-source', action='store_true')
+    ap.add_argument('--commit', default='')
     ap.add_argument('--first-start-only', action='store_true')
     a = ap.parse_args(argv)
     if a.check_source:
-        res = check_source(a.repo)
+        res = check_source(a.repo, a.commit)
         for k, s, f, ok in res:
             print(f'{"OK  " if ok else "MISS"} {k}: {s!r} in {f}')
         miss = [x for x in res if not x[3]]
-        print(f'{len(res) - len(miss)} of {len(res)} literals found in {a.repo}')
+        print(f'{len(res) - len(miss)} of {len(res)} literals found in {a.repo}{" at " + a.commit if a.commit else ""}')
         return 1 if miss else 0
     if not a.run:
         ap.error('--run is required')
