@@ -372,6 +372,33 @@ static class InterfaceTests
                 Require(node.ExitCode == 0, "node: " + error.Result); return output.Result;
             }
         }
+        Test("Guided setup looks at a headset as often as it likes: a Pimax still gets its own focus back (Node)", () =>
+        {
+            var features = File.ReadAllText(Path.Combine(workspace, "src/DcsVr.App/ui/features.js"));
+            const string own = "{runtime:'Pimax', quadViews:'QuadViewsFoveated', foveaSource:'Profile', gaze:'EyeTracked', foveaWidth:.4, foveaHeight:.3, peripheralScale:.25, quadFocusScale:1.3, quadEdgeBlend:.1, headsetRefreshHz:144}";
+            const string run = """
+                ;process.stdout.write(JSON.stringify(['VirtualDesktop','QuestPro','MetaLink','SteamVr'].map(away => {
+                  const keys = ['runtime','foveaSource','gaze','foveaWidth','foveaHeight','peripheralScale','quadFocusScale','quadEdgeBlend','headsetRefreshHz'], seen = p => keys.map(k => p[k]).join(' ');
+                  preVdFocus = null; const p = {...OWN}, want = seen(p); switchRoute(p, away);
+                  const none = gazeBefore(p, away), choice = {route:'Pimax', features:{quad:true}, gaze:gazeBefore(p, 'Pimax')};
+                  const preview = seen(withFeatures(p, choice)), next = seen(withFeatures(p, choice));
+                  switchRoute(p, 'Pimax');
+                  return none === null && preview === want && next === want && seen(p) === want && gazeBefore(p, 'Pimax') === null ? '' : [away, none, preview, next, seen(p)].join(' | ');
+                })));
+                """;
+            ProcessStartInfo start = new("node") { UseShellExecute = false, RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true, CreateNoWindow = true };
+            Process node;
+            try { node = Process.Start(start)!; } catch (System.ComponentModel.Win32Exception e) when (e.NativeErrorCode == 2) { Skip("node is not on PATH"); return; }
+            using (node)
+            {
+                var output = node.StandardOutput.ReadToEndAsync(); var error = node.StandardError.ReadToEndAsync();
+                node.StandardInput.Write(features + "\nvar state = null, lastProvider = 'QuadViewsFoveated', lastFrameGen = 'Nvidia', FEATURES = [['quad']], clone = structuredClone, quad = p => p.quadViews === 'QuadViewsFoveated', nr = p => p.neuralRendering;\nconst OWN = " + own + run);
+                node.StandardInput.Close();
+                if (!node.WaitForExit(30000)) { node.Kill(true); throw new Exception("node timed out"); }
+                Require(node.ExitCode == 0, "node: " + error.Result);
+                Require(output.Result == "[\"\",\"\",\"\",\"\"]", output.Result);
+            }
+        });
         Test("A recorded key: the page takes AltGr as Alt, as every part that reads the keys does (Node)", () =>
         {
             // native/dcsqvcull/src/dcsvr_keys.h: AltGr is Right Alt with a Left Ctrl of Windows' own, and counts as Alt alone.

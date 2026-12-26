@@ -103,6 +103,8 @@ function switchRoute(p, target) {
     Object.assign(p, before || (target === 'Pimax' ? {foveaSource:'PimaxPlay', gaze:'EyeTracked'} : {foveaSource:'PimaxPlay'}));
   }
 }
+/** The focus movement that goes back to a Pimax with the rest of the focus from before; null when there is none to give back. */
+const gazeBefore = (p, target) => noPimax(p) && ['Pimax','SboysSteamVr'].includes(target) ? preVdFocus?.gaze ?? null : null;
 /** Profile name and id follow the route and the features, e.g. "Pimax · Quad Views + DLSS 5 + Frame generation + CPU Boost". */
 function deriveIdentity(p) {
   if (p.desktop) return {id:'desktop-optimizations',name:'Optimizations only'};  const route = routeOf(p).name, parts = [];
@@ -117,7 +119,8 @@ function deriveIdentity(p) {
 function withFeatures(source, {route, features, gaze}) {
   const p = clone(source);
   if (route === 'Desktop') p.desktop = true;
-  else if (route) { p.desktop = false; switchRoute(p, route); }
+  // This is a copy, and guided setup makes several: the focus to give back is not used up by it.
+  else if (route) { const kept = preVdFocus; p.desktop = false; switchRoute(p, route); preVdFocus ??= kept; }
   if (gaze) p.gaze = gaze;
   for (const [key] of FEATURES) setFeature(p, key, Boolean(features[key]));
   return Object.assign(p, deriveIdentity(p));
