@@ -3,6 +3,7 @@
 // the mirrors. Exit codes as there; 6 = the session was never in front, so the headset's display sleeps.
 #pragma once
 #include "edge_pattern.h"
+#include "edge_times.h"
 #include "gpu_time.h"
 #include <d3dcompiler.h>
 #pragma comment(lib, "d3dcompiler.lib")
@@ -63,9 +64,10 @@ static bool StartLoad(double wantMs) {
             SUCCEEDED(dev->CreateBuffer(&cb, nullptr, &g_loadCount)) && SUCCEEDED(dev->CreateBuffer(&ob, nullptr, &out)) &&
             SUCCEEDED(dev->CreateUnorderedAccessView(out, &ud, &g_loadOut));
   if (code) code->Release(); if (out) out->Release(); if (!ok) return false;
-  UINT rounds = 64; double ms = 0;
+  // The card wakes slowly and others use it too: half a second of work first, then the best of three each time.
+  UINT rounds = 64; double ms = 0; SetLoad(4096); for (ULONGLONG until = GetTickCount64() + 500; GetTickCount64() < until;) TimeLoad();
   for (int i = 0; i < 12; ++i) {
-    SetLoad(rounds); ms = TimeLoad() / 10; if (ms > wantMs * 0.7) break;
+    SetLoad(rounds); ms = TimeLoad(); for (int k = 0; k < 2; ++k) ms = std::min(ms, TimeLoad()); ms /= 10; if (ms > wantMs * 0.7) break;
     rounds = ms * 8 > wantMs ? UINT(rounds * wantMs / ms) + 1 : rounds * 8; // in steps: a short one times nothing but the start
   }
   L("load: %u rounds, %.2f ms a frame", rounds, ms); g_afterFrame = DispatchLoad; return true;
@@ -97,22 +99,26 @@ static bool EdgeCapture(EdgePicture& below, EdgePicture* above, double yaw, bool
 }
 
 // The compositor's time a refresh for one picture, in short blocks: today's, wider by the rim, today's on the soft one, and
-// back again, so that a drift of the card meets all three alike.
+// back again, so that a drift of the card meets all three alike. Eight rounds, or up to twice as many until the rim's
+// difference is known to a third of what the verdict turns on.
 static void EdgeTiming(EdgePicture& today, EdgePicture& rim, EdgePicture& soft, bool quick) {
   GpuTime gpu; GpuClocks clocks; bool open = gpu.Open(g_compositor);
   if (!open) L("no graphics counter for %s: no times", g_compositor.c_str());
   struct Way { const char* tag; EdgePicture* below; EdgePicture* above; } ways[3] = {{"today", &today, nullptr}, {"rim", &rim, nullptr}, {"layers", &soft, &today}};
-  int rounds = quick ? 2 : 8, frames = quick ? 10 : 110;
-  for (int round = 0; round < rounds && open; ++round) for (int i = 0; i < 3; ++i) {
-    const Way& way = ways[round % 2 ? 2 - i : i]; ShowPicture(*way.below, way.above, 0); if (!Frames(quick ? 5 : 15)) return;
-    GpuTime::Sample a, b; int f0 = g_frames, e0 = g_endFailures; bool ok = gpu.Read(a) && Frames(frames); unsigned core = clocks.Core(), memory = clocks.Memory(); ok = gpu.Read(b) && ok;
+  std::map<int, TimeBlock> known[3]; int rounds = quick ? 2 : 8, half = quick ? 5 : 55;
+  auto more = [&](int round) { if (round < rounds) return true; TimeDifference d = DifferenceOf(known[0], known[1]); return round < rounds * 2 && (d.rounds < rounds || d.doubt > 0.05 / 3); };
+  for (int round = 0; open && more(round); ++round) for (int i = 0; i < 3; ++i) {
+    int k = round % 2 ? 2 - i : i; const Way& way = ways[k]; ShowPicture(*way.below, way.above, 0); if (!Frames(quick ? 5 : 15)) return;
+    GpuTime::Sample a, b; int f0 = g_frames, e0 = g_endFailures; double mhz = clocks.Core(); bool ok = gpu.Read(a) && Frames(half);
+    mhz += clocks.Core(); ok = ok && Frames(half); mhz = (mhz + clocks.Core()) / 3; unsigned memory = clocks.Memory(); ok = gpu.Read(b) && ok;
     if (!ok) { L("timing %s round %d: no reading", way.tag, round); continue; }
     double seconds = b.at - a.at, all = 0; Case c; char name[64]; snprintf(name, sizeof(name), "timing_%s_%d", way.tag, round);
     for (auto& e : b.ms) { double ms = (e.second - a.ms[e.first]) / seconds * g_period; all += ms; if (ms > 0.0005) c["ms_" + e.first] = F(ms); }
+    known[k][round] = {all, mhz};
     c["kind"] = "edge-timing"; c["id"] = name; c["picture"] = way.tag; c["round"] = std::to_string(round); c["ms"] = F(all); c["seconds"] = F(seconds);
-    c["width"] = std::to_string(way.above ? way.above->w : way.below->w); c["core_mhz"] = std::to_string(core); c["memory_mhz"] = std::to_string(memory);
+    c["width"] = std::to_string(way.above ? way.above->w : way.below->w); c["core_mhz"] = F(mhz); c["memory_mhz"] = std::to_string(memory);
     c["frames"] = std::to_string(g_frames - f0); c["refreshes"] = F(seconds / g_period); c["end_failures"] = std::to_string(g_endFailures - e0);
-    SaveCase(g_out + "\\" + name + ".txt", c); L("%s: %.4f ms a refresh, %d frames in %.2f s, core %u MHz", name, all, g_frames - f0, seconds, core);
+    SaveCase(g_out + "\\" + name + ".txt", c); L("%s: %.4f ms a refresh, %d frames in %.2f s, core %.0f MHz", name, all, g_frames - f0, seconds, mhz);
   }
 }
 

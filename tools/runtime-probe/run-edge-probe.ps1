@@ -48,7 +48,7 @@ function Restart-Headset {
 }
 function Invoke-Probe {
   $list = @("`"$out`"", '--edge', '--wait', "$Wait"); if ($StandIn) { $list += '--quick', '--runtime', "`"$(Join-Path $bin 'fake\LibPVRClient64.dll')`"" }
-  Get-ChildItem -LiteralPath $out -Filter 'case*' | Remove-Item -Confirm:$false
+  Get-ChildItem -LiteralPath $out | Where-Object Name -Match '^(case|timing_)' | Remove-Item -Confirm:$false
   $p = Start-Process -FilePath $probe -ArgumentList $list -WorkingDirectory $out -PassThru -WindowStyle Hidden
   if ($p.WaitForExit(300000)) { return $p.ExitCode }
   $p | Stop-Process -Force -Confirm:$false; 98
@@ -100,7 +100,7 @@ finally {
       # The service starts the others again: it goes first. Its start type stays Automatic.
       Invoke-Elevated 'Stop-Service PiServiceLauncher -Force'
       for ($i = 0; $i -lt 3; $i++) { Get-Process -Name $programs -ErrorAction SilentlyContinue | Stop-Process -Force -Confirm:$false -ErrorAction SilentlyContinue; Start-Sleep 3 }
-      Say "Pimax closed as it was: service $((Get-Service PiServiceLauncher).Status), still running: $(@(Get-Process -Name $programs -ErrorAction SilentlyContinue).Count)"
+      Say "Pimax closed: service PiServiceLauncher $((Get-Service PiServiceLauncher).Status) until Windows starts again, still running: $(@(Get-Process -Name $programs -ErrorAction SilentlyContinue).Count)"
     } else { Say 'Pimax left running' }
     if ($locked) { Exit-QuietLock 'edge-probe' | Out-Null }
   }

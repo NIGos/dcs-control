@@ -14,7 +14,9 @@ pwsh -NoProfile -File tools\runtime-probe\run-edge-probe.ps1
 The headset stands in a lit room, DCS is closed, the folder is built (`build.bat`). The run takes about a minute, and one
 more where Pimax has to start first. The script starts Pimax if needed, sets the headset's screen saver to off, restarts
 the headset only if its display sleeps, waits where the runtime refuses sessions, and puts everything back: screen saver,
-mirror keys, Pimax closed if it was closed. It asks for the quiet lock first, because a build beside it spoils the times.
+mirror keys, Pimax closed if it was closed. Closed means, as after the other runs here, that the `PiServiceLauncher`
+service is stopped too, or it starts the rest again; its start type stays Automatic. The script asks for the quiet lock
+first, because a build beside it spoils the times.
 
 Captures and report go to `artifacts\runtime-probe\edge\<time>`; the report is `edge.txt`. The last lines say it:
 
@@ -39,8 +41,9 @@ a picture at its own field of view, offers a hidden mesh, says that the field of
 - `probe_edge` learns the lens from the dots of the picture at rest (`edge_lens.h`) and the fade at the panel's border from
   a flat grey one, and then says for every pixel which place of the picture it shows (`edge_read.h`).
 - The compositor's time is Windows' own count of the graphics card's time for `pi_server` (`gpu_time.h`). Today's picture,
-  the wider one and the two layers take turns in short blocks, eight rounds, while a steady load of 4 ms holds the clocks
-  up. The mirrors are off then. The verdict needs the difference to be clear of twice its uncertainty.
+  the wider one and the two layers take turns in short blocks, eight rounds or up to sixteen while the answer is still
+  blurred, while a steady load of 4 ms holds the clocks up. The mirrors are off then. A round counts only if its blocks ran
+  at the same clock, and the verdict needs the difference to be clear of twice its uncertainty.
 
 The panel hides the last one or two degrees of today's picture. So at rest nothing beyond the edge can be seen, and at 3
 degrees nothing at the temples: that is no fault. Corners above and below that even a right picture cannot reach are

@@ -41,7 +41,9 @@ try {
     @{ name = 'noisy'; rim = 0.03; layers = 0.10; noise = 0.2; code = 2; want = , '(?m)^4  NO VERDICT' },
     @{ name = 'few rounds'; rim = 0.02; layers = 0.10; noise = 0.005; rounds = 2; code = 2; want = , '(?m)^4  NO VERDICT .*too few rounds' },
     @{ name = 'missed frames'; rim = 0.02; layers = 0.10; noise = 0.005; frames = 80; code = 2; want = , '(?m)^4  NO VERDICT .*did not hold' },
-    @{ name = 'clock'; rim = 0.02; layers = 0.10; noise = 0.005; clock = 1500; code = 2; want = , '(?m)^4  NO VERDICT .*clock moved' },
+    @{ name = 'clock'; rim = 0.02; layers = 0.10; noise = 0.005; uneven = 8; code = 2; want = , '(?m)^4  NO VERDICT .*clock moved' },
+    @{ name = 'clock in two rounds'; rim = 0.02; layers = 0.10; noise = 0.005; uneven = 2; code = 0; want = , '(?m)^4  PASS .*\+0\.020 ms.*6 rounds' },
+    @{ name = 'clock of every round'; rim = 0.02; layers = 0.10; noise = 0.005; wander = 100; code = 0; want = , '(?m)^4  PASS .*8 rounds' },
     @{ name = 'blind'; base = 0.001; rim = 0; layers = 0; noise = 0; code = 2; want = , '(?m)^4  NO VERDICT .*does not see' }
   )
   foreach ($t in $times) {
@@ -49,8 +51,9 @@ try {
     $base = $t.base ?? 1.5
     for ($round = 0; $round -lt ($t.rounds ?? 8); $round++) {
       foreach ($way in 'today', 'rim', 'layers') {
-        $sign = ($round % 2) ? -1 : 1; $ms = $base + ($way -eq 'today' ? 0 : $t[$way] + $sign * $t.noise)
-        $mhz = ($round -eq 0 -and $t.clock) ? $t.clock : 2700
+        # In an uneven round the clock drops before today's picture is timed, which makes that one dearer by itself.
+        $slow = $way -eq 'today' -and $round -lt ($t.uneven ?? 0); $mhz = ($slow ? 1500 : 2700) - $round * ($t.wander ?? 0)
+        $sign = ($round % 2) ? -1 : 1; $ms = $base + ($way -eq 'today' ? ($slow ? 0.6 : 0) : $t[$way] + $sign * $t.noise)
         "kind=edge-timing", "picture=$way", "round=$round", ("ms=" + $ms.ToString('F5', [cultureinfo]::InvariantCulture)), "frames=$($t.frames ?? 110)", 'refreshes=110', 'end_failures=0', "core_mhz=$mhz" |
           Set-Content -LiteralPath (Join-Path $good "timing_${way}_$round.txt")
       }

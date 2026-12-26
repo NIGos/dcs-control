@@ -3,6 +3,7 @@
 //   probe_edge <outdir>          exit code 0 all points pass, 1 one fails, 2 no verdict on one
 // Build with build.bat.
 #include "edge_read.h"
+#include "edge_times.h"
 #include <array>
 #include <cstdarg>
 #include <cstdio>
@@ -19,22 +20,19 @@ static const char* EyeName(int eye) { return eye ? "right eye" : "left eye"; }
 static Fov FovOf(const Case& c, const std::string& p) { return {Num(c, (p + "l").c_str()), Num(c, (p + "r").c_str()), Num(c, (p + "u").c_str()), Num(c, (p + "d").c_str())}; }
 static Case Load(const std::string& path) { Case c; LoadCase(path, c); return c; }
 
-// The compositor's time of `way` against today's picture, round by round, and twice the uncertainty of the mean.
-struct Dearer { int rounds = 0; double today = 0, more = 0, doubt = 0; std::string trouble; };
+// The compositor's time of `way` against today's picture, and what makes it worthless.
+struct Dearer : TimeDifference { std::string trouble; };
 static Dearer Compare(const std::vector<Case>& timings, const std::string& way) {
-  std::map<int, double> base, other; Dearer d; double lowClock = 1e9, highClock = 0;
+  std::map<int, TimeBlock> base, other; bool refused = false, missed = false;
   for (auto& c : timings) { std::string p = Str(c, "picture"); if (p != "today" && p != way) continue;
-    if (Num(c, "end_failures") > 0) d.trouble = "xrEndFrame failed during the timing";
-    if (Num(c, "frames") < 0.9 * Num(c, "refreshes")) d.trouble = "the probe did not hold the headset's rate";
-    double mhz = Num(c, "core_mhz"); if (mhz > 0) { lowClock = std::min(lowClock, mhz); highClock = std::max(highClock, mhz); }
-    (p == "today" ? base : other)[int(Num(c, "round"))] = Num(c, "ms"); }
-  std::vector<double> diff; for (auto& b : base) if (other.count(b.first)) { diff.push_back(other[b.first] - b.second); d.today += b.second; }
-  d.rounds = int(diff.size()); if (!d.rounds) { d.trouble = "no times"; return d; }
-  d.today /= d.rounds; for (double x : diff) d.more += x / d.rounds; double var = 0; for (double x : diff) var += (x - d.more) * (x - d.more);
-  d.doubt = d.rounds > 1 ? 2 * sqrt(var / (d.rounds - 1) / d.rounds) : 99;
-  if (d.trouble.empty() && d.rounds < 4) d.trouble = "too few rounds";
-  if (d.trouble.empty() && d.today < 0.05) d.trouble = "the counter does not see the compositor's work";
-  if (d.trouble.empty() && highClock > lowClock * 1.1) d.trouble = Form("the card's clock moved between %.0f and %.0f MHz", lowClock, highClock);
+    refused |= Num(c, "end_failures") > 0; missed |= Num(c, "frames") < 0.9 * Num(c, "refreshes");
+    (p == "today" ? base : other)[int(Num(c, "round"))] = {Num(c, "ms"), Num(c, "core_mhz")}; }
+  Dearer d; static_cast<TimeDifference&>(d) = DifferenceOf(base, other);
+  if (!d.rounds && !d.uneven) d.trouble = "no times";
+  else if (refused) d.trouble = "xrEndFrame failed during the timing";
+  else if (missed) d.trouble = "the probe did not hold the headset's rate";
+  else if (d.rounds < 4) d.trouble = d.uneven ? Form("the card's clock moved in %d rounds", d.uneven) : "too few rounds";
+  else if (d.today < 0.05) d.trouble = "the counter does not see the compositor's work";
   return d;
 }
 static Verdict Judge(const Dearer& d, double limit) { return !d.trouble.empty() ? kNone : (d.more + d.doubt <= limit ? kPass : (d.more - d.doubt > limit ? kFail : kNone)); }

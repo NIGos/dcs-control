@@ -11,6 +11,7 @@
 //   refuse     refuses the session
 //   nomirror   has no mirrors
 //   hardware   runs on the first graphics card, not on WARP
+//   paced      keeps to 90 frames a second, like a headset, for a look at how steady the times are
 #define XR_USE_PLATFORM_WIN32
 #define XR_USE_GRAPHICS_API_D3D11
 #define NOMINMAX
@@ -181,7 +182,11 @@ static XrResult XRAPI_CALL PollEvent(XrInstance, XrEventDataBuffer* b) {
 static XrResult XRAPI_CALL BeginSession(XrSession, const XrSessionBeginInfo*) { g_events.push_back(XR_SESSION_STATE_SYNCHRONIZED); g_events.push_back(XR_SESSION_STATE_VISIBLE); if (!Wrong("asleep")) g_events.push_back(XR_SESSION_STATE_FOCUSED); return XR_SUCCESS; }
 static XrResult XRAPI_CALL RequestExit(XrSession) { g_events.push_back(XR_SESSION_STATE_STOPPING); return XR_SUCCESS; }
 static XrResult XRAPI_CALL EndSession(XrSession) { g_events.push_back(XR_SESSION_STATE_EXITING); return XR_SUCCESS; }
-static XrResult XRAPI_CALL WaitFrame(XrSession, const XrFrameWaitInfo*, XrFrameState* s) { Sleep(2); g_time += 11111111; s->predictedDisplayTime = g_time; s->predictedDisplayPeriod = 11111111; s->shouldRender = XR_TRUE; return XR_SUCCESS; }
+static XrResult XRAPI_CALL WaitFrame(XrSession, const XrFrameWaitInfo*, XrFrameState* s) {
+  static LARGE_INTEGER hz, next; LARGE_INTEGER now; if (!hz.QuadPart) QueryPerformanceFrequency(&hz);
+  if (Wrong("paced")) { next.QuadPart += hz.QuadPart / 90; QueryPerformanceCounter(&now); if (next.QuadPart < now.QuadPart) next = now; while (now.QuadPart < next.QuadPart) { Sleep(next.QuadPart - now.QuadPart > hz.QuadPart / 400 ? 1 : 0); QueryPerformanceCounter(&now); } }
+  else Sleep(2);
+  g_time += 11111111; s->predictedDisplayTime = g_time; s->predictedDisplayPeriod = 11111111; s->shouldRender = XR_TRUE; return XR_SUCCESS; }
 static XrResult XRAPI_CALL BeginFrame(XrSession, const XrFrameBeginInfo*) { return XR_SUCCESS; }
 static XrResult XRAPI_CALL EndFrameXr(XrSession, const XrFrameEndInfo* i) {
   for (uint32_t k = 0; k < i->layerCount; ++k) if (i->layers[k]->type != XR_TYPE_COMPOSITION_LAYER_PROJECTION) return XR_ERROR_LAYER_INVALID;
