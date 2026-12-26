@@ -5868,6 +5868,30 @@ void TestStereoAck() {
           "for the hold, then active again");
   }
 
+  // The cockpit's display symbols refused for this DCS version: no true-eye cockpit without them. Still waiting for
+  // DCS's modules, hooked, or not wanted: active.
+  {
+    const int oldPath = ck::g_cfgOvlPath.load(), oldState = ck::ocpu::g_state.load();
+    const bool oldOvl = ck::g_cfgOverlays.load();
+    auto flagsWith = [&](int path, bool overlays, int state) {
+      ck::g_cfgOvlPath = path, ck::g_cfgOverlays = overlays;
+      ck::ocpu::g_state = state;
+      ck::g_f = ck::Frame{};
+      ck::g_f.anyPatched = true;
+      push(1.4f, recFrame++);
+      ck::AckFrame(ck::g_f);
+      return rv && psh::seqlock_read(rv, got) ? got.flags : 99u;
+    };
+    const uint32_t on = ck::kStereoActive;
+    const bool ok = flagsWith(ck::kOvlPathCpu, true, -1) == 0 && flagsWith(ck::kOvlPathCpu, true, 0) == on &&
+                    flagsWith(ck::kOvlPathCpu, true, ck::ocpu::kStateOn) == on && flagsWith(ck::kOvlPathCpu, false, -1) == on;
+    ck::g_cfgOvlPath = oldPath, ck::g_cfgOverlays = oldOvl;
+    ck::ocpu::g_state = oldState;
+    lastSeq = got.seq;
+    Check(ok, "cockpit ipd StereoAck: the cockpit display symbols refused by this DCS version: not active, so Depth "
+              "boost is off; waiting, on or not wanted: active");
+  }
+
   // Observe (CockpitTrueIpd=2): observing only.
   ck::g_cfgMode = 2;
   push(1.4f, recFrame++);

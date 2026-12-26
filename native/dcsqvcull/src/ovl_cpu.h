@@ -2157,6 +2157,8 @@ bool Install() {
     Log("cockpit ipd overlays (cpu): %s; the cockpit symbology stays at DCS's camera (the d3d11 path does not take "
         "over)",
         why);
+    // Without them Depth boost is not applied (AckFrame): the line the app reads as "does not support this DCS version".
+    if (g_cfgOverlays.load()) Log("cockpit ipd: build mismatch (cockpit display symbols: %s); off", why);
     return false;
   }
   // The write set: the three vtable slots, and the render import only when it is hooked.
@@ -2166,6 +2168,7 @@ bool Install() {
     g_state = -1;
     Log("cockpit ipd overlays (cpu): a vtable slot could not be hooked (the others put back); overlays at DCS's "
         "camera");
+    if (g_cfgOverlays.load()) Log("cockpit ipd: build mismatch (cockpit display symbols: a slot could not be hooked); off");
     return false;
   }
   Log("cockpit ipd overlays (cpu): hooked the record replay, the two record filters%s (DCS's MVP camera set per "

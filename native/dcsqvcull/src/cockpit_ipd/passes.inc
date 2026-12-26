@@ -434,8 +434,11 @@ void AckFrame(const Frame& f) {
   const bool evidence = AckEvidence(f, &noEvidence);
   // R77: a recent frame past the shift limit was not patched: the engine does not hold the cockpit at the true eye
   const bool tooBig = g_tooBigAt >= 0 && g_frame - static_cast<uint64_t>(g_tooBigAt) < kTooBigHoldFrames;
-  const bool healthy =
-      Active() && !InertNow(&why) && !g_relRefuted.load(std::memory_order_relaxed) && evidence && !tooBig;
+  // Refused for this DCS version: the cockpit's displays and the HUD would stay at DCS's camera while the cockpit is at
+  // the true eye. (Not installed yet, DCS's modules still loading, is no refusal.)
+  const bool noSymbols = PathCpu() && g_cfgOverlays.load(std::memory_order_relaxed) && ocpu::g_state.load(std::memory_order_relaxed) < 0;
+  const bool healthy = Active() && !InertNow(&why) && !g_relRefuted.load(std::memory_order_relaxed) && evidence &&
+                       !tooBig && !noSymbols;
   const int64_t q = QpcNow();
   float scale = 0.0f;
   if (boostOk && g_match.count) {
@@ -479,6 +482,7 @@ void AckFrame(const Frame& f) {
                              : g_relRefuted.load() ? "gPrevFrameViewProj refuted"
                              : !evidence           ? noEvidence
                              : tooBig              ? "per-eye shift above the engine's limit"
+                             : noSymbols           ? "cockpit display symbols refused for this DCS version"
                              : paused              ? "paused (in-flight key)"
                              : !boostAck           ? "BoostOut not fresh (stale / dry) for longer than the hold"
                                                    : "?";
