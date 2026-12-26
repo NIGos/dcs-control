@@ -586,7 +586,7 @@ function field(path,type,values = null,condition = null,unit = '',hide = null,ma
     path: () => `<div class="path-row"><input id="${id}" type="text" spellcheck="false" aria-describedby="${described}"><button class="button secondary" id="browse-${path}" aria-label="Browse: ${title}">Browse</button></div>`,
     // A list starts folded into a one-line summary; Edit opens the textarea.
     list: () => `<button type="button" class="list-summary" id="listsum-${path}" aria-expanded="false" aria-controls="${id}" aria-labelledby="label-${path} listsum-${path}"><span class="list-summary-text"></span><span class="list-summary-action">Edit</span></button><textarea id="${id}" class="list-input" rows="5" spellcheck="false" aria-describedby="${described}" hidden></textarea>`,
-    hotkey: () => `<div class="hotkey-row"><div class="hotkey-line"><button type="button" id="${id}" class="hotkey-capture" aria-labelledby="label-${path} ${id}" aria-describedby="${described} keynote-${path}"></button><button type="button" id="default-${path}" class="button quiet hotkey-default" hidden>Default</button></div><span id="keynote-${path}" class="hotkey-note" role="status"></span></div>`
+    hotkey: () => `<div class="hotkey-row"><div class="hotkey-line"><button type="button" id="${id}" class="hotkey-capture" aria-labelledby="label-${path} ${id}" aria-describedby="${described} keynote-${path}"></button><button type="button" id="combo-${path}" class="button secondary hotkey-combo" aria-label="Combination: ${title}" title="Buttons, hats and keys held together, from any device">Combination…</button><button type="button" id="default-${path}" class="button quiet hotkey-default" hidden>Default</button></div><span id="keynote-${path}" class="hotkey-note" role="status"></span></div>`
   }[type]();
   element.innerHTML = text + `<div class="setting-control">${control}</div>`;
   $((place.level === 'main' ? 'rows-' : place.level+'-')+place.group).append(element);
@@ -683,7 +683,7 @@ const keyCode = k => k[0]+':'+k[1];
 /** The label of a stored key or joystick button ("Joystick button 5"), with the field's default when it is unset. */
 const hex4 = n => n.toString(16).toUpperCase().padStart(4,'0');
 const joyCode = j => `joy:${hex4(j[0])}:${hex4(j[1])}:${j[2]}`;
-const hotkeyText = (value, fallback) => (j => j ? 'Joystick button '+j[2] : keyLabel(parseKey(value ?? fallback) ?? parseKey(fallback)))(parseJoy(value ?? fallback));
+const hotkeyText = (value, fallback) => combinationText(value ?? fallback) || (j => j ? 'Joystick button '+j[2] : keyLabel(parseKey(value ?? fallback) ?? parseKey(fallback)))(parseJoy(value ?? fallback));
 /** The same key or button (NeuralHotkeys.Same). */
 const sameKey = (a, b) => { const ja = parseJoy(a), jb = parseJoy(b); if (ja || jb) return Boolean(ja && jb && joyCode(ja) === joyCode(jb)); const ka = parseKey(a), kb = parseKey(b); return Boolean(ka && kb && ka[0] && keyCode(ka) === keyCode(kb)); };
 const worksAlone = vk => (vk >= 0x70 && vk <= 0x87) || [19,145,45,36,35,33,34].includes(vk);
@@ -722,6 +722,8 @@ function showHotkey(f, message, kind) {
   // Default shows only while the key differs from its default (an earlier version's spelling of the same key does not).
   if (reset) { reset.hidden = (!k && !joy) || (k && keyCode(k) === keyCode(fallback)) || f.input.classList.contains('capturing'); reset.disabled = f.input.disabled; reset.title = 'Back to '+keyLabel(fallback); }
   if (!message && isDcsDefault(k)) { message = `DCS also uses ${keyLabel(k)} by default.`; kind = 'warn'; }
+  const combo = $('combo-'+f.path); if (combo) combo.disabled = f.input.disabled;
+  if (!message) message = combinationNote(f.path, f.input.value);
   if (!message && joy) message = `Device ${hex4(joy[0])}:${hex4(joy[1])}. Works while DCS is in front.`;
   note.textContent = message || ''; note.className = 'hotkey-note' + (kind ? ' '+kind : '');
 }
@@ -1493,7 +1495,7 @@ function renderPerceptionNotes() {
   ipd.hidden = !shifted || (!mm && (!p.eyeDistance || p.eyeDistance === 'DcsCustom'));
   ipd.textContent = mm ? `DCS renders with ${mm} mm${p.depthBoost ? `, the world outside with up to ${(mm * depthMaxAt(p, mm)).toFixed(1)} mm` : ''}. DCS's own custom IPD is off while these settings are applied.`
     : `DCS renders with the headset's own eye distance${p.depthBoost ? '; Depth boost raises it while you look far' : ''}.${state?.dcsCustomIpd ? ` DCS's custom IPD (${state.dcsCustomIpd} mm) is off while these settings are applied.` : ''}`;
-  const key = path => { const k = parseKey(p[path] ?? HOTKEYS[path].fallback); return k && k[0] ? keyLabel(k) : 'no key set'; };
+  const key = path => { const k = parseKey(p[path] ?? HOTKEYS[path].fallback); return k && k[0] ? hotkeyText(p[path], HOTKEYS[path].fallback) : 'no key set'; };
   const lines = [['Pupil shift','pupilShiftToggleKey','look at a switch and move only your eyes. The cockpit stays still. It does not fix lens blur or edge distortion.'],
     ['Depth boost','depthBoostToggleKey','look at a distant aircraft. The world gains depth, the cockpit does not.'],
     ['Far depth','farDepthToggleKey','look at distant terrain or ships. They gain depth, the cockpit does not.']];
@@ -1644,7 +1646,7 @@ function renderAudio() {
   const pendingText = profile && Boolean(profile.binauralAudio) !== Boolean(r.applied) ? (profile.binauralAudio ? 'Launch DCS turns it on with this profile.' : 'Launch DCS turns it off with this profile.') : '';
   const asSummary = pendingText && (!s || ['not-installed','disabled','waiting'].includes(s.state));
   const pending = pendingText && !asSummary ? `<p class="fine">${pendingText}</p>` : '';
-  const key = parseKey(profile?.audioToggleKey ?? HOTKEYS.audioToggleKey.fallback), keyText = key && key[0] ? keyLabel(key) : null;
+  const key = parseKey(profile?.audioToggleKey ?? HOTKEYS.audioToggleKey.fallback), keyText = key && key[0] ? hotkeyText(profile?.audioToggleKey, HOTKEYS.audioToggleKey.fallback) : null;
   const layout = state?.inventory?.dcsSettings?.['sound.main_layout'], layoutValue = String(layout ?? '').replace(/"/g,'').trim().toLowerCase();
   const rows = s && ['running','switched-off'].includes(s.state) ? [
     ['Sounds in 3D', s.sounds != null ? String(s.sounds) : '—'], ['CPU per sound update, slowest 1%', s.costMs != null ? s.costMs.toFixed(2)+' ms' : '—'],
@@ -2327,7 +2329,7 @@ function renderFlight() {
   // that turned themselves off for safety, time off with the in-flight key, the shader warm-up. Green, amber when one
   // turned itself off, grey when the in-flight key had them off for most of the flight.
   if (f.engine && f.engine.configured) {
-    const e = f.engine, span = s => s < 60 ? `${s} s` : `${Math.round(s/60)} min`, key = keyLabel(parseKey(profile?.engineToggleKey) || parseKey(HOTKEYS.engineToggleKey.fallback));
+    const e = f.engine, span = s => s < 60 ? `${s} s` : `${Math.round(s/60)} min`, key = hotkeyText(profile?.engineToggleKey, HOTKEYS.engineToggleKey.fallback);
     const mostlyOff = e.offSeconds > 0 && e.offSeconds >= e.seconds / 2, count = `${e.on} of ${e.configured} parts running`;
     const notes = [
       mostlyOff ? `with ${key} for ${span(e.offSeconds)}${e.seconds ? ` of ${span(e.seconds)}` : ''} · otherwise ${count}` : e.offSeconds ? `off ${span(e.offSeconds)} with ${key}` : null,
@@ -2819,7 +2821,7 @@ async function initialize() {
     const digit = /^Digit([0-9])$/.exec(e.code)?.[1] ?? (/^[0-9]$/.test(e.key) ? e.key : null); if (digit === null) return;
     const section = UI.sections[digit === '0' ? 9 : Number(digit) - 1]; if (!section) return; e.preventDefault(); if (!$('nav-'+section.id).hidden) navigate(section.id);
   });
-  try { sync(await request('ready')); loadFlight(); loadHomeSide(); loadNotices(); window.uiReady = true; showWhatsNew(true).then(shown => { if (shown) return; if (!window.offlineFixture && !tourSeen(false)) openTour(); else if (!window.offlineFixture) showSupport(); }); checkUpdates(false); }
+  try { sync(await request('ready')); loadFlight(); loadHomeSide(); loadNotices(); loadCombinations(); window.uiReady = true; showWhatsNew(true).then(shown => { if (shown) return; if (!window.offlineFixture && !tourSeen(false)) openTour(); else if (!window.offlineFixture) showSupport(); }); checkUpdates(false); }
   catch(e) { showError(e); }
 }
 initialize();

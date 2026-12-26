@@ -520,7 +520,21 @@ Launch DCS sets DCS's **Speaker layout** to **Stereo** while it is on. Don't use
 | **Alt+Shift+F6** | 3D headphone audio |
 | **Ctrl+Alt+F11** | Starts or stops the test suite (fixed) |
 
-Click a key, then press the new one. Esc cancels, Backspace clears. Keys need Ctrl, Alt or Shift, except F-keys, Pause, Scroll Lock, Insert, Home, End, Page Up and Page Down. A combination DCS uses by default is accepted with a note. Ctrl+Alt with F8 to F12, Page Up or Page Down is reserved.
+Click a key, then press the new one. Esc cancels, Backspace clears. While this page is open, a key or combination lights up when you hold it, so you can check it without DCS. This shows that DCS Control reads it, not that DCS answered. Keys need Ctrl, Alt or Shift, except F-keys, Pause, Scroll Lock, Insert, Home, End, Page Up and Page Down. A combination DCS uses by default is accepted with a note. Ctrl+Alt with F8 to F12, Page Up or Page Down is reserved.
+
+**Combination…** beside a key makes it a combination of up to four joystick buttons, hat directions and keys held together, from one device or several. It works when the last one goes down, in any order, but not while another of Ctrl, Alt and Shift is held.
+
+- **Record all together**: hold everything, then let go.
+- **Or build it one by one**: choose the device and its button, or the keyboard and its key, and press **Add**. **Add by pressing** identifies the button, hat direction or key you press and adds it.
+
+**Sound** gives the combination a sound, none by default. Choose one from the list, or **Browse** for a WAV file of your own: DCS Control keeps a copy. **Test** plays it.
+
+- Engine Optimizations, DLSS 5, Far depth, Depth boost, Pupil shift and 3D headphone audio have one for **On** and one for **Off**; Color mode has one for each mode. It plays only when that part confirms the change inside DCS, so it always tells the real state. DLSS 5 confirms it up to a second later.
+- Headset panel and Frame generation have one for **Key pressed**: DCS Control cannot tell their state, so the sound only says that the key was pressed.
+
+Sounds play on Windows' default sound device and belong to this PC, as the combinations do. A new sound needs no apply. The beeps the features have of their own stay: **Key beeps** turns off those of Engine Optimizations and Color mode.
+
+× takes one out, and **Remove combination** brings back the default key. When one combination is part of a longer one, the longer one wins. A combination belongs to this PC, not to the preset: on another PC the preset shows the key alone (F16 to F24), which works there too. Changing its buttons needs no apply; the first combination of a key, or another Ctrl, Alt or Shift in it, does. A combination works from the next DCS start, launched from DCS Control or its command line. While DCS runs a small program reads the devices and presses that key; it ends with DCS. Its log is `%LOCALAPPDATA%\DcsControl\bindings\reader.log`; it names the combinations used, never what is typed.
 
 The **headset panel key** and the **frame generation key** can be a joystick or HOTAS button. Of two identical sticks, the first one works.
 

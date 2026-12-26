@@ -324,6 +324,103 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
         catch (Exception e) when (e is JsonException or KeyNotFoundException or InvalidOperationException) { return null; }
         return Reply(id, Joysticks.Read().Select(j => new { vendor = j.VendorId, product = j.ProductId, buttons = j.Buttons, id = j.Id }).ToArray());
     }
+    // ---- Combinations of buttons and keys (DcsVr.Core.Bindings): their file, and recording one while its dialog is open ----
+    /// <summary>The offline verification shows these devices, never the build machine's, and presses their buttons itself.</summary>
+    private static readonly DcsVr.Core.Bindings.InputDevice[] OfflineDevices =
+        [new("{0A0A0A0A-0000-0000-0000-000000000001}", "Demo Stick", 40, 1), new("{0A0A0A0A-0000-0000-0000-000000000002}", "Demo Throttle", 64, 0)];
+    private readonly DcsVr.Core.Bindings.BindingRecorder _recorder = new(offline ? OfflineDevices : null);
+    private sealed record WatchedKey(string Key, bool Combination, IReadOnlyList<DcsVr.Core.Bindings.BindingInput> Inputs);
+    private Task<string>? BindingsRequest(string json)
+    {
+        if (json.Length > 8192 || !json.Contains("\"bindings\"", StringComparison.Ordinal)) return null;
+        string? id; JsonElement data;
+        try
+        {
+            using var doc = JsonDocument.Parse(json);
+            if (doc.RootElement.GetProperty("action").GetString() != "bindings") return null;
+            id = doc.RootElement.GetProperty("id").GetString();
+            data = doc.RootElement.TryGetProperty("data", out var d) ? d.Clone() : default;
+        }
+        catch (Exception e) when (e is JsonException or KeyNotFoundException or InvalidOperationException) { return null; }
+        if (data.ValueKind == JsonValueKind.Object && data.TryGetProperty("step", out var wanted) && wanted.ValueKind == JsonValueKind.String && wanted.GetString() == "importSound") return Task.FromResult(ImportSound(id, data));
+        // Listing the devices can take a moment: never on the window's thread.
+        return Task.Run(() =>
+        {
+            try { return Reply(id, BindingsStep(data)); }
+            catch (Exception e) when (e is IOException or InvalidDataException or InvalidOperationException or UnauthorizedAccessException or JsonException or KeyNotFoundException or System.ComponentModel.Win32Exception)
+            { return JsonData.Serialize(new { id, ok = false, error = e.Message }); }
+        });
+    }
+    /// <summary>Copies a WAV file the pilot picks (the offline verification names a fixture) beside the combinations.</summary>
+    private string ImportSound(string? id, JsonElement data)
+    {
+        try
+        {
+            string? path;
+            if (offline) path = data.GetProperty("fixture").GetString();
+            else
+            {
+                var dialog = new OpenFileDialog { Title = "Choose a sound (WAV file)", Filter = "WAV sound|*.wav" };
+                path = dialog.ShowDialog(owner) == true ? dialog.FileName : null;
+            }
+            if (path is null) return Reply(id, new { cancelled = true });
+            var sound = DcsVr.Core.Bindings.BindingSounds.Import(service.StateRoot, path);
+            return Reply(id, new { sound, files = DcsVr.Core.Bindings.BindingSounds.Files(service.StateRoot) });
+        }
+        catch (Exception e) when (e is IOException or InvalidDataException or UnauthorizedAccessException or KeyNotFoundException or InvalidOperationException)
+        { return JsonData.Serialize(new { id, ok = false, error = e.Message }); }
+    }
+    private object BindingsStep(JsonElement data)
+    {
+        var path = DcsVr.Core.Bindings.BindingsFile.PathIn(service.StateRoot);
+        switch (data.GetProperty("step").GetString())
+        {
+            case "list": break;
+            case "open": _recorder.Open(); return _recorder.Poll();
+            case "record": _recorder.Record(single: false); return _recorder.Poll();
+            case "add": _recorder.Record(single: true); return _recorder.Poll();
+            case "stop": _recorder.Stop(); return _recorder.Poll();
+            case "poll": return _recorder.Poll();
+            case "close": _recorder.Close(); return new { };
+            case "playSound":
+                var played = data.GetProperty("sound").GetString() ?? "";
+                if (!offline && !DcsVr.Core.Bindings.BindingSoundPlayer.Play(service.StateRoot, played)) throw new InvalidOperationException("The sound cannot be played. Its file may be gone, or Windows has no sound device.");
+                return new { };
+            // Which of the page's keys are held, while the page is open: only their names go to the page.
+            case "watch":
+                var watched = JsonData.Deserialize<WatchedKey[]>(data.GetProperty("keys").GetRawText()).ToLookup(k => k.Combination, k => new DcsVr.Core.Bindings.KeyBinding(k.Key, k.Inputs));
+                _recorder.Watch([.. watched[true]], [.. watched[false]]);
+                return new { pressed = _recorder.Pressed() };
+            case "pressed": return new { pressed = _recorder.Pressed() };
+            case "press" when offline:
+                _recorder.Feed(new(JsonData.Deserialize<DcsVr.Core.Bindings.BindingInput>(data.GetProperty("input").GetRawText()), data.GetProperty("down").GetBoolean()));
+                return _recorder.Poll();
+            case "save":
+                var action = data.GetProperty("key").GetString() ?? "";
+                if (DcsVr.Core.Bindings.BridgeAction.Find(action) is null) throw new InvalidOperationException("Unknown in-flight key.");
+                var inputs = data.GetProperty("inputs") is { ValueKind: JsonValueKind.Array } list ? JsonData.Deserialize<DcsVr.Core.Bindings.BindingInput[]>(list.GetRawText()) : null;
+                if (inputs is not null && DcsVr.Core.Bindings.KeyBinding.Problem(inputs) is { } problem) throw new InvalidOperationException(problem);
+                var sounds = data.TryGetProperty("sounds", out var chosen) && chosen.ValueKind == JsonValueKind.Object ? JsonData.Deserialize<Dictionary<string, string>>(chosen.GetRawText()) : null;
+                if (DcsVr.Core.Bindings.KeyBinding.SoundProblem(action, sounds) is { } soundProblem) throw new InvalidOperationException(soundProblem);
+                DcsVr.Core.Bindings.BindingsFile file;
+                try { file = DcsVr.Core.Bindings.BindingsFile.Load(path); }
+                catch (InvalidDataException e)
+                {
+                    // Set aside, not lost: a file that cannot be read would refuse every combination from now on.
+                    AppLog.Info("Combinations: " + e.Message + " It is kept as bindings.json.unreadable.");
+                    File.Move(path, path + ".unreadable", overwrite: true); file = DcsVr.Core.Bindings.BindingsFile.Empty;
+                }
+                file.With(action, inputs, sounds).Save(path);
+                break;
+            default: throw new InvalidOperationException("Unknown request.");
+        }
+        return new
+        {
+            bindings = DcsVr.Core.Bindings.BindingsFile.Load(path).Bindings.Select(b => new { key = b.Action, code = b.Bridge.Code, inputs = b.Inputs, sounds = b.Sounds }),
+            tones = DcsVr.Core.Bindings.BindingTone.All.Select(t => new { id = t.Id, name = t.Name }), soundFiles = DcsVr.Core.Bindings.BindingSounds.Files(service.StateRoot),
+            slots = DcsVr.Core.Bindings.BridgeAction.All.ToDictionary(a => a.Id, a => a.Sounds.Select(s => new { id = s.Id, name = s.Name }))
+        };
+    }
     // ---- Notices and the DCS build line on Home: answered outside the command lock (the feed waits up to 10 s) ----
     private readonly Notices _notices = notices ?? new Notices(service.StateRoot, log: AppLog.Info);
     /// <summary>The notices last shown, by id: Open link opens only a link of one of them, never an address from the page.</summary>
@@ -850,6 +947,7 @@ internal sealed class WebBridge(ControlService service, Window? owner = null,
             if (UpdateRequest(json) is { } update) return await update;
             if (NoticesRequest(json) is { } noticesReply) return await noticesReply;
             if (JoystickRequest(json) is { } joystick) return joystick;
+            if (BindingsRequest(json) is { } bindings) return await bindings;
             if (StatusRequest(json) is { } status) return await status;
             if (LiveApplyRequest(json) is { } live) return await live;
         }

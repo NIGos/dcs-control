@@ -223,7 +223,26 @@ aside.info dd{color:var(--so);font-size:13px}
 .hotkey-capture kbd{font-size:13px}
 .hotkey-capture:disabled{opacity:.5}
 .hotkey-capture.capturing{border-color:var(--am);color:var(--amh)}
-.hotkey-default{min-height:30px;padding:2px 8px;font-size:12px}
+.hotkey-capture.pressed{border-color:var(--gr);background:var(--grd);color:var(--gr)}
+.hotkey-default,.hotkey-combo{min-height:30px;padding:2px 8px;font-size:12px}
+.combo-inputs{margin:12px 0;padding:0;list-style:none;border:1px solid var(--ln2);border-radius:6px;background:var(--field)}
+.combo-inputs li{display:flex;align-items:center;gap:10px;min-height:38px;padding:4px 6px 4px 12px}
+.combo-inputs li+li{border-top:1px solid var(--ln2)}
+.combo-inputs li>span{flex:1;min-width:0;overflow-wrap:anywhere}
+.combo-inputs .empty{color:var(--mu)}
+.combo-inputs small{color:var(--mu)}
+#comboListTitle,#comboSoundTitle{margin:16px 0 8px}
+.combo-sound{display:flex;gap:8px;align-items:center;margin-bottom:8px}
+.combo-sound>span{flex:0 0 90px}
+.combo-sound select{flex:1 1 180px;min-width:0}
+#comboSoundNote{margin:0}
+.combo-line{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.combo-line select{flex:1 1 180px}
+.combo-press{margin-top:8px}
+.combo-status{min-height:20px;margin:8px 0 12px;color:var(--mu)}
+.combo-status.error{color:var(--rd)}
+.combo-status.active{color:var(--amh)}
+.combo-remove{margin-right:auto}
 .hotkey-note{font-size:12px;color:var(--mu);text-align:right}
 .hotkey-note:empty{display:none}
 .hotkey-note.warn{color:var(--amh)}

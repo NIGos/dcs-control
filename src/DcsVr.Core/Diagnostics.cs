@@ -333,6 +333,7 @@ public static partial class Diagnostics
                 foreach (var name in new[] { "draft.json", "app.log.old" }) File_("dcs-control/" + name, Path.Combine(state, name), kind: "dcs-control");
                 // Never the record of programs Free VRAM closed: it holds their full command lines.
                 Folder("dcs-control/boost", Path.Combine(state, "boost"), except: "closed.json", kind: "dcs-control");
+                Folder("dcs-control/bindings", Path.Combine(state, "bindings"), kind: "dcs-control");
                 // What the app changed and how restoring went; never the backed-up files themselves.
                 File_("dcs-control/originals/baseline.json", Path.Combine(state, "originals", "baseline.json"), kind: "dcs-control");
                 File_("dcs-control/originals/originals.log", Path.Combine(state, "originals", "originals.log"), kind: "dcs-control");
