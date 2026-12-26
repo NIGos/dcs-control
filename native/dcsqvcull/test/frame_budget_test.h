@@ -5,7 +5,7 @@
 // tools\test_diag_report.py), the self-cost guard and the sources' wiring. Pure CPU, no GPU, no DCS.
 // QV_DIAG_ONLY=1 runs these with the [Diag] tests; QV_BUDGET_PERF=1: the instrument's own render-thread cost per frame
 // on a synthetic pass sequence (a timing run: quiet lock, no DCS).
-// Included from test_main.cpp after diag_test.h (diagtest::MakePass).
+// Included from part_base.cpp after diag_test.h (diagtest::MakePass).
 #pragma once
 
 namespace fbtest {

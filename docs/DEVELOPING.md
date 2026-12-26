@@ -230,10 +230,19 @@ that dot-source `quiet-lock.ps1` find it with `DCSC_QUIET_LOCK_SCRIPT`.
 - The long native suites are split over processes that ctest runs side by side (up to 8). What a process runs is on its
   command line, never in the environment, and a variable that runs only a part (`QV_*_ONLY`, `QV_*_PERF`,
   `PUPIL_HARNESS_*_ONLY`) fails a ctest entry; by hand its run ends with `PARTIAL RUN`.
-  - DcsQvCull (`native/dcsqvcull/test/qv_shard.h`): each block of `main()` is a group. `QvGroup` goes to a shard (no
-    hardware device, no wall-clock verdict), `QvGpuGroup` to the one process on the real GPU, `QvSourcesGroup` to the
-    process with the long shader compiles, `QvTimingGroup` to the timing run under the exclusive lock. Split a group
-    that mixes a wall-clock check with functional ones, and keep only the clock part in a timing group.
+  - DcsQvCull: one program per part of the suite, `DcsQvCullTests_<part>` from `native/dcsqvcull/test/part_<part>.cpp`, all on
+    one precompiled header (`test/qv_test.h`: the whole module and the harness). Each block of a part's `Groups()` is a group
+    (`test/qv_shard.h`). `QvGroup` goes to a shard (no hardware device, no wall-clock verdict), `QvGpuGroup` to the process on
+    the real GPU, `QvSourcesGroup` to the one with the long shader compiles, `QvTimingGroup` to the timing run under the
+    exclusive lock. Split a group that mixes a wall-clock check with functional ones, and keep only the clock part in a timing
+    group; split one that takes minutes, or it bounds the whole run.
+    - A new group: one line in its part and one in `test/groups.txt` (`DcsQvCullTests_groups` compares them), its time in the
+      part's cost table when it is long. A new test header belongs to the part whose rigs it uses.
+    - While you work, build the part you change: `cmake --build artifacts/native/dcsqvcull --target DcsQvCullTests_<part>`.
+      A changed test header compiles in seconds, a changed module needs the header and that part, not all eleven.
+    - A switch (`QV_*_ONLY` and the like) belongs to the part that reads it in its `Switches()`; any other part refuses it.
+    - `-DDCSQV_FAST_TESTS=ON` compiles the parts without optimisation, for work on the tests only: use a build folder of its
+      own. `scripts/build-dcsqvcull.ps1` always turns it off.
   - The pupil shift harness: `--part <k>/<n>` (the scenarios on the scripted clock, side by side) and `--part clock` (those
     judged by the real clock, alone). `PUPIL_HARNESS_CHECK_LIST=<file>` writes the checks a process evaluated, to compare
     a split with the whole run.

@@ -1,7 +1,7 @@
 #Requires -Version 7
 # The offline proof of the 0.7 SSAO water skip (early_shaders.h): the module's own builds of DCS's deferred\SSAO.fx
-# (written by the native test: QV_EARLY_ONLY=1 QV_EARLY_OUT=<Blobs> test_main.exe) against DCS's archive blobs, bit for
-# bit, on WARP and the GPU, plus negative controls (variants broken on purpose must be reported as different).
+# (written by the native test: QV_EARLY_ONLY=1 QV_EARLY_OUT=<Blobs> DcsQvCullTests_trees.exe) against DCS's archive blobs, bit
+# for bit, on WARP and the GPU, plus negative controls (variants broken on purpose must be reported as different).
 #   run_ssao_proof.ps1 -Blobs <folder> -Archive <folder with 4f6d6b19....dxbc, 72edc447....dxbc> -Out <folder>
 #                      [-Controls <folder with ctl_<name>_<64|128>.dxbc>] [-Cases 40] [-Seeds 3] [-Dev both]
 # Check artifacts\.lane\quiet.lock before a GPU run (-Dev warp avoids the GPU).

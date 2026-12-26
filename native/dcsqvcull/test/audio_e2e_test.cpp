@@ -16,22 +16,13 @@
 //      coherence per preset, level against the kill switch and against Off, no click on any live change, Off
 //      bit-identical to no Room, CPU at 48 voices. Scenarios 1-4 run with CockpitSpace=0 (the direct path).
 // Built as DcsQvCullAudioE2ETests (ctest); the module's own scenarios run against the stand-in core in DcsQvCullTests.
-#include "../src/main.cpp"
-#include "audio_fake_core.h"  // only the real-time allocation counter (audio_rt_alloc.cpp) is linked here
+#include "qv_test.h"         // the module and the harness; of audio_fake_core.h only the real-time allocation counter (audio_rt_alloc.cpp) is linked here
 #include "synthetic_hrtf.h"   // native/binaural/test
 
 #include <complex>
 #include <functional>
 #include <memory>
 #include <string>
-
-namespace {
-int g_fail = 0;
-void Check(bool ok, const char* what) {
-  printf("%s %s\n", ok ? "PASS" : "FAIL", what);
-  if (!ok) ++g_fail;
-}
-}  // namespace
 
 #include "audio_rig.h"
 
@@ -1281,6 +1272,7 @@ int main(int argc, char** argv) {
     printf("FAIL unknown argument '%s' (--functional or --clock)\n1 failure(s)\n", argv[1]);
     return 1;
   }
+  if (!Wired()) return printf("FAIL the module's connections (qv_test.h Wired) were not made\n1 failure(s)\n"), 1;
   synth::Options o;
   o.headRadius = 0.0875;
   e2e::g_set = synth::Build(o);

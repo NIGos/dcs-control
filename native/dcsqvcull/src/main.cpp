@@ -47,6 +47,12 @@
 #include "head_pose_shm.h"
 #include "head_pose_reader.h"
 
+// The offline tests build this file into several programs, each with a precompiled header of the whole module (test/qv_test.h):
+// there everything below has internal linkage, so a program compiles only what its tests reach. qv_test.h has included every
+// system header before.
+#ifdef DCSQV_TEST_UNIT
+namespace {
+#endif
 #include "cost_timing.h"  // [Log] CostTiming: the render thread's measure-only cost timers and counters (default off)
 #include "loader_api.h"
 #include "log_utf8.h"
@@ -105,3 +111,6 @@ using namespace layout;
 #include "main/worker.inc"                    // WorkerThread
 #include "main/bench_variant.inc"             // SetBenchVariant and the engine-off bench switch
 #include "main/exports.inc"                   // Stop, mission and shutdown, the DcsQvPayload_* exports
+#ifdef DCSQV_TEST_UNIT
+}  // namespace
+#endif

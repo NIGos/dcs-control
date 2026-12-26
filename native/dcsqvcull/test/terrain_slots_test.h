@@ -234,8 +234,8 @@ void ItemsOldUninstall() {  // before 2026-12-15, planted: the answer of RemoveO
   titem::ReleaseBuffers();
   if (titem::g_dev) titem::g_dev->Release(), titem::g_dev = nullptr;
 }
+using namespace tslots;  // not in the function: MSVC loses the module's names in a generic lambda below such a line (C2039, with the precompiled header)
 void ItemsLeave() {
-  using namespace tslots;
   void* vt[3] = {reinterpret_cast<void*>(&FakeDev::Qi), reinterpret_cast<void*>(&FakeDev::Add), reinterpret_cast<void*>(&FakeDev::Rel)};
   void* page[3] = {};
   const DWORD rt = dpass::g_rt.load();

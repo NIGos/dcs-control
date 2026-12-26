@@ -358,7 +358,9 @@ void ListTest() {
   Check(l.gen == kGen && l.types == 100 && l.Harmless(49) && l.Harmless(99) && !l.Harmless(50) && !l.Harmless(100), "empty items skip: the list says which object types can fill no proven place");
   std::vector<uint32_t> written(8, 0), fits;
   int layout = 1;
-  auto why = [&](auto set, const uint32_t* b = nullptr, size_t n = 0) {
+  // not a generic lambda: below the function's `using namespace eilist` MSVC loses the module's names in one (C2039, with the
+  // precompiled header)
+  auto why = [&](const std::function<void(CamKey&)>& set, const uint32_t* b = nullptr, size_t n = 0) {
     CamKey k = Key();
     set(k);
     return Usable(l, k, layout, b ? b : in, b ? n : 3, written, fits);

@@ -1,0 +1,194 @@
+base	any	lptest
+base	any	fnvtest
+base	any	iktest
+base	any	scdtest
+base	any	r142test
+base	any	frustum
+base	any	frame heap
+base	timing	pose sweep
+base	any	allocator slabs
+base	any	saccade
+base	any	benchmark
+base	timing	profiler
+base	timing	timer cache
+base	gpu	d3d11 meter
+base	any	swtest
+base	any	plodtest
+base	any	govtest
+base	any	extest
+base	any	writerstest
+base	timing	phygtest
+base	any	treestest
+base	any	ipdsparsetest
+base	timing	fabtest
+base	any	diagtest
+base	any	fbtest
+base	any	contracttest
+base	any	dxbctest
+base	any	tptest
+base	any	ftltest
+base	any	r59stop
+base	timing	r59pre
+base	any	r59helmet
+base	any	r59tls
+base	any	r59xr
+base	any	r59pflog
+base	any	r62dev
+base	any	r62log
+base	any	r62gbl
+base	any	r63scene
+base	any	r63sr
+base	any	r63tick
+base	any	r63big
+base	any	r63lua
+base	any	r63env
+base	any	r77
+base	any	r79
+base	any	agltest
+base	any	r83
+base	timing	r90
+base	timing	r93
+base	any	regress07test
+base	any	mktest
+base	any	bsgate
+base	any	invtest
+base	any	suite
+resolve	any	scene dll
+resolve	any	d2933test
+resolve	any	rstest
+resolve	any	rs1test
+resolve	any	rs2test
+resolve	any	s3test
+resolve	any	rs45test
+resolve	any	rw1btest
+resolve	any	rw2test
+resolve	any	rs6test
+resolve	any	rs7test
+resolve	any	rreport
+resolve	gpu	strtest
+resolve	timing	pfxtest
+resolve	any	verttest
+models	any	shadow tex pure
+models	any	gbbtest build
+models	any	shadow tex ngmodel
+models	any	sitest 1
+models	sources	sitest model
+models	any	sitest cache
+models	any	sitest prewarm
+models	gpu	sitest 2
+models	any	sttest
+models	sources	gbtest sources
+models	gpu	gbtest
+models	any	sbtest
+models	timing	sptest
+models	any	gbbtest
+models	gpu	drtest
+models	gpu	srtest
+models	gpu	grctest
+models	any	grtex
+models	gpu	grtest
+models	any	rbtest
+models	timing	lstest
+models	any	r133test
+models	any	r59map
+models	any	r144test
+terrain	any	scopetest
+terrain	any	towntest
+terrain	any	tslotstest
+terrain	any	zerotiles
+terrain	any	clipwatch
+terrain	any	cliptiles
+terrain	any	eskiptest
+terrain	any	eskiplivetest
+terrain	timing	eskip2test
+terrain	any	eotest
+terrain	any	tholdtest
+terrain	any	eiskiptest
+view	any	fdtest
+view	any	sctest
+view	any	fartest
+view	any	mask65test
+view	timing	cktest clock
+view	any	cktest
+view	any	cktest::r128t
+view	any	potest
+view	timing	r126test
+view	timing	ohtest
+view	any	r94
+view	any	r95test
+view	timing	r97test clock
+view	any	r97test
+view	timing	r99test
+view	any	r101test
+view	any	hudplace
+view	any	r64test
+colour	any	nttest
+colour	any	cgtest
+colour	timing	cmtest clock
+colour	any	cmtest
+colour	any	adaptrestart
+colour	any	rtlean
+colour	any	srt2test
+colour	any	pleantest
+colour	any	vfxtest
+colour	any	r62fx
+colour	any	r62nt
+colour	any	startest
+colour	any	sx2test
+colour	any	vfixtest
+colour	any	rtmtest
+dlss	any	r122test
+dlss	any	r130test
+dlss	any	r132test
+dlss	any	dlsspartstest
+dlss	any	dlssbench
+dlss	any	drqtest
+dlss	any	dlsscosttest
+dlss	any	dlsslifetest
+dlss	any	dlssval
+dlss	any	dlssperf
+trees	any	tculltest
+trees	any	tculltest lever
+trees	any	tculltest eight
+trees	any	tculltest two
+trees	any	tculltest small
+trees	any	tculltest small 2
+trees	any	tculltest small 3
+trees	any	estest
+trees	any	vbsptest
+trees	any	vbpintest
+trees	any	vbpinhw
+trees	any	bbpktest
+trees	any	bbflattest
+trees	any	tplantest
+cull	any	cculltest
+cull	any	cculltest state
+cull	any	ccoretest
+cull	any	clevertest
+cull	any	alltest
+cull	any	alltest planted
+cull	any	alltest refused
+device	gpu	sftest
+device	gpu	r146test
+device	gpu	r61test
+device	any	ctxguardtest
+device	timing	gpttest
+device	gpu	w1test
+device	timing	vptest
+device	timing	fsttest
+device	gpu	vctest
+device	gpu	cubetest
+device	any	cctest
+device	gpu	cftest
+device	any	cdtest
+device	gpu	shfasttest
+device	any	asubtest
+device	any	cbsharetest
+device	any	xrhook
+device	any	gatest
+device	gpu	pidenttest
+device	any	gaptest
+device	any	shcattest
+audio	any	audiotest
+audio	any	audiotest stress
+audio	timing	audiotest clock

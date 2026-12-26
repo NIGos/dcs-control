@@ -1,4 +1,4 @@
-// REVIEW_R1 #2: two stand-in dxgi.dll proxies for r61_test.h, copied next to test_main as r61_cheeky\dxgi.dll (built
+// REVIEW_R1 #2: two stand-in dxgi.dll proxies for r61_test.h, copied next to the test programs as r61_cheeky\dxgi.dll (built
 // with R61_CHEEKY: DCS Control's Cheeky loader, recognised by Cheeky's own CheekyBootstrap_Status export) and
 // r61_proxy\dxgi.dll (another program's dxgi.dll: a wrapper). Neither is ever called; they are only loaded and scanned.
 #include <windows.h>

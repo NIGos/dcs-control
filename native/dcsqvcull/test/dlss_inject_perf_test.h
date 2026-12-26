@@ -7,7 +7,7 @@
 //  - Run() (QV_DLSS_INJECT_PERF=1): WARP, several view sizes (not multiples of 8: partial groups, a view smaller than a
 //    group), offsets into larger textures (gColorBase / gDepthBase / gMvBase), the flag combinations the module hands
 //    the pass (InjectFlags), several glass thresholds and reaches: shipped = reference, bit for bit.
-//  - Perf() (after Run, test_main returns after it): the GPU, the four Quad Views views at the flown render sizes
+//  - Perf() (after Run, the program returns after it): the GPU, the four Quad Views views at the flown render sizes
 //    (2x 624x616, 2x 1132x1120), shipped and reference alternating (order swapped every frame), timestamps per variant,
 //    and the same byte comparison. Never with DCS running (a GPU bench).
 #pragma once

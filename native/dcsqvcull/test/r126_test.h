@@ -202,7 +202,7 @@ void TestDlssLines() {
   reinterpret_cast<CreateFn>(fakeCreate)(&ctxDummy, kFeatureSuperSampling, &p, &h);
   const std::string line = StopReportCapture();
   Check(line.find("dlss views: create #1 periphery 604x596->1040x1028: preset E requested") != std::string::npos &&
-            line.find("; caller test_main.exe+0x") != std::string::npos && line.find("; handle 0x") != std::string::npos,
+            line.find("; caller " + ExeNameA() + "+0x") != std::string::npos && line.find("; handle 0x") != std::string::npos,
         "R126: the create line keeps its prefix and adds the caller (module + offset) and the handle");
   Stop();
   // The hidden-preset variable counts only in the process that published it (inherited by children, or set globally:

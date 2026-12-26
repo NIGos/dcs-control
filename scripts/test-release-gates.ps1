@@ -190,7 +190,7 @@ Intro text | not a table.
     }
 
     # An engine test that leaves a check out says so with QvSkip (a SKIP line, which the gate reads), never in words of its own.
-    $quiet = @(Get-ChildItem -Path (Join-Path $checkout 'native/dcsqvcull/test/*') -Include '*.h', 'test_main.cpp' -File | Select-String -CaseSensitive -Pattern 'printf\("[^"]*(skipped|not checked|no [A-Za-z0-9 ]*device)\)?\\n"' |
+    $quiet = @(Get-ChildItem -Path (Join-Path $checkout 'native/dcsqvcull/test/*') -Include '*.h', 'part_*.cpp' -File | Select-String -CaseSensitive -Pattern 'printf\("[^"]*(skipped|not checked|no [A-Za-z0-9 ]*device)\)?\\n"' |
         Where-Object { $_.Line -cnotmatch 'SKIP|%[a-z]*[dux]' } | ForEach-Object { "$($_.Filename):$($_.LineNumber)" })
     Check 'engine tests: every skipped check prints a SKIP line' (-not $quiet.Count) ($quiet -join ', ')
 

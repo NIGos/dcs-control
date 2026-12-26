@@ -12,7 +12,7 @@
 //  32 kPlGuard: the empty items guard's hooks (an upload of DCS's parked in one): its uninstall does not pass the thread.
 //     What the watch does with a thread inside while it takes a buffer: empty_item_skip_test.h ChainBesideHook.
 // QV_PLEAN_ONLY=1: only these. QV_PLEAN_PERF=1: ns per call, old and new.
-// QV_PAYLOAD_LEAN=n (test_main.cpp): the whole suite on the PayloadLean=n paths.
+// QV_PAYLOAD_LEAN=n (qv_main.h): every part on the PayloadLean=n paths.
 #pragma once
 
 namespace pleantest {

@@ -646,10 +646,10 @@ void KernelTests(Dev& D, ID3D11ComputeShader* cs, Variant v, int perMode) {
 // appended by a dispatch the hook does not see (S18, a DispatchIndirect), then the pass draws. Observer + draw hook +
 // read-back + block fetch + worker, as in DCS.
 namespace eolt {
+using namespace eoracle;  // not in the functions: MSVC loses the module's names in a generic lambda below such a line (C2039, with the precompiled header)
 
 // EmptyItemsCount.exe --list: which places and which object types the live guard may rely on. Seven types, one level each.
 void MadeList() {
-  using namespace eoracle;
   Obj ob[7] = {};
   Lod ls[7] = {};
   for (int i = 0; i < 7; ++i) ob[i].lodCount = 1, ob[i].lodStart = i, ob[i].lightIndex = -1, ls[i].iFragment = i >= 5 ? 11 : 10 + i;
@@ -868,7 +868,6 @@ void ViewCells() {
   }
 }
 void ViewList() {
-  using namespace eoracle;
   Obj ob[5] = {};
   Lod ls[5] = {};
   for (int i = 0; i < 5; ++i) {
@@ -977,7 +976,6 @@ void ViewList() {
 #include "empty_item_cells_test.h"  // the cascade part
 // notes/empty-items-flight.md: the proof along a path, its tiers and the origin's slack.
 void Flight() {
-  using namespace eoracle;
   // the least distance from a segment to a box, against a fine walk along the segment
   {
     uint32_t seed = 12345;

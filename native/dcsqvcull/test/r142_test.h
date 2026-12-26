@@ -1,6 +1,6 @@
 // R142 (docs/research/R142_live_reload.md): the ini reload diff (ini_diff.h), the engine key set, and the frame-time
 // capture around a reload ([Log] ReloadFrameTimes). The kill-switch behaviour through LoadConfig itself is checked in
-// test_main.cpp next to the hotkey tests ("R142 reload: ..."), where the timer cache and partition boost are live.
+// part_base.cpp next to the hotkey tests ("R142 reload: ..."), where the timer cache and partition boost are live.
 #pragma once
 
 namespace r142test {

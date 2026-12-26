@@ -11,7 +11,7 @@
 // A folder counts when bin\NGModel.dll exists. Not found: the dependent
 // checks print "SKIP <name>: DCS install not found" and count as neither
 // pass nor fail.
-// Included from test_main.cpp before the test headers.
+// Included from the parts (part_*.cpp) before the test headers.
 #pragma once
 
 #include <string>

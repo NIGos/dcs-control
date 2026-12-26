@@ -16,7 +16,7 @@
 //   M5 ModelMaterialMT's RTTI duplicated      -> ambiguous: every material lever refused, the layout unknown
 //   M6 the instance-manager counter (a timed hook in edterrainGraphics41) refused when the zone cannot be located
 //   M7 a stale cache vouching for a changed NGModel -> re-scanned, refused, no grant, no write
-// Included from test_main.cpp after resolve_test.h (rstest::Image, Unmasked, NgBuildPin).
+// Included from part_resolve.cpp after resolve_test.h (rstest::Image, Unmasked, NgBuildPin).
 #pragma once
 
 #include <string>

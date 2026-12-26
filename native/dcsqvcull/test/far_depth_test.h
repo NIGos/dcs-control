@@ -493,7 +493,7 @@ void TestPipeline() {
 
   // The module: far depth only (no cone, no grid), the fake Quad Views.
   const std::wstring oldMod = fdexport::g_module;
-  fdexport::g_module = L"test_main.exe";
+  fdexport::g_module = ExeName();
   fdexport::SetExportPrefix("DcsQvCullTest_QV");
   wchar_t gname[64];
   swprintf_s(gname, L"Local\\FarTestGaze_%lu", GetCurrentProcessId());
@@ -1999,7 +1999,7 @@ void TestPipeline() {
   for (int f = 0; f < 3; ++f) frame(order);
   Check(fdexport::g_noLayer.load() >= nl0 + 3 && pushesNow() == pi && fdexport::g_copies.load() == cp0,
         "far depth: layer unloaded -> Wanted unresolved, no copy, no push, nothing called through a stale pointer");
-  fdexport::g_module = L"test_main.exe";
+  fdexport::g_module = ExeName();
   g_api = 2;
   frame(order);
   Check(pushesNow() == pi && fdexport::g_badApi.load() >= 1, "far depth: a layer with another DepthApi() version is ignored");

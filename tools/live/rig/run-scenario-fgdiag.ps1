@@ -476,7 +476,7 @@ function Assert-PcFree {
   $d = @(Get-Process @($(if ($env:DCSC_DISTURBERS) { $env:DCSC_DISTURBERS -split ',' } else { 'TobiiGameHub', 'TeamViewer_Desktop' })) -ErrorAction SilentlyContinue | ForEach-Object ProcessName | Select-Object -Unique)
   if ($d.Count -and $Background) { Note "$($d -join ', ') is running (the pilot's; a background flight times nothing)"; $d = @() }
   if ($d.Count) { throw "watchdog ABORT (INVALID): start check: $($d -join ', ') is running: close it (no script does)" }
-  $b = @(Get-Process cl, link, ninja, cmake, ctest, MSBuild, cargo, rustc, test_main -ErrorAction SilentlyContinue | ForEach-Object ProcessName | Select-Object -Unique)
+  $b = @(Get-Process cl, link, ninja, cmake, ctest, MSBuild, cargo, rustc, test_main, 'DcsQvCull*Tests*' -ErrorAction SilentlyContinue | ForEach-Object ProcessName | Select-Object -Unique)
   if ($b.Count) { throw "watchdog ABORT (INVALID): start check: our own work is running: $($b -join ', ')" }
 }
 # 2026-12-16: the stall recorder beside every start: <run>\dpc.log, the longest driver stall (DPC) per CPU, written through to the disk (dpc_watch.cpp of

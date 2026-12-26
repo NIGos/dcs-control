@@ -328,7 +328,7 @@ void LiveDrain() {
 }
 
 // The OpenXR hooks out (as InstallXr leaves them, on a table of our own): every original back; an entry another hook has
-// taken since is left alone, one that was never hooked is not touched. A group of its own (test_main.cpp): no device.
+// taken since is left alone, one that was never hooked is not touched. A group of its own (part_device.cpp): no device.
 void XrOut() {
   using namespace fstart;
   static void* table[40] = {};

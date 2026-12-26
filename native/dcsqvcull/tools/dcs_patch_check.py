@@ -4,7 +4,7 @@ The payload reads neither this tool's results nor tools/hooks_manifest.json: at 
 found and checked by src/resolve/ against src/resolve/manifest_gen.h (tools/gen_resolve_manifest.py).
 hooks_manifest.json was last generated from DCS 2.9.32 and lists constants the sources no longer hold, so an
 "unchanged" here says nothing about whether a lever engages on the installed DCS. After a DCS update use the
-resolve report instead (docs/ROBUSTNESS.md "After every DCS update": QV_RESOLVE_REPORT=1 test_main.exe).
+resolve report instead (docs/ROBUSTNESS.md "After every DCS update": QV_RESOLVE_REPORT=1 DcsQvCullTests_resolve.exe).
 
 Checks DcsQvCull's hard-coded DCS locations against a DCS build.
 
@@ -394,8 +394,8 @@ def main():
     ap.add_argument("--all", action="store_true", help="list unchanged locations too")
     a = ap.parse_args()
     print("LEGACY tool: its result is not the engine module's verdict (hooks_manifest.json is from DCS 2.9.32 and the "
-          "payload does not read it). After a DCS update run the resolve report: QV_RESOLVE_REPORT=1 test_main.exe "
-          "(docs/ROBUSTNESS.md).", file=sys.stderr)
+          "payload does not read it). After a DCS update run the resolve report: QV_RESOLVE_REPORT=1 "
+          "DcsQvCullTests_resolve.exe (docs/ROBUSTNESS.md).", file=sys.stderr)
     bin_dir = dcs_sig.dcs_bin_dir(a.dcs_bin)
     with open(a.manifest, encoding="utf-8") as f:
         manifest = json.load(f)

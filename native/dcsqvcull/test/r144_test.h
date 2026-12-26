@@ -5,7 +5,7 @@
 //    the reset on another thread; the switch flipped while 8 threads allocate; a disable with slab tails reserved.
 //  - The live install decisions: allocslab::LiveInstallWanted and DiagnosticsLiveAction.
 //  - Quad Views' settings.cfg followed live by the symbology export's config tick (post-process keys only).
-// Runs after the allocator test in test_main.cpp (that one reads the global allocate counters).
+// The allocator test reads the global allocate counters, which this one moves: it is in another program (part_base.cpp).
 #pragma once
 
 #include <condition_variable>

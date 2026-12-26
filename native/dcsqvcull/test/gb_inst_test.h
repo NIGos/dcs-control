@@ -5,7 +5,7 @@
 // runtime path on a fake DX11Shader, and (from sitest::Lifecycle) the
 // observer on gb_count.h's hook. Sources are the temp copies made by
 // sitest::Run (Bazar is only read by that copy).
-// Included from test_main.cpp after shadow_inst_test.h.
+// Included from part_models.cpp after shadow_inst_test.h.
 #pragma once
 
 namespace gbtest {

@@ -5,7 +5,7 @@
 // the reference (the same shader sources built without DREP_TILE_LIST: one group per tile of the whole output, as
 // before the lists), on the same frames: the outputs must be the same bytes.
 //  - Run(): in the suite, on WARP at small view sizes (several scenes, every frame compared);
-//  - Perf() (QV_DLSS_REPAIR_PERF=1, test_main returns after it): the GPU, the four Quad Views views at the flown sizes
+//  - Perf() (QV_DLSS_REPAIR_PERF=1, the program returns after it): the GPU, the four Quad Views views at the flown sizes
 //    (periphery 624x616 -> 1076x1060, focus 1132x1120 -> 1952x1928), timestamps per pass, and the same comparison.
 //    Never with DCS running (a GPU bench).
 #pragma once

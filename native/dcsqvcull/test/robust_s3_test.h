@@ -11,7 +11,7 @@
 //   M3      a learnt offset changed in every use: learnt; M3b in one use only: refused (its uses disagree)
 //   M5      the G-buffer pass's RTTI twice: ambiguous, refused
 //   slot    slot 19 not at the verified thunk: refused; the slot grant covers slot 19 only (W)
-// Included from test_main.cpp after resolve_test.h (it reuses rstest::Image).
+// Included from part_resolve.cpp after resolve_test.h (it reuses rstest::Image).
 #pragma once
 
 #include <string>
