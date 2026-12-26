@@ -95,6 +95,12 @@ public sealed partial class ControlService
                     content = IniFile.Encode(IniFile.Decode(content).Replace(plannedHead, liveHead), content);
             }
             if (name is LiveSettings.FlowFile or LiveSettings.QuadFile) content = EdgeLead.InFlight(content, name, applied.Profile.ForLaunch(), edges);
+            // The eye lead covers the delay of the frame generation that runs: while a change of it waits for the next launch,
+            // the lead stays the running one's.
+            if (name == LiveSettings.QuadFile && launchDraft with { FrameGen = effectLaunch.FrameGen, FrameGenFactor = fgMode ? launchDraft.FrameGenFactor : effectLaunch.FrameGenFactor } is var running
+                && running.QuadSaccadeLeadMs != launchDraft.QuadSaccadeLeadMs)
+                content = IniFile.Encode(IniFile.SetValues(IniFile.Decode(content), new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+                    { ["exe:DCS.dcsvr_saccade_lead_ms"] = running.QuadSaccadeLeadMs.ToString(System.Globalization.CultureInfo.InvariantCulture) }), content);
             // PupilShift.ini's Ipd is DCS's custom IPD, which the layer applies while DCS's own option is off. That option
             // (options.lua) changes only at the next launch: until then the layer keeps the eye distance in effect, so a
             // Pupil shift or Depth boost turned off in flight does not drop the pilot's custom IPD (the rest still applies).
