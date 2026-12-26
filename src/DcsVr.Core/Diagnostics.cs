@@ -155,6 +155,24 @@ public static partial class Diagnostics
     [GeneratedRegex(@"^ofxr-bridge-flight-\d{8}-\d{6}-pid\d+(?:\.prev)?\.log$", RegexOptions.IgnoreCase)] private static partial Regex OfxrFlightLogRegex();
     internal static bool IsOfxrFlightLog(string name) => OfxrFlightLogRegex().IsMatch(name);
     /// <summary>The newest <paramref name="keep"/> OFXR flight logs of the applied profile, with their .prev segments.</summary>
+    /// <summary>The profile folder the last flight wrote its frame generation or pupil shift log in, when that is not
+    /// <paramref name="applied"/>: another set of features applied after the flight has a folder of its own. Null when the
+    /// applied one has the flight's logs, or no folder has a log of the session in dcs.log.</summary>
+    public static string? FlownProfile(string? applied, string? dcsLog)
+    {
+        try
+        {
+            if (applied is null || dcsLog is null || !File.Exists(dcsLog) || Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(applied)) is not { } profiles
+                || !Path.GetFileName(profiles).Equals("profiles", StringComparison.OrdinalIgnoreCase) || !Directory.Exists(profiles)) return null;
+            // Both logs are written until DCS closes, as dcs.log is.
+            var since = File.GetLastWriteTimeUtc(dcsLog).AddMinutes(-10);
+            DateTime Written(string folder) => OfxrFlightLogs(folder).Select(f => f.LastWriteTimeUtc)
+                .Append(File.GetLastWriteTimeUtc(PupilShiftStatus.LogFile(Path.Combine(folder, PupilShiftStatus.FolderName)))).Max();
+            if (Written(applied) >= since) return null;
+            return Directory.EnumerateDirectories(profiles).Select(d => (Folder: d, At: Written(d))).Where(x => x.At >= since).OrderByDescending(x => x.At).FirstOrDefault().Folder;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return null; }
+    }
     internal static HashSet<string> NewestOfxrLogs(string? profile, int keep)
     {
         var kept = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -344,6 +362,14 @@ public static partial class Diagnostics
             if (!learning && sources.ManagedProfile is { } managedProfile)
                 foreach (var left in OlderOfxrLogs(managedProfile, ofxrKept))
                     entries.Add(new(EntryName("dcs-control/applied-profile/" + Path.GetRelativePath(managedProfile, left).Replace('\\', '/'), redactor) + " (left out: only the newest 2 OFXR flight logs go in)", redactor(left), 0, true));
+
+            // Another set of features applied after the flight: its logs are in the folder of the profile it was flown with.
+            if (FlownProfile(sources.ManagedProfile, savedGamesRoot is null ? null : Path.Combine(savedGamesRoot, "Logs", "dcs.log")) is { } flown)
+            {
+                var flownKept = NewestOfxrLogs(flown, 1);
+                Folder("dcs-control/flight-profile", flown, "*", 10, SearchOption.AllDirectories, kind: "profile",
+                    include: f => flownKept.Contains(f.FullName) || f.Name.Equals("profile.json", StringComparison.OrdinalIgnoreCase) || f.Name.StartsWith("PupilShift", StringComparison.OrdinalIgnoreCase));
+            }
 
             // The applied profile with every setting: profile.json leaves out what is at its default, and which value that
             // was depends on the version (the helmet symbols in GitHub #79).

@@ -94,6 +94,7 @@ DcsVr.Tests.DlssTests.Register();
 DcsVr.Tests.DcsProcessTests.Register();
 DcsVr.Tests.FlightLogTests.Register();
 DcsVr.Tests.DiagnosticsTests.Register();
+DcsVr.Tests.FlownProfileTests.Register();
 DcsVr.Tests.DeploymentTests.Register();
 DcsVr.Tests.LaunchTests.Register();
 DcsVr.Tests.PerceptionTests.Register();
