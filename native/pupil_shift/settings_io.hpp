@@ -30,8 +30,17 @@ namespace pupil_shift::io {
 
 // One key: GetPrivateProfileStringW without the path (the layer's reader binds it; tests use a map).
 using IniGet = std::function<void(const wchar_t* section, const wchar_t* key, const wchar_t* fallback, wchar_t* out, unsigned size)>;
+// The same, and false when another program holds the file: Windows then gives every key as if it were not there.
+using IniRead = std::function<bool(const wchar_t* section, const wchar_t* key, const wchar_t* fallback, wchar_t* out, unsigned size)>;
 // The file's last write time; false when it cannot be read (missing): nothing is loaded then, as before.
 using IniStat = std::function<bool(FILETIME& time)>;
+
+inline bool read_ini_key(const wchar_t* path, const wchar_t* section, const wchar_t* key, const wchar_t* fallback, wchar_t* out, unsigned size) {
+    SetLastError(ERROR_SUCCESS);
+    GetPrivateProfileStringW(section, key, fallback, out, size, path);
+    const DWORD error = GetLastError();  // a key that is not there: ERROR_FILE_NOT_FOUND
+    return error != ERROR_SHARING_VIOLATION && error != ERROR_LOCK_VIOLATION && error != ERROR_ACCESS_DENIED;
+}
 
 inline float ini_float(const IniGet& get, const wchar_t* key, float fallback, const wchar_t* section = L"PupilShift") {
     wchar_t text[64]{};
@@ -164,10 +173,11 @@ private:
 // The file check and the parse run on the worker (check); the frame thread only takes a finished result (try_take).
 class SettingsWatcher {
 public:
-    SettingsWatcher(IniStat stat, IniGet get) : stat_(std::move(stat)), get_(std::move(get)) {}
+    SettingsWatcher(IniStat stat, IniRead read) : stat_(std::move(stat)), read_(std::move(read)) {}
 
     // Worker: when the file's write time changed since the last read, parses it and publishes the result for the next
-    // frame (a result the frame thread has not taken yet is replaced: the newest file wins). True when published.
+    // frame (a result the frame thread has not taken yet is replaced: the newest file wins). True when published. A file
+    // another program holds is read again at the next check; the settings in use stay until then.
     bool check() {
         std::lock_guard lock(check_mutex_);
         return check_locked();
@@ -183,19 +193,25 @@ public:
     }
 
     // Instance creation (not a frame): reads the file now, whatever its time; a result still pending is dropped (this
-    // one is newer). Empty when the file cannot be read.
+    // one is newer). A file another program holds is tried for up to a second. Empty when the file cannot be read.
+    static constexpr int kHeldTries = 20;
+    static constexpr DWORD kHeldWaitMs = 50;
     std::optional<LoadedSettings> load_now() {
         std::lock_guard lock(check_mutex_);
-        FILETIME t{};
-        if (!stat_(t)) return std::nullopt;
-        time_ = t;
-        have_time_ = true;
-        {
-            std::lock_guard pending(pending_mutex_);
-            pending_.reset();
-            has_pending_.store(false, std::memory_order_release);
+        for (int held = 0;; ++held) {
+            FILETIME t{};
+            if (!stat_(t)) return std::nullopt;
+            time_ = t;
+            have_time_ = true;
+            {
+                std::lock_guard pending(pending_mutex_);
+                pending_.reset();
+                has_pending_.store(false, std::memory_order_release);
+            }
+            std::optional<LoadedSettings> parsed = parse_stable();
+            if (parsed || held == kHeldTries) return parsed;
+            Sleep(kHeldWaitMs);
         }
-        return parse_stable();
     }
 
     // The frame thread: the settings the worker published, if any; never waits (a worker busy publishing is taken on
@@ -216,16 +232,26 @@ public:
 private:
     // Each key is its own file read: a file replaced during the parse (the app's atomic write) would mix two versions in
     // one result. The write time (time_, just taken) is checked again after the parse; when it moved, the newer file is
-    // parsed again (at most 3 parses; the next check catches anything later).
-    LoadedSettings parse_stable() {
-        LoadedSettings parsed = parse_settings(get_);
-        for (int retry = 0; retry < 2; ++retry) {
+    // parsed again (at most 3 parses; the next check catches anything later). Empty when another program held the file
+    // at any key: its time is forgotten, so the next check reads it again.
+    std::optional<LoadedSettings> parse_stable() {
+        std::optional<LoadedSettings> parsed = parse_whole();
+        for (int retry = 0; parsed && retry < 2; ++retry) {
             FILETIME after{};
             if (!stat_(after) || CompareFileTime(&after, &time_) == 0) break;
             time_ = after;
-            parsed = parse_settings(get_);
+            parsed = parse_whole();
         }
+        if (!parsed) have_time_ = false;
         return parsed;
+    }
+
+    std::optional<LoadedSettings> parse_whole() {
+        bool whole = true;
+        LoadedSettings parsed = parse_settings([&](const wchar_t* section, const wchar_t* key, const wchar_t* fallback, wchar_t* out, unsigned size) {
+            whole = whole && read_(section, key, fallback, out, size);
+        });
+        return whole ? std::optional(std::move(parsed)) : std::nullopt;
     }
 
     bool check_locked() {
@@ -234,7 +260,8 @@ private:
         if (have_time_ && CompareFileTime(&t, &time_) == 0) return false;
         time_ = t;
         have_time_ = true;
-        LoadedSettings parsed = parse_stable();
+        std::optional<LoadedSettings> parsed = parse_stable();
+        if (!parsed) return false;
         {
             std::lock_guard pending(pending_mutex_);
             pending_ = std::move(parsed);
@@ -245,7 +272,7 @@ private:
     }
 
     IniStat stat_;
-    IniGet get_;
+    IniRead read_;
     std::mutex check_mutex_;
     FILETIME time_{};
     bool have_time_{};

@@ -21,6 +21,7 @@
 #include "version.h"
 #include "dcs_session_settings.hpp"
 #include "dcs_quad_focus_env.hpp"
+#include "dcs_menu_env.hpp"
 #include "dcs_trace_ring.hpp"
 #include "dcs_live_reload.hpp"
 #include "../src/dcs_log_roll.hpp"
@@ -573,18 +574,19 @@ extern "C" __declspec(dllexport) void CheekyRuntime_Tick(std::uint64_t attachmen
                 gpu.recorded, gpu.submitted, gpu.completed, gpu.published, gpu.discarded,
                 gpu.waiting_submission, gpu.waiting_gpu, gpu.failures, gpu.last_error, native_observer_status().submissions);
         }
-        // DCS VR Control: under DCS quad focus DCS Control's own key owns DLSS 5; these keys would save to the INI.
-        const bool dcs_quad_focus = cheeky::dcsvr::dcs_quad_focus_env(); // read once per process
+        // DCS VR Control: with Cheeky's own menu only (dcs_menu_env.hpp). Under DCS quad focus DCS Control's own key owns
+        // DLSS 5.
+        const bool own_keys = cheeky::dcsvr::dcs_cheeky_menu() && !cheeky::dcsvr::dcs_quad_focus_env();
         static bool was_down{};
-        const bool down = (GetAsyncKeyState(VK_MENU) & 0x8000) && (GetAsyncKeyState(VK_SHIFT) & 0x8000) && (GetAsyncKeyState(VK_OEM_2) & 0x8000);
-        if (!dcs_quad_focus && down && !was_down) {
+        const bool down = own_keys && (GetAsyncKeyState(VK_MENU) & 0x8000) && (GetAsyncKeyState(VK_SHIFT) & 0x8000) && (GetAsyncKeyState(VK_OEM_2) & 0x8000);
+        if (down && !was_down) {
             auto settings = configured_settings(); settings.enabled = !settings.enabled; update_settings(settings); ++s.revision; request_save(s);
         }
         was_down = down;
         static bool nr_was_down{};
-        const bool nr_down = (GetAsyncKeyState(VK_MENU) & 0x8000) &&
+        const bool nr_down = own_keys && (GetAsyncKeyState(VK_MENU) & 0x8000) &&
             (GetAsyncKeyState(VK_SHIFT) & 0x8000) && (GetAsyncKeyState(VK_OEM_PERIOD) & 0x8000);
-        if (!dcs_quad_focus && nr_down && !nr_was_down) {
+        if (nr_down && !nr_was_down) {
             auto settings = configured_settings();
             settings.nr_enabled = !settings.nr_enabled;
             update_settings(settings);

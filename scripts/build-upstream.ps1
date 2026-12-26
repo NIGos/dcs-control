@@ -24,10 +24,10 @@ if ($LASTEXITCODE -ne 0) { throw 'Native CMake configuration failed.' }
 & $nativeWrapper cmake --build $nativeBuild --parallel (Get-BuildJobs)
 if ($LASTEXITCODE -ne 0) { throw 'Native build failed.' }
 if ($Component -eq 'cheeky') {
-    # The runtime of the profiles without Quad Views: the pinned release's own, one shader corrected. In the build folder,
-    # so its test (DcsStereoRuntimeTests) and the tests' fingerprint see it.
+    # The runtime the tests compare the build with (DcsStereoParity, DcsStereoRuntimeTests): the pinned release's own, one
+    # shader corrected. In the build folder, so they and their fingerprint see it.
     Invoke-Python (Join-Path $PSScriptRoot 'cheeky-stereo-runtime.py')
-    if ($LASTEXITCODE -ne 0) { throw 'The runtime of the profiles without Quad Views was not made.' }
+    if ($LASTEXITCODE -ne 0) { throw 'The runtime of the release, which the tests compare with, was not made.' }
 }
 $testOptions = @('--test-dir',$nativeBuild,'--no-tests=error','--output-on-failure','--parallel','2')
 # These upstream tests show windows and exercise input capture. The user has
@@ -61,10 +61,14 @@ if ($Component -eq 'cheeky') {
 $testOutput = '(?i)\\(uevr-test-data|standalone-host-tests|runtime-host-test-data|core-discovery-[^\\]*|[^\\]*-\d+-\d+)\\'
 $testFingerprint = Get-NativeTestFingerprint $nativeBuild @((Join-Path $nativeSource 'tests'), (Join-Path $nativeSource 'assets'), (Join-Path $nativeBuild 'CTestTestfile.cmake')) $testOutput
 $skipRecord = Join-Path $nativeBuild 'tests-skipped.txt'  # what that pass did not run: the stamp's "skipped" line
-if (($Component -ne 'cheeky' -or (Test-Path -LiteralPath $skipRecord)) -and (Test-NativeTestsCurrent $nativeBuild $testFingerprint)) {
+if (($Component -ne 'cheeky' -or (Get-Content -LiteralPath $skipRecord -Raw -ErrorAction Ignore)) -and (Test-NativeTestsCurrent $nativeBuild $testFingerprint)) {
     if ($Component -eq 'cheeky') { Save-BuildStamp 'cheeky' -Skipped (Get-Content -LiteralPath $skipRecord -Raw).Trim() }
     return
 }
+# From here on there is no pass and no build stamp until this run has passed whole: one that fails, is stopped or leaves
+# the timing tests out has none, whatever an older run left (DCSC_FORCE_TESTS=1 on unchanged files).
+Clear-NativeTestsPassed $nativeBuild
+if ($Component -eq 'cheeky') { Clear-BuildStamp 'cheeky' }
 # ctest runs directly, not through msvc.cmd: cmd would split the exclusion pattern at its '|'. So it passes msvc.cmd's
 # gate itself (scripts/quiet-lock-gate.ps1, with -Hold: the run's hold, shared or exclusive, for this process) right before the run, not only at
 # the build start.

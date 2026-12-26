@@ -98,6 +98,14 @@ if(XRFG_BUILD_TESTS)
         target_compile_definitions(xrfg_joystick_binding_tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
     endif()
     add_test(NAME xrfg_joystick_binding_tests COMMAND xrfg_joystick_binding_tests)
+    # SteamVR's folder with letters outside ASCII.
+    add_executable(xrfg_openvr_paths_tests tests/openvr_paths_tests.cpp)
+    target_link_libraries(xrfg_openvr_paths_tests PRIVATE xrfg_core)
+    if(MSVC)
+        target_compile_options(xrfg_openvr_paths_tests PRIVATE /W4 /permissive- /EHsc)
+        target_compile_definitions(xrfg_openvr_paths_tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+    endif()
+    add_test(NAME xrfg_openvr_paths_tests COMMAND xrfg_openvr_paths_tests)
     # DCS Control (0228, GitHub #68): the frame generation key's modes.
     add_executable(xrfg_fg_mode_key_tests tests/fg_mode_key_tests.cpp)
     target_link_libraries(xrfg_fg_mode_key_tests PRIVATE xrfg_core)
@@ -1245,6 +1253,8 @@ if(WIN32 AND XRFG_BUILD_LAYER)
         set(hold_bridge_cases
             "lazy|dcs-deep-hold|pipelined_deep_hold|lazy_runtime_swapchains=1||op=presenter_transition result=406 "
             "eager|dcs-deep-hold|pipelined_deep_hold|lazy_runtime_swapchains=0||op=d3d11_bridge result=7 dur_us=0 a=782 b=0 c=1$"
+            # A frame with passthrough is never a repeat's: no hold with it. Its other layers come all the same.
+            "lazy_passthrough|dcs-deep-hold|pipelined_deep_hold|lazy_runtime_swapchains=1,pipelined_deep_hold_panels=0||op=presenter_transition"
             "triple_slot|dcs-triple-deep|triple_deep|pipelined_deep_hold=1||op=presenter_transition result=403 "
             "triple_slot_refused|dcs-triple-deep|triple_deep|pipelined_deep_hold=1|panel_slot|op=presenter_transition result=962 .* a=1 b=0 c=12$|1"
             "triple_slot_off|dcs-triple-deep|triple_deep|pipelined_deep_hold=1,pipelined_deep_hold_panels=0||op=presenter_transition result=403 |0"
@@ -1284,6 +1294,9 @@ if(WIN32 AND XRFG_BUILD_LAYER)
             set(hold_bridge_environment "XRFG_TEST_HOLD_PANEL=quad;XRFG_TEST_HOLD_PANEL_BRIDGE=1")
             if(hold_bridge_refuse)
                 list(APPEND hold_bridge_environment "XRFG_TEST_REFUSE_SUBMISSIONS=${hold_bridge_refuse}")
+            endif()
+            if(hold_bridge_name STREQUAL "lazy_passthrough")
+                list(APPEND hold_bridge_environment "XRFG_TEST_HOLD_PANEL_PASSTHROUGH=1")
             endif()
             set_tests_properties(xrfg_layer_hold_panel_bridge_${hold_bridge_name} PROPERTIES TIMEOUT 180
                 ENVIRONMENT "${hold_bridge_environment}")
@@ -1769,6 +1782,19 @@ if(WIN32 AND XRFG_BUILD_LAYER)
                     -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/layer_pipelined_deep_hold.cmake")
             set_tests_properties(xrfg_layer_${deep_hold_case} PROPERTIES TIMEOUT 180)
         endforeach()
+        # A second layer refused its private swapchains while the runtime keeps
+        # the frame: the first one's go back once the runtime answers.
+        add_test(
+            NAME xrfg_layer_arm_refused_stalled
+            COMMAND "${CMAKE_COMMAND}"
+                "-DLAYER_DLL=$<TARGET_FILE:XR_APILAYER_XRFrameBridge_diagnostic>"
+                "-DCALL_CHAIN=$<TARGET_FILE:xrfg_layer_call_chain>"
+                "-DPIPELINE_INI=${CMAKE_CURRENT_SOURCE_DIR}/tests/ofxr_bridge_pipelined_deep_hold.ini"
+                "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/arm-refused-stalled"
+                "-DMODE=dcs-arm-refused"
+                "-DEXPECT_FLIGHT=op=presenter_transition result=950 "
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/layer_call_chain_depth.cmake")
+        set_tests_properties(xrfg_layer_arm_refused_stalled PROPERTIES TIMEOUT 120)
         # Start-up stall (foveated round 5): `[ofxr] warm_private_images` on
         # and off, on the scenario whose first frames pass through and prime
         # (pacing tests: "async_arm" in their names puts them in that group)
@@ -2000,6 +2026,8 @@ if(WIN32 AND XRFG_BUILD_LAYER)
             "second_slot|dcs-cadence|ofxr_bridge_adaptive_cadence_shallow.ini|private_ring_textures=1|-DTEXTURES=1,-DSECOND_TEXTURE_FAILS=2"
             # 0281: the first two second slots come with another image count: tried again, and 3X comes later.
             "off_second_slot_count|dcs-cadence|ofxr_bridge_adaptive_cadence_shallow.ini|-|-DSECOND_TEXTURE_FAILS=0,-DSECOND_SLOT_SHORT=2"
+            # The first four second slots of the real frames, too: made again, and generation comes as ever.
+            "off_current_slot_count|dcs-deep-hold|ofxr_bridge_pipelined_deep_hold.ini|-|-DTINT=1,-DCURRENT_SLOT_SHORT=4"
             # And with triple_depth_keep (0257), every 40th release a slot late.
             "3x_keep|dcs-triple-deep|ofxr_bridge_triple_deep.ini|pipelined_deep_hold=1,private_ring_textures=1,triple_depth_keep=1|-DTEXTURES=1,-DHOLD_WAKE_LATE=40,-DFALLBACK_IDLE_MS=1"
             # DCS Control (0278): `[ofxr] current_in_place`: real frames composed from the history's texture itself.
@@ -2036,7 +2064,7 @@ if(WIN32 AND XRFG_BUILD_LAYER)
                     ${two_layer_define}
                     "-DEXTRA_KEYS=${two_layer_extra}"
                     -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/layer_two_layers.cmake")
-            # The scenarios wait up to 120 s for each other (a machine-wide mutex).
+            # The scenarios of a build folder wait for each other (a mutex of the test's).
             set_tests_properties(${two_layer_test} PROPERTIES TIMEOUT 360)
         endforeach()
         # DCS Control (0277): `[ofxr] composed_ring_textures`: the same judge without
@@ -2149,7 +2177,11 @@ if(WIN32 AND XRFG_BUILD_LAYER)
         # DCS Control (0138): and stall_two / steady_two, the stall's shape at
         # a steady 2X (adaptive cadence held at 2), with and without the held
         # pair; their fixed-2X twins follow the loop.
+        # slots_two / slots_one: a refresh the runtime predicts twice, and one it
+        # skips, at 2 and at 1X (the told times after it). kept_two: the frame a
+        # late slot shows, dropped by a settings change after it was chosen.
         foreach(cadence_case IN ITEMS exit jitter stall stall_left stall_two steady_two
+                slots_two slots_one kept_two
                 idle reidle pause close)
             add_test(
                 NAME xrfg_layer_adaptive_cadence_${cadence_case}
@@ -2713,6 +2745,34 @@ if(WIN32 AND XRFG_BUILD_LAYER)
                 "-DEXPECT_FLIGHT_COUNT=1"
                 -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/layer_call_chain_depth.cmake")
         set_tests_properties(xrfg_layer_presenter_stall PROPERTIES TIMEOUT 120)
+        # The same in the runtime's xrEndFrame, which the presenter calls with
+        # the lock the application's thread hands its frame over under.
+        add_test(
+            NAME xrfg_layer_presenter_stall_end
+            COMMAND "${CMAKE_COMMAND}"
+                "-DLAYER_DLL=$<TARGET_FILE:XR_APILAYER_XRFrameBridge_diagnostic>"
+                "-DCALL_CHAIN=$<TARGET_FILE:xrfg_layer_call_chain>"
+                "-DPIPELINE_INI=${CMAKE_CURRENT_SOURCE_DIR}/tests/ofxr_bridge_scenes_triple.ini"
+                "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/presenter-stall-end"
+                "-DMODE=dcs-presenter-stall-end"
+                "-DEXPECT_FLIGHT=op=presenter_transition result=950 "
+                "-DEXPECT_FLIGHT_COUNT=1"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/layer_call_chain_depth.cmake")
+        set_tests_properties(xrfg_layer_presenter_stall_end PROPERTIES TIMEOUT 120)
+        # And at 2X without the deeper pipeline, where the application's thread
+        # meets that lock before the bounded wait for a queue slot.
+        add_test(
+            NAME xrfg_layer_presenter_stall_end_two
+            COMMAND "${CMAKE_COMMAND}"
+                "-DLAYER_DLL=$<TARGET_FILE:XR_APILAYER_XRFrameBridge_diagnostic>"
+                "-DCALL_CHAIN=$<TARGET_FILE:xrfg_layer_call_chain>"
+                "-DPIPELINE_INI=${CMAKE_CURRENT_SOURCE_DIR}/tests/ofxr_bridge_leader_fixed_off.ini"
+                "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/presenter-stall-end-two"
+                "-DMODE=dcs-presenter-stall-end"
+                "-DEXPECT_FLIGHT=op=presenter_transition result=950 "
+                "-DEXPECT_FLIGHT_COUNT=1"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/layer_call_chain_depth.cmake")
+        set_tests_properties(xrfg_layer_presenter_stall_end_two PROPERTIES TIMEOUT 120)
 
         # NVIDIA optical flow cannot initialise on the fake runtime's WARP
         # device, so an ini asking for it exercises the layer's fallback to
@@ -3047,6 +3107,9 @@ set(XRFG_DCS_PACING_TESTS
         xrfg_layer_adaptive_free_cadence_live
         xrfg_layer_adaptive_cadence_stall_two
         xrfg_layer_adaptive_cadence_steady_two
+        xrfg_layer_adaptive_cadence_slots_two
+        xrfg_layer_adaptive_cadence_slots_one
+        xrfg_layer_adaptive_cadence_kept_two
         xrfg_layer_fixed_two_stall
         xrfg_layer_fixed_two_steady
         xrfg_layer_fixed_two_stall_off
@@ -3072,8 +3135,16 @@ set(XRFG_DCS_PACING_TESTS
         # 0096: one presenter stall expected, judged by count; a busy PC adds a second real one (seen in the
         # first phase, two at a time beside other builds: a=1 then a=4 11 s later; alone it passes).
         xrfg_layer_presenter_stall
+        xrfg_layer_presenter_stall_end
+        xrfg_layer_presenter_stall_end_two
         # An adaptive cadence with a panel (0291): under load it held 3X for 31 of 81 judged frames; alone it passes.
-        xrfg_layer_adaptive_cadence_panel_hold)
+        xrfg_layer_adaptive_cadence_panel_hold
+        # And its five others: the level each settles at is judged, too.
+        xrfg_layer_adaptive_cadence_panel
+        xrfg_layer_adaptive_cadence_panel_off
+        xrfg_layer_adaptive_cadence_panel_limit
+        xrfg_layer_adaptive_cadence_panel_limit_off
+        xrfg_layer_adaptive_cadence_panel_single)
 set(XRFG_DCS_ALONE_ONLY_TESTS
         xrfg_layer_dcs_pipelined_wait
         xrfg_layer_adaptive_frame_gen
@@ -3093,6 +3164,7 @@ set(XRFG_DCS_ALONE_ONLY_TESTS
         xrfg_layer_async_arm_off
         xrfg_layer_async_arm_warm_private_images
         xrfg_layer_async_arm_warm_private_images_off
+        xrfg_layer_arm_refused_stalled
         xrfg_layer_two_layers_deep_hold_off
         xrfg_layer_two_layers_deep_hold_plain
         xrfg_layer_two_layers_deep_hold_plain_twin

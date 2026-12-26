@@ -168,7 +168,7 @@ int main(int argc, char** argv) {
                 throw std::runtime_error("submission log: a destroyed swapchain stays in the format map");
             if (body("bool dcsvrTwoLayerPeripheryPass() const {").find("m_dcsvrThreeViews.Active()") == std::string::npos)
                 throw std::runtime_error("two layers: three views does not ask for the periphery pass");
-            if (layer.find("focus.dcsvrEdge[2] = m_dcsvrTwoLayersAlpha == 3 ? 0.f") == std::string::npos)
+            if (layer.find("focus.dcsvrEdge[2] = m_dcsvrTwoLayersAlpha == 3 ? (srgbFocus ? 3.f : 0.f)") == std::string::npos)
                 throw std::runtime_error("opaque focus without a periphery source takes mode 2's sRGB encoding");
         }
         std::string projection_old = projection_base;
@@ -520,8 +520,9 @@ int main(int argc, char** argv) {
             std::string two_old = two_new;
             replace_once(two_old, "[branch] if (dcsvrEdge.x > 0 &&", "[branch] if (false &&");
             // Without 0023's alpha conventions either: mode 0 (dcsvrEdge.z 0) must give the bytes of the pass before it.
-            replace_once(two_old, "[branch] if (dcsvrEdge.z >= 2) {", "[branch] if (false) {");
-            replace_once(two_old, "} else if (dcsvrEdge.z >= 1) {", "} else if (false) {");
+            replace_once(two_old, "[branch] if (dcsvrEdge.z == 2) {", "[branch] if (false) {");
+            replace_once(two_old, "} else if (dcsvrEdge.z == 1) {", "} else if (false) {");
+            replace_once(two_old, "[branch] if (dcsvrEdge.z == 3) {", "[branch] if (false) {");
             // Nor 0024's opaque focus (dcsvrEdge.w): with it 0 the pass must give the bytes of the pass before it.
             replace_once(two_old, "[branch] if (dcsvrEdge.w != 0) {", "[branch] if (false) {");
             // Nor 0037's band match (dcsvrDebug.z): with it 0 the pass must give the bytes of the pass before it.
@@ -805,13 +806,13 @@ int main(int argc, char** argv) {
                     return worst;
                 };
                 const float area = static_cast<float>(kFocus) / static_cast<float>(kOut);
-                const auto run_opaque = [&](const TwoLayer& k, ID3D11ShaderResourceView* focus_view, ID3D11ShaderResourceView* plain) {
+                const auto run_opaque = [&](const TwoLayer& k, ID3D11ShaderResourceView* focus_view, ID3D11ShaderResourceView* plain, bool srgb = false) {
                     const float identity[16]{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
                     context->UpdateSubresource(vs_constants.Get(), 0, nullptr, identity, 0, 0);
                     context->UpdateSubresource(layer_constants.Get(), 0, nullptr, &k, 0, 0);
                     const float clear[4]{0.25f, 0.5f, 0.75f, 1.f};
-                    context->ClearRenderTargetView(layer_rtv.Get(), clear);
-                    context->OMSetRenderTargets(1, layer_rtv.GetAddressOf(), nullptr);
+                    context->ClearRenderTargetView(srgb ? srgb_rtv.Get() : layer_rtv.Get(), clear);
+                    context->OMSetRenderTargets(1, srgb ? srgb_rtv.GetAddressOf() : layer_rtv.GetAddressOf(), nullptr);
                     D3D11_VIEWPORT viewport{0, 0, static_cast<float>(kFocus), static_cast<float>(kFocus), 0, 1};
                     context->RSSetViewports(1, &viewport);
                     context->RSSetState(rasterizer.Get());
@@ -826,14 +827,15 @@ int main(int argc, char** argv) {
                     context->Draw(3, 0);
                     ID3D11ShaderResourceView* none[4]{};
                     context->PSSetShaderResources(0, 4, none);
-                    context->CopyResource(layer_staging.Get(), layer_target.Get());
+                    ID3D11Texture2D* const read = srgb ? srgb_staging.Get() : layer_staging.Get();
+                    context->CopyResource(read, srgb ? srgb_target.Get() : layer_target.Get());
                     D3D11_MAPPED_SUBRESOURCE mapped{};
-                    check(context->Map(layer_staging.Get(), 0, D3D11_MAP_READ, 0, &mapped), "map opaque");
+                    check(context->Map(read, 0, D3D11_MAP_READ, 0, &mapped), "map opaque");
                     std::vector<std::uint32_t> out(static_cast<std::size_t>(kFocus) * kFocus);
                     for (UINT y = 0; y < kFocus; ++y)
                         std::memcpy(&out[static_cast<std::size_t>(y) * kFocus],
                             static_cast<const std::uint8_t*>(mapped.pData) + static_cast<std::size_t>(y) * mapped.RowPitch, kFocus * 4);
-                    context->Unmap(layer_staging.Get(), 0);
+                    context->Unmap(read, 0);
                     return out;
                 };
                 // One periphery texel in focus texels, as layer.cpp computes it: 600 focus texels over 512 periphery
@@ -858,8 +860,8 @@ int main(int argc, char** argv) {
                 // rounded areas: as check 4 above); the rest is printed.
                 ComPtr<ID3D11VertexShader> fold_vs;
                 ComPtr<ID3D11PixelShader> fold_ps;
-                ComPtr<ID3D11Texture2D> fold_layer;
-                ComPtr<ID3D11ShaderResourceView> fold_layer_srv, fold_periphery_srv;
+                ComPtr<ID3D11Texture2D> fold_layer, fold_srgb_layer;
+                ComPtr<ID3D11ShaderResourceView> fold_layer_srv, fold_srgb_layer_srv, fold_periphery_srv;
                 ComPtr<ID3D11Buffer> fold_constants;
                 const bool fold_available = argc > 4 && std::filesystem::exists(argv[4]);
                 if (fold_available) {
@@ -882,12 +884,16 @@ int main(int argc, char** argv) {
                     array_view.Texture2DArray.ArraySize = 1;
                     check(device->CreateShaderResourceView(fold_layer.Get(), &array_view, &fold_layer_srv), "fold layer srv");
                     check(device->CreateShaderResourceView(stereo_half.Get(), &array_view, &fold_periphery_srv), "fold periphery srv");
+                    desc.Format = array_view.Format = DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
+                    check(device->CreateTexture2D(&desc, nullptr, &fold_srgb_layer), "fold sRGB layer");
+                    check(device->CreateShaderResourceView(fold_srgb_layer.Get(), &array_view, &fold_srgb_layer_srv), "fold sRGB layer srv");
                     fold_constants = buffer(160);
                 }
                 // OFXR's composition of `layer` (the focus layer at x0, y0 of the output, 1:1) over the periphery;
                 // mode: 0 opaque focus layer, 1 unpremultiplied (the flags Quad Views gives a ramped opaque focus).
-                const auto fold = [&](const std::vector<std::uint32_t>& layer, int x0, int y0, std::uint32_t mode) {
-                    context->UpdateSubresource(fold_layer.Get(), 0, nullptr, layer.data(), kFocus * 4, 0);
+                // srgb: the focus layer's image is a typed sRGB one (foveated_view_format), which the composer encodes.
+                const auto fold = [&](const std::vector<std::uint32_t>& layer, int x0, int y0, std::uint32_t mode, bool srgb = false) {
+                    context->UpdateSubresource(srgb ? fold_srgb_layer.Get() : fold_layer.Get(), 0, nullptr, layer.data(), kFocus * 4, 0);
                     struct { float values[36]; std::uint32_t modes[4]; } k{};
                     static_assert(sizeof(k) == 160);
                     const float ph = 0.5f / half, fh = 0.5f / kFocus;
@@ -896,6 +902,7 @@ int main(int argc, char** argv) {
                         x_left, x_left + 2.f * kFocus / kOut, y_top, y_top - 2.f * kFocus / kOut, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
                     std::memcpy(k.values, values, sizeof(values));
                     k.modes[0] = mode;
+                    k.modes[2] = srgb ? 1U : 0U;
                     context->UpdateSubresource(fold_constants.Get(), 0, nullptr, &k, 0, 0);
                     const float clear[4]{0.25f, 0.5f, 0.75f, 1.f};
                     context->ClearRenderTargetView(rtv.Get(), clear);
@@ -907,7 +914,7 @@ int main(int argc, char** argv) {
                     context->VSSetShader(fold_vs.Get(), nullptr, 0);
                     context->PSSetShader(fold_ps.Get(), nullptr, 0);
                     context->PSSetConstantBuffers(0, 1, fold_constants.GetAddressOf());
-                    ID3D11ShaderResourceView* views[2] = {fold_periphery_srv.Get(), fold_layer_srv.Get()};
+                    ID3D11ShaderResourceView* views[2] = {fold_periphery_srv.Get(), srgb ? fold_srgb_layer_srv.Get() : fold_layer_srv.Get()};
                     context->PSSetShaderResources(0, 2, views);
                     context->PSSetSamplers(0, 1, sampler.GetAddressOf());
                     context->Draw(3, 0);
@@ -969,6 +976,26 @@ int main(int argc, char** argv) {
                 };
                 FoldResult fold_judged, fold_other, fold_none;
                 std::size_t fold_cases = 0, fold_none_cases = 0;
+                // Off Pimax the focus swapchain is sRGB (dcsvrEdge.z 3): it must hold the UNORM one's bytes, and OFXR's
+                // composition of it must be the same picture. One step apart is the GPU's own rounding to 8 bits.
+                std::size_t srgb_bytes = 0, srgb_pixels = 0, srgb_total = 0;
+                int srgb_worst = 0, srgb_fold_worst = 0;
+                const auto srgb_compare = [&](TwoLayer k, ID3D11ShaderResourceView* focus_view, const std::vector<std::uint32_t>& unorm,
+                                              const std::vector<std::uint32_t>* folded, int x0, int y0, std::uint32_t mode) {
+                    const auto differ = [](const std::vector<std::uint32_t>& a, const std::vector<std::uint32_t>& b, std::size_t& count, int& worst) {
+                        for (std::size_t p = 0; p < a.size(); ++p) {
+                            if (a[p] == b[p]) continue;
+                            ++count;
+                            for (int ch = 0; ch < 4; ++ch)
+                                worst = (std::max)(worst, std::abs(static_cast<int>((a[p] >> (8 * ch)) & 255U) - static_cast<int>((b[p] >> (8 * ch)) & 255U)));
+                        }
+                    };
+                    k.edge[2] = 3.f;
+                    const auto srgb = run_opaque(k, focus_view, focus_srv.Get(), true);
+                    srgb_total += srgb.size();
+                    differ(unorm, srgb, srgb_bytes, srgb_worst);
+                    if (folded) differ(*folded, fold(srgb, x0, y0, mode, true), srgb_pixels, srgb_fold_worst);
+                };
                 for (const float shape : {0.f, 2.f, 8.f})
                     for (const float smoothing : {0.f, 0.05f, 0.2f})
                         // Offsets of whole output pixels (NDC 0.125 = 64 px, -0.0625 = 32 px).
@@ -1002,10 +1029,13 @@ int main(int argc, char** argv) {
                                     const bool own_band = shape >= 1.f && smoothing >= 0.2f;
                                     const int x0 = static_cast<int>(std::lround(o.band[2] * kOut)), y0 = static_cast<int>(std::lround(o.band[3] * kOut));
                                     // OFXR 0099: the single layer OFXR composes from this focus layer (flags 6).
+                                    srgb_compare(k, focus_view, standard_sharp, nullptr, x0, y0, 1);
                                     if (fold_available) {
                                         ++fold_cases;
-                                        fold_compare(fold(opaque, x0, y0, 1), reference, opaque, x0, y0,
+                                        const auto folded = fold(opaque, x0, y0, 1);
+                                        fold_compare(folded, reference, opaque, x0, y0,
                                             edge <= 0.f && shape >= 1.f ? fold_judged : fold_other);
+                                        srgb_compare(o, focus_view, opaque, &folded, x0, y0, 1);
                                     }
                                     for (UINT y = 0; y < kFocus; ++y)
                                         for (UINT x = 0; x < kFocus; ++x) {
@@ -1105,8 +1135,9 @@ int main(int argc, char** argv) {
                                 // OFXR 0099: the single layer from this focus layer (ramp 0: no blend flags, mode 0).
                                 if (fold_available) {
                                     ++(ramp > 0 ? fold_cases : fold_none_cases);
-                                    fold_compare(fold(opaque, x0, y0, ramp > 0 ? 1U : 0U), reference, opaque, x0, y0,
-                                        ramp > 0 ? fold_judged : fold_none);
+                                    const auto folded = fold(opaque, x0, y0, ramp > 0 ? 1U : 0U);
+                                    fold_compare(folded, reference, opaque, x0, y0, ramp > 0 ? fold_judged : fold_none);
+                                    srgb_compare(o, focus_view, opaque, &folded, x0, y0, ramp > 0 ? 1U : 0U);
                                 }
                                 for (UINT y = 0; y < kFocus; ++y)
                                     for (UINT x = 0; x < kFocus; ++x) {
@@ -1245,7 +1276,9 @@ int main(int argc, char** argv) {
                                          fold_none.transparent_n == 0 && fold_none.ramp_n == 0 && fold_none.clamped_n == 0;
                     std::printf(fold_ok ? "OFXR single layer: the composition within the runtime blend's rounding%s"
                                         : "OFXR single layer vs the composition FAILED%s", "\n");
-                    opaque_ok = opaque_ok && fold_ok;
+                    std::printf("OFXR single layer from a focus layer in an sRGB swapchain: %zu of %zu stored texels differ from the UNORM one's (by %d "
+                                "at most), %zu composed pixels (by %d at most)%s", srgb_bytes, srgb_total, srgb_worst, srgb_pixels, srgb_fold_worst, "\n");
+                    opaque_ok = opaque_ok && fold_ok && srgb_total && srgb_worst <= 1 && srgb_fold_worst <= 2 && srgb_bytes * 10 < srgb_total;
                 } else {
                     std::printf("OFXR single layer: skipped (no foveated_compose.hlsl given)%s", "\n");
                 }

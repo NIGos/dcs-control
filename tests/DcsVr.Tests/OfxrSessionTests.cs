@@ -56,6 +56,7 @@ static class OfxrSessionTests
             lines.Insert(600, Rec(90001, 600_000, 'I', "synthesis_busy", 1, 1, 2, 3));
             lines.Insert(1800, Rec(90002, 1_800_000, 'I', "synthesis_busy", 1, 1, 2, 3));
             lines.Insert(1801, Rec(90003, 1_800_001, 'I', "synthesis_busy", 3, 1, 2, 3)); // a pending watch's result, not a refusal
+            lines.Insert(1802, Rec(90009, 1_800_002, 'I', "synthesis_busy", 4, 7, 80, 10000)); // reads queued behind an unfinished one: nothing refused
             lines.Insert(900, Rec(90004, 900_000, 'E', "synthesis_pair", -2147024882));
             lines.Insert(901, Rec(90005, 900_500, 'I', "presenter_transition", 409, 11111, 13888, 1));
             lines.Insert(902, Rec(90006, 901_000, 'I', "presenter_transition", 804, 2500, 9000, 22222));

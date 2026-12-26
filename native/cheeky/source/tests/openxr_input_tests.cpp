@@ -229,6 +229,29 @@ std::string read_file(const std::filesystem::path& path) {
 int run_openxr_input_tests() {
     HMODULE realvr{};
     try {
+        // DCS Control: without DCSVR_CHEEKY_MENU=1 the layer adds nothing for Cheeky's own menu, only its gaze.
+        for (const unsigned failure : {0U, 1U}) {
+            SetEnvironmentVariableW(L"DCSVR_CHEEKY_MENU", nullptr);
+            Runtime::reset(); Runtime::cylinder = true; Runtime::probe_failure = failure;
+            Layer layer(true, {"XR_TEST_host_extension"});
+            for (const auto& names : Runtime::create_requests)
+                require(std::find(names.begin(), names.end(), XR_KHR_COMPOSITION_LAYER_CYLINDER_EXTENSION_NAME) == names.end(),
+                    "No cylinder extension asked for without the menu");
+            require(Runtime::created == 1, "No action set for the menu without the menu");
+            const auto host = layer.create_host_set();
+            require(layer.attach(host) == XR_SUCCESS && Runtime::attached_sets.size() == 2 && Runtime::bindings == 1,
+                "Only the gaze set joins the host's");
+            layer.sync(host);
+            require(Runtime::active_sets.size() == 2 && valid(layer.locate(1)), "Gaze works without the menu");
+        }
+        {
+            Runtime::reset(); Runtime::cylinder = true;
+            Layer layer(true, {XR_KHR_COMPOSITION_LAYER_CYLINDER_EXTENSION_NAME});
+            const auto& names = Runtime::create_requests.back();
+            require(std::count(names.begin(), names.end(), XR_KHR_COMPOSITION_LAYER_CYLINDER_EXTENSION_NAME) == 1,
+                "The game's own cylinder extension stays");
+        }
+        SetEnvironmentVariableW(L"DCSVR_CHEEKY_MENU", L"1"); // upstream's menu, as the checks below know it
         // Exercise the actual DLL against a lower layer unable to enumerate
         // extensions before creation, including runtimes without gaze support.
         for (unsigned failure = 0; failure <= 3; ++failure) {
@@ -331,9 +354,12 @@ int run_openxr_input_tests() {
             require(Runtime::create_requests[0].size() == 2, "Confirmed cylinder support must remain enabled");
         }
         for (auto host : {CheekyRuntimeHost::uevr, CheekyRuntimeHost::standalone, CheekyRuntimeHost::optiscaler}) {
-            const auto directory = std::filesystem::current_path() / "build" / "issue42-support-tests";
+            const auto directory = std::filesystem::temp_directory_path() / "Cheeky-input-support-tests" /
+                std::to_string(GetCurrentProcessId());
             const auto zip = cheeky::foveated_dlss::create_runtime_support_bundle(directory, "{}", "", "test", host);
             const auto contents = read_file(zip);
+            std::error_code ignored;
+            std::filesystem::remove_all(directory, ignored);
             require(contents.find("CheekyOpenXR-startup.log") != std::string::npos &&
                 contents.find("availability=unknown") != std::string::npos &&
                 contents.find("attempt=2 result=") != std::string::npos,

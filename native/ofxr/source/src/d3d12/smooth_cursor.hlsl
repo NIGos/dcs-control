@@ -61,7 +61,8 @@ cbuffer CursorParameters : register(b0) {
     uint Height;
     // Bit 0: the frames are read through an sRGB view (linear values), so
     // the templates' bytes are linearised to match. Bit 1: this pass detects
-    // in the previous frame. Bit 2: the mouse delta is known.
+    // in the previous frame. Bit 2: the mouse delta is known. Bit 7: the
+    // place in kConfirmBase is out of date (CursorBeginCS drops it).
     uint Flags;
     uint TemplateCount;
     uint EntryIndex;
@@ -688,6 +689,9 @@ void CursorBeginCS() {
         uint left = 0u;
         [branch] if ((Flags & 64u) != 0u) {
             uint confirm = kConfirmBase + view * kConfirmStride;
+            if ((Flags & 128u) != 0u) {
+                CursorState[confirm] = 0u;
+            }
             left = CursorState[confirm];
             believed = left != 0u && TrackIndex < 2u;
             for (uint hot_class = 0; hot_class < 4u; ++hot_class) {
@@ -1896,6 +1900,13 @@ void CursorGateCS() {
                 uint drop = current[view6].status == kStatusFound ? 1u : 3u;
                 CursorState[confirm] = left > drop ? left - drop : 0u;
                 uint learned = kLearnBase + view6 * 8u;
+                // A focus image's view may have moved: into this frame's image.
+                [branch] if (foveated_focus_flag()) {
+                    float2 place = view_locked_to_target(float2(asfloat(CursorState[confirm + 2u]),
+                        asfloat(CursorState[confirm + 3u])), Mappings[view6]);
+                    CursorState[confirm + 2u] = asuint(place.x);
+                    CursorState[confirm + 3u] = asuint(place.y);
+                }
                 if ((Flags & 4u) != 0u && CursorState[learned + 2u] != 0u) {
                     CursorState[confirm + 2u] = asuint(asfloat(CursorState[confirm + 2u]) +
                         MouseDelta.x * asfloat(CursorState[learned]));

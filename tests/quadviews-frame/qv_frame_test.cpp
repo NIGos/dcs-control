@@ -7,10 +7,15 @@
 // little narrower than the left one: the warp must run on every frame that has depth (patch 0052). And with the focus
 // views' field of view handed back as DCS can: the next frame's, located while this one was drawn (patch 0054). And with
 // the runtime giving each eye another view from the fifth frame on (the lenses moved), in the same session or in a new one
-// (patch 0055): what is submitted must be the eye's view of that frame.
+// (patch 0055): what is submitted must be the eye's view of that frame. With two layers the runtime reads each by its
+// swapchain's format, Pimax's the stored bytes: the focus must show the scene's colours on both. And each thing the layer
+// makes on the device for its first frame failing once: the frame after it must be the right one. And how often the layer
+// reads the band match's state back from the device, and how much it writes to its log when every frame fails. And Far
+// depth's key on a pretend keyboard.
 // Usage: qv_frame_test <layer.dll> <empty folder>          every case, key 0 and key 1, each in a process of its own
 //        qv_frame_test <layer.dll> <folder> <case> <file>  one of them (settings.cfg in <folder>), its result to <file>
 #include "../quadviews-locate/pretend_runtime.h"
+#include "../native/fake_keys.h"
 #include "dcsvr_depth_export.h"
 #include "dcsvr_depthwarp.h"
 
@@ -19,6 +24,7 @@
 #include <fstream>
 #include <map>
 #include <memory>
+#include <utility>
 #include <vector>
 
 using Microsoft::WRL::ComPtr;
@@ -54,7 +60,14 @@ namespace {
         Back back = Back::Own;
         const char* application = "DCS";
         Lenses lenses = Lenses::Still;
+        const char* runtime = "Test runtime";
+        enum Kind { Pictures, Failures, Band, Errors, Probe } kind = Pictures;
+        bool keys = false;  // Far depth's key is pressed (PressKeys)
     };
+    constexpr const char* Pimax = "Pimax OpenXR";
+    constexpr Case Special(const wchar_t* name, const char* settings, Case::Kind kind) {
+        return {name, settings, {{124, 122}, {124, 122}}, {{80, 78}, {80, 78}}, false, 0, "", false, false, Back::Own, "DCS", Lenses::Still, "Test runtime", kind};
+    }
 #define COMMON "smoothen_focus_view_edges=0.2\ndcsvr_sharpen_taper=1\n"
     constexpr uint64_t Texels(Size s) { return uint64_t(s.w) * s.h * 8; }
     constexpr Size F{620, 612}, P{402, 394}, F2{556, 612}, P2{370, 394};
@@ -78,6 +91,8 @@ namespace {
          {F, F}, {P, P}, false, Texels(F) + Texels(P), "one for both eyes"},
         {L"two-layers", COMMON "sharpen_focus_view=0.7\nfocus_view_shape=2\ndcsvr_periphery_sharpen=0.3\ndcsvr_two_layers=2\ndcsvr_two_layers_alpha=3\n",
          {F, F}, {P, P}, false, Texels(F) + Texels(P), "one for both eyes"},
+        {L"two-layers-pimax", COMMON "sharpen_focus_view=0.7\nfocus_view_shape=2\ndcsvr_periphery_sharpen=0.3\ndcsvr_two_layers=2\ndcsvr_two_layers_alpha=3\n",
+         {F, F}, {P, P}, false, Texels(F) + Texels(P), "one for both eyes", false, false, Back::Own, "DCS", Lenses::Still, Pimax},
 #define SCENE COMMON "turbo_mode=0\nfocus_multiplier=1.1\nperipheral_multiplier=0.5\nfocus_view_shape=2\nsharpen_focus_view=0.7\n" \
               "dcsvr_periphery_sharpen=0.3\ndcsvr_shared_sharpening=1\nhorizontal_fixed_section=0.4\nvertical_fixed_section=0.36\n"
 #define STEADY SCENE "dcsvr_temporal=1\ndcsvr_temporal_tau_ms=40\ndcsvr_edge_match=1\n"
@@ -99,12 +114,27 @@ namespace {
         LENSES(L"a+layers-lenses", LAYERS, true, Lenses::Moved), LENSES(L"b+far-lenses", FAR_DEPTH, true, Lenses::Moved),
         LENSES(L"f+tracked-lenses", STEADY, true, Lenses::Moved), LENSES(L"a+fixed-session", SCENE "force_no_eye_tracking=1\n", false, Lenses::MovedAnew),
         LENSES(L"b+tracked-session", STEADY, true, Lenses::MovedAnew), LENSES(L"a+far-session", FAR_DEPTH, true, Lenses::MovedAnew),
+        {L"a+layers-pimax", LAYERS, {}, {}, false, 0, "", true, true, Back::Own, "DCS", Lenses::Still, Pimax},
+#define EVERYTHING COMMON "sharpen_focus_view=0.7\nfocus_view_shape=2\ndcsvr_periphery_sharpen=0.3\ndcsvr_far_depth=1\n"
+        Special(L"failures", EVERYTHING, Case::Failures),
+        Special(L"failures-shared", EVERYTHING "dcsvr_shared_sharpening=1\n", Case::Failures),
+        Special(L"failures-two-layers", EVERYTHING "dcsvr_two_layers=2\ndcsvr_two_layers_alpha=3\n", Case::Failures),
+#define BAND COMMON "focus_view_shape=2\ndcsvr_two_layers=2\ndcsvr_two_layers_alpha=3\ndcsvr_band_match=1\n"
+        Special(L"errors", COMMON, Case::Errors), Special(L"probe", COMMON, Case::Probe),
+        Special(L"band", BAND, Case::Band), Special(L"band-stats", BAND "dcsvr_band_stats=1\n", Case::Band),
+        {L"a+far-key", FAR_DEPTH "dcsvr_far_depth_toggle=119:6\n", {}, {}, false, 0, "", true, true, Back::Own, "DCS", Lenses::Still, "Test runtime", Case::Pictures, true},
     };
     constexpr int Frames = 9;
     const Case* g_test = nullptr;
 
     ComPtr<ID3D11Device> g_device;
     ComPtr<ID3D11DeviceContext> g_context;
+
+    template <typename Call> struct AtEnd {
+        Call call;
+        ~AtEnd() { call(); }
+    };
+    template <typename Call> AtEnd<Call> MakeAtEnd(Call call) { return {call}; }
 
     // The live sharpened pictures (half float, read and written by compute, one of the views' sizes): a tag on each
     // texture that goes with it.
@@ -145,17 +175,71 @@ namespace {
         VirtualProtect(&table[5], sizeof(void*), old, &old);
     }
 
+    // Whatever is made on the device while a frame ends is counted, and the g_failAt-th fails (0 none): video memory out at
+    // that moment. The argument lists differ, so each is passed on at its longest.
+    bool g_ending = false, g_making = false;
+    int g_made = 0, g_failAt = 0;
+    template <int Slot> struct Creation {
+        using Fn = HRESULT(STDMETHODCALLTYPE*)(void*, void*, void*, void*, void*, void*, void*, void*, void*, void*);
+        static inline Fn real = nullptr;
+        static HRESULT STDMETHODCALLTYPE Counted(void* a, void* b, void* c, void* d, void* e, void* f, void* g, void* h, void* i, void* j) {
+            if (g_ending && !g_making && ++g_made == g_failAt) return E_OUTOFMEMORY;
+            return real(a, b, c, d, e, f, g, h, i, j);
+        }
+        static void Hook(void** table) {
+            real = reinterpret_cast<Fn>(table[Slot]);
+            table[Slot] = reinterpret_cast<void*>(Counted);
+        }
+    };
+    template <int... Slot> void CountCreations(std::integer_sequence<int, Slot...>) {
+        void** table = *reinterpret_cast<void***>(g_device.Get());
+        DWORD old = 0;
+        Need(VirtualProtect(table, 32 * sizeof(void*), PAGE_READWRITE, &old), "the device's table");
+        (Creation<Slot + 3>::Hook(table), ...);  // CreateBuffer to CreateDeferredContext
+        VirtualProtect(table, 32 * sizeof(void*), old, &old);
+    }
+
+    // What the layer reads back while a frame ends.
+    int g_reads = 0;
+    using MapFn = HRESULT(STDMETHODCALLTYPE*)(ID3D11DeviceContext*, ID3D11Resource*, UINT, D3D11_MAP, UINT, D3D11_MAPPED_SUBRESOURCE*);
+    MapFn g_map = nullptr;
+    HRESULT STDMETHODCALLTYPE CountedMap(ID3D11DeviceContext* context, ID3D11Resource* what, UINT part, D3D11_MAP how, UINT flags, D3D11_MAPPED_SUBRESOURCE* map) {
+        g_reads += g_ending && how == D3D11_MAP_READ;
+        return g_map(context, what, part, how, flags, map);
+    }
+    // Asked for whenever the layer waits for an image: with its own state in the context, that has another table.
+    bool g_countReads = false;
+    void CountReads() {
+        void** table = *reinterpret_cast<void***>(g_context.Get());
+        if (!g_countReads || table[14] == reinterpret_cast<void*>(CountedMap)) return;
+        DWORD old = 0;
+        Need(VirtualProtect(&table[14], sizeof(void*), PAGE_READWRITE, &old), "the context's table");
+        Need(!g_map || g_map == reinterpret_cast<MapFn>(table[14]), "one Map for all of the context's tables");
+        g_map = reinterpret_cast<MapFn>(table[14]);
+        table[14] = reinterpret_cast<void*>(CountedMap);
+        VirtualProtect(&table[14], sizeof(void*), old, &old);
+    }
+
     struct Chain {
         XrSwapchainCreateInfo info{};
         std::vector<ComPtr<ID3D11Texture2D>> images;
         uint32_t next = 0, last = 0;
+        bool waited = false;  // an image waited for and not released: the runtimes refuse the next wait until it is
     };
     std::map<XrSwapchain, std::unique_ptr<Chain>> g_chains;
     uint64_t g_handles = 100;
     std::vector<uint8_t> g_out;  // every texel the layer submitted, frame after frame
     int g_submitted = 0;
 
+    // Two layers: a swapchain the runtime refuses means one composed picture for the rest of the session, by design. So
+    // the runtime's own images do not fail there.
+    bool g_twoLayers = false;
+    bool g_refuseChains = false;
+
     XrResult XRAPI_CALL MakeChain(XrSession, const XrSwapchainCreateInfo* info, XrSwapchain* chain) {
+        if (g_refuseChains) return XR_ERROR_LIMIT_REACHED;
+        g_making = g_twoLayers;
+        const auto done = MakeAtEnd([] { g_making = false; });
         auto made = std::make_unique<Chain>();
         made->info = *info;
         made->info.next = nullptr;
@@ -190,8 +274,13 @@ namespace {
         c.next = (c.next + 1) % static_cast<uint32_t>(c.images.size());
         return XR_SUCCESS;
     }
-    XrResult XRAPI_CALL WaitImage(XrSwapchain, const XrSwapchainImageWaitInfo*) { return XR_SUCCESS; }
-    XrResult XRAPI_CALL ReleaseImage(XrSwapchain, const XrSwapchainImageReleaseInfo*) { return XR_SUCCESS; }
+    XrResult XRAPI_CALL WaitImage(XrSwapchain chain, const XrSwapchainImageWaitInfo*) {
+        CountReads();
+        return std::exchange(g_chains.at(chain)->waited, true) ? XR_ERROR_CALL_ORDER_INVALID : XR_SUCCESS;
+    }
+    XrResult XRAPI_CALL ReleaseImage(XrSwapchain chain, const XrSwapchainImageReleaseInfo*) {
+        return std::exchange(g_chains.at(chain)->waited, false) ? XR_SUCCESS : XR_ERROR_CALL_ORDER_INVALID;
+    }
 
     void ReadImage(const XrSwapchainSubImage& sub) {
         Chain& c = *g_chains.at(sub.swapchain);
@@ -247,14 +336,23 @@ namespace {
     double g_worst[2]{};     // the farthest texel of each eye, in levels
     uint64_t g_far[2]{}, g_texels[2]{};
     bool g_small = false, g_other = false;
+    int64_t g_focusFormat = 0;
+    // The level the runtime shows for a stored byte: OpenXR has a swapchain that is not sRGB hold linear light. Pimax's
+    // compositor shows both alike.
+    double Shown(uint8_t stored, int64_t format) {
+        if (format == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB || g_test->runtime == Pimax) return stored;
+        const double c = stored / 255.0;
+        return 255 * (c <= 0.0031308 ? c * 12.92 : 1.055 * std::pow(c, 1 / 2.4) - 0.055);
+    }
     // Against the eye's true place in this frame, not what the layer says of it: both must be right.
-    void CheckScene(uint32_t eye, const XrCompositionLayerProjectionView& view, bool whole) {
+    void CheckScene(uint32_t eye, const XrCompositionLayerProjectionView& view, bool whole, bool focus) {
         const XrSwapchainSubImage& sub = view.subImage;
         g_out.clear();
         ReadImage(sub);
         const Chain& c = *g_chains.at(sub.swapchain);
         const uint32_t w = static_cast<uint32_t>(sub.imageRect.extent.width), h = static_cast<uint32_t>(sub.imageRect.extent.height);
         Need(w == c.info.width && h == c.info.height, "the whole image is shown");
+        if (focus) g_focusFormat = c.info.format;
         if (whole) g_small = g_small || w < uint32_t(1.1 * g_eyes.size[eye].width) || h < uint32_t(1.1 * g_eyes.size[eye].height);
         if (whole)  // the eye's view as the runtime gives it now
             for (int i = 0; i < 4; i++) g_other = g_other || std::fabs((&view.fov.angleLeft)[i] - (&g_eyes.fov[eye].angleLeft)[i]) > 1e-5f;
@@ -265,7 +363,7 @@ namespace {
                 if (!whole && texel[3] != 255) continue;  // the focus layer's soft edge
                 double rgb[3], off = 0;
                 Colour(EyePose(eye), t.X(x, w), t.Y(y, h), rgb);
-                for (int k = 0; k < 3; k++) off = std::max(off, std::fabs(texel[k] - rgb[k]));
+                for (int k = 0; k < 3; k++) off = std::max(off, std::fabs(Shown(texel[k], c.info.format) - rgb[k]));
                 g_worst[eye] = std::max(g_worst[eye], off);
                 g_far[eye] += off > 4;
                 g_texels[eye]++;
@@ -273,11 +371,13 @@ namespace {
     }
 
     XrResult XRAPI_CALL Submit(XrSession, const XrFrameEndInfo* frame) {
+        const bool ending = std::exchange(g_ending, false);
+        const auto done = MakeAtEnd([&] { g_ending = ending; });
         g_submitted++;
         if (g_test->scene) {
             for (uint32_t i = 0; i < frame->layerCount; i++) {
                 const auto* layer = reinterpret_cast<const XrCompositionLayerProjection*>(frame->layers[i]);
-                for (uint32_t v = 0; v < layer->viewCount; v++) CheckScene(v, layer->views[v], frame->layerCount == 1);
+                for (uint32_t v = 0; v < layer->viewCount; v++) CheckScene(v, layer->views[v], frame->layerCount == 1, i > 0);
             }
             return XR_SUCCESS;
         }
@@ -345,6 +445,16 @@ namespace {
         }
     }
 
+    // The key saved as Alt+Shift+F8: AltGr+Shift+F8 in the third frame, then Alt+Shift+F8 in the sixth while another
+    // program's window is in front (the layer switches at most every 300 ms).
+    constexpr const char* KeyStates = "110001111";  // Far depth on (1) or off by its key, frame by frame
+    void PressKeys(int f) {
+        if (f == 2) fake_keys::Hold({VK_LCONTROL, VK_RMENU, VK_LSHIFT, VK_F8});
+        if (f == 3) fake_keys::Hold({}), Sleep(310);
+        if (f == 5) fake_keys::dcs_in_front = false, fake_keys::Hold({VK_LMENU, VK_LSHIFT, VK_F8});
+        if (f == 6) fake_keys::Hold({});
+    }
+
     int One(wchar_t** argv) {
         const Case* test = nullptr;
         for (const Case& c : Cases)
@@ -357,7 +467,7 @@ namespace {
             const std::wstring name(test->name);
             for (const auto& layout : layouts::All)
                 if (name.substr(0, name.find(L'+')) == layout.name) SetEyes(layout, 200);
-            farDepth = test->settings == std::string(FAR_DEPTH);
+            farDepth = test->keys || test->settings == std::string(FAR_DEPTH);
             g_tracker = test->tracked;
             g_gazeValid = true;
         }
@@ -371,7 +481,22 @@ namespace {
         g_releaseImage = ReleaseImage;
         g_endFrame = Submit;
         g_application = test->application;
+        g_runtime = test->runtime;
+        if (test->kind == Case::Probe) {
+            // The runtime fails while the layer asks a first, throwaway instance what it can do.
+            g_refuseProperties = 1;
+            const char* text = "a runtime that fails the question for optional extensions: the instance is created all the same";
+            try {
+                StartLayer(argv[1]);
+            } catch (const std::exception&) {
+                text = "an exception left the layer's DLL";
+            }
+            std::ofstream(argv[4], std::ios::binary) << text << ", " << g_instances << " left";
+            return *text == 'a' && text[1] == ' ' && g_instances == 1 ? 0 : 1;
+        }
         const Layer layer = StartLayer(argv[1]);
+        std::string keyStates;
+        if (test->keys) Need(fake_keys::Install(GetModuleHandleW(argv[1])), "the layer's keyboard is the test's");
         GET(xrGetSystem);
         GET(xrEnumerateViewConfigurationViews);
         GET(xrCreateSession);
@@ -455,20 +580,32 @@ namespace {
         };
         const auto focusApart = [](const Four& a, const Four& b) { return std::fabs(a.view[2].fov.angleLeft - b.view[2].fov.angleLeft); };
         const bool ahead = test->back == Back::Next || test->back == Back::DrawnNext, twice = test->back == Back::FirstOfTwo || test->back == Back::SecondOfTwo;
+        const auto newSession = [&] {
+            for (XrSwapchain& chain : chains) {
+                Need(xrDestroySwapchain(chain) == XR_SUCCESS, "a swapchain is destroyed");
+                chain = XR_NULL_HANDLE;
+            }
+            Need(xrDestroySession(session) == XR_SUCCESS && xrCreateSession(layer.instance, &sessionInfo, &session) == XR_SUCCESS &&
+                     xrBeginSession(session, &begin) == XR_SUCCESS, "a new session begins");
+            makeChains(false);
+        };
+        // With Failures every two frames are a session of their own. In the first one the next creation fails.
+        const bool failures = test->kind == Case::Failures, band = test->kind == Case::Band;
+        const int frames = band ? 90 : test->kind == Case::Errors ? 200 : Frames;
+        g_refuseChains = test->kind == Case::Errors;
+        g_countReads = band;
+        if (failures) CountCreations(std::make_integer_sequence<int, 25>{});
+        g_twoLayers = strstr(test->settings, "dcsvr_two_layers=2") != nullptr;
+        std::vector<uint8_t> right;
+        int refused = 0, wrong = 0, firstWrong = 0;
         Four next{};
-        for (int f = 0; f < Frames; f++) {
+        for (int f = 0; failures || f < frames; f++) {
+            const int seed = failures ? f % 2 : f;
+            if (failures && f && !seed) newSession();
             if (test->resize && (f == 3 || f == 6)) makeChains(f == 3);
             if (test->lenses != Lenses::Still && f == 4) {
                 moveLenses();
-                if (test->lenses == Lenses::MovedAnew) {
-                    for (XrSwapchain& chain : chains) {
-                        Need(xrDestroySwapchain(chain) == XR_SUCCESS, "a swapchain is destroyed");
-                        chain = XR_NULL_HANDLE;
-                    }
-                    Need(xrDestroySession(session) == XR_SUCCESS && xrCreateSession(layer.instance, &sessionInfo, &session) == XR_SUCCESS &&
-                             xrBeginSession(session, &begin) == XR_SUCCESS, "a new session begins");
-                    makeChains(false);
-                }
+                if (test->lenses == Lenses::MovedAnew) newSession();
             }
             XrFrameState frameState{XR_TYPE_FRAME_STATE};
             Need(xrWaitFrame(session, nullptr, &frameState) == XR_SUCCESS && xrBeginFrame(session, nullptr) == XR_SUCCESS, "a frame begins");
@@ -498,7 +635,7 @@ namespace {
                 uint32_t images = 0;
                 XrSwapchainImageD3D11KHR textures[3]{{XR_TYPE_SWAPCHAIN_IMAGE_D3D11_KHR}, {XR_TYPE_SWAPCHAIN_IMAGE_D3D11_KHR}, {XR_TYPE_SWAPCHAIN_IMAGE_D3D11_KHR}};
                 Need(xrEnumerateSwapchainImages(chains[v], 3, &images, reinterpret_cast<XrSwapchainImageBaseHeader*>(textures)) == XR_SUCCESS && index < images, "its images");
-                const std::vector<uint8_t> picture = test->scene ? View(located[v], sizes[v]) : Picture(sizes[v], uint32_t(f * 4 + v));
+                const std::vector<uint8_t> picture = test->scene ? View(located[v], sizes[v]) : Picture(sizes[v], uint32_t(seed * 4 + v));
                 g_context->UpdateSubresource(textures[index].texture, 0, nullptr, picture.data(), sizes[v].w * 4, 0);
                 Need(xrReleaseSwapchainImage(chains[v], nullptr) == XR_SUCCESS, "it is released");
                 submitted[v] = {XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW, nullptr, located[v].pose, (ahead && v > 1 ? next.view : located)[v].fov,
@@ -507,12 +644,57 @@ namespace {
             XrCompositionLayerProjection projection{XR_TYPE_COMPOSITION_LAYER_PROJECTION, nullptr, 0, (XrSpace)3, 4, submitted};
             const XrCompositionLayerBaseHeader* layers[] = {reinterpret_cast<const XrCompositionLayerBaseHeader*>(&projection)};
             XrFrameEndInfo end{XR_TYPE_FRAME_END_INFO, nullptr, timeOf(f) + (test->back == Back::Unknown ? 3'000'000 : 0), XR_ENVIRONMENT_BLEND_MODE_OPAQUE, 1, layers};
-            if (farDepth) PushDepth(argv[1], located, sizes, uint64_t(f) + 1);
+            if (test->keys) PressKeys(f);
+            // No depth while the key holds it off: the engine stops its copies then.
+            if (farDepth && (keyStates.empty() || keyStates.back() == '1')) PushDepth(argv[1], located, sizes, uint64_t(f) + 1);
+            if (failures) {
+                g_failAt = seed ? 0 : f / 2;
+                g_made = 0;
+                g_out.clear();
+                g_ending = true;
+                const bool ended = xrEndFrame(session, &end) == XR_SUCCESS;
+                g_ending = false;
+                g_context->Flush();
+                if (!seed && g_failAt > g_made) break;  // each has failed once
+                if (!seed) refused += !ended;
+                else if (f == 1) right = g_out;
+                else if ((!ended || g_out != right) && !wrong++) firstWrong = f / 2;
+                continue;
+            }
+            if (test->kind == Case::Errors) {
+                Need(xrEndFrame(session, &end) != XR_SUCCESS, "the frame ends in the error");
+                continue;
+            }
+            g_ending = band;
             Need(xrEndFrame(session, &end) == XR_SUCCESS, "the frame is submitted");
+            g_ending = false;
             if (farDepth) warped += (reinterpret_cast<uint32_t (*)()>(GetProcAddress(GetModuleHandleW(argv[1]), "DcsVr_QuadViewsDisparityStatus"))() & 2) != 0;
+            if (test->keys) keyStates += reinterpret_cast<uint64_t (*)()>(GetProcAddress(GetModuleHandleW(argv[1]), "DcsVr_QuadViewsDisparityStatus2"))() & 1 ? '1' : '0';
             g_context->Flush();
         }
-        Need(g_submitted == Frames, "every frame reached the runtime");
+        if (failures) {
+            char text[200];
+            snprintf(text, sizeof(text), "%d creations failed, once each: %d frames ended in the error, the frame after it was wrong or missing %d times%s%s", g_failAt - 1,
+                     refused, wrong, wrong ? ", the first time after creation " : "", wrong ? std::to_string(firstWrong).c_str() : "");
+            std::ofstream(argv[4], std::ios::binary) << text;
+            return g_failAt > 20 && refused < g_failAt - 1 && !wrong && !right.empty() ? 0 : 1;
+        }
+        if (test->kind == Case::Errors) {
+            std::ifstream log((std::wstring(argv[2]) + L"\\Quad-Views-Foveated\\Quad-Views-Foveated.log").c_str());
+            int lines = 0;
+            for (std::string line; std::getline(log, line);) lines += line.find("xrEndFrame") != std::string::npos;
+            std::ofstream(argv[4], std::ios::binary) << lines << " lines in the log for " << frames << " frames that failed";
+            return lines > 0 && lines <= 100 ? 0 : 1;
+        }
+        Need(g_submitted == frames, "every frame reached the runtime");
+        if (band) {
+            uint64_t sum = 14695981039346656037ull;
+            for (const uint8_t byte : g_out) sum = (sum ^ byte) * 1099511628211ull;
+            char text[120];
+            snprintf(text, sizeof(text), "%d read-backs in %d frames; pictures %016llx", g_reads, frames, static_cast<unsigned long long>(sum));
+            std::ofstream(argv[4], std::ios::binary) << text;
+            return 0;
+        }
         uint64_t live = 0;
         for (const auto& texture : g_live) live += texture.second;
         xrDestroySession(session);
@@ -532,7 +714,12 @@ namespace {
             if (farDepth) file << warped << " of " << Frames << " frames with the Far depth warp, focus " << sizes[2].w << "x" << sizes[2].h << " and " << sizes[3].w << "x" << sizes[3].h << "; ";
             file << (g_small ? "an eye's picture is smaller than its view asks for" : "each eye has the pixels its view asks for");
             if (g_other) file << "; a view was submitted that is not the eye's";
-            return file.good() && !g_small && !g_other && g_texels[0] && g_texels[1] && !g_far[0] && !g_far[1] && (!farDepth || warped == Frames) ? 0 : 1;
+            if (g_focusFormat) file << "; the focus in format " << g_focusFormat;
+            // Pimax blends the focus right only in UNORM (tools/runtime-probe).
+            const bool format = !g_focusFormat || (g_focusFormat == DXGI_FORMAT_R8G8B8A8_UNORM) == (test->runtime == Pimax);
+            if (test->keys) file << "; Far depth by its key " << keyStates << ", wanted " << KeyStates;
+            const bool warps = test->keys ? keyStates == KeyStates && warped == std::count(keyStates.begin(), keyStates.end(), '1') : !farDepth || warped == Frames;
+            return file.good() && format && !g_small && !g_other && g_texels[0] && g_texels[1] && !g_far[0] && !g_far[1] && warps ? 0 : 1;
         }
         file.write(reinterpret_cast<const char*>(&live), sizeof(live));
         file.write(reinterpret_cast<const char*>(&left), sizeof(left));
@@ -576,8 +763,8 @@ namespace {
         r.log = ReadAll(log);
         const std::string bytes = ReadAll(result);
         DeleteFileW(result.c_str());
-        if (c.scene) {
-            r.log = bytes;
+        if (c.scene || c.kind != Case::Pictures) {
+            r.log = bytes.empty() ? "the run ended with " + std::to_string(code) : bytes;
             return code == 0;
         }
         if (code != 0 || bytes.size() < 16) {
@@ -597,14 +784,16 @@ int wmain(int argc, wchar_t** argv) {
     Need(argc == 3, "usage: qv_frame_test <layer.dll> <folder>");
     CreateDirectoryW(argv[2], nullptr);
     std::map<std::wstring, std::vector<uint8_t>> outputs;
+    std::vector<std::string> bands;
     for (const Case& c : Cases) {
         char name[64]{};
         WideCharToMultiByte(CP_UTF8, 0, c.name, -1, name, sizeof(name), nullptr, nullptr);
         const std::string n = std::string(name) + ": ";
-        if (c.scene) {
+        if (c.scene || c.kind != Case::Pictures) {
             Result r;
             const bool right = Run(argv[1], argv[2], c, 0, r);
             Check(right, n + r.log);
+            if (c.kind == Case::Band) bands.push_back(r.log);
             continue;
         }
         Result off, on;
@@ -626,10 +815,23 @@ int wmain(int argc, wchar_t** argv) {
         else Check(on.log.find("picture made") == std::string::npos, n + "nothing is made");
         outputs[c.name] = std::move(off.out);
     }
+    const auto pictures = [&](size_t i) { return bands[i].substr(std::min(bands[i].find("pictures"), bands[i].size())); };
+    Check(bands.size() == 2 && bands[0].rfind("2 read-backs", 0) == 0 && bands[1].rfind("88 read-backs", 0) == 0 && !pictures(0).empty() && pictures(0) == pictures(1),
+          "the band match is read back one frame in 45, with dcsvr_band_stats every frame, and the pictures are the same");
     // The comparison can see the sharpening at all: with it off (either one) the images are others.
     const auto differ = [&](const wchar_t* a, const wchar_t* b) { return !outputs[a].empty() && !outputs[b].empty() && outputs[a] != outputs[b]; };
     Check(differ(L"round", L"focus-only") && differ(L"round", L"periphery-only") && differ(L"focus-only", L"nothing-sharpened") &&
               differ(L"periphery-only", L"nothing-sharpened"), "each sharpening changes the submitted images");
+    {
+        // The focus's format is the only difference between the runtimes: frame generation joins the stored bytes.
+        const std::vector<uint8_t>&a = outputs[L"two-layers"], &b = outputs[L"two-layers-pimax"];
+        size_t others = a.size() == b.size() ? 0 : ~size_t(0);
+        int worst = 0;
+        for (size_t i = 0; !a.empty() && i < a.size() && i < b.size(); i++) others += a[i] != b[i], worst = std::max(worst, std::abs(a[i] - b[i]));
+        char text[160];
+        snprintf(text, sizeof(text), "Pimax and another runtime get the same bytes in two layers: %zu bytes, %zu differ, by %d at most", a.size(), others, worst);
+        Check(!a.empty() && others == 0, text);
+    }
     printf(g_failed ? "qv_frame_test: %d check(s) failed\n" : "qv_frame_test: all checks passed\n", g_failed);
     return g_failed ? 1 : 0;
 }

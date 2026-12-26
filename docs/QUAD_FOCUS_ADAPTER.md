@@ -8,15 +8,15 @@ send stereo to OFXR. It was introduced in the 0.2 preview and has been flown sin
 
 ## Contracts
 
-The manager deploys source-built Cheeky host/runtime binaries and their matching OpenXR layer. The standalone loader (`dxgi.dll`) is DCS Control's build of Cheeky's (`native/cheeky/source/bootstrap/dxgi_proxy.cpp`, GitHub #80) for both Cheeky routes. Each local component has a SHA-256 sidecar checked before deployment. The combined preset requires the bundled Quad-Views-Foveated provider and rejects an alternative provider path.
+The manager deploys source-built Cheeky host/runtime binaries and their matching OpenXR layer. The standalone loader (`dxgi.dll`) is DCS Control's build of Cheeky's (`native/cheeky/source/bootstrap/dxgi_proxy.cpp`, GitHub #80). Each local component has a SHA-256 sidecar checked before deployment. The combined preset requires the bundled Quad-Views-Foveated provider and rejects an alternative provider path.
 
-`DCSVR_QUAD_FOCUS=1` is set only for a combined profile's child process. When absent or zero, upstream stereo selection and guards remain active; profiles with DLSS 5 and no Quad Views run this same build that way, and foveated DLSS alone keeps the release's host and runtime. `XR_ENABLE_API_LAYERS` orders the adapted Cheeky layer, Quad Views compositor, and OFXR. Pimax and SteamVR runtime manifests are selected privately through `XR_RUNTIME_JSON`.
+`DCSVR_QUAD_FOCUS=1` is set only for a combined profile's child process. When absent or zero, upstream stereo selection and guards remain active; profiles without Quad Views, DLSS 5 or foveated DLSS alone, run this same build that way. `XR_ENABLE_API_LAYERS` orders the adapted Cheeky layer, Quad Views compositor, and OFXR. Pimax and SteamVR runtime manifests are selected privately through `XR_RUNTIME_JSON`.
 
 The application-facing four-view projection is forwarded unchanged. For `XR_VIEW_CONFIGURATION_TYPE_PRIMARY_QUAD_VARJO`, the layer publishes views 2 and 3 as its two focus slots. It also selects that pair for projection observations and calibration. ABI version 4 and its structure sizes remain unchanged; local status bit 12 identifies focus-pair semantics. Local view flag bit 9 identifies a proven single-mip destination layout. These extensions require the matching local binaries.
 
 ## Routing and fallback
 
-Before each intercepted DX11 SR evaluation, the adapter requires a focused session, a ready focus snapshot, a predicted display time and a QPC publication no older than 50 ms. It requires exactly one match against the two submitted focus regions.
+Before each intercepted DX11 SR evaluation, the adapter requires a running four-view session, a ready focus snapshot, a predicted display time and a QPC publication no older than 250 ms. The session need not have the input focus: with a headset menu open DCS goes on drawing, and so does DLSS 5. It requires exactly one match against the two submitted focus regions.
 
 An exact match uses canonical COM resource identity, a single-slice output and the full submitted rectangle. Otherwise the upstream observed-copy graph must connect the NGX output region to the submitted focus resource and subresource. A one-mip destination makes `imageArrayIndex` the exact D3D subresource index, allowing proven copies into slices 2/3 without enlarging Cheeky's two-view processing ABI. Destination rectangles, array bounds and mip count are validated. Multiple-mip layouts are rejected. The copy graph has bounded, expiring history and invalidates known destroyed resources.
 

@@ -205,37 +205,16 @@ function Copy-StampedOutput([string]$Component, [string]$Output, [string]$Target
     [void](Assert-StampedOutput $Component $Output $Target -AllowLocalOnly:($LocalOnly -or $WarnOnly))
 }
 # The loader (bin\dxgi.dll) is DCS Control's build of Cheeky's (GitHub #80: no fail-fast for a DXGI call made while it
-# loads Windows' DXGI, every failure in CheekyFoveatedDLSS-Loader.log), pinned by the Cheeky build stamp; both Cheeky
-# routes ship it. Up to 0.7.8 it was the pinned archive's own dxgi.dll.
+# loads Windows' DXGI, every failure in CheekyFoveatedDLSS-Loader.log), pinned by the Cheeky build stamp.
+# Up to 0.7.8 it was the pinned archive's own dxgi.dll.
 $cheekyLoader = 'artifacts/native/cheeky/bin/Release/standalone-loader/dxgi.dll'
 foreach ($filename in @('dxgi.dll','CheekyFoveatedDLSS/CheekyFoveatedDLSSHost.dll','CheekyFoveatedDLSS/CheekyFoveatedDLSSRuntime.dll')) {
     $target = Join-Path $payloadRoot "components/cheeky-focus/$filename"
     Copy-StampedOutput 'cheeky' $(if ($filename -eq 'dxgi.dll') { $cheekyLoader } else { "artifacts/native/cheeky/bin/Release/$filename" }) $target
     Write-Sha256Sidecar $target
 }
-# Cheeky stereo routes ship the upstream host, taken from the pinned archive, that archive's runtime with one shader
-# corrected (scripts/cheeky-stereo-runtime.py: the DLSS 5 decode, colours above paper white), and the loader built here
-# (above). The archive itself, its dxgi.dll and its version.dll fallback loader (flagged by Microsoft Defender) are not
-# distributed.
-$cheekyPackage = Join-Path $workspaceRoot $CheekyArchive.Path
-if ((Get-FileHash -Algorithm SHA256 -LiteralPath $cheekyPackage).Hash -ne $CheekyArchive.Sha256) { throw 'Cheeky archive digest mismatch.' }
-$cheekyZip = [IO.Compression.ZipFile]::OpenRead($cheekyPackage)
-try {
-    foreach ($entryName in @($CheekyArchive.Host)) {
-        $entry = $cheekyZip.Entries | Where-Object { $_.FullName.Replace('\','/') -eq $entryName } | Select-Object -First 1
-        if (-not $entry) { throw "Cheeky archive is missing $entryName." }
-        $target = Join-Path $payloadRoot "components/cheeky/$entryName"
-        New-Item -ItemType Directory -Path (Split-Path -Parent $target) -Force | Out-Null
-        [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $target, $true)
-        Write-Sha256Sidecar $target
-    }
-} finally { $cheekyZip.Dispose() }
-$target = Join-Path $payloadRoot 'components/cheeky/CheekyFoveatedDLSS/CheekyFoveatedDLSSRuntime.dll'
-Copy-StampedOutput 'cheeky' 'artifacts/native/cheeky/bin/Release/stereo/CheekyFoveatedDLSSRuntime.dll' $target
-Write-Sha256Sidecar $target
-$target = Join-Path $payloadRoot 'components/cheeky/dxgi.dll'
-Copy-StampedOutput 'cheeky' $cheekyLoader $target
-Write-Sha256Sidecar $target
+# Of Cheeky's release only the licence texts are in the package (below): neither its archive, nor its dxgi.dll, nor its
+# version.dll fallback loader (flagged by Microsoft Defender).
 # The upstream OFXR 0.2.1 archive is not shipped: it deadlocks DCS, and the app imports it only in a development
 # distribution (ControlService.DevelopmentMarker) whose fork DLL is missing. fetch-integrations.ps1 still fetches it into
 # .cache/packages for the test fixtures.

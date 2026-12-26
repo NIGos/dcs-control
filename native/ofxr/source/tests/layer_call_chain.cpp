@@ -416,6 +416,13 @@ std::atomic<std::uint32_t> g_hold_panel_unordered{0};
 // again as a repeat leaves its 30 ms in xrEndFrame. A read is stale if the
 // image is not what the application released: the bridge had yet to copy it.
 bool g_hold_panel_bridge = false;
+// XRFG_TEST_HOLD_PANEL_PASSTHROUGH=1: and a passthrough layer between the
+// projection and the panel. A frame that names it must bring the other two, and
+// the panel's image must not fall behind the application's (its reds count up).
+bool g_hold_panel_passthrough = false;
+std::atomic<std::uint32_t> g_hold_panel_old{0};
+std::atomic<std::uint32_t> g_passthrough_whole{0};
+std::atomic<std::uint32_t> g_passthrough_short{0};
 std::array<Microsoft::WRL::ComPtr<ID3D12Resource>, 3> g_hold_panel_images;
 std::mutex g_hold_panel_mutex;
 std::uint32_t g_hold_panel_acquires = 0;
@@ -468,6 +475,13 @@ std::atomic<std::uint32_t> g_off_thread_frame_calls{0};
 bool g_swapchain_budget_mode = false;
 std::atomic<std::uint32_t> g_budget_live_privates{0};
 std::atomic<std::uint32_t> g_budget_refusals{0};
+// dcs-arm-refused: two layers and four private swapchains allowed. Generation
+// runs on the first layer alone, then the second comes and is refused its own
+// while the runtime keeps that frame in xrEndFrame: the layer cannot stop the
+// presenter to hand the four back. They must have gone back once the runtime
+// answers again, long before the session ends.
+bool g_arm_refused_mode = false;
+bool g_arm_refused_both = false;
 
 // dcs: DCS World's frame loop on a throttling SteamVR. One thread calls
 // xrWaitFrame and keeps two waits in flight - the next is issued before the
@@ -567,6 +581,11 @@ int g_late_gpu_ms = 0;
 // trip (result=950 still once).
 bool g_presenter_stall_mode = false;
 std::atomic<int> g_presenter_stall_ms{0};
+// dcs-presenter-stall-end: the same, the stall in the runtime's xrEndFrame of a
+// real frame, where the presenter holds what the application's frame needs to
+// be handed over.
+bool g_presenter_stall_end_mode = false;
+std::atomic<int> g_presenter_stall_end_ms{0};
 constexpr int kPresenterStallMs = 2500;
 // dcs-cadence (DCS Control, 0032): dcs-latency's shape under adaptive cadence
 // (`adaptive_frame_gen=1`, `adaptive_cadence=1` in the ini beside the layer):
@@ -742,6 +761,23 @@ bool g_cadence_stall_left_mode = false;
 bool g_cadence_two_mode = false;
 bool g_cadence_two_stall_mode = false;
 bool g_cadence_jitter_shape = false; // either of the two
+// dcs-cadence-slots_two, _one: steady_two's shape, and the stall's at 1X, with
+// nothing held: three times half a second apart the runtime predicts one
+// refresh twice (a nanosecond on, as Pimax's does), then as often its
+// xrEndFrame takes 12 ms and a refresh is skipped. Every real frame but those
+// already queued at such a moment must be shown at its told time. Both set
+// g_cadence_stall_mode.
+bool g_cadence_slots_mode = false;
+std::atomic<bool> g_repeat_prediction{false};
+std::atomic<int> g_presenter_end_late_ms{0};
+// dcs-cadence-kept_two: steady_two's shape; three times a frame comes long after
+// its slot's deadline, with a new optical flow setting taken in at the start of
+// its xrEndFrame, while the runtime keeps the slot decided at that deadline in
+// xrBeginFrame. The slot must still show the last real frame, not nothing.
+// Sets g_cadence_stall_mode.
+bool g_cadence_kept_mode = false;
+std::atomic<std::int64_t> g_begin_held_from_ns{0};
+std::atomic<int> g_begins_held{0};
 // DCS Control (0073): while these scenarios are at 1X the test application does
 // not wait for its queue after each frame, as DCS does not: on WARP that wait
 // is 5.8-6.5 ms of the 10 ms period on this machine (since 2026-11-08), which
@@ -1159,6 +1195,10 @@ std::atomic<std::uint32_t> g_composed_after_two_layer{0};
 // synthetic slots come with two images instead of three (per layer: this one).
 std::atomic<int> g_second_slots_short{0};
 std::array<std::atomic<bool>, 2> g_second_slot_short{};
+// XRFG_TEST_CURRENT_SLOT_SHORT=<n>: the same for the second image of a real
+// frame, made as the session arms.
+std::atomic<int> g_current_slots_short{0};
+std::array<std::atomic<bool>, 2> g_current_slot_short{};
 
 // DCS Control (0280): XRFG_TEST_TWO_LAYER_REMAKE_REFUSE_MS=<ms>: once a private
 // swapchain has gone back, every creation of one is refused for that long from
@@ -1849,6 +1889,12 @@ XRAPI_ATTR XrResult XRAPI_CALL fake_wait_frame(
     if (g_fixed_display_grid && grid_points > 1) {
         g_next_display_time += kFakeDisplayPeriod * (grid_points - 1);
     }
+    static XrTime last_predicted = 0;
+    if (GetCurrentThreadId() != g_test_application_thread_id &&
+        g_repeat_prediction.exchange(false)) {
+        g_next_display_time = last_predicted + 1;
+    }
+    last_predicted = g_next_display_time;
     frame_state->predictedDisplayTime = g_next_display_time;
     frame_state->predictedDisplayPeriod = reported_period;
     frame_state->shouldRender =
@@ -1915,6 +1961,18 @@ XRAPI_ATTR XrResult XRAPI_CALL fake_begin_frame(XrSession, const XrFrameBeginInf
             g_c23_skipped.fetch_add(1, std::memory_order_relaxed);
             precise_sleep(std::chrono::milliseconds(6));
         }
+    }
+    if (std::int64_t from = g_begin_held_from_ns.load(std::memory_order_acquire);
+        from != 0 && GetCurrentThreadId() != g_test_application_thread_id &&
+        std::chrono::steady_clock::now().time_since_epoch() >= std::chrono::nanoseconds(from) &&
+        g_begin_held_from_ns.compare_exchange_strong(from, 0)) {
+        const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(200);
+        while (!g_application_in_end_frame.load(std::memory_order_acquire) &&
+               std::chrono::steady_clock::now() < until) {
+            precise_sleep(std::chrono::microseconds(200));
+        }
+        precise_sleep(std::chrono::milliseconds(3));
+        g_begins_held.fetch_add(1, std::memory_order_relaxed);
     }
     XrTime begun_time = 0;
     {
@@ -2054,6 +2112,11 @@ XRAPI_ATTR XrResult XRAPI_CALL fake_end_frame(
         }
         g_begun_display_time.reset();
     }
+    if (GetCurrentThreadId() != g_test_application_thread_id) {
+        if (const int late = g_presenter_end_late_ms.exchange(0); late > 0) {
+            precise_sleep(std::chrono::milliseconds(late));
+        }
+    }
     if (g_two_layer_mode) {
         two_layer_check(end_info);
     }
@@ -2061,6 +2124,7 @@ XRAPI_ATTR XrResult XRAPI_CALL fake_end_frame(
     record.display_time = end_info->displayTime;
     record.layer_count = end_info->layerCount;
     bool saw_projection = false;
+    bool saw_passthrough = false;
     std::uint32_t recorded_views = 0;
     if (end_info != nullptr && end_info->layers != nullptr) {
         for (std::uint32_t layer_index = 0; layer_index < end_info->layerCount; ++layer_index) {
@@ -2069,6 +2133,8 @@ XRAPI_ATTR XrResult XRAPI_CALL fake_end_frame(
                 record.passthrough_layer_preserved = true;
                 record.passthrough_layer_index = layer_index;
             }
+            saw_passthrough = saw_passthrough ||
+                (layer != nullptr && layer->type == XR_TYPE_COMPOSITION_LAYER_PASSTHROUGH_FB);
             if (layer != nullptr &&
                 layer->type == XR_TYPE_COMPOSITION_LAYER_QUAD) {
                 ++record.quad_layer_count;
@@ -2146,6 +2212,9 @@ XRAPI_ATTR XrResult XRAPI_CALL fake_end_frame(
                 }
             }
         }
+    }
+    if (saw_passthrough) {
+        ++(saw_projection && record.panel_layer_count != 0 ? g_passthrough_whole : g_passthrough_short);
     }
     if (!saw_projection && end_info->layerCount != 0) {
         record.target = SubmittedTarget::mixed;
@@ -2234,6 +2303,12 @@ XRAPI_ATTR XrResult XRAPI_CALL fake_end_frame(
     {
         std::scoped_lock lock(g_end_records_mutex);
         g_end_records.push_back(record);
+    }
+    if ((record.target == SubmittedTarget::current || g_arm_refused_mode) &&
+        GetCurrentThreadId() != g_test_application_thread_id) {
+        if (const int stall = g_presenter_stall_end_ms.exchange(0); stall > 0) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(stall));
+        }
     }
     // DCS Control (0059): the presenter's submissions, timed.
     if (g_cadence_jitter_shape && GetCurrentThreadId() != g_test_application_thread_id) {
@@ -2426,6 +2501,11 @@ XRAPI_ATTR XrResult XRAPI_CALL fake_create_swapchain(
             *swapchain = side == 1U ? g_application_swapchain_right : g_application_swapchain;
             return XR_SUCCESS;
         }
+        if (g_arm_refused_mode && g_budget_live_privates.fetch_add(1) >= 4) {
+            g_budget_live_privates.fetch_sub(1);
+            g_budget_refusals.fetch_add(1);
+            return XR_ERROR_LIMIT_REACHED;
+        }
         if (g_two_layer_remake_refuse_ms != 0 && g_two_layer_given_back.load()) { // DCS Control (0280)
             const std::int64_t now = std::chrono::duration_cast<std::chrono::milliseconds>(
                 std::chrono::steady_clock::now().time_since_epoch()).count();
@@ -2455,6 +2535,7 @@ XRAPI_ATTR XrResult XRAPI_CALL fake_create_swapchain(
                 g_current_create_info_valid.store(true, std::memory_order_release);
             }
             if (index == 3U) g_second_slot_short[side].store(g_second_slots_short.fetch_sub(1) > 0); // 0281
+            if (index == 1U) g_current_slot_short[side].store(g_current_slots_short.fetch_sub(1) > 0);
             *swapchain = routes[side][index];
             return XR_SUCCESS;
         }
@@ -2687,7 +2768,7 @@ XRAPI_ATTR XrResult XRAPI_CALL fake_destroy_swapchain(XrSwapchain swapchain) {
     }
     g_swapchain_destroyed.store(true, std::memory_order_release);
     g_destroy_swapchain_calls.fetch_add(1, std::memory_order_relaxed);
-    if (g_swapchain_budget_mode &&
+    if ((g_swapchain_budget_mode || g_arm_refused_mode) &&
         (is_current_swapchain(swapchain) || is_synthetic_swapchain(swapchain)) &&
         g_budget_live_privates.load(std::memory_order_acquire) > 0) {
         g_budget_live_privates.fetch_sub(1, std::memory_order_acq_rel);
@@ -2710,7 +2791,9 @@ XRAPI_ATTR XrResult XRAPI_CALL fake_enumerate_swapchain_images(
     }
     const std::uint32_t kImageCount = // DCS Control (0281)
         (swapchain == g_synthetic_swapchain_b && g_second_slot_short[0].load()) ||
-            (swapchain == g_synthetic_swapchain_right_b && g_second_slot_short[1].load()) ? 2 : 3;
+            (swapchain == g_synthetic_swapchain_right_b && g_second_slot_short[1].load()) ||
+            (swapchain == g_current_swapchain_b && g_current_slot_short[0].load()) ||
+            (swapchain == g_current_swapchain_right_b && g_current_slot_short[1].load()) ? 2 : 3;
     *image_count_output = kImageCount;
     if (image_capacity_input == 0 || images == nullptr) {
         return XR_SUCCESS;
@@ -3897,6 +3980,7 @@ void hold_panel_read(std::size_t kind) {
         }
         image = g_hold_panel_images[static_cast<std::size_t>(g_hold_panel_newest)].Get();
         read.expected = g_hold_panel_newest_red;
+        g_hold_panel_old += (g_hold_panel_red + 250 - g_hold_panel_newest_red) % 250 > 3 ? 1U : 0U;
     }
     read.kind = kind;
     const D3D12_RESOURCE_DESC description = image->GetDesc();
@@ -4653,6 +4737,9 @@ int main(int argc, char** argv) {
             if (GetEnvironmentVariableA("XRFG_TEST_SECOND_SLOT_SHORT", refusals, sizeof(refusals)) != 0) { // 0281
                 g_second_slots_short = std::max(0, std::atoi(refusals));
             }
+            if (GetEnvironmentVariableA("XRFG_TEST_CURRENT_SLOT_SHORT", refusals, sizeof(refusals)) != 0) {
+                g_current_slots_short = std::max(0, std::atoi(refusals));
+            }
             if (GetEnvironmentVariableA("XRFG_TEST_TWO_LAYER_REMAKE_REFUSE_MS", refusals, sizeof(refusals)) != 0) { // 0280
                 g_two_layer_remake_refuse_ms = std::max(0, std::atoi(refusals));
             }
@@ -4664,6 +4751,10 @@ int main(int argc, char** argv) {
                 g_composed_late_images = static_cast<std::uint32_t>(std::max(0, std::atoi(refusals)));
             }
         }
+    }
+    if (argc == 4 && std::strcmp(argv[3], "dcs-arm-refused") == 0) {
+        g_two_layer_mode = true;
+        return call_chain_main(argc, argv);
     }
     const int result = call_chain_main(argc, argv);
     if (!g_two_layer_mode) {
@@ -4871,8 +4962,10 @@ int call_chain_main(int argc, char** argv) {
         g_scenes_mode = g_scenes_adaptive || g_scenes_shrink ||
             (argc == 4 && std::strcmp(argv[3], "dcs-triple-scenes") == 0);
         // DCS Control (0029).
-        g_presenter_stall_mode =
-            argc == 4 && std::strcmp(argv[3], "dcs-presenter-stall") == 0;
+        g_presenter_stall_end_mode =
+            argc == 4 && std::strcmp(argv[3], "dcs-presenter-stall-end") == 0;
+        g_presenter_stall_mode = g_presenter_stall_end_mode ||
+            (argc == 4 && std::strcmp(argv[3], "dcs-presenter-stall") == 0);
         // DCS Control (0032).
         g_cadence_mode = argc == 4 && std::strcmp(argv[3], "dcs-cadence") == 0;
         // DCS Control (0160).
@@ -4899,9 +4992,14 @@ int call_chain_main(int argc, char** argv) {
             argc == 4 && std::strcmp(argv[3], "dcs-cadence-stall_left") == 0;
         g_cadence_two_stall_mode = // DCS Control (0138)
             argc == 4 && std::strcmp(argv[3], "dcs-cadence-stall_two") == 0;
-        g_cadence_two_mode = g_cadence_two_stall_mode ||
+        const bool slots_two = argc == 4 && std::strcmp(argv[3], "dcs-cadence-slots_two") == 0;
+        g_cadence_slots_mode = slots_two ||
+            (argc == 4 && std::strcmp(argv[3], "dcs-cadence-slots_one") == 0);
+        g_cadence_kept_mode = argc == 4 && std::strcmp(argv[3], "dcs-cadence-kept_two") == 0;
+        g_cadence_two_mode = g_cadence_two_stall_mode || slots_two || g_cadence_kept_mode ||
             (argc == 4 && std::strcmp(argv[3], "dcs-cadence-steady_two") == 0);
         g_cadence_stall_mode = g_cadence_stall_left_mode || g_cadence_two_mode ||
+            g_cadence_slots_mode ||
             (argc == 4 && std::strcmp(argv[3], "dcs-cadence-stall") == 0);
         // DCS Control (0060).
         g_cadence_idle_mode = argc == 4 && std::strcmp(argv[3], "dcs-cadence-idle") == 0;
@@ -5001,10 +5099,14 @@ int call_chain_main(int argc, char** argv) {
             g_hold_panel_gpu = GetEnvironmentVariableA("XRFG_TEST_HOLD_PANEL_GPU", nullptr, 0) != 0;
             g_hold_panel_bridge = GetEnvironmentVariableA("XRFG_TEST_HOLD_PANEL_BRIDGE", nullptr, 0) != 0;
             g_d3d11_bridge_mode = g_d3d11_bridge_mode || g_hold_panel_bridge;
+            g_hold_panel_passthrough =
+                GetEnvironmentVariableA("XRFG_TEST_HOLD_PANEL_PASSTHROUGH", nullptr, 0) != 0;
             g_unused_swapchain_mode = true;
         }
         g_deep_hold_mode = g_deep_hold_mode || g_release_offset_mode;
-        g_async_arm_mode = argc == 4 && std::strcmp(argv[3], "dcs-async-arm") == 0;
+        g_arm_refused_mode = argc == 4 && std::strcmp(argv[3], "dcs-arm-refused") == 0;
+        g_async_arm_mode = g_arm_refused_mode ||
+            (argc == 4 && std::strcmp(argv[3], "dcs-async-arm") == 0);
         g_slow_private_create_ms = g_async_arm_mode ? 80 : 0;
         // Bugfix round: or as the test asks.
         {
@@ -5131,11 +5233,19 @@ int call_chain_main(int argc, char** argv) {
         return EXIT_FAILURE;
     }
 
-    const HANDLE execution_mutex =
-        CreateMutexA(nullptr, FALSE, "Local\\XRFGLayerCallChainFakeRuntimeTest");
+    // One scenario at a time per build folder: another build's tests have their
+    // own. As long as the holder lives; ctest's timeout ends one that hangs.
+    std::wstring build_folder(32'768, L'\0');
+    build_folder.resize(GetModuleFileNameW(
+        nullptr, build_folder.data(), static_cast<DWORD>(build_folder.size())));
+    build_folder = std::filesystem::path(build_folder).parent_path().wstring();
+    CharLowerW(build_folder.data());
+    const std::wstring mutex_name = L"Local\\XRFGLayerCallChainFakeRuntimeTest-" +
+        std::to_wstring(std::hash<std::wstring>{}(build_folder));
+    const HANDLE execution_mutex = CreateMutexW(nullptr, FALSE, mutex_name.c_str());
     const DWORD mutex_wait = execution_mutex == nullptr
                                  ? WAIT_FAILED
-                                 : WaitForSingleObject(execution_mutex, 120'000);
+                                 : WaitForSingleObject(execution_mutex, INFINITE);
     if (execution_mutex == nullptr ||
         (mutex_wait != WAIT_OBJECT_0 && mutex_wait != WAIT_ABANDONED_0)) {
         if (execution_mutex != nullptr) {
@@ -5937,7 +6047,9 @@ int call_chain_main(int argc, char** argv) {
     const XrCompositionLayerBaseHeader* layers[] = {
         reinterpret_cast<const XrCompositionLayerBaseHeader*>(&projection),
         reinterpret_cast<const XrCompositionLayerBaseHeader*>(&flight_quad),
+        nullptr, // XRFG_TEST_HOLD_PANEL_PASSTHROUGH
     };
+    XrCompositionLayerPassthroughFB passthrough{XR_TYPE_COMPOSITION_LAYER_PASSTHROUGH_FB};
     // DCS Control (0291): see g_hold_panel.
     XrSwapchain hold_panel_swapchain = XR_NULL_HANDLE;
     XrCompositionLayerCylinderKHR hold_panel_cylinder{XR_TYPE_COMPOSITION_LAYER_CYLINDER_KHR};
@@ -5984,6 +6096,10 @@ int call_chain_main(int argc, char** argv) {
             : g_hold_panel == XR_TYPE_COMPOSITION_LAYER_CYLINDER_KHR
                 ? reinterpret_cast<const XrCompositionLayerBaseHeader*>(&hold_panel_cylinder)
                 : reinterpret_cast<const XrCompositionLayerBaseHeader*>(&hold_panel_cube);
+        if (g_hold_panel_passthrough) {
+            layers[2] = std::exchange(
+                layers[1], reinterpret_cast<const XrCompositionLayerBaseHeader*>(&passthrough));
+        }
     }
     // Two layers: the focus layer over the periphery layer.
     std::array<XrCompositionLayerProjectionView, 2> two_layer_views{};
@@ -6107,7 +6223,7 @@ int call_chain_main(int argc, char** argv) {
         frame_end_info.layers = layers;
         if (g_hold_panel_bridge && hold_panel_swapchain != XR_NULL_HANDLE) { // 0291
             static std::uint32_t bridge_frames = 0;
-            frame_end_info.layerCount = hold_panel_show ? 2 : 1;
+            frame_end_info.layerCount = !hold_panel_show ? 1 : g_hold_panel_passthrough ? 3 : 2;
             if ((hold_panel_renew > 0 || (hold_panel_renew == 0 && bridge_frames++ % 3 == 0)) &&
                 !release_hold_panel()) {
                 std::cerr << "hold panel: its D3D11 image could not be handed over\n";
@@ -6129,9 +6245,10 @@ int call_chain_main(int argc, char** argv) {
         // frame's views; in "two:dcs" its alpha written), then both layers.
         // Bugfix round: once, while the runtime is making private
         // swapchains, the first layer alone (see g_two_layer_single).
-        const bool two_layer_single_now = g_two_layer_mode && g_two_layer_single &&
+        const bool two_layer_single_now = (g_arm_refused_mode && !g_arm_refused_both) ||
+            (g_two_layer_mode && g_two_layer_single &&
             !g_submit_no_layers && g_two_layer_single_submitted.load(std::memory_order_acquire) == 0 &&
-            g_two_layer_creating.load(std::memory_order_acquire) > 0;
+            g_two_layer_creating.load(std::memory_order_acquire) > 0);
         if (two_layer_single_now) {
             g_two_layer_single_submitted.fetch_add(1, std::memory_order_acq_rel);
         }
@@ -7389,7 +7506,8 @@ int call_chain_main(int argc, char** argv) {
                         record.target == SubmittedTarget::synthetic ? 1U : 0U;
                 }
             }
-            g_presenter_stall_ms = kPresenterStallMs;
+            (g_presenter_stall_end_mode ? g_presenter_stall_end_ms : g_presenter_stall_ms) =
+                kPresenterStallMs;
             const auto stall_until = std::chrono::steady_clock::now() +
                 std::chrono::milliseconds(kPresenterStallMs + 1000);
             while (sequence_succeeded &&
@@ -7861,6 +7979,8 @@ int call_chain_main(int argc, char** argv) {
         double c59_presenter_gap_ms = 0.0;
         double c59_stall_end_ms = 0.0;
         std::size_t c59_from_mark = 0;
+        // dcs-cadence-slots_*: the told times of its two stretches.
+        std::array<std::pair<XrTime, XrTime>, 2> slots_told{};
         if (g_cadence_exit_mode || g_cadence_jitter_shape) {
             g_simulated_render_us = 0;
             // In 2X's shape first (the session starts inline, at one period).
@@ -8000,8 +8120,37 @@ int call_chain_main(int argc, char** argv) {
                 std::scoped_lock lock(g_presenter_end_mutex);
                 presenter_from = g_presenter_end_times.size();
             }
+            for (std::size_t kind = 0; g_cadence_slots_mode && kind < slots_told.size(); ++kind) {
+                slots_told[kind].first = pending.predictedDisplayTime;
+                for (int index = 0; sequence_succeeded && index < 150; ++index) {
+                    if (index % 50 == 5) {
+                        g_repeat_prediction = kind == 0;
+                        g_presenter_end_late_ms = kind == 0 ? 0 : 12;
+                    }
+                    sequence_succeeded = run_frame(true);
+                }
+                slots_told[kind].second = pending.predictedDisplayTime;
+            }
+            if (g_cadence_kept_mode) {
+                const auto request = reinterpret_cast<int (*)(int, int, int, int, int)>(
+                    GetProcAddress(module, "OFXR_EmbeddedRequestV1"));
+                for (int round = 0; sequence_succeeded && round < 3; ++round) {
+                    for (int index = 0; sequence_succeeded && index < 60; ++index) {
+                        sequence_succeeded = run_frame(true);
+                    }
+                    sequence_succeeded = sequence_succeeded && request != nullptr &&
+                        request(1, 0, 1, round % 2 == 0 ? 1 : 2, 0) != 0;
+                    g_begin_held_from_ns = (std::chrono::steady_clock::now().time_since_epoch() +
+                        std::chrono::milliseconds(65)) / std::chrono::nanoseconds(1);
+                    g_simulated_render_us = 90'000;
+                    sequence_succeeded = sequence_succeeded && run_frame(true);
+                    g_simulated_render_us = 0;
+                }
+            }
             // DCS Control (0138): the 2X variants hold a pair, not a prime.
-            if (HANDLE event = CreateEventW(nullptr, FALSE, FALSE,
+            if (HANDLE event = g_cadence_slots_mode || g_cadence_kept_mode
+                    ? nullptr
+                    : CreateEventW(nullptr, FALSE, FALSE,
                     ((g_cadence_two_mode ? L"XRFG_TEST_SLOW_PAIR_" : L"XRFG_TEST_SLOW_PRIME_") +
                      std::to_wstring(GetCurrentProcessId())).c_str());
                 event != nullptr) {
@@ -8444,6 +8593,21 @@ int call_chain_main(int argc, char** argv) {
                 sequence_succeeded = false;
             }
         }
+        std::uint32_t arm_refused_left = 0;
+        if (g_arm_refused_mode) {
+            for (int index = 0; sequence_succeeded && index < 150; ++index) {
+                sequence_succeeded = run_frame(true);
+            }
+            sequence_succeeded = sequence_succeeded && g_budget_live_privates.load() == 4;
+            g_presenter_stall_end_ms = kPresenterStallMs;
+            g_arm_refused_both = true;
+            const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(15);
+            while (sequence_succeeded && std::chrono::steady_clock::now() < until &&
+                   (g_budget_refusals.load() == 0 || g_budget_live_privates.load() != 0)) {
+                sequence_succeeded = run_frame(true);
+            }
+            arm_refused_left = g_budget_live_privates.load();
+        } else
         // dcs-async-arm (0050): long enough for generation to start after
         // the slow arming, and to run for a while.
         if (g_async_arm_mode) {
@@ -8554,6 +8718,18 @@ int call_chain_main(int argc, char** argv) {
                       << throughput_frames << " frames\n";
             return EXIT_SUCCESS;
         }
+        if (g_arm_refused_mode) {
+            const std::uint32_t refusals = g_budget_refusals.load();
+            valid = sequence_succeeded && teardown_succeeded && presenter_seen &&
+                violations == 0 && refusals != 0 && arm_refused_left == 0;
+            (valid ? std::cout : std::cerr)
+                << "OpenXR DCS refused arming test " << (valid ? "passed" : "failed")
+                << ": sequence=" << sequence_succeeded << " teardown=" << teardown_succeeded
+                << " promoted=" << presenter_seen << " violations=" << violations
+                << " refusals=" << refusals << ", private swapchains still held in the session "
+                << arm_refused_left << '\n';
+            return valid ? EXIT_SUCCESS : EXIT_FAILURE;
+        }
         if (g_deep_hold_mode || g_async_arm_mode) {
             // DCS Control (0050): from the presenter on, no submission
             // empty (up to the swapchain's destruction, after which the
@@ -8615,6 +8791,9 @@ int call_chain_main(int argc, char** argv) {
                 (g_hold_panel == XR_TYPE_UNKNOWN || (panel_repeats > 0) == g_deep_hold_expected) &&
                 (!g_hold_panel_gpu || !g_deep_hold_expected || g_hold_panel_checked.load() > 0) &&
                 g_hold_panel_stale[kPanelRepeat].load() == 0 && g_hold_panel_stale[kPanelLeaving].load() == 0 &&
+                (!g_hold_panel_passthrough ||
+                 (g_passthrough_short.load() == 0 && g_passthrough_whole.load() >= 100 &&
+                  g_hold_panel_old.load() * 10 < g_passthrough_whole.load())) &&
                 (!g_hold_panel_bridge || !g_deep_hold_expected ||
                  (hold_panel_caught >= 3 && panel_back >= 10 && g_hold_panel_reads[kPanelLeaving].load() >= 3)) &&
                 arm_bound_kept &&
@@ -8637,6 +8816,11 @@ int call_chain_main(int argc, char** argv) {
                         << ", released beside a repeat " << g_hold_panel_stale[kPanelLeaving].load() << " of "
                         << g_hold_panel_reads[kPanelLeaving].load() << " (" << hold_panel_caught
                         << " caught); repeats from hiding it on " << panel_back;
+            }
+            if (g_hold_panel_passthrough) {
+                summary << "; frames with passthrough " << g_passthrough_whole.load() << " whole, "
+                        << g_passthrough_short.load() << " without the cockpit or the panel, "
+                        << g_hold_panel_old.load() << " with an old panel";
             }
             summary << " synthetics=" << synthetic_total
                     << " longest-end-frame-ms=" << g_longest_end_frame_ms
@@ -8682,6 +8866,8 @@ int call_chain_main(int argc, char** argv) {
             std::size_t exit_synthetics = 0;
             std::size_t exit_reals = 0;
             std::size_t empty = 0;
+            std::array<std::size_t, 2> slots_judged{};
+            std::array<std::size_t, 2> slots_off{};
             float previous_pose = std::numeric_limits<float>::quiet_NaN();
             std::ostringstream exit_residuals;
             for (std::size_t index = records_before_overlapping_frames;
@@ -8712,6 +8898,12 @@ int call_chain_main(int argc, char** argv) {
                 const XrDuration residual = record.display_time - time;
                 const bool off = (residual < 0 ? -residual : residual) * 4 >=
                     kFakeDisplayPeriod * 3;
+                for (std::size_t kind = 0; kind < slots_told.size(); ++kind) {
+                    if (time >= slots_told[kind].first && time < slots_told[kind].second) {
+                        ++slots_judged[kind];
+                        slots_off[kind] += off ? 1U : 0U;
+                    }
+                }
                 if (c59_one_told_from != 0 && time >= c59_one_told_from &&
                     time < c59_one_told_to) {
                     ++one_judged;
@@ -8748,6 +8940,24 @@ int call_chain_main(int argc, char** argv) {
                         << " frames at the limiter (application skipped " // 0073
                         << c59_app_skipped << "), empty " << empty
                         << ", longest xrEndFrame from 1X on " << g_cadence_longest_end_ms << " ms";
+            } else if (g_cadence_kept_mode) {
+                valid = sequence_succeeded && teardown_succeeded && presenter_seen &&
+                    violations == 0 && empty == 0 && c59_limited_held && g_begins_held == 3;
+                summary << "held at 2 " << c59_limited_held << "; " << g_begins_held
+                        << " slots past their deadline as the flow setting changed, "
+                        << empty << " of the submissions empty";
+            } else if (g_cadence_slots_mode) {
+                valid = sequence_succeeded && teardown_succeeded && presenter_seen &&
+                    violations == 0 && empty == 0 &&
+                    (c59_one_seen || g_cadence_two_mode) && c59_limited_held &&
+                    slots_judged[0] >= 100 && slots_judged[1] >= 100 &&
+                    // Three to five a time are queued already; 140 when one is lost.
+                    slots_off[0] >= 1 && slots_off[0] <= 40 && slots_off[1] <= 40;
+                summary << "1X entered " << c59_one_seen << " held " << c59_limited_held
+                        << "; real frames off their told time: " << slots_off[0] << " of "
+                        << slots_judged[0] << " over three refreshes predicted twice, "
+                        << slots_off[1] << " of " << slots_judged[1]
+                        << " over three late xrEndFrame, empty " << empty;
             } else if (g_cadence_idle_mode) {
                 // DCS Control (0060): see g_cadence_idle_mode.
                 valid = sequence_succeeded && teardown_succeeded && presenter_seen &&
@@ -8811,6 +9021,8 @@ int call_chain_main(int argc, char** argv) {
             }
             std::cout << (g_cadence_exit_mode     ? "OpenXR DCS cadence exit test passed: "
                           : g_cadence_jitter_mode ? "OpenXR DCS cadence jitter test passed: "
+                          : g_cadence_slots_mode  ? "OpenXR DCS cadence slots test passed: "
+                          : g_cadence_kept_mode   ? "OpenXR DCS cadence kept frame test passed: "
                           : g_cadence_idle_mode   ? "OpenXR DCS cadence idle test passed: " // 0060
                           : g_cadence_reidle_mode ? "OpenXR DCS cadence re-idle test passed: " // 0061
                           : g_cadence_pause_mode  ? "OpenXR DCS cadence pause test passed: "

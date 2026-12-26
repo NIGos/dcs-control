@@ -606,9 +606,8 @@ inline bool EnsureTone(ID3D11Device* dev, ViewState& v, uint32_t outW, uint32_t 
 // flags 1 (NR on: the setting and the in-flight DLSS 5 key), 8 (attached to DCS's device), fresh (published within
 // 2 s), and DLSS-NR actually evaluating: nr_evaluations_per_second > 0 (NR on but failing or
 // not reached, e.g. no NGX feature yet, leaves the output plain). With flag 2 (DCSVR_QUAD_FOCUS: NR on the Quad Views
-// focus pair only) a view counts only when it is known to be a focus view: a Cheeky stand-in handle (the deferred focus
-// feature) or a feature created at the focus size; a periphery view and a view of no known class keep the plain repair
-// (in quad focus a view of no known class is never one of Cheeky's NR views).
+// focus pair only) a view counts only when it is a focus view (GateFocusView); a periphery view and another view of no
+// known class keep the plain repair (in quad focus such a view is never one of Cheeky's NR views).
 struct CheekyStatusHead {  // the first fields of DcsVrStatusV1 (128 bytes, magic 'DVRS', version 1)
   uint32_t magic, version, size, sequence;
   uint64_t publishMs;
@@ -619,18 +618,17 @@ static_assert(sizeof(CheekyStatusHead) == 40 && offsetof(CheekyStatusHead, flags
                   offsetof(CheekyStatusHead, nrEvalsPerSec) == 36,
               "Cheeky status block layout (native/cheeky/source/src/dcs_status_block.hpp DcsVrStatusV1)");
 constexpr uint32_t kCheekyStatusMagic = 0x53525644u, kCheekyNrOn = 1u, kCheekyQuadFocus = 2u, kCheekyAttached = 8u;
-// cls: dlssv::Class (0 unknown, 1 periphery, 2 focus).
+// A focus view, for DLSS 5 and the low-light gate: the class when known, a Cheeky stand-in handle of unknown class counts
+// as focus (Cheeky keeps a stand-in for periphery views too). cls: dlssv::Class (0 unknown, 1 periphery, 2 focus).
+inline bool GateFocusView(bool standIn, int cls) { return cls == 2 || (cls == 0 && standIn); }
 inline bool Dlss5Output(bool statusOk, uint32_t flags, uint32_t nrEvalsPerSec, uint64_t ageMs, bool standIn, int cls) {
   if (!statusOk || ageMs > 2000 || !(flags & kCheekyNrOn) || !(flags & kCheekyAttached) || nrEvalsPerSec == 0) return false;
-  return !(flags & kCheekyQuadFocus) || standIn || cls == 2 /*dlssv::kFocus*/;
+  return !(flags & kCheekyQuadFocus) || GateFocusView(standIn, cls);
 }
-// The DLSS 5 state is logged per view class (a Cheeky stand-in counts as focus), once at each
+// The DLSS 5 state is logged per view class (GateFocusView's focus views as focus), once at each
 // change of that class's state: with quad focus the periphery (plain) and the focus (toned) alternate every frame, and one
 // shared state logged every flip. state: 0 plain, 1 DLSS 5 left alone, 2 toned. True: log this one.
-inline int Dlss5LogClass(bool standIn, int cls) { return standIn ? 2 : (cls == 1 || cls == 2 ? cls : 0); }
-// The low-light gate's focus views: the class when known (a Cheeky stand-in of the periphery is periphery), a stand-in of
-// unknown class counts as focus (final audit B1).
-inline bool GateFocusView(bool standIn, int cls) { return cls == 2 || (cls == 0 && standIn); }
+inline int Dlss5LogClass(bool standIn, int cls) { return GateFocusView(standIn, cls) ? 2 : cls == 1 ? 1 : 0; }
 inline bool Dlss5LogChange(int (&logged)[3], int logCls, int state) {
   int& l = logged[logCls < 0 || logCls > 2 ? 0 : logCls];
   if (state == l) return false;

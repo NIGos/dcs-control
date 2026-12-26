@@ -263,7 +263,8 @@ void TickDlssParts() {
               g_cfg.dlssIgnoreDriverPreset, g_dlssOff.load(), g_cfg.dlssInstrument,  // R130: + Instrument
               g_cfg.dlssReleaseIdleSets, g_cfg.dlssReleaseAfterEvals,  // R132: + ReleaseIdleSets
               g_cfg.dlssForceAutoExposure,
-              g_cfg.dlss);  // fg-ghosting: + ForceAutoExposure and the [DLSS] repair / injection values
+              g_cfg.dlss,  // fg-ghosting: + ForceAutoExposure and the [DLSS] repair / injection values
+              g_cfg.dlssDcsPixelDensity);
 }
 
 DWORD WINAPI WorkerThread(void*);
@@ -439,7 +440,7 @@ DWORD WINAPI WorkerThread(void*) {
     // released here at the latest; a pool worker's job end takes them first in flight. One relaxed load when empty.
     defrec::DrainRetired(defrec::kDrainTick);
     defrec::PlainBuffers::Tick();  // emulated command lists: a log line when the recorders' small buffers grew
-    const HeldKeys keys = ReadKeys(g_cfg, po, &KeyDown);  // PerceptionOnly: the cockpit ipd toggle only
+    const HeldKeys keys = ReadKeys(g_cfg, po);  // PerceptionOnly: the cockpit ipd toggle only
     bool k9 = keys.f9;
     bool k10 = keys.f10;
     bool k11 = keys.f11;
@@ -483,7 +484,7 @@ DWORD WINAPI WorkerThread(void*) {
     fC = kC;
     {  // R42: [Color] ModeKey (default off, e.g. 120:6 = Alt+Shift+F9) cycles the colour mode: off -> Fix -> Enhanced -> off
       static bool fK = false;
-      const bool kK = g_colorKeyVk > 0 && KeyDown(g_colorKeyVk) && ModifiersMatch(g_colorKeyMods);
+      const bool kK = SavedKeyHeld(g_colorKeyVk, g_colorKeyMods);
       if (kK && !fK) {
         const int cur = g_colorKeyMode.load() >= 0 ? g_colorKeyMode.load() : g_colorCfg.mode;
         const int next = (cur + 1) % 3;

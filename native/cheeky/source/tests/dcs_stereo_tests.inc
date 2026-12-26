@@ -1,10 +1,11 @@
-// DCS Control: the profiles without Quad Views, on DCS Control's runtime against the one they ran before (Cheeky's
-// release with one shader corrected, scripts/cheeky-stereo-runtime.py: bin/<config>/stereo).
+// DCS Control: the profiles without Quad Views, on DCS Control's runtime against the one they ran up to 0.8.1 (Cheeky's
+// release; here with one shader corrected, scripts/cheeky-stereo-runtime.py: bin/<config>/stereo).
 // --dcs-stereo-parity runs --transport-dcs-stereo-record once with each runtime, in its own process, and compares the
 // two records line by line: every parameter each private DLSS and DLSS 5 evaluation gets, how many features are created
 // and evaluated, and a hash of the game's output, for both eyes. The settings are those DCS Control writes for these
 // profiles (ConfigurationWriters.Cheeky), with NrGameExposure and the brightness match off: with them off nothing may
-// differ, DLSS 5 on or off. DCS Control's runtime then runs the same frames with NrGameExposure on: DLSS still gets the
+// differ, DLSS 5 on or off, except one Reset: a focus that jumps no longer restarts the periphery's history (CT-2). DCS
+// Control's runtime then runs the same frames with NrGameExposure on: DLSS still gets the
 // same, and only the picture the DLSS 5 model sees changes.
 bool dcs_stereo_record{}, dcs_stereo_parity{};
 
@@ -38,7 +39,9 @@ std::string dcs_stereo_value(const MockNgxParameters::Value& value) {
     }, value);
 }
 std::vector<std::string> dcs_stereo_calls; // this frame's evaluations
+ULONGLONG dcs_stereo_called_at{};          // and when the first of them came
 void dcs_stereo_note(const char* kind, const cheeky::foveated_dlss::NgxParameters* p) {
+    if (dcs_stereo_calls.empty()) dcs_stereo_called_at = GetTickCount64();
     std::vector<std::string> parts;
     for (const auto& [name, value] : static_cast<const MockNgxParameters*>(p)->values) {
         const auto text = dcs_stereo_value(value);
@@ -121,9 +124,10 @@ void record_dcs_stereo(CheekyRuntimeCommandFn command, CheekyRuntimeSnapshotFn g
     std::int64_t display_time{};
     bool published = true;
     // The runtime holds the last gaze for GazeHoldMs, a second at most, then looks straight ahead again. A PC that stops
-    // for longer between two frames therefore changes the areas, rightly; such a profile is flown once more (stalled).
-    bool stalled = false;
-    ULONGLONG shown_at{};
+    // for longer between two frames of an eye therefore changes the areas, rightly; such a profile is flown once more
+    // (stalled). So does a gaze older than 50 ms (gaze_stale_seconds) when the runtime reads it, before the first model call.
+    bool stalled = false, follows_gaze = false;
+    std::array<ULONGLONG, 2> shown_at{};
     const auto publish_stereo = [&](float u, float v) {
         if (!published) return publish(nullptr, nullptr);
         CheekyGazeSnapshotV1 sample{};
@@ -183,8 +187,9 @@ void record_dcs_stereo(CheekyRuntimeCommandFn command, CheekyRuntimeSnapshotFn g
         dcs_stereo_calls.clear();
         const auto before = parameters.values;
         require(ngx_succeeded(evaluate(context, eyes[eye], &parameters, nullptr)), "Stereo frame");
-        stalled = stalled || (shown_at != 0U && GetTickCount64() - shown_at > 800U);
-        if (published) shown_at = publishing;
+        stalled = stalled || (shown_at[eye] != 0U && GetTickCount64() - shown_at[eye] > 800U) ||
+            (follows_gaze && published && !dcs_stereo_calls.empty() && dcs_stereo_called_at - publishing > 40U);
+        if (published) shown_at[eye] = publishing;
         // The release leaves names of its own in the game's block; then DCS Control's runtime has to leave the same.
         for (const auto& [name, value] : parameters.values)
             if (!before.contains(name)) dcs_stereo_calls.push_back("game's parameters: " + name + "=" + dcs_stereo_value(value));
@@ -208,7 +213,7 @@ void record_dcs_stereo(CheekyRuntimeCommandFn command, CheekyRuntimeSnapshotFn g
     const Profile profiles[]{
         {"DLSS 5 before upscaling", "Enabled=0\nD3D11D3D12Transport=1\nPeripheralDlaa=0\nNrEnabled=1\nNrProcessingOrder=1", true},
         {"DLSS 5 before upscaling, foveated DLSS", "Enabled=1\nD3D11D3D12Transport=1\nPeripheralDlaa=1\nNrEnabled=1\nNrProcessingOrder=1", true},
-        {"DLSS 5 after upscaling", "Enabled=0\nD3D11D3D12Transport=1\nPeripheralDlaa=1\nNrEnabled=1\nNrProcessingOrder=0", true},
+        {"DLSS 5 after upscaling", "Enabled=0\nD3D11D3D12Transport=1\nPeripheralDlaa=0\nNrEnabled=1\nNrProcessingOrder=0", true},
         {"DLSS 5 after upscaling, foveated DLSS", "Enabled=1\nD3D11D3D12Transport=1\nPeripheralDlaa=1\nNrEnabled=1\nNrProcessingOrder=0", true},
         {"foveated DLSS, DLSS 5 off with its key", "Enabled=1\nD3D11D3D12Transport=1\nPeripheralDlaa=1\nNrEnabled=0\nNrProcessingOrder=1", false},
         {"foveated DLSS alone", "Enabled=1\nD3D11D3D12Transport=0\nPeripheralDlaa=1\nNrEnabled=0\nNrProcessingOrder=1", false},
@@ -224,7 +229,8 @@ void record_dcs_stereo(CheekyRuntimeCommandFn command, CheekyRuntimeSnapshotFn g
     for (const auto& profile : profiles)
         for (const unsigned flags : {0x2BU, 0x6BU}) // DCS's own, and with DLSS auto exposure
             for (const bool tracked : {false, true}) for (unsigned attempt = 0;; ++attempt) {
-                require(attempt < 40U, "A PC that does not stop for a second in the middle of every stereo profile");
+                require(attempt < 40U, "A PC that does not stop in the middle of every stereo profile");
+                follows_gaze = tracked;
                 set(std::string(profile.body) + (tracked ? "\nCenterMode=1" : "\nCenterMode=0"));
                 parameters.Set("DLSS.Feature.Create.Flags", flags);
                 for (auto& eye : eyes) require(ngx_succeeded(create(context, 1, &parameters, &eye)) && eye, "Stereo eye feature");
@@ -249,17 +255,18 @@ void record_dcs_stereo(CheekyRuntimeCommandFn command, CheekyRuntimeSnapshotFn g
                 const auto end_attempt = [&] {
                     for (auto& eye : eyes) { require(ngx_succeeded(release(eye)), "Release the stereo eye feature"); eye = nullptr; }
                 };
-                stalled = false; shown_at = 0U;
+                stalled = false; shown_at = {};
                 const auto creates = sr_creates();
                 const auto run = [&](std::vector<std::string>& lines, std::vector<std::vector<std::uint8_t>>& pictures) {
                     published = true; session = 1U; gaze_u = gaze_v = 0.5F;
                     for (unsigned i = 0; i < 16U; ++i) {
-                        // The game's reset; the gaze moves; no projection for two frames, then a new OpenXR session.
+                        // The game's reset; the gaze moves; no projection for two frames, then a new OpenXR session; a jump.
                         parameters.Set("Reset", i == 0U ? 1 : 0);
                         if (i == 4U) { gaze_u = 0.3F; gaze_v = 0.4F; }
                         if (i == 7U) gaze_u = 0.33F;
                         if (i == 10U) published = false;
                         if (i == 12U) { published = true; session = 2U; }
+                        if (i == 14U) gaze_u = 0.65F;
                         for (unsigned eye = 0; eye < 2U; ++eye) {
                             auto picture = draw_eye(eye, i);
                             std::ostringstream line;
@@ -275,6 +282,12 @@ void record_dcs_stereo(CheekyRuntimeCommandFn command, CheekyRuntimeSnapshotFn g
                 std::vector<std::vector<std::uint8_t>> pictures;
                 run(lines, pictures);
                 if (stalled) { end_attempt(); continue; }
+                // Without foveated DLSS the app writes PeripheralDlaa=0: one DLSS evaluation an eye and frame, the picture's own.
+                if (std::string(profile.body).starts_with("Enabled=0")) {
+                    const auto evaluations = std::count_if(lines.begin(), lines.end(), [](const auto& line) { return line.starts_with("  SR"); });
+                    if (static_cast<std::size_t>(evaluations) != pictures.size()) printf("%s: %td DLSS evaluations in %zu pictures\n", profile.name, evaluations, pictures.size());
+                    require(static_cast<std::size_t>(evaluations) == pictures.size(), "DLSS 5 without foveated DLSS makes no periphery DLAA");
+                }
                 std::ostringstream flown;
                 for (const auto& line : lines) flown << line << "\n";
                 flown << "  private DLSS features made while flying: " << sr_creates() - creates << "\n";
@@ -323,7 +336,7 @@ int run_dcs_stereo_parity(const std::filesystem::path& bin) {
     const std::array runtimes{bin / "CheekyFoveatedDLSS/CheekyFoveatedDLSSRuntime.dll", bin / "stereo/CheekyFoveatedDLSSRuntime.dll"};
     for (unsigned i = 0; i < 2U; ++i) {
         require(std::filesystem::exists(runtimes[i]), i == 0U ? "DCS Control's runtime is there"
-            : "The runtime of the profiles without Quad Views is there (scripts/cheeky-stereo-runtime.py)");
+            : "The release's runtime is there (scripts/cheeky-stereo-runtime.py)");
         const auto file = directory / (i == 0U ? L"dcs-control.txt" : L"release.txt");
         SetEnvironmentVariableW(L"DCSC_TEST_RUNTIME", runtimes[i].c_str());
         SetEnvironmentVariableW(L"DCSC_TEST_RECORD", file.c_str());
@@ -348,16 +361,24 @@ int run_dcs_stereo_parity(const std::filesystem::path& bin) {
         for (std::string text; std::getline(in, text);) records[i].push_back(text);
         require(records[i].size() > 100U, "The stereo record has its frames");
     }
-    unsigned different{}, frames{};
+    unsigned different{}, frames{}, periphery_kept{};
     std::string frame;
     for (std::size_t i = 0; i < (std::max)(records[0].size(), records[1].size()); ++i) {
         const std::string ours = i < records[0].size() ? records[0][i] : "(no line)", theirs = i < records[1].size() ? records[1][i] : "(no line)";
         if (theirs.find(": output ") != std::string::npos) { frame = theirs; ++frames; }
         if (ours == theirs) continue;
+        // CT-2: at a reset of the focus' own (never at the game's, frame 0) the periphery's evaluation, and nothing else, has
+        // Reset 0.
+        if (const auto reset = theirs.find(" Reset=1 "); reset != std::string::npos &&
+            frame.find(", frame 0 ") == std::string::npos && theirs.find(" DLSS.Hint.Render.Preset.DLAA=5 ") != std::string::npos &&
+            ours == std::string(theirs).replace(reset, 9U, " Reset=0 ")) { ++periphery_kept; continue; }
         if (++different <= 12U) printf("%s\n  DCS Control: %s\n  release:     %s\n", frame.c_str(), ours.c_str(), theirs.c_str());
     }
-    printf("%u frames, %zu lines compared, %u different\n", frames, records[1].size(), different);
+    printf("%u frames, %zu lines compared, %u different, periphery kept at %u resets of the focus\n", frames, records[1].size(), different, periphery_kept);
     require(different == 0U, "Without Quad Views DCS Control's runtime gives DLSS, DLSS 5 and the picture exactly what the release's gave");
+    // The three foveated profiles on the transport, with and without auto exposure, both eyes: at the new session, and with eye
+    // tracking at the jump.
+    require(periphery_kept == 36U, "A focus that jumps leaves the periphery's history alone");
     puts("PASS: DCS stereo parity: DCS Control's runtime and the release's, the same pictures and the same DLSS calls");
     return 0;
 }

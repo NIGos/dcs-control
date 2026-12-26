@@ -15,8 +15,7 @@
 # Without the file the check fails: the generic patterns alone would pass a commit holding your user or PC name. Create
 # it on every PC you commit from (an empty file is accepted, for a machine with nothing of its own to protect).
 # scripts/personal-data-allow.txt lists allowed hits of the generic patterns, same "<name> <path glob>" form.
-# The hooks in .githooks run it (pre-commit: the staged files; commit-msg: the message); enable them in a clone with
-# git config core.hooksPath .githooks
+# The hooks in .githooks run it (pre-commit: the staged files; commit-msg: the message); CONTRIBUTING.md enables them.
 param([switch]$All, [string[]]$Paths, [string]$MessageFile)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
@@ -73,7 +72,8 @@ function Get-StagedBytes([string]$path) {
 function Write-Result([string]$what) {
     if ($hits.Count) {
         foreach ($hit in $hits) { Write-Host $hit }
-        Write-Host "Personal data found ($($hits.Count) line(s)). Remove it, or allow a false positive in scripts/personal-data-allow.txt."
+        $next = if ($MessageFile) { 'Reword the message; for a co-author take the address GitHub gives them (...@users.noreply.github.com).' } else { 'Remove it, or allow a false positive in scripts/personal-data-allow.txt.' }
+        Write-Host "Personal data found ($($hits.Count) line(s)); git history is public and stays. $next"
         exit 1
     }
     Write-Host "No personal data found ($what)."

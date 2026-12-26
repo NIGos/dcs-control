@@ -5,10 +5,10 @@
 
 namespace cheeky::dcsvr {
 
-// DCS Control: DLSS 5 without foveated DLSS and without bundled Quad Views runs the game's upscaling on the private
-// DX12 DLSS. The DLSS 5 key off hands the view to the game's own DLSS, on again takes it back, and the history either
-// kept is from the last time it ran: each starts again on its first frame. After upscaling the game's own DLSS runs
-// all along (game_drew), so its history is current and stays.
+// DCS Control: DLSS 5 without foveated DLSS runs the game's upscaling on the private DX12 DLSS. The DLSS 5 key off hands
+// the view to the game's own DLSS, on again takes it back, and the history either kept is from the last time it ran: each
+// starts again on its first frame. After upscaling the game's own DLSS runs all along (game_drew), so its history is
+// current and stays, DLSS 5's does not. A deferred Quad Views focus view stays on the private DLSS and never gets here.
 class DcsKeyHandover {
 public:
     struct Taken {

@@ -16,7 +16,7 @@ $env:DCSC_PERSONAL_PATTERNS = $local
 $script:fail = 0; $script:pass = 0
 function Check([string]$Name, [bool]$Ok) { if ($Ok) { $script:pass++ } else { $script:fail++; Write-Host "FAIL $Name" } }
 function Invoke-Checker([string[]]$CheckerArgs) {
-    & pwsh -NoProfile -File (Join-Path $repo 'scripts/check-personal-data.ps1') @CheckerArgs *> $null
+    $script:said = & pwsh -NoProfile -File (Join-Path $repo 'scripts/check-personal-data.ps1') @CheckerArgs 2>&1 | Out-String
     return $LASTEXITCODE
 }
 function Invoke-Git { & git.exe -C $repo @args *> $null; if ($LASTEXITCODE -ne 0) { throw "git $args failed" } }
@@ -57,6 +57,7 @@ try {
     Check 'a staged file name: refused' ((Invoke-Checker @()) -eq 1)
     Reset-Index
     Check '-All checks file names' ((Invoke-Checker @('-All')) -eq 1)
+    Check 'a refused file: the allow list is named' $script:said.Contains('personal-data-allow.txt')
     Remove-Item -LiteralPath (Join-Path $repo 'notes-zebrahost42.txt')
     Check '-All clean again' ((Invoke-Checker @('-All')) -eq 0)
     $message = Join-Path $repo 'COMMIT_EDITMSG'
@@ -64,6 +65,9 @@ try {
     Check 'a commit message: refused' ((Invoke-Checker @('-MessageFile', $message)) -eq 1)
     Set-Content -LiteralPath $message -Value ("Fix the thing`n`nReported by someone@" + "gmail.com") -Encoding utf8  # built from parts: this file is checked too
     Check 'a commit message with an e-mail address: refused' ((Invoke-Checker @('-MessageFile', $message)) -eq 1)
+    Check 'a refused message: how to go on, and not the allow list, which is for files' ($script:said.Contains('users.noreply.github.com') -and -not $script:said.Contains('personal-data-allow.txt'))
+    Set-Content -LiteralPath $message -Value "Fix the thing`n`nCo-authored-by: someone <1+someone@users.noreply.github.com>" -Encoding utf8
+    Check 'GitHub''s own noreply address passes' ((Invoke-Checker @('-MessageFile', $message)) -eq 0)
     Set-Content -LiteralPath $message -Value "Fix the thing`n# Please enter the commit message (ZEBRAHOST42 in a comment line)" -Encoding utf8
     Check 'git comment lines are not the message' ((Invoke-Checker @('-MessageFile', $message)) -eq 0)
 

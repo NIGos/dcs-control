@@ -113,7 +113,8 @@ struct PairBusy {
 }
 
 // DCS Control (0264): the check behind those: the history slot the submission
-// reads from still has its last read on the GPU (acquire_consumer refuses it).
+// reads from still has its last read on the GPU (acquire_consumer refuses it;
+// a copying history only, in place the GPU orders the two).
 // The values are those of the fence that read completes on, not always the
 // synthesizer's.
 [[nodiscard]] constexpr PairBusy classify_source_busy(

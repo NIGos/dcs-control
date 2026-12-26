@@ -13,7 +13,7 @@
 //      off gives the picture of before.
 // Twice: with bundled Quad Views (--transport-dcs-exposure-focus, the output proven as a focus view) as above, and
 // without them (--transport-dcs-exposure), where DLSS never gets the texture nor the DLSS.* names (as upstream) and only
-// DLSS 5 has the game's exposure; there also the DLSS 5 key, a new resolution and a new mission.
+// DLSS 5 has the game's exposure; there also a new resolution and a new mission. The DLSS 5 key in both.
 // The game's own parameter block is never changed.
 bool dcs_exposure_mode{};
 bool dcs_exposure_focus{};
@@ -429,9 +429,10 @@ void verify_dcs_transport_exposure(CheekyRuntimeCommandFn command, std::uint64_t
         require(ngx_succeeded(proc<Release>(ngx, "NVSDK_NGX_D3D11_ReleaseFeature")(second)), "Release the second view's feature");
         parameters.Set("Reset", 0);
     }
-    // The DLSS 5 key without Quad Views: the game's own DLSS takes over and gives back, each with its history started
-    // again (what it kept is the picture of the last time it ran), DLSS 5 with the exposure of the moment.
-    if (!focus) {
+    // The DLSS 5 key, without Quad Views and on a focus view that is not deferred: the game's own DLSS takes over and gives
+    // back, each with its history started again (what it kept is the picture of the last time it ran), DLSS 5 with the
+    // exposure of the moment.
+    {
         proc<void(*)(bool)>(ngx, "CheekyFakeCopySrColor")(true); // after upscaling the model gets the private DLSS's output
         struct KeyRoute { const char* name; const char* settings; bool native; };
         for (const KeyRoute& route : {KeyRoute{"Key, before upscaling: ", "NrProcessingOrder=1\nPeripheralDlaa=false\nNrFoveated=true\nNrUseSrFoveation=true", false},
@@ -463,6 +464,8 @@ void verify_dcs_transport_exposure(CheekyRuntimeCommandFn command, std::uint64_t
             require(route.native || dcs_exposure_seen.reset == 0, (what + "on again: the next frame keeps it").c_str());
         }
         set("Enabled=false\nNrProcessingOrder=1\nPeripheralDlaa=false\nNrFoveated=true\nNrUseSrFoveation=true");
+    }
+    if (!focus) {
         // A new mission: DCS makes new features and never releases the old ones. A new resolution: other sizes too.
         const auto creates = [&] { return log_count("DLSS-NR feature 18 created"); };
         std::array<NgxHandle*, 2> eyes{handle, nullptr};

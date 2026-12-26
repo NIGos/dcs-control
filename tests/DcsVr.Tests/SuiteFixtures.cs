@@ -143,12 +143,9 @@ static partial class Suite
     {
         var prefix = "e2e/" + name; var dist = Path.Combine(root, prefix, "dist");
         void Component(string relative, string content) { var path = Make(prefix + "/dist/components/" + relative, content); AtomicFile.WriteText(path + ".sha256", Hashing.FileSha256(path)); }
-        foreach (var (folder, kind) in new[] { ("cheeky", "upstream"), ("cheeky-focus", "focus") })
-        {
-            Component(folder + "/dxgi.dll", "MZ CheekyFoveatedDLSS " + kind + " loader (fixture, never loaded)");
-            Component(folder + "/CheekyFoveatedDLSS/CheekyFoveatedDLSSHost.dll", "MZ " + kind + " host (fixture)");
-            Component(folder + "/CheekyFoveatedDLSS/CheekyFoveatedDLSSRuntime.dll", "MZ " + kind + " runtime (fixture)");
-        }
+        Component("cheeky-focus/dxgi.dll", "MZ CheekyFoveatedDLSS focus loader (fixture, never loaded)");
+        Component("cheeky-focus/CheekyFoveatedDLSS/CheekyFoveatedDLSSHost.dll", "MZ focus host (fixture)");
+        Component("cheeky-focus/CheekyFoveatedDLSS/CheekyFoveatedDLSSRuntime.dll", "MZ focus runtime (fixture)");
         Component("CheekyOpenXRLayer.dll", "MZ cheeky layer (fixture)"); Component("ofxr/XR_APILAYER_XRFrameBridge_diagnostic.dll", "MZ ofxr fork (fixture)");
         Component("dcsqvcull/DcsQvCull.dll", "MZ engine loader (fixture)"); Component("dcsqvcull/DcsQvCull.lua", "-- engine hook (fixture)");
         { var payloadFile = Make(prefix + "/dist/components/dcsqvcull/DcsQvCullPayload.dll", ""); File.WriteAllBytes(payloadFile, PayloadFixture()); AtomicFile.WriteText(payloadFile + ".sha256", Hashing.FileSha256(payloadFile)); }

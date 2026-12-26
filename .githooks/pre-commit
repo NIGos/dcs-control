@@ -1,6 +1,6 @@
 #!/bin/sh
 # Before a commit: the checks the staged files can break (scripts/check.ps1 -Staged: personal data, syntax, links, ini
-# keys, the ratchet), 2 to 4 seconds. Enable once per clone: git config core.hooksPath .githooks
+# keys, the ratchet), some seconds. CONTRIBUTING.md enables it, once per clone.
 # A checkout from before check.ps1 runs the personal-data check alone.
 command -v pwsh >/dev/null 2>&1 || { echo "pwsh 7 is needed for the checks before a commit" >&2; exit 1; }
 top="$(git rev-parse --show-toplevel)"

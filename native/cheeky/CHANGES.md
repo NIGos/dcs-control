@@ -7,7 +7,8 @@ what the sources do not say themselves is written out here.
 |---|---|
 | Quad Views focus pair | `src/dcs_quad_focus_*`, `openxr_layer/openxr_layer.cpp`, `src/hooks.cpp` |
 | Status block, logs | `src/dcs_status_block.hpp`, `src/dcs_trace_ring.hpp`, `src/dcs_log_roll.hpp`, `uevr/runtime.cpp` |
-| DLSS 5 key, live settings | `standalone/dcs_nr_hotkey.hpp`, `uevr/dcs_session_settings.hpp`, `uevr/dcs_live_reload*` |
+| Cheeky's own menu and keys off | `src/dcs_menu_env.hpp`, `standalone/host.cpp`, `uevr/runtime.cpp`, `openxr_layer/openxr_layer.cpp` |
+| DLSS 5 key, live settings | `standalone/dcs_nr_hotkey.hpp`, `standalone/dcsvr_keys.h`, `uevr/dcs_session_settings.hpp`, `uevr/dcs_live_reload*` |
 | DCS's own focus feature not created | `src/dcs_deferred_feature.inc`, `src/dcs_feature_ledger.inc`, `src/dcs_hold_upscale.hpp` |
 | Transport textures | `src/d3d11_d3d12_transport.cpp`, `src/dcs_vram_probe.hpp` |
 | DLSS 5 area and cost | `src/dlss_nr.cpp`, `src/nr_codec_shader.hpp`, `src/d3d11_d3d12_transport.cpp` |
@@ -21,6 +22,14 @@ what the sources do not say themselves is written out here.
 | Loader | `bootstrap/dxgi_proxy.cpp`, `bootstrap/loader.cpp` |
 | OpenXR spaces | `openxr_layer/openxr_layer.cpp` |
 | Tests on a busy PC | `tests/`, the label `alone` in `CMakeLists.txt` and `cmake/Standalone.cmake` |
+
+## Cheeky's own menu and keys
+
+- F8 is DCS's radio menu item 8 and Alt+Shift+F8 is DCS Control's Far depth: both opened the menu, which takes the mouse.
+  Pilots bind Alt+Shift+/ and Alt+Shift+. too, and what these switch is saved. `DCSVR_CHEEKY_MENU=1` in DCS's environment
+  brings all of it back.
+- The layer still shows a menu in the headset when a host opens one: without the picture the mouse would be gone for no visible
+  reason. That menu has no controller pointer.
 
 ## Transport textures
 
@@ -66,6 +75,12 @@ what the sources do not say themselves is written out here.
 - The driver's Shutdown1 (`_nvngx.dll` 32.0.16.2147) takes a hidden status pointer second and writes it always. Upstream's hook only
   worked because it compiled to a jump that left the register alone. An export's arguments are known from one driver only, so
   the shutdown and release hooks pass all four registers on as they came, and Cheeky's own calls give a valid pointer.
+
+## Foveated Super Resolution
+
+- Not done: the focus sits up to one output pixel off where output over render size is not whole (`src/foveation.cpp` rounds its
+  place down, 0.5 px on average at 3000/1740). A bilinear read at the lost fraction halves the contrast of one-pixel strokes at
+  half a pixel, and the sharpness would change with every step of the gaze.
 
 ## Hooks and discovery
 

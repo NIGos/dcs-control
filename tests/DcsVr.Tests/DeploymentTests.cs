@@ -186,7 +186,9 @@ static class DeploymentTests
         Test("Another program's dxgi.dll in DCS's bin is reported before Launch sets it aside; ours never is", () =>
         {
             var distribution = Path.Combine(root, "dxgi/distribution");
-            Make("dxgi/distribution/components/cheeky/dxgi.dll", "our loader");
+            // A release's components with their .sha256 files; "our earlier loader" stands for one of KnownComponents.txt.
+            foreach (var (folder, content) in new[] { ("cheeky-focus", "our loader"), ("earlier", "our earlier loader") })
+                Make($"dxgi/distribution/components/{folder}/dxgi.dll.sha256", Hashing.FileSha256(Make($"dxgi/distribution/components/{folder}/dxgi.dll", content)));
             var service = new ControlService(distribution, Path.Combine(root, "dxgi/state"));
             var exe = Make("dxgi/game/bin/DCS.exe", "fixture");
             var inventory = new InventorySnapshot { DcsExecutable = exe };
@@ -204,6 +206,13 @@ static class DeploymentTests
             File.Delete(Path.Combine(root, "dxgi/game/bin/dxgi2.dll"));
             Make("dxgi/game/bin/dxgi.dll", "our loader");
             Require(service.ForeignDxgi(dlss, inventory) is null, "our own loader");
+            // The record is lost (Windows reinstalled) and an earlier version's loader is still in bin.
+            Make("dxgi/game/bin/dxgi.dll", "our earlier loader");
+            Require(service.ForeignDxgi(dlss, inventory) is null && service.ChainedDxgi(dlss, inventory) is null, "an earlier version's loader is ours too, and never the pilot's file to chain");
+            // Cheeky's own release loader, ours up to 0.7.8: without a record it may be a Cheeky installed by hand.
+            var cheeky = new ComponentCache(Path.Combine(root, "dxgi/cache")).Import(PackageCatalog.Get("cheeky"), Path.Combine(workspace, ".cache/packages", PackageCatalog.Get("cheeky").ArchiveName));
+            File.Copy(Path.Combine(cheeky, "dxgi.dll"), Path.Combine(root, "dxgi/game/bin/dxgi.dll"), overwrite: true);
+            Require(service.ForeignDxgi(dlss, inventory) is not null, "Cheeky's release loader is named");
         });
         Test("Writes survive a file held for a moment, keep read-only files read-only, and a protected folder is a warning Launch resolves", () =>
         {

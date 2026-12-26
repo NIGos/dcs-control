@@ -1,7 +1,7 @@
 #Requires -Version 7
 # day-1224.ps1 (2026-12-24): everything that still needs a flight, one command, most useful answer first: a stop after any part leaves the best ones. Follows day-1223.ps1.
 #   pwsh -NoProfile -File day-1224.ps1 [-Reserve] [-NoStereo] [-From <part>] [-Only a,b] [-ListOnly | -DryRun]
-# Main queue: visor, ah64, parts, hooksa1, vrsceil, arc, partslow, memcount, treemaps1, ringj3, viewfix, plainstereo.   partslow is left out when parts has said NO-GO or STOPPED for the third class.
+# Main queue: visor, ah64, parts, hooksa1, arc, partslow, memcount, treemaps1, ringj3, viewfix, plainstereo.   partslow is left out when parts has said NO-GO or STOPPED for the third class.
 # -Reserve   also ringj7, water10, focus, then stereo with fgfence2 (a GPU bench of 3 min, then 4 starts)
 # plainstereo (22 to 45 min) writes ["VR"]["pixel_density"] in Saved Games\DCS\Config\options.lua for its own starts and puts it back; the pilot said yes to it on 2026-12-24. -NoStereo leaves it out.
 # Package: artifacts\research-2026-12-24\FLIGHTS\package (package.ps1 beside it builds it: 0.8.1 with the engine, frame generation layer and Quad Views of integ/next). Table: FLIGHTS\BACKLOG.md
@@ -13,7 +13,7 @@ $ErrorActionPreference = 'Continue'; Set-Location $PSScriptRoot; . (Join-Path $P
 $flag = 'E:\Storage\Code Projects\DCSControl\artifacts\.lane\pilot-busy.flag'; $dry = $ListOnly -or $DryRun; $bad = 0; $t00 = Get-Date
 try { $sha = ([string](Get-Content -LiteralPath (Join-Path $Trial 'release-manifest.json') -Raw | ConvertFrom-Json).commit).Substring(0, 8) } catch { "NOT STARTED: no package at $Trial"; exit 3 }
 $x = Test-Package $Trial $sha; if ($x) { "NOT STARTED: $x"; exit 3 }
-$parts = @('visor', 'ah64', 'parts', 'hooksa1', 'vrsceil', 'arc', 'partslow', 'memcount', 'treemaps1', 'ringj3', 'viewfix') + $(if (-not $NoStereo) { 'plainstereo' }) + $(if ($Reserve) { 'ringj7', 'water10', 'focus', 'stereo,fgfence2' })
+$parts = @('visor', 'ah64', 'parts', 'hooksa1', 'arc', 'partslow', 'memcount', 'treemaps1', 'ringj3', 'viewfix') + $(if (-not $NoStereo) { 'plainstereo' }) + $(if ($Reserve) { 'ringj7', 'water10', 'focus', 'stereo,fgfence2' })
 $parts = @($parts | Where-Object { $_ })
 if ($Only) { $o = @($Only -split ',' | ForEach-Object Trim); $parts = @($parts | Where-Object { $_ -in $o -or ($_ -eq 'stereo,fgfence2' -and 'fgfence2' -in $o) }); if (-not $parts.Count) { 'NOT STARTED: no such part (reserve parts need -Reserve)'; exit 3 } }
 if ($From) { if ($From -notin $parts) { "NOT STARTED: no part $From ($($parts -join ' '))"; exit 3 }; $parts = $parts[$parts.IndexOf($From)..($parts.Count - 1)] }

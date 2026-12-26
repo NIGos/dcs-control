@@ -251,6 +251,59 @@ static class LiveTests
             var off = WhileDcsRuns(f, () => f.Service.ApplyLive(draft with { PeripheryDlssPreset = PeripheryDlssPreset.Off }, inventory));
             Require(off.Written.Count == 0 && off.Waiting.Contains("peripheryDlssPreset") && !off.Applied.Contains("peripheryDlssPreset"), off.Message);
         });
+        Test("DCS's pixel density changed in DCS: the next launch writes it and says why; in flight the one DCS started with stays, and it holds nothing back", () =>
+        {
+            var f = E2e("live-density"); const string key = "DLSS.DcsPixelDensity"; const string why = "(DCS's pixel density was changed in DCS)";
+            void Set(string? density)
+            {
+                var text = System.Text.RegularExpressions.Regex.Replace(File.ReadAllText(f.Options), @"\t\t\[""pixel_density""\] = [^\n]*\n", "");
+                File.WriteAllText(f.Options, density is null ? text : text.Replace("\t\t[\"custom_IPD\"]", "\t\t[\"pixel_density\"] = " + density + ",\n\t\t[\"custom_IPD\"]"));
+                Require(new LuaOptions(File.ReadAllText(f.Options)).Get("VR", "pixel_density") == density, "options.lua: " + density);
+            }
+            Dictionary<string, string> Installed() => IniFile.Parse(IniFile.Decode(File.ReadAllBytes(LiveEntry(f, LiveSettings.EngineFile).Path)));
+            LiveApplyResult Live(VrProfile p) => WhileDcsRuns(f, () => f.Service.ApplyLive(p, E2eInventory(f)));
+            var draft = LiveDraft() with { PeripheryDlssPreset = PeripheryDlssPreset.E };
+            Set("0.9");
+            Require(f.Service.SyncApplied(draft, E2eInventory(f)).Kind == LaunchSyncKind.Applied && Installed().GetValueOrDefault(key) == "0.9", "installed at launch: " + Installed().GetValueOrDefault(key));
+            Require(f.Service.SyncApplied(null, E2eInventory(f)).Kind == LaunchSyncKind.Unchanged, "once");
+            // Between two launches: another density, then 1 (no key), then back; each is written once, with its own reason.
+            foreach (var (raw, value) in new[] { ("1.2", "1.2"), ("1", null), ("0.9", "0.9") })
+            {
+                Set(raw);
+                var again = f.Service.SyncApplied(null, E2eInventory(f));
+                Require(again.Kind == LaunchSyncKind.Applied && again.Message.Contains(why) && Installed().GetValueOrDefault(key) == value, raw + ": " + again.Message);
+                Require(f.Service.SyncApplied(null, E2eInventory(f)).Kind == LaunchSyncKind.Unchanged, raw + ": once");
+            }
+            // In flight DCS goes on with the density it started with: a change in its options writes nothing and holds nothing back,
+            // and what a live setting writes keeps the launch's.
+            foreach (var raw in new[] { "1.5", "1", null })
+            {
+                Set(raw);
+                Require(Live(draft) is { Written.Count: 0, Applied.Count: 0, Waiting.Count: 0 }, $"{raw}: nothing to do");
+                var letter = Live(draft with { PeripheryDlssPreset = PeripheryDlssPreset.F });
+                Require(letter.Applied.SequenceEqual(["peripheryDlssPreset"]) && letter.Waiting.Count == 0 && Installed()["DLSS.PeripheryPreset"] == "F" && Installed().GetValueOrDefault(key) == "0.9", $"{raw}: {letter.Message} {Installed().GetValueOrDefault(key)}");
+                Require(Live(draft).Applied.SequenceEqual(["peripheryDlssPreset"]) && Installed()["DLSS.PeripheryPreset"] == "E" && Installed().GetValueOrDefault(key) == "0.9", $"{raw}: and back");
+            }
+            // The next launch takes the new one.
+            Require(f.Service.SyncApplied(null, E2eInventory(f)).Kind == LaunchSyncKind.Applied && !Installed().ContainsKey(key), "none in options.lua: left out");
+            // Started without one (1), changed in flight: still none.
+            Set("0.8");
+            Require(Live(draft with { PeripheryDlssPreset = PeripheryDlssPreset.K }).Applied.SequenceEqual(["peripheryDlssPreset"]) && Installed()["DLSS.PeripheryPreset"] == "K" && !Installed().ContainsKey(key), "started at 1: " + Installed().GetValueOrDefault(key));
+            // DLSS improvements turned on in flight bring the section, with the density options.lua has, and do not wait for it.
+            Set("0.9");
+            var payload = Path.Combine(f.Service.DistributionRoot, "components/dcsqvcull/DcsQvCullPayload.dll");
+            File.WriteAllBytes(payload, [.. File.ReadAllBytes(payload), .. Encoding.Unicode.GetBytes("EdgeRepairLightMotion")]); File.WriteAllText(payload + ".sha256", Hashing.FileSha256(payload));
+            var off = LiveDraft() with { DlssImprovements = false, DlssEdgeRepair = true };
+            Require(f.Service.SyncApplied(off, E2eInventory(f)).Kind == LaunchSyncKind.Applied && !Installed().Keys.Any(k => k.StartsWith("DLSS.", StringComparison.Ordinal)), "no DLSS setting, no section");
+            var on = Live(off with { DlssImprovements = true });
+            Require(on.Applied.SequenceEqual(["dlssImprovements"]) && on.Waiting.Count == 0 && Installed()["DLSS.EdgeRepair"] == "1" && Installed().GetValueOrDefault(key) == "0.9", on.Message + " " + Installed().GetValueOrDefault(key));
+            // A record of an earlier version, which wrote no density: an app update, not a change in DCS.
+            Set("0.9"); Require(f.Service.SyncApplied(draft, E2eInventory(f)).Kind == LaunchSyncKind.Applied); Set("1.1");
+            var baseline = Path.Combine(f.Service.Originals.Directory, "baseline.json"); var record = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(baseline))!;
+            record["current"]!["appVersion"] = "0.8.0"; AtomicFile.WriteText(baseline, record.ToJsonString(JsonData.Options));
+            var updated = f.Service.SyncApplied(null, E2eInventory(f));
+            Require(updated.Kind == LaunchSyncKind.Applied && updated.Message.Contains("(this version of DCS Control writes updated settings)") && Installed().GetValueOrDefault(key) == "1.1", updated.Message);
+        });
         Test("Live: a setting read at launch writes nothing and waits; a live one in the same edit still applies", () =>
         {
             var f = E2e("live-wait"); var draft = LiveDraft() with { EngineDiagnosticHooks = true }; var inventory = E2eInventory(f);

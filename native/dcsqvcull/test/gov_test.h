@@ -2189,6 +2189,46 @@ void LeverTests() {
         "hook states; the first call only takes the baseline");
 }
 
+// The statistics move from the first adapter to DCS's (a PC with two graphics cards): what the vram line says of the
+// seconds since the last one is of DCS's adapter alone.
+void VramAdapterMove() {
+  ID3D11Device* dev = nullptr;
+  if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &dev, nullptr, nullptr))) {
+    QvSkip("vram line: no WARP device\n");
+    return;
+  }
+  ID3D11Device* const devWas = shadowinst::g_device;
+  const double retryWas = perfmon::g_dcsAdapterRetryT;
+  const int sourceWas = perfmon::g_gpuSource;
+  shadowinst::g_device = dev;
+  // Two seconds of another card with more memory than DCS's.
+  const auto other = [](LUID luid) {
+    perfmon::g_ad.desc.AdapterLuid = luid, perfmon::g_ad.fromDcs = false, perfmon::g_dcsAdapterRetryT = 0;
+    perfmon::g_vramSeen = perfmon::VramSeen();
+    perfmon::g_vramSeen.Add(20ull << 30, 22ull << 30), perfmon::g_vramSeen.Add(19ull << 30, 23ull << 30);
+  };
+  other(LUID{0x1234, 0x77});
+  StartReportCapture();
+  perfmon::TryDcsAdapter(10);
+  const std::string log = StopReportCapture();
+  const bool moved = perfmon::g_ad.fromDcs && log.find("GPU statistics moved to DCS's adapter") != std::string::npos;
+  const bool fresh = !perfmon::g_vramSeen.seconds && !perfmon::g_vramSeen.peak && perfmon::g_vramSeen.lowest == ~0ull;
+  Check(moved && fresh, "vram line: the statistics move to DCS's adapter: its peak and lowest budget begin anew");
+  other(perfmon::g_ad.desc.AdapterLuid);
+  StartReportCapture();
+  perfmon::TryDcsAdapter(20);
+  StopReportCapture();
+  Check(perfmon::g_ad.fromDcs && perfmon::g_vramSeen.seconds == 2 && perfmon::g_vramSeen.peak == 20ull << 30,
+        "vram line: DCS's adapter was the first one all along: they are kept");
+  perfmon::KmtClose();
+  perfmon::g_vramSeen = perfmon::VramSeen();
+  if (perfmon::g_ad.a3) perfmon::g_ad.a3->Release();
+  perfmon::g_ad = perfmon::Adapter();
+  perfmon::g_dcsAdapterRetryT = retryWas, perfmon::g_gpuSource = sourceWas;
+  shadowinst::g_device = devWas;
+  dev->Release();
+}
+
 void Run() {
   Sampler();
   Detector();
@@ -2207,6 +2247,7 @@ void Run() {
   LeverTests();
   KmtFake();
   GpuBusy();
+  VramAdapterMove();
 }
 
 }  // namespace govtest

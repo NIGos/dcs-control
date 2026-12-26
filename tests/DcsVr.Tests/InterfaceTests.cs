@@ -358,6 +358,58 @@ static class InterfaceTests
             Require(missing.Count == 0, "no CHECK_INFO entry for: " + string.Join(", ", missing));
             foreach (var c in handled) Require(app.Contains("'" + c + "'", StringComparison.Ordinal), "the page handles " + c);
         });
+        // An expression over the page's own rules, evaluated in Node: its JSON, or null without Node on this PC.
+        static string? InPageRules(string setup, string expression)
+        {
+            ProcessStartInfo start = new("node") { UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true, CreateNoWindow = true };
+            start.ArgumentList.Add("-e"); start.ArgumentList.Add(setup + "\n" + UsesRulesRegions(PageScript()) + "\nprocess.stdout.write(JSON.stringify(" + expression + "));");
+            Process node;
+            try { node = Process.Start(start)!; } catch (System.ComponentModel.Win32Exception e) when (e.NativeErrorCode == 2) { return null; } // not found; a command line too long fails
+            using (node)
+            {
+                var output = node.StandardOutput.ReadToEndAsync(); var error = node.StandardError.ReadToEndAsync();
+                if (!node.WaitForExit(30000)) { node.Kill(true); throw new Exception("node timed out"); }
+                Require(node.ExitCode == 0, "node: " + error.Result); return output.Result;
+            }
+        }
+        Test("A recorded key: the page takes AltGr as Alt, as every part that reads the keys does (Node)", () =>
+        {
+            // native/dcsqvcull/src/dcsvr_keys.h: AltGr is Right Alt with a Left Ctrl of Windows' own, and counts as Alt alone.
+            // What the browser says with it: Ctrl and Alt with a key that types nothing, only AltGraph with one that does.
+            (string What, string Flags, string Held, int Modifiers)[] table =
+            [
+                ("AltGr+F9", "ca", "ControlLeft AltRight", 2), ("AltGr+Shift+F9", "cas", "ControlLeft AltRight ShiftLeft", 6), ("AltGr+E", "g", "ControlLeft AltRight", 2), ("AltGr+E, held before the recording began", "g", "", 2),
+                ("Ctrl+Alt+F9", "ca", "ControlLeft AltLeft", 3), ("Ctrl+Alt+E", "g", "ControlLeft AltLeft", 3), ("Ctrl+Alt+K, the sides unknown", "ca", "", 3), ("Right Ctrl+AltGr+F9", "ca", "ControlRight ControlLeft AltRight", 3), ("Alt+AltGr+F9", "ca", "ControlLeft AltRight AltLeft", 3),
+                ("Right Alt+F9 without AltGr", "a", "AltRight", 2), ("Ctrl+Shift+F12", "cs", "ControlRight ShiftLeft", 5), ("Shift+F9", "s", "ShiftRight", 4), ("F9", "", "", 0),
+            ];
+            var calls = string.Join(",", table.Select(t => $"heldModifiers({{ctrlKey:{(t.Flags.Contains('c') ? "true" : "false")},altKey:{(t.Flags.Contains('a') ? "true" : "false")},shiftKey:{(t.Flags.Contains('s') ? "true" : "false")},getModifierState:k => k === 'AltGraph' && {(t.Flags.Contains('g') ? "true" : "false")}}},new Set('{t.Held}'.split(' ')))"));
+            if (InPageRules("let state, profile;", "[" + calls + "]") is not { } output) { Skip("node is not on PATH"); return; }
+            var got = System.Text.Json.JsonDocument.Parse(output).RootElement.EnumerateArray().Select(e => e.GetInt32()).ToArray();
+            var wrong = table.Zip(got).Where(x => x.First.Modifiers != x.Second).Select(x => $"{x.First.What}: {x.Second}, not {x.First.Modifiers}").ToArray();
+            Require(got.Length == table.Length && wrong.Length == 0, string.Join("; ", wrong));
+        });
+        Test("DLSS 5 area: the faster model's times only while the file is known to be version 310.9 (Node)", () =>
+        {
+            // A file the profile names itself has no version here: the model is offered, the times stay Original's, the longer ones.
+            var output = InPageRules("let state, profile;", """
+                [['310.9.16.0','','Faster'],['310,9,16,0',undefined,'Faster'],['310.9.16.0','','Original'],['310.8.0.0','','Faster'],[null,'','Faster'],[null,'C:/own/nvngx_dlssnr.dll','Faster'],['310.9.16.0','C:/own/nvngx_dlssnr.dll','Faster']]
+                  .map(([version,neuralRuntimePath,neuralModel]) => { state = {savedRuntime:version && {version}}; const p = {neuralRuntimePath,neuralModel}; return (neuralModels(p) ? 'offered' : 'hidden')+(usesFasterModel(p) ? ', faster' : ''); })
+                """);
+            if (output is null) { Skip("node is not on PATH"); return; }
+            var got = System.Text.Json.JsonDocument.Parse(output).RootElement.EnumerateArray().Select(e => e.GetString()).ToArray();
+            Require(got.SequenceEqual(["offered, faster", "offered, faster", "offered", "hidden", "hidden", "offered", "offered"]), string.Join(" / ", got));
+        });
+        Test("Two keys that AltGr works at once: the page and the app name the same pairs (Node)", () =>
+        {
+            Hotkey[] keys = [default, .. from vk in new[] { 75, 120 } from modifiers in Enumerable.Range(0, 8) select new Hotkey(vk, modifiers)];
+            var list = "[" + string.Join(",", keys.Select(k => $"[{k.VirtualKey},{k.Modifiers}]")) + "]";
+            if (InPageRules("let state, profile;", $"{{none:[altGrWorksBoth(null,[75,3]),altGrWorksBoth([75,2],null)],pairs:{list}.map(a => {list}.map(b => altGrWorksBoth(a,b)))}}") is not { } output) { Skip("node is not on PATH"); return; }
+            var page = System.Text.Json.JsonDocument.Parse(output).RootElement;
+            Require(page.GetProperty("none").EnumerateArray().All(e => !e.GetBoolean()), "no key, no pair");
+            var pairs = keys.SelectMany((a, i) => keys.Select((b, j) => (A: a, B: b, Page: page.GetProperty("pairs")[i][j].GetBoolean()))).ToArray();
+            var wrong = pairs.Where(p => p.Page != NeuralHotkeys.AltGrWorksBoth(p.A, p.B)).Select(p => $"{p.A.Code} and {p.B.Code}").ToArray();
+            Require(pairs.Count(p => p.Page) == 8 && wrong.Length == 0, string.Join("; ", wrong));
+        });
         Test("Far depth's help says it grows with Depth boost's eye distance (FAR_DEPTH.md section 1: the rendered IPD, Depth boost included)", () =>
         {
             var catalog = File.ReadAllText(Path.Combine(workspace, "src/DcsVr.App/ui/catalog.js"));

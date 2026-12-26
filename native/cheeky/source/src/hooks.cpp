@@ -4268,7 +4268,7 @@ NgxResult evaluate_d3d11_impl(const D3D11RuntimeCallbacks& runtime,
                 context, handle, parameters, settings,
                 current_transport_ngx(runtime), transport_result, &native)) {
             dcs_deferred_transport_ok(handle); // DCS VR Control: ends a run of transport failures.
-            if (!settings.enabled && !cheeky::dcsvr::dcs_quad_focus_env())
+            if (!settings.enabled)
                 dcs_key_handover.transport_frame(handle, dcs_game_drew); // DCS Control
             release_d3d11_peripheral_dlaa_view(handle);
             diagnostic_note_d3d11_execution_path(
@@ -4456,7 +4456,7 @@ NgxResult evaluate_d3d11_c_impl(const D3D11RuntimeCallbacks& runtime,
                 context, handle, parameters, settings,
                 current_transport_ngx(runtime), transport_result, &native)) {
             dcs_deferred_transport_ok(handle); // DCS VR Control: ends a run of transport failures.
-            if (!settings.enabled && !cheeky::dcsvr::dcs_quad_focus_env())
+            if (!settings.enabled)
                 dcs_key_handover.transport_frame(handle, dcs_game_drew); // DCS Control
             release_d3d11_peripheral_dlaa_view(handle);
             diagnostic_note_d3d11_execution_path(

@@ -18,7 +18,7 @@
 //    wrote before; on, the model gets the same picture by day, at dusk and at night, the decode gives the scene back in
 //    its own units with the value the encode used, and the brightness match works at every exposure; the value glides,
 //    snaps on a cut, keeps the last one over a missing or unusable texture, and is the same for every view of a frame.
-// --stereo [dll]: only the decode shader inside the Cheeky runtime of the profiles without Quad Views
+// --stereo [dll]: only the decode shader inside the runtime the stereo profiles are compared with
 //    (scripts/cheeky-stereo-runtime.py; default stereo/ beside this program, exit code 77 when it is not there): the
 //    same picture as the shipped decode, on lights above paper white too.
 // --match runs only 4, --colour only 5 (after the bytecode check). --sampled also measures the rejected alternative: the decode's proxy/neural reads as one filtered fetch each
@@ -1440,7 +1440,7 @@ int run_exposure_tests(Gpu& gpu) {
 }
 
 // The build embeds d3d_shaders.hpp; it must be the current codec source compiled (scripts/cheeky-source.ps1 regenerates it).
-// ---- The runtime of the profiles without Quad Views: Cheeky's release file with DCS Control's decode shader in it.
+// ---- The runtime the stereo profiles are compared with: Cheeky's release file with DCS Control's decode shader in it.
 std::vector<std::uint8_t> stereo_decode(const std::wstring& path) {
     std::vector<std::uint8_t> file;
     if (FILE* stream{}; _wfopen_s(&stream, path.c_str(), L"rb") == 0 && stream) {
@@ -1466,7 +1466,7 @@ std::vector<std::uint8_t> stereo_decode(const std::wstring& path) {
     return found;
 }
 int run_stereo_tests(Gpu& gpu, const std::vector<std::uint8_t>& code) {
-    std::printf("The decode in the runtime of the profiles without Quad Views, on %s%s\n", gpu.name.c_str(), gpu.hardware ? "" : " (WARP)");
+    std::printf("The decode in the release's runtime, on %s%s\n", gpu.name.c_str(), gpu.hardware ? "" : " (WARP)");
     int failures{};
     ComPtr<ID3D12PipelineState> decode;
     D3D12_COMPUTE_PIPELINE_STATE_DESC pipeline{};
@@ -1597,7 +1597,7 @@ int main(int argc, char** argv) {
             return 1;
         }
         if (stereo_only) {
-            std::puts("PASS: the runtime of the profiles without Quad Views decodes as the Quad Views build does");
+            std::puts("PASS: the release's runtime with DCS Control's decode shader decodes as DCS Control's build does");
             return 0;
         }
         std::puts("PASS: NR codec bytecode current, encode and decode bit-identical to upstream's four-load lerp and, with "

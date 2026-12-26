@@ -276,7 +276,7 @@ add_test(NAME DcsNrCodecTests COMMAND CheekyDcsNrCodecTests)
 set_tests_properties(DcsNrCodecTests PROPERTIES TIMEOUT 300)
 # DCS Control quiet lock: wall-clock verdicts run with the machine to themselves (label alone).
 set_tests_properties(DcsVrStatusTests CheekyCalibrationModesTests PROPERTIES LABELS alone)
-# The runtime of the profiles without Quad Views (scripts/cheeky-stereo-runtime.py, made by scripts/build-upstream.ps1).
+# The release's runtime the build is compared with (scripts/cheeky-stereo-runtime.py, made by scripts/build-upstream.ps1).
 add_test(NAME DcsStereoRuntimeTests COMMAND CheekyDcsNrCodecTests --stereo)
 set_tests_properties(DcsStereoRuntimeTests PROPERTIES TIMEOUT 120 SKIP_RETURN_CODE 77)
 set_tests_properties(CheekyNrObserverTestsNoDebugLayer PROPERTIES

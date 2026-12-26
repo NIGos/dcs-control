@@ -519,9 +519,9 @@ static class OriginalsTests
             var bin = Path.Combine(root, "originals/leftover/bin"); var managed = Path.Combine(root, "originals/leftover/managed");
             var loader = Make("originals/leftover/bin/dxgi.dll", "focus loader"); var host = Make("originals/leftover/bin/Cheeky/Host.dll", "cheeky host");
             var profile = Make("originals/leftover/managed/profiles/p/profile.json", "an older profile");
-            var store = new OriginalsStore(Path.Combine(root, "originals/leftover/state"), ownHashes: () => new HashSet<string> { Hashing.BytesSha256(Encoding.UTF8.GetBytes("cheeky host")) });
+            var store = new OriginalsStore(Path.Combine(root, "originals/leftover/state"), ownHashes: () => new HashSet<string>(new[] { "cheeky host", "focus loader" }.Select(b => Hashing.BytesSha256(Encoding.UTF8.GetBytes(b)))));
             var applied = store.Apply(Plan("p",
-                new(loader, Hashing.FileSha256(loader), Encoding.UTF8.GetBytes("upstream loader"), "loader", Root: bin, OwnHashes: [Hashing.BytesSha256(Encoding.UTF8.GetBytes("focus loader"))]),
+                new(loader, Hashing.FileSha256(loader), Encoding.UTF8.GetBytes("upstream loader"), "loader", Root: bin),
                 Write(host, "cheeky host v2", bin), new(profile, Hashing.FileSha256(profile), Encoding.UTF8.GetBytes("{}"), "profile", Root: managed, OwnedLocation: true)));
             Require(applied.ReplacedForeign.Count == 0 && store.Status().Files.All(f => f.Action == "remove" && !f.Foreign), "Leftovers of ours are not another program's files");
             Require(store.RestoreOriginals().Complete && !File.Exists(loader) && !File.Exists(host) && !File.Exists(profile) && !Directory.Exists(Path.Combine(bin, "Cheeky")) && Directory.Exists(bin), "Removed with their empty folder, never the root");

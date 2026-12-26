@@ -1961,7 +1961,8 @@ bool evaluate_d3d11_via_d3d12(
     contract.motion_vectors_low_res = mv_low_res;
     contract.depth_inverted =
         (create_flags & dlss_feature_flag_depth_inverted) != 0U;
-    contract.reset = get_int(parameters, "Reset") != 0 || gaze_reset;
+    const bool dcs_game_reset = get_int(parameters, "Reset") != 0; // DCS Control
+    contract.reset = dcs_game_reset || gaze_reset;
     contract.preserve_history_on_crop_move =
         uses_coordinated_center(transport_settings);
     contract.create_flags = create_flags;
@@ -2292,8 +2293,9 @@ bool evaluate_d3d11_via_d3d12(
             4U, 2U, slot.dlss_timing_readback, 4U * sizeof(std::uint64_t));
     }
     // input_completion is declared before the native/private SR split.
-    contract.reset = dlss_nr_input_history_reset(contract.view_id, settings.nr_processing_order,
-        nr_before_succeeded, render_width, render_height) || contract.reset;
+    const bool dcs_input_reset = dlss_nr_input_history_reset(contract.view_id, settings.nr_processing_order,
+        nr_before_succeeded, render_width, render_height);
+    contract.reset = dcs_input_reset || contract.reset;
 
     PeripheralDlaaResources peripheral{};
     bool peripheral_ready{};
@@ -2344,7 +2346,8 @@ bool evaluate_d3d11_via_d3d12(
         peripheral_request.motion_vector_scale_y =
             contract.motion_vector_scale_y;
         peripheral_request.depth_inverted = contract.depth_inverted;
-        peripheral_request.reset = contract.reset;
+        // DCS Control: the focus jumped, the periphery did not move: its history stays, as on Cheeky's two other paths.
+        peripheral_request.reset = dcs_game_reset || dcs_input_reset;
         peripheral_request.create_flags = contract.create_flags;
         peripheral_request.parameters = device->ngx_parameters;
         peripheral_request.callbacks = ngx.backend;

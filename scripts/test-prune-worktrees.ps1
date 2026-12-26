@@ -47,6 +47,7 @@ try {
     Check 'the right name lists the merged ones' ($exit -eq 0 -and (Listed 'merged') -and (Listed 'broken') -and $output -match '(?m)^\s+delete\s+b/loose ') "exit $exit`n$output"
     Check 'and keeps: unmerged work, the integration branch, uncommitted files' (-not (Listed 'open') -and -not (Listed 'integ') -and -not (Listed 'dirty') -and $output -match 'open \[b/open\]: 1 commit') $output
     Check 'a worktree with a link is kept, also with a link to its own folder' (-not (Listed 'linked') -and $output -match 'linked \[b/linked\]: holds 1 link') $output
+    Check 'and how to take that link away is said' ($output -match 'cmd /c rmdir "[^"]*linked\\artifacts\\link"') $output
     Check 'without -Apply nothing changed' ((State) -eq $before) (State)
     (Get-Item -LiteralPath (Join-Path $trees 'linked/artifacts/link') -Force).Delete()
     New-Item -ItemType Junction -Path (Join-Path $trees 'linked/artifacts/link') -Target $outside | Out-Null

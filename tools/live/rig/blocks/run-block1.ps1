@@ -151,21 +151,26 @@ $keyDll = [ordered]@{
 # block 4 (2026-12-08): the engine key edgepark switches inside stereonr
 $keyDll['dcsqvcull\DcsQvCullPayload.dll']['stereonr'] = @('EdgeRepairLowLightLevel', 'EdgeRepairParkAfter')
 $keyRow = $(if ($DryRun -or $PreflightOnly) { 'WARN' } else { 'FAIL' })
+# 2026-12-26: a key whose lever left the engine still stands in the payload, in the module's table of retired keys (Get-RetiredKeys): not there.
+. (@($PSScriptRoot, (Join-Path $PSScriptRoot '..\flights') | ForEach-Object { Join-Path $_ 'levers-list.ps1' } | Where-Object { Test-Path -LiteralPath $_ })[0])
+$retired = @(); try { $retired = @(Get-RetiredKeys (([string]$m.commit) -replace '-dirty$', '') | ForEach-Object { ($_ -split '/')[1] }) } catch { Row 'retired keys' $keyRow "which keys this package has retired is not known: $($_.Exception.Message)" }
 $names = @($items | ForEach-Object { $_.name })
-# rig audit 2026-12-08 M8: the Cheeky DLLs the item's profile actually deploys, as the app picks them (ControlService.cs:
-# components\cheeky-focus when UsesQuadFocus = (foveatedDlss or neuralRendering) and quadViews QuadViewsFoveated and
-# quadFocusAdapter, else components\cheeky; none when Cheeky is off). Profile = the pilot's draft (the rig flies the
-# backup of it) + the item's scenario and arm profileOverrides. -> @{ variant; files; why }
+# rig audit 2026-12-08 M8: the Cheeky DLLs the item's profile deploys, as the trial's app picks them (ControlService.cs):
+# components\cheeky-focus for every profile with Cheeky. A trial of 0.8.1 or earlier also has components\cheeky, for profiles
+# without the bundled Quad Views or without quadFocusAdapter. Profile = the pilot's draft (the rig flies the backup of it) +
+# the item's scenario and arm profileOverrides. -> @{ variant; files; why }, without a variant when Cheeky is off
 function Get-CheekyFiles([string]$ItemName) {
   $draft = Get-Content -LiteralPath (Join-Path $env:LOCALAPPDATA 'DcsControl\draft.json') -Raw -ErrorAction SilentlyContinue | ConvertFrom-Json
   if (-not $draft) { return @{ variant = $null; files = @(); why = 'no draft.json: the pilot profile is unknown' } }
+  $twoBuilds = Test-Path -LiteralPath (Join-Path $comp 'cheeky')  # 0.8.1 or earlier
   $it = $items | Where-Object { $_.name -eq $ItemName } | Select-Object -First 1
   $sp = $(if ($it -and $it.file) { Join-Path $Live $it.file }); $sc = $(if ($sp -and (Test-Path -LiteralPath $sp)) { Get-Content -LiteralPath $sp -Raw | ConvertFrom-Json })
   $vars = @(foreach ($arm in @($(if ($sc -and @($sc.arms).Count) { $sc.arms } else { @($null) }))) {
     $p = $draft.profile | ConvertTo-Json -Depth 8 | ConvertFrom-Json
     foreach ($set in @($(if ($sc) { $sc.profileOverrides }), $(if ($arm) { $arm.profileOverrides }))) { if ($set) { foreach ($q in $set.PSObject.Properties) { $p | Add-Member -NotePropertyName $q.Name -NotePropertyValue $q.Value -Force } } }
     $uses = [bool]$p.foveatedDlss -or [bool]$p.neuralRendering
-    if (-not $uses) { 'none' } elseif ([string]$p.quadViews -eq 'QuadViewsFoveated' -and [bool]$p.quadFocusAdapter) { 'cheeky-focus' } else { 'cheeky' }
+    $quadFocus = [string]$p.quadViews -eq 'QuadViewsFoveated' -and [bool]$p.quadFocusAdapter
+    if (-not $uses) { 'none' } elseif ($twoBuilds -and -not $quadFocus) { 'cheeky' } else { 'cheeky-focus' }
   }) | Sort-Object -Unique
   $v = @($vars | Where-Object { $_ -ne 'none' })
   if (-not $v.Count) { return @{ variant = $null; files = @(); why = 'Cheeky is off in the profile' } }
@@ -187,6 +192,7 @@ foreach ($dll in $keyDll.Keys) {
       $ok = $false; foreach ($fp in $files) { if (Has-String ([IO.File]::ReadAllBytes($fp)) $k) { $ok = $true; break } }
       $loader = Join-Path $comp 'dcsqvcull\DcsQvCull.dll'
       if (-not $ok -and $dll -like 'dcsqvcull*' -and (Test-Path -LiteralPath $loader)) { $ok = Has-String ([IO.File]::ReadAllBytes($loader)) $k }
+      if ($dll -like 'dcsqvcull*' -and $k -in $retired) { Row "key $k ($it)" $keyRow 'retired in this package: its lever left the engine'; continue }
       $where = $(if ($dll -eq 'cheeky') { "the deployed Cheeky variant $($cv.variant)" } else { $dll })
       Row "key $k ($it)" $(if ($ok) { 'OK' } else { $keyRow }) $(if ($ok) { $where } else { "not in ${where}: this build does not have the feature" })
     }
@@ -208,7 +214,7 @@ foreach ($it in @($items | Where-Object { @($_.requires | Where-Object { $_ }).C
     Row "fix $($rq.commit) in the trial ($($it.name))" $st "$($rq.what): $why"
     if ($rq.string) {
       $fl = $(if ($rq.dll -eq 'cheeky') { @((Get-CheekyFiles $it.name).files) } else { $dp = Join-Path $comp ([string]$rq.dll); if (Test-Path -LiteralPath $dp) { @($dp) } else { @() } })
-      $hit = @($fl | Where-Object { Has-String ([IO.File]::ReadAllBytes($_)) ([string]$rq.string) } | ForEach-Object { $_.Substring($comp.Length + 1) })
+      $hit = @($fl | Where-Object { $rq.string -notin $retired -and (Has-String ([IO.File]::ReadAllBytes($_)) ([string]$rq.string)) } | ForEach-Object { $_.Substring($comp.Length + 1) })
       Row "fixed-build string ($($it.name))" $(if ($hit.Count) { 'OK' } else { $fixRow }) $(if ($hit.Count) { "'$($rq.string)' in $($hit -join ', ')" } elseif (-not $fl.Count) { "no DLL for '$($rq.dll)' in the trial" } else { "'$($rq.string)' not in $($rq.dll) ($($fl.Count) DLLs): the deployed build lacks the fix" })
     }
   }
@@ -310,7 +316,7 @@ if ($Block -eq 'factorial') {
   if (Test-Path -LiteralPath $lv) {
     $lj = Get-Content -LiteralPath $lv -Raw | ConvertFrom-Json
     foreach ($l in @($lj.levers | Where-Object { $_.enabled -and $_.kind -eq 'engine' })) {
-      $hit = (Test-Path -LiteralPath $payloadSrc) -and (Has-String ([IO.File]::ReadAllBytes($payloadSrc)) ([string]$l.key))
+      $hit = (Test-Path -LiteralPath $payloadSrc) -and [string]$l.key -notin $retired -and (Has-String ([IO.File]::ReadAllBytes($payloadSrc)) ([string]$l.key))
       Row "factorial lever key $($l.section).$($l.key)" $(if ($hit) { 'OK' } else { $fixRow }) $(if ($hit) { "$($l.name): in the payload" } else { "$($l.name): not a string of the payload: the lever cannot be switched" })
     }
   }

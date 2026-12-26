@@ -114,11 +114,13 @@ internal static class InstalledComparison
     /// every launch, so the re-apply happens once: it records the new hashes. The same holds for the component files the
     /// draft copies into place (.dll, and the engine hook .lua): after an app update that changed only those (a fixed OFXR,
     /// Quad Views or engine module build with the same settings), the earlier version's files would otherwise stay in use
-    /// until a setting changed. Returns which of them it was; null when <paramref name="plan"/>, the draft planned by this
+    /// until a setting changed. DCS's pixel density, which the engine module's file names, is the pilot's to change in DCS
+    /// between two launches. Returns which of them it was; null when <paramref name="plan"/>, the draft planned by this
     /// version, installs what the record holds.
     /// </summary>
     internal static string? WritersReason(VrProfile draft, ApplyPlan plan, TransactionJournal journal)
     {
+        var density = false;
         foreach (var name in GeneratedConfigs)
         {
             var wanted = plan.Files.FirstOrDefault(f => Path.GetFileName(f.Path).Equals(name, StringComparison.OrdinalIgnoreCase));
@@ -129,7 +131,10 @@ internal static class InstalledComparison
             var differs = wanted is null || installed is null || (LiveSettings.SelfWritten(name) && wanted.IniValues is { } want && installed.IniValues is { } have
                 ? !LiveSettings.SameNeuralValues(want, have) : wanted.Source.Sha256 != installed.InstalledSha256);
             if (differs || !Path.GetFullPath(wanted!.Path).Equals(Path.GetFullPath(installed!.Path), StringComparison.OrdinalIgnoreCase))
-                return "this version of DCS Control writes updated settings";
+            {
+                if (name != LiveSettings.EngineFile || !OnlyDcsPixelDensity(wanted, installed, journal)) return "this version of DCS Control writes updated settings";
+                density = true;
+            }
         }
         // Copied components, compared by path with what the record says was installed there.
         foreach (var wanted in plan.Files.Where(f => !f.Delete && f.LuaChanges is null && f.IniValues is null
@@ -145,7 +150,20 @@ internal static class InstalledComparison
         if (wantedSets.Any(w => journal.Entries.FirstOrDefault(e => !e.Deleted && Path.GetFullPath(e.Path).Equals(Path.GetFullPath(w.Path), StringComparison.OrdinalIgnoreCase)) is not { } set || set.InstalledSha256 != w.Source.Sha256)
             || journal.Entries.Any(e => !e.Deleted && IsHrtf(e.Path) && !wantedSets.Any(w => Path.GetFullPath(w.Path).Equals(Path.GetFullPath(e.Path), StringComparison.OrdinalIgnoreCase))))
             return "your ear profiles changed";
-        return null;
+        return density ? "DCS's pixel density was changed in DCS" : null;
+    }
+    /// <summary>The engine module's file as this version installed it differs from the planned one in [DLSS] DcsPixelDensity
+    /// alone (options.lua, VR.pixel_density).</summary>
+    private static bool OnlyDcsPixelDensity(FileMutation? wanted, JournalEntry? installed, TransactionJournal journal)
+    {
+        if (wanted is null || installed is null || journal.AppVersion != ProductInfo.Version || !Path.GetFullPath(wanted.Path).Equals(Path.GetFullPath(installed.Path), StringComparison.OrdinalIgnoreCase)) return false;
+        try
+        {
+            var bytes = File.ReadAllBytes(installed.Path); var plan = IniFile.Decode(wanted.Content);
+            return Hashing.BytesSha256(bytes) == installed.InstalledSha256
+                && ConfigurationWriters.WithDcsPixelDensity(IniFile.Decode(bytes), IniFile.Parse(plan).GetValueOrDefault(ConfigurationWriters.DcsPixelDensityKey)) == plan;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return false; }
     }
 
     /// <summary>The DCS environment the applied launch.json holds; null when it cannot be read.</summary>
