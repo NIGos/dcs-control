@@ -1384,6 +1384,7 @@ void TryDcsAdapter(double t) {
   const LUID now = g_ad.desc.AdapterLuid;
   if (now.LowPart != was.LowPart || now.HighPart != was.HighPart) {
     if (KmtOpen(now)) g_gpuSource = 1;
+    g_vramSeen = VramSeen();  // the seconds so far were the other adapter's
     Log("perf: GPU statistics moved to DCS's adapter (LUID %08lx:%08lx -> %08lx:%08lx)",
         static_cast<unsigned long>(was.HighPart), was.LowPart, static_cast<unsigned long>(now.HighPart), now.LowPart);
   }
