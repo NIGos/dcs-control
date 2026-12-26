@@ -751,6 +751,24 @@ extern "C" void unregister_d3d11_game_feature(
     }
 }
 
+// DCS Control: an idle view's private feature goes, the game's own stays registered (dcs_feature_ledger.inc). Its next
+// evaluation makes a new one and restarts the history.
+void dcs_release_d3d11_private_feature(const NgxHandle* const game_handle) noexcept {
+    NgxHandle* private_handle{};
+    D3D11ReleaseFeatureFn release_feature{};
+    {
+        std::lock_guard lock(features_mutex);
+        auto* const state = find_feature_state_locked(game_handle);
+        if (state == nullptr || state->private_handle == nullptr || state->release_feature == nullptr) return;
+        private_handle = state->private_handle;
+        release_feature = state->release_feature;
+        state->private_handle = nullptr;
+        state->has_private_key = false;
+        state->has_history_crop = false;
+    }
+    static_cast<void>(release_feature(private_handle)); // never under the lock: it can enter our own release hook
+}
+
 extern "C" D3D11Evaluation* prepare_d3d11_private(
     ID3D11DeviceContext* const context,
     const NgxHandle* const game_handle,
