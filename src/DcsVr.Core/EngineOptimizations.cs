@@ -577,8 +577,8 @@ public static class EngineOptimizations
 
     /// <summary>The lines of a file DCS may still be writing; null when it is missing or unreadable. Up to
     /// <see cref="ReadHeadChars"/> characters plus <see cref="ReadTailBytes"/> bytes it is the whole file; a longer one is
-    /// its first <see cref="ReadHeadChars"/> characters and its last <see cref="ReadTailBytes"/> bytes (only the end matters
-    /// for a long session, statistics every 2 s; the start lines are in the first part).</summary>
+    /// its first <see cref="ReadHeadChars"/> characters and its last <see cref="ReadTailBytes"/> bytes, and of the
+    /// part between only the lines that say a part went off or on (<see cref="Tells"/>): the rest is statistics.</summary>
     internal static List<string>? ReadShared(string path)
     {
         try
@@ -595,9 +595,25 @@ public static class EngineOptimizations
     }
 
     private const int ReadHeadChars = 256 * 1024, ReadTailBytes = 1024 * 1024;
+    /// <summary>The most lines kept of the part between the head and the tail: the newest.</summary>
+    internal const int ReadMiddleLines = 2000;
 
-    /// <summary><see cref="ReadShared"/> without the incremental reading: what it reads for a file with a byte order mark
-    /// other than UTF-8's, and the tests' reference for the rest.</summary>
+    /// <summary>What the lines <see cref="Read"/> judges by hold: the parts' refusals and status lines, and those that take
+    /// one back. Not the statistics: their last line is always in the tail.</summary>
+    private static readonly System.Buffers.SearchValues<string> TellingWords = System.Buffers.SearchValues.Create([
+        "loader: ", "ED_get_time redirected", "scene: DCSScene at", "config: dev mode", "lacks command lists", "device lacks what the recorder needs", "DriverCommandLists=0",
+        "no driver command lists", "resolve: ", "reloc: ", " status: ", "tree cull: ", "empty items lever: ", "ownship matching off", "not an analysed build",
+        "not the analysed build", "build mismatch", "does not match", "do not match", "unexpected bytes", "unexpected scene layout", "refusing to patch", "record render point ", "collect hook", "exports not found",
+        "==== ", "report written to", "view fixes: ", "stars: [Color]", "stars: a fault", "unknown patch", "could not", "FAILED", "DISABLED", "for this session", "NOT SAFE",
+        "NOT hooked", "; unavailable", "jobs start at", "not installed"], StringComparison.Ordinal);
+    private static bool Tells(string line) =>
+        line.AsSpan().ContainsAny(TellingWords) || line.EndsWith("; off", StringComparison.Ordinal) || line.EndsWith("; skipped", StringComparison.Ordinal)
+        // The statistics count these too: "latched 0", "faults contained 0".
+        || line.Contains("latched", StringComparison.Ordinal) && !line.Contains("latched 0", StringComparison.Ordinal)
+        || line.Contains("contained", StringComparison.Ordinal) && line.Contains("exception", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary><see cref="ReadShared"/> without the incremental reading and the lines between: what it reads for a file with
+    /// a byte order mark other than UTF-8's, and the tests' reference for the head and the tail.</summary>
     internal static List<string>? ReadSharedWhole(string path)
     {
         try
@@ -631,12 +647,13 @@ public static class EngineOptimizations
     /// bytes (a file written again from the start, as DcsQvCull.log at every DCS start, differs there: its first line has
     /// the time), its last bytes read, how far it was read, the lines that can still be part of the answer (those that
     /// start in the first <see cref="ReadHeadChars"/> characters, then those whose line break is in the last
-    /// <see cref="ReadTailBytes"/> bytes), the text after the last line break and the decoder's state. Bounded by the
-    /// head and tail, however long the file grows.</summary>
+    /// <see cref="ReadTailBytes"/> bytes, and the telling ones between), the text after the last line break and the decoder's
+    /// state. Bounded by the head, the tail and <see cref="ReadMiddleLines"/>, however long the file grows.</summary>
     private sealed class ReadSoFar
     {
         public required byte[] Start; public required (uint Volume, ulong Index)? Id; public byte[] End = []; public long Length;
         public readonly List<ReadLine> Head = [], Tail = []; public int TailFirst;
+        public readonly Queue<string> Middle = new();
         public readonly System.Text.StringBuilder Pending = new(); public long PendingByteStart, PendingCharStart, Chars;
         public readonly System.Text.Decoder Decoder = new System.Text.UTF8Encoding(false).GetDecoder();
         public void Add(ReadLine line)
@@ -647,7 +664,12 @@ public static class EngineOptimizations
         public void Trim()
         {
             var from = Length - ReadTailBytes;
-            while (TailFirst < Tail.Count && Tail[TailFirst].ByteBreak < from) TailFirst++;
+            for (; TailFirst < Tail.Count && Tail[TailFirst].ByteBreak < from; TailFirst++)
+            {
+                if (!Tells(Tail[TailFirst].Text)) continue;
+                Middle.Enqueue(Tail[TailFirst].Text);
+                if (Middle.Count > ReadMiddleLines) Middle.Dequeue();
+            }
             if (TailFirst > 1024 && TailFirst * 2 > Tail.Count) { Tail.RemoveRange(0, TailFirst); TailFirst = 0; }
         }
         public IEnumerable<ReadLine> Lines(ReadLine pending)
@@ -660,7 +682,7 @@ public static class EngineOptimizations
     private static readonly Lock ReadSoFarLock = new();
     private static readonly Dictionary<string, ReadSoFar> ReadsSoFar = new(StringComparer.OrdinalIgnoreCase);
     /// <summary>The complete lines kept for a file read so far; -1 for none (tests: the cache stays bounded).</summary>
-    internal static int CachedLineCount(string path) { lock (ReadSoFarLock) return ReadsSoFar.TryGetValue(path, out var so) ? so.Head.Count + so.Tail.Count - so.TailFirst : -1; }
+    internal static int CachedLineCount(string path) { lock (ReadSoFarLock) return ReadsSoFar.TryGetValue(path, out var so) ? so.Head.Count + so.Middle.Count + so.Tail.Count - so.TailFirst : -1; }
     private const int StartBytes = 256;
 
     /// <summary>The lines of <paramref name="stream"/> (at position 0) as <see cref="ReadWhole"/> gives them, reading only
@@ -737,6 +759,7 @@ public static class EngineOptimizations
                 lines.Add(line.Prefix(room));
                 break;
             }
+            lines.AddRange(so.Middle);
             // Tail: the last ReadTailBytes bytes, split; the first piece is the end of the line the window starts in, decoded
             // from there (as a reader that seeks there does).
             var from = so.Length - ReadTailBytes;
@@ -744,7 +767,7 @@ public static class EngineOptimizations
             foreach (var line in so.Lines(pending))
             {
                 if (line.ByteBreak < from) continue;
-                if (first && line.ByteStart < from)
+                if (first && line.ByteStart < from && !Tells(line.Text))
                 {
                     var piece = new byte[line.ByteBreak - from];
                     stream.Position = from; stream.ReadExactly(piece);
