@@ -393,6 +393,9 @@ int main() {
         // DCS Control (0067): adaptive cadence's 1X shows as such; a fixed 2X/3X never reads below 2x.
         in.generation.multiplier = 1;
         require(generation(in, C::green) == "Framegen: OFXR NVIDIA 1x auto", "1x auto");
+        in.generating = false;
+        require(generation(in, C::green) == "Framegen: OFXR NVIDIA 1x auto", "1x auto generates nothing on purpose");
+        in.generating = true;
         in.generation.adaptive = false;
         require(generation(in, C::green) == "Framegen: OFXR NVIDIA 2x", "fixed never 1x");
         in.generation.adaptive = true; in.generation.multiplier = 2;

@@ -153,7 +153,8 @@ std::string format_generation_line(const DiagnosticInputs& in, DiagnosticColor& 
         " " + std::to_string(std::clamp<std::uint32_t>(g.multiplier, g.adaptive ? 1U : 2U, 3U)) + "x";
     if (g.adaptive) text += " auto";
     if (g.nvidia_unavailable) text += " (NVIDIA failed)";
-    if (!in.generating) {
+    // DCS Control: 1x under adaptive cadence generates nothing by decision.
+    if (!in.generating && !(g.adaptive && g.multiplier == 1)) {
         color = DiagnosticColor::amber;
         return text + " - not generating";
     }
