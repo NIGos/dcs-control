@@ -36,6 +36,7 @@
 #include "views.h"
 #include "dcsvr_gaze.h"
 #include "dcsvr_edge_gaze.h"
+#include "dcsvr_edge_rim.h"
 #include "dcsvr_focus_area.h"
 #include "dcsvr_perception.h"
 #include "dcsvr_depthwarp.h"
@@ -53,6 +54,7 @@
 #include <dcsvr_coverage_cs.h>
 #include <dcsvr_twolayer_ps.h>
 #include <dcsvr_bandmatch_cs.h>
+#include <dcsvr_edge_rim_ps.h>
 
 namespace openxr_api_layer {
 
@@ -758,6 +760,7 @@ namespace openxr_api_layer {
                     "xrGetViewConfigurationProperties",
                     TLArg(xr::ToCString(configurationProperties->viewConfigurationType), "ViewConfigurationType"),
                     TLArg(!!configurationProperties->fovMutable, "FovMutable"));
+                m_dcsvrFovFixed = !configurationProperties->fovMutable;
             }
 
             return result;
@@ -1962,6 +1965,7 @@ namespace openxr_api_layer {
                             // that refuses one leaves the whole frame on the composed path.
                             bool dcsvrPeripheryPass = false;
                             const bool dcsvrTwoLayers = m_dcsvrTwoLayers && dcsvrTwoLayerPrepare(session, proj, dcsvrPeripheryPass);
+                            m_dcsvrRimShown = dcsvrRimWanted(*proj);
                             std::array<XrCompositionLayerProjectionView, xr::StereoView::Count> dcsvrFocusViews{};
 
                             for (uint32_t viewIndex = 0; viewIndex < xr::StereoView::Count; viewIndex++) {
@@ -2010,8 +2014,19 @@ namespace openxr_api_layer {
                                                       "xrEndFrame_CreateSwapchain",
                                                       TLArg(m_fullFovResolution.width, "Width"),
                                                       TLArg(m_fullFovResolution.height, "Height"));
-                                    CHECK_XRCMD(OpenXrApi::xrCreateSwapchain(
-                                        session, &createInfo, &swapchainForStereoView.fullFovSwapchain[viewIndex]));
+                                    // DCSVR edge rim: wider by its columns; not taken by the runtime, the picture alone.
+                                    dcsvr::rim::Pixels& dcsvrRim = swapchainForStereoView.dcsvrRim[viewIndex];
+                                    dcsvrRim = m_dcsvrRim[viewIndex];
+                                    createInfo.width += dcsvrRim.Both();
+                                    XrResult dcsvrCreated = OpenXrApi::xrCreateSwapchain(
+                                        session, &createInfo, &swapchainForStereoView.fullFovSwapchain[viewIndex]);
+                                    if (XR_FAILED(dcsvrCreated) && dcsvrRim.Both()) {
+                                        createInfo.width -= dcsvrRim.Both();
+                                        dcsvrRim = {};
+                                        dcsvrCreated = OpenXrApi::xrCreateSwapchain(
+                                            session, &createInfo, &swapchainForStereoView.fullFovSwapchain[viewIndex]);
+                                    }
+                                    CHECK_XRCMD(dcsvrCreated);
                                     dcsvrNoteSwapchain(swapchainForStereoView.fullFovSwapchain[viewIndex], createInfo);
                                 }
 
@@ -2069,8 +2084,7 @@ namespace openxr_api_layer {
                                 } else {
                                 patchedView.subImage.swapchain = swapchainForStereoView.fullFovSwapchain[viewIndex];
                                 patchedView.subImage.imageArrayIndex = 0;
-                                patchedView.subImage.imageRect.offset = {0, 0};
-                                patchedView.subImage.imageRect.extent = m_fullFovResolution;
+                                dcsvrSubmitRim(swapchainForStereoView.dcsvrRim[viewIndex], patchedView);
                                 }
 
                                 if (m_requestedDepthSubmission && m_needDeferredSwapchainReleaseQuirk) {
@@ -2474,6 +2488,9 @@ namespace openxr_api_layer {
                         result = OpenXrApi::xrGetVisibilityMaskKHR(
                             session, viewConfigurationType, viewIndex, visibilityMaskType, visibilityMask);
                     }
+                    if (XR_SUCCEEDED(result) && visibilityMaskType == XR_VISIBILITY_MASK_TYPE_HIDDEN_TRIANGLE_MESH_KHR) {
+                        m_dcsvrHiddenEdges = visibilityMask->vertexCountOutput > 0;
+                    }
                 }
             } else {
                 result = OpenXrApi::xrGetVisibilityMaskKHR(
@@ -2512,6 +2529,7 @@ namespace openxr_api_layer {
 
             XrSwapchainCreateInfo createInfo{};
             XrSwapchain fullFovSwapchain[xr::StereoView::Count]{XR_NULL_HANDLE, XR_NULL_HANDLE};
+            dcsvr::rim::Pixels dcsvrRim[xr::StereoView::Count];  // the soft edge's columns these images have beside the picture
             ComPtr<ID3D11Texture2D> flatImage[xr::QuadView::Count];
             // DCSVR cached views of this swapchain's images, and the sharpened textures with theirs.
             std::map<ID3D11Texture2D*, ComPtr<ID3D11ShaderResourceView>> dcsvrSourceSrv;
@@ -4011,6 +4029,8 @@ namespace openxr_api_layer {
                 m_renderContext->OMSetRenderTargets(1, rtv.GetAddressOf(), nullptr);
                 m_renderContext->RSSetState(m_noDepthRasterizer.Get());
                 D3D11_VIEWPORT viewport{};
+                const dcsvr::rim::Pixels& dcsvrRim = swapchainForStereoView.dcsvrRim[viewIndex];
+                viewport.TopLeftX = (float)dcsvrRim.left;
                 viewport.Width = (float)m_fullFovResolution.width;
                 viewport.Height = (float)m_fullFovResolution.height;
                 viewport.MaxDepth = 1.f;
@@ -4039,11 +4059,18 @@ namespace openxr_api_layer {
 
                     const float color[] = {0.5f, 0, 0.5f, 1};
                     D3D11_RECT rect;
-                    rect.left = eyeGaze.x - 10;
-                    rect.right = eyeGaze.x + 10;
+                    rect.left = dcsvrRim.left + eyeGaze.x - 10;
+                    rect.right = dcsvrRim.left + eyeGaze.x + 10;
                     rect.top = eyeGaze.y - 10;
                     rect.bottom = eyeGaze.y + 10;
                     m_renderContext->ClearView(rtv.Get(), color, &rect, 1);
+                }
+                if (m_dcsvrRimShown && dcsvrRim.Both()) {
+                    m_dcsvrRimShown = m_dcsvrRimPainter.Paint(m_applicationDevice.Get(), m_renderContext.Get(), g_dcsvr_edge_rim_ps,
+                                                              sizeof(g_dcsvr_edge_rim_ps), m_projectionVS.Get(), m_linearClampSampler.Get(),
+                                                              srvForStereoView.Get(), rtv.Get(), dcsvrBorders(dcsvrFrameFov(viewIndex)),
+                                                              m_fullFovResolution.width, m_fullFovResolution.height, dcsvrRim,
+                                                              !dcsvrTwoLayerLinearSource(swapchainForStereoView.createInfo.format));
                 }
 
                 TraceLoggingWriteStop(local, "xrEndFrame_Composite");
@@ -4059,6 +4086,35 @@ namespace openxr_api_layer {
                 CHECK_XRCMD(
                     OpenXrApi::xrReleaseSwapchainImage(swapchainForStereoView.fullFovSwapchain[viewIndex], nullptr));
                 TraceLoggingWriteStop(local, "xrEndFrame_CommitOutput");
+            }
+        }
+
+        // DCSVR edge rim (dcsvr_edge_rim.h): whether this frame's picture goes out with its soft edge. Not where its sides
+        // are black or see-through, nor with depth: that has the picture's own field of view.
+        bool dcsvrRimWanted(const XrCompositionLayerProjection& proj) const {
+            if (!(m_dcsvrEdgeRim > 0.f) || m_dcsvrTwoLayers || m_dcsvrFovFixed || m_dcsvrHiddenEdges || m_debugFocusView ||
+                (proj.layerFlags & XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT)) {
+                return false;
+            }
+            for (uint32_t eye = 0; eye < xr::StereoView::Count; eye++) {
+                for (auto entry = reinterpret_cast<const XrBaseInStructure*>(proj.views[eye].next); entry; entry = entry->next) {
+                    if (entry->type == XR_TYPE_COMPOSITION_LAYER_DEPTH_INFO_KHR) return false;
+                }
+            }
+            return true;
+        }
+        static dcsvr::rim::Borders dcsvrBorders(const XrFovf& fov) {
+            return {std::tan(fov.angleLeft), std::tan(fov.angleRight), std::tan(fov.angleUp), std::tan(fov.angleDown)};
+        }
+        // The part of the images to show, and with the soft edge the field of view it then has.
+        void dcsvrSubmitRim(const dcsvr::rim::Pixels& rim, XrCompositionLayerProjectionView& view) const {
+            view.subImage.imageRect = {{rim.left, 0}, m_fullFovResolution};
+            if (m_dcsvrRimShown && rim.Both()) {
+                const dcsvr::rim::Borders wide = dcsvr::rim::Widened(dcsvrBorders(view.fov), m_fullFovResolution.width, rim);
+                view.subImage.imageRect.offset.x = 0;
+                view.subImage.imageRect.extent.width += rim.Both();
+                view.fov.angleLeft = std::atan(wide.left);
+                view.fov.angleRight = std::atan(wide.right);
             }
         }
 
@@ -5013,7 +5069,9 @@ namespace openxr_api_layer {
                 // DCSVR uneven eyes (0050): one size for both eyes' pictures, the larger view's on each axis (it was the
                 // left eye's: a wider or taller right view lost pixels).
                 m_fullFovResolution = {};
+                int32_t dcsvrWidest = std::numeric_limits<int32_t>::max();
                 for (const auto& eye : stereoViews) {
+                    dcsvrWidest = std::min(dcsvrWidest, (int32_t)std::min(eye.maxImageRectWidth, 16384u));
                     const float newWidth =
                         (m_stereoOutputMultiplier > 0.f ? m_stereoOutputMultiplier : m_focusPixelDensity) * eye.recommendedImageRectWidth;
                     const float ratio = (float)eye.recommendedImageRectHeight / eye.recommendedImageRectWidth;
@@ -5024,9 +5082,19 @@ namespace openxr_api_layer {
                     m_fullFovResolution.height =
                         std::max(m_fullFovResolution.height, (int32_t)std::min((uint32_t)newHeight, eye.maxImageRectHeight));
                 }
+                // DCSVR edge rim: its columns, for this session's images. None where they do not fit or are never shown.
+                for (uint32_t eye = 0; eye < xr::StereoView::Count; eye++) {
+                    m_dcsvrRim[eye] = dcsvr::rim::Measure(dcsvrBorders(m_cachedEyeFov[eye]), m_fullFovResolution.width,
+                                                          m_dcsvrTwoLayers || m_dcsvrFovFixed ? 0.f : m_dcsvrEdgeRim);
+                    if (m_fullFovResolution.width + m_dcsvrRim[eye].Both() > dcsvrWidest) m_dcsvrRim[eye] = {};
+                }
             }
 
             Log(fmt::format("Composited stereo resolution: {}x{}\n", m_fullFovResolution.width, m_fullFovResolution.height));
+            if (m_dcsvrEdgeRim > 0.f) {
+                Log(fmt::format("DCSVR edge rim: {:g} degrees, {} and {} pixels at the left eye's sides, {} and {} at the right eye's\n",
+                                m_dcsvrEdgeRim, m_dcsvrRim[0].left, m_dcsvrRim[0].right, m_dcsvrRim[1].left, m_dcsvrRim[1].right));
+            }
         }
 
         // DCSVR focus place (0049): at the start and with the eyes' views, how far each eye's resting focus lies outward of
@@ -5272,6 +5340,7 @@ namespace openxr_api_layer {
             values.smoothing = m_smoothenFocusViewEdges;
             values.taper = m_dcsvrSharpenTaper;
             values.peripherySharpen = m_dcsvrPeripherySharpen;
+            values.edgeRim = m_dcsvrEdgeRim;
             values.temporal = m_dcsvrTemporal.enabled;
             values.tauMs = m_dcsvrTemporal.tauMs;
             values.rampDeg = m_dcsvrTemporal.rampDeg;
@@ -5304,6 +5373,7 @@ namespace openxr_api_layer {
             m_smoothenFocusViewEdges = values.smoothing;
             m_dcsvrSharpenTaper = values.taper;
             m_dcsvrPeripherySharpen = values.peripherySharpen;
+            m_dcsvrEdgeRim = values.edgeRim;
             m_dcsvrTemporal.enabled = values.temporal;
             m_dcsvrTemporal.tauMs = values.tauMs;
             m_dcsvrTemporal.rampDeg = values.rampDeg;
@@ -5784,6 +5854,9 @@ namespace openxr_api_layer {
                     } else if (name == "dcsvr_temporal_debug") {
                         m_dcsvrTemporal.debug = std::stoi(value);
                         parsed = true;
+                    } else if (name == "dcsvr_edge_rim") {
+                        m_dcsvrEdgeRim = dcsvr::live::EdgeRim(std::stof(value));
+                        parsed = true;
                     } else if (name == "dcsvr_periphery_sharpen") {
                         m_dcsvrPeripherySharpen = std::clamp(std::stof(value), 0.f, 1.f);
                         parsed = true;
@@ -6178,6 +6251,12 @@ namespace openxr_api_layer {
         std::chrono::steady_clock::time_point m_dcsvrStatsAt{};
 
         XrExtent2Di m_fullFovResolution{};
+        // DCSVR edge rim (dcsvr_edge_rim.h): the key in degrees, the columns of this session's images, and this frame's answer.
+        float m_dcsvrEdgeRim{0.f};
+        dcsvr::rim::Pixels m_dcsvrRim[xr::StereoView::Count];
+        bool m_dcsvrRimShown{false};
+        std::atomic<bool> m_dcsvrFovFixed{false}, m_dcsvrHiddenEdges{false};
+        dcsvr::rim::Painter m_dcsvrRimPainter;
 
         std::mutex m_swapchainsMutex;
         std::unordered_map<XrSwapchain, Swapchain> m_swapchains;

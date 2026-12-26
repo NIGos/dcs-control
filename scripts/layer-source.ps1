@@ -28,7 +28,7 @@ function Get-QuadViewsLayer {
         'dcsvr_depthwarp_ps.hlsli', 'dcsvr_depth_import.h', 'dcsvr_depth_export.h', 'dcsvr_live.h', 'dcsvr_twolayer_ps.hlsl', 'dcsvr_threeviews.h', 'dcsvr_bandmatch.h', 'dcsvr_bandmatch_cs.hlsl', 'dcsvr_paths.h') {
         $own["openxr-api-layer/$name"] = Join-Path $root "native/quadviews/$name"
     }
-    foreach ($name in 'dcsvr_edge_lead.h', 'dcsvr_edge_gaze.h') { $own["openxr-api-layer/$name"] = Join-Path $root "native/quadviews/$name" }
+    foreach ($name in 'dcsvr_edge_lead.h', 'dcsvr_edge_gaze.h', 'dcsvr_edge_rim.h', 'dcsvr_edge_rim_ps.hlsl') { $own["openxr-api-layer/$name"] = Join-Path $root "native/quadviews/$name" }
     [pscustomobject]@{
         Name = 'Quad Views'; Function = 'Get-QuadViewsLayer'; Pin = '957ff0327185ea29acc41fc86c4cdc3caf428fb9'  # tag 1.1.3
         Source = Join-Path $root 'native/quadviews/source'; Checkout = Join-Path $root 'external/quadviews'

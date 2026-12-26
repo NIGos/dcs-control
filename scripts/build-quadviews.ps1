@@ -162,6 +162,7 @@ $programs = @(
     @{ Name = 'threeviews_test'; Source = 'tests/threeviews'; Options = @('/std:c++20', '/W4', $ownHeaders); Libraries = @('d3d11.lib') }
     @{ Name = 'qv_locate_test'; Source = 'tests/quadviews-locate'; Options = @('/std:c++20', '/W4', $ownHeaders, "/I$(Join-Path $quadRoot 'external/OpenXR-SDK/include')", "/I$(Join-Path $quadRoot 'external/OpenXR-SDK/src/common')"); Libraries = @('d3d11.lib') }
     @{ Name = 'qv_edge_test'; Source = 'tests/quadviews-edge'; Options = @('/std:c++20', '/W4', $ownHeaders, "/I$(Join-Path $quadRoot 'external/OpenXR-SDK/include')", "/I$(Join-Path $quadRoot 'external/OpenXR-SDK/src/common')"); Libraries = @('d3d11.lib') }
+    @{ Name = 'qv_rim_test'; Source = 'tests/quadviews-edge'; Options = @('/std:c++20', '/W4', $ownHeaders, "/I$(Join-Path $quadRoot 'external/OpenXR-SDK/include')", "/I$(Join-Path $quadRoot 'external/OpenXR-SDK/src/common')"); Libraries = @('d3d11.lib') }
     @{ Name = 'qv_frame_test'; Source = 'tests/quadviews-frame'; Options = @('/std:c++20', '/W4', $ownHeaders, "/I$(Join-Path $quadRoot 'external/OpenXR-SDK/include')", "/I$(Join-Path $quadRoot 'external/OpenXR-SDK/src/common')"); Libraries = @('d3d11.lib') }
     @{ Name = 'qv_turbo_test'; Source = 'tests/quadviews-turbo'; Options = @('/std:c++20', '/W4', "/I$(Join-Path $quadRoot 'external/OpenXR-SDK/include')", "/I$(Join-Path $quadRoot 'external/OpenXR-SDK/src/common')"); Libraries = @('d3d11.lib') })
 $compiled = @($programs | ForEach-Object -ThrottleLimit ([Math]::Min(6, (Get-BuildJobs))) -Parallel {
@@ -193,11 +194,12 @@ Invoke-QvTest 'qv_composition_test' @((Join-Path $quadRoot 'openxr-api-layer'), 
 # images the same to the byte and the memory counted (0046), and with another frame's focus area handed back, as DCS
 # can (0054), and with other fields of view from the runtime in flight and in a new session (0055, also in
 # the focus views, with a session begun while nothing is tracked); with views turned ahead ("Clear edges") the gaze
-# filter decides as without, and the focus lies on the same point of the world;
-# Turbo with one thread and with two, no call held up and every frame in the runtime's order (0053).
+# filter decides as without, and the focus lies on the same point of the world; the soft edge beside the picture, which stays
+# the same to the byte; Turbo with one thread and with two, no call held up and every frame in the runtime's order (0053).
 $cpuOnly = @(@{ Name = 'qv_gaze_test' }, @{ Name = 'qv_live_test' }, @{ Name = 'qv_paths_test'; Arguments = @((Join-Path $qvTest 'paths')) },
     @{ Name = 'qv_locate_test'; Arguments = @($builtDll, (Join-Path $qvTest 'locate')) },
     @{ Name = 'qv_edge_test'; Arguments = @($builtDll, (Join-Path $qvTest 'edge')) },
+    @{ Name = 'qv_rim_test'; Arguments = @($builtDll, (Join-Path $qvTest 'rim')) },
     @{ Name = 'qv_frame_test'; Arguments = @($builtDll, (Join-Path $qvTest 'frame')) },
     @{ Name = 'qv_turbo_test'; Arguments = @($builtDll, (Join-Path $qvTest 'turbo')) })
 $cpuResults = @($cpuOnly | ForEach-Object -ThrottleLimit 3 -Parallel {
