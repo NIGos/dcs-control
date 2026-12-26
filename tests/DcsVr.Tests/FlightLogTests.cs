@@ -308,6 +308,14 @@ static class FlightLogTests
             string[] quad = [Q(start.AddSeconds(5), "Quad-Views-Foveated layer (v1.1.3) is active"), Q(start.AddSeconds(6), "  Found option 'dcsvr_saccade_widening=1'"), Q(start.AddSeconds(6), "Eye tracking is supported")];
             var noData = Q(start.AddSeconds(75), "No data received from the eye tracker in 60 seconds! Image quality may be degraded."); var stats = Q(start.AddSeconds(40), "DCSVR gaze: 4320 eye-frames, 41 saccades, widened 228 (5.3%)");
             Require(LastFlight.ParseEyeTracking([.. quad, noData], start, start.AddMinutes(6)) is { Supported: true, NoGaze: true }, "no gaze ever came");
+            // The deadzone or the glide alone makes the layer write its gaze line too, so its absence counts with the widening off as well.
+            foreach (var option in new[] { "dcsvr_gaze_deadzone=0.5", "dcsvr_gaze_glide_ms=40" })
+            {
+                string[] still = [quad[0], quad[1].Replace("=1'", "=0'"), Q(start.AddSeconds(6), $"  Found option '{option}'"), quad[2], noData];
+                Require(LastFlight.ParseEyeTracking(still, start, start.AddMinutes(6)) is { NoGaze: true, GazeCame: false }, option + ": no gaze ever came");
+                Require(LastFlight.ParseEyeTracking([.. still, stats], start, start.AddMinutes(6)) is { NoGaze: false, GazeCame: true }, option + ": a gaze came");
+                Require(LastFlight.ParseEyeTracking([.. still[..2], still[2].Replace(option, option.Split('=')[0] + "=0"), .. still[3..]], start, start.AddMinutes(6)) is { NoGaze: false, GazeCame: false }, option + " off: the log does not say");
+            }
             foreach (var lines in new[] { quad, [.. quad, stats, noData], [quad[0], quad[2], noData], [quad[0], quad[1].Replace("=1'", "=0'"), quad[2], noData] })
                 Require(LastFlight.ParseEyeTracking(lines, start, start.AddMinutes(6)) is { Supported: true, NoGaze: false }, "a gaze, or no evidence against it");
             // Read: every source found on disk, matched to the session by time and the DCS PID.
@@ -398,6 +406,23 @@ static class FlightLogTests
             Require(new FileInfo(longLog).Length > 64L * 1024 * 1024 && LastFlight.Read(new(dcsLog, null, Path.Combine(flight, "managed/profiles"), status, bin))!.Framegen is { Preference: PassThroughPreference.PreferRefresh, Cadence: true, Seconds2x: 1, Seconds1x: 1 },
                 "the preference of a flight whose log is longer than the part read");
             File.Delete(longLog);
+        });
+        Test("Last flight: a crash that DCS's own handler caught is not a normal close, though it ends the log with \"Log closed\"", () =>
+        {
+            // The end of a real crash log: the crash itself stands about 70 KB earlier, before the list of modules.
+            const string head = "=== Log opened UTC 2026-12-19 18:00:05\n";
+            const string tail = "2026-12-19 18:16:05.916 INFO    APP (13888): try to write track file\n2026-12-19 18:16:05.987 INFO    APP (13888): Removed dcs.20261219-181605.crash\n"
+                + "2026-12-19 18:18:39.877 INFO    APP (13888): failed to open 'voice_chat.log' for reading\n=== Log closed.\n";
+            var written = new DateTimeOffset(2026, 12, 19, 18, 18, 40, TimeSpan.Zero);
+            Require(LastFlight.ParseDcsSession(head, tail, written) is { Closed: false, Crashed: true }, "a crash");
+            Require(LastFlight.ParseDcsSession(head, tail[(tail.IndexOf('\n') + 1)..], written) is { Closed: true, Crashed: false }, "the same end without the crash handler's line");
+            // Read: frame generation's own log closing on the way out does not turn it back.
+            var folder = Path.Combine(root, "last-flight-crash"); var log = Path.Combine(folder, "Saved Games/DCS/Logs/dcs.log");
+            AtomicFile.WriteText(log, head + tail);
+            var ofxr = Path.Combine(folder, "managed/profiles/p/ofxr/ofxr-bridge-flight-" + written.AddMinutes(-18).ToLocalTime().ToString("yyyyMMdd-HHmmss", System.Globalization.CultureInfo.InvariantCulture) + "-pid13888.log");
+            AtomicFile.WriteText(ofxr, "seq=1 ms=0.758 tid=1 phase=I op=logger result=401 dur_us=0 a=256 b=0 c=34896\nseq=2 ms=900000 tid=1 phase=I op=logger result=0 dur_us=0 a=0 b=0 c=0\n");
+            File.SetLastWriteTimeUtc(ofxr, written.UtcDateTime);
+            Require(LastFlight.Read(new(log, null, Path.Combine(folder, "managed/profiles"))) is { Closed: false, DcsPid: 13888 }, "with a closed frame generation log");
         });
         Test("A flight log's earlier part gives only the records asked for, each once, around the start of the part read", () =>
         {
@@ -504,6 +529,20 @@ static class FlightLogTests
             var text = Diagnostics.FormatRanTable(rows);
             Require(text.Split('\n').Any(l => l.StartsWith("!! Quad Views", StringComparison.Ordinal)) && text.Split('\n').Any(l => l.StartsWith("   Engine Optimizations", StringComparison.Ordinal)), text);
         });
+        Test("Configured vs ran: a Quad Views or pupil shift log from before this DCS start says nothing about it", () =>
+        {
+            // DCS started from Steam after an earlier flight with Launch DCS: the layers were not loaded, their logs stayed.
+            var start = new DateTimeOffset(2026, 12, 16, 15, 44, 0, TimeSpan.Zero);
+            var profile = ProfilePresets.All[1] with { QuadViews = QuadProvider.QuadViewsFoveated, QuadViewsLayerDirectory = null, PupilShift = true, DepthBoost = true, Desktop = false };
+            Require(profile.ForLaunch() is { UsesPupilShift: true, UsesDepthBoost: true }, "the profile has all three");
+            var flight = new FlightSummary(start, start.AddMinutes(30), true, 1, null, null, null, null, null, null);
+            RanRow[] Rows(DateTime written) => [.. Diagnostics.ConfiguredVsRan(profile, flight, null,
+                new PupilShiftStatus("working", "Worked.", false, "PupilShift.log", written, null, null, null, 1, 60, 60, null, null, [], new("working", "Worked.", null, 1.2, 60, 0, 0, 60, null)),
+                new QuadViewsRun("ran", "DCS World (DCS.exe)", "Pimax OpenXR 0.1.0", true, written), new LaunchEvidence("other", null, start)).Where(r => r.Part is "Quad Views" or "Pupil shift" or "Depth boost")];
+            var old = Rows(start.LocalDateTime.AddHours(-12)); var now = Rows(start.LocalDateTime.AddMinutes(20));
+            Require(old.Length == 3 && old.All(r => r.Mismatch && r.Ran.Contains("from this DCS start", StringComparison.Ordinal) && r.Shown().Ran == "No log from this flight"), string.Join(" | ", old.Select(r => r + " " + r.Shown())));
+            Require(now.All(r => !r.Mismatch) && now[0].Ran.StartsWith("ran on Pimax OpenXR", StringComparison.Ordinal) && now[1].Ran.StartsWith("working", StringComparison.Ordinal) && now[2].Ran.StartsWith("working", StringComparison.Ordinal), string.Join(" | ", now.Select(r => r.ToString())));
+        });
         Test("Last flight reads the module's DLSS summary lines; Configured vs ran has a DLSS improvements row", () =>
         {
             const string S = "dlss repair: summary (mission change): ";
@@ -566,6 +605,19 @@ static class FlightLogTests
             var offRow = Diagnostics.ConfiguredVsRan(profile with { DlssImprovements = false }, null, null, null, null, null).Single(r => r.Part == "DLSS improvements");
             Require(offRow is { Configured: "off", Mismatch: false }, offRow.ToString());
         });
+        Test("Configured vs ran: settings applied after the flight are named, and none of them counts as not having run", () =>
+        {
+            var start = new DateTimeOffset(2026, 12, 1, 10, 0, 0, TimeSpan.Zero);
+            var profile = ProfilePresets.All[1] with { QuadViews = QuadProvider.QuadViewsFoveated, QuadViewsLayerDirectory = null, FrameGen = FrameGeneration.Nvidia, DiagnosticRecorder = true, NeuralRendering = true, HeadsetPanel = true, Desktop = false };
+            var flight = new FlightSummary(start, start.AddMinutes(30), true, 1, null, null, null, null, null, null);
+            IReadOnlyList<RanRow> Rows(DateTimeOffset? appliedAt, string? installed = null) => Diagnostics.ConfiguredVsRan(profile, flight, null, null, new QuadViewsRun("no-log", null, null, null, null), new LaunchEvidence("launch-dcs", start, start), installed, panelLayer: false, appliedAt: appliedAt);
+            var before = Rows(start.AddMinutes(-1)); var after = Rows(start.AddMinutes(40));
+            Require(before.Where(r => r.Mismatch).Select(r => r.Part).ToArray() is var marked && new[] { "Quad Views", "Frame generation (OFXR)", "Headset panel", "DLSS 5 / Foveated SR (Cheeky)" }.All(marked.Contains), "applied before: " + string.Join(", ", marked));
+            Require(before.SequenceEqual(Rows(null)) && !before.Any(r => r.Part == "Settings"), "without the time, or applied before, the rows as they were");
+            Require(after.All(r => !r.Mismatch) && after[0].Part == "Settings" && after[0].Configured.Contains("after this DCS start", StringComparison.Ordinal) && after.Skip(1).Select(r => (r.Part, r.Configured, r.Ran)).SequenceEqual(before.Select(r => (r.Part, r.Configured, r.Ran))), "applied after: " + string.Join(" | ", after));
+            Require(Rows(start.AddMinutes(40), "0.7.5-preview").Single(r => r.Mismatch).Part == "Installed files", "an older version's files are still named");
+            Require(SourceOf("DcsVr.App", "WebBridge").Contains("Diagnostics.PanelLayerListed(sources.DcsLog), applied?.Journal.CreatedAt)", StringComparison.Ordinal), "the page and the package give the time");
+        });
         Test("Configured vs ran after Launch in 2D: the VR layers were not expected to run, nothing else changes", () =>
         {
             var zone = TimeZoneInfo.CreateCustomTimeZone("test+1", TimeSpan.FromHours(1), "test+1", "test+1");
@@ -593,6 +645,22 @@ static class FlightLogTests
             Require(Row(flat, "Engine Optimizations") == Row(vr, "Engine Optimizations") && Row(flat, "Engine Optimizations").Mismatch && Row(flat, "3D audio") == Row(vr, "3D audio"), "engine and 3D audio run on the monitor too: unchanged");
             var text = Diagnostics.FormatRanTable(flat);
             Require(!text.Split('\n').Any(l => l.StartsWith("!! Quad Views", StringComparison.Ordinal)) && text.Contains(Diagnostics.NotExpectedIn2D), text);
+        });
+        Test("Last flight: the engine test suite's own on and off is no time off with the key", () =>
+        {
+            const string on = "features: 2 of 3 configured on; FrameHeap=on ShadowRec=on GBufferRec=latched Prefetch=off(ini)", off = "features: 0 of 3 configured on; FrameHeap=off(killswitch) ShadowRec=off(killswitch) GBufferRec=latched Prefetch=off(ini)";
+            const string begin = "10:10:00.000 ==== DcsQvCull test suite 2026-12-01 10:10 ====", end = "10:12:02.000 ==== suite finished ====";
+            string[] flight = ["10:00:00.000 DcsQvCull loader started from x", "10:00:30.000 " + on, begin, "10:11:20.000 " + off, "10:11:30.000 " + on, "10:11:40.000 " + off, end, "10:12:05.000 " + on, "10:50:00.000 " + on];
+            Require(LastFlight.ParseEngine(flight) is { On: 2, OffSeconds: 0, OffAtExit: false, Toggles: 0 }, "the suite's blocks: " + LastFlight.ParseEngine(flight));
+            Require(LastFlight.ParseEngine(flight.Where(l => l != begin && l != end)) is { OffSeconds: 35, OffAtExit: false }, "without the suite's lines the time off ends when the parts run again");
+            // The key still counts: and a line with every part latched ends nothing.
+            Require(LastFlight.ParseEngine([.. flight, "10:51:00.000 hotkey: engine optimizations OFF", "10:51:10.000 " + off, "10:53:00.000 features: 0 of 1 configured on; GBufferRec=latched"]) is { OffSeconds: 120, OffAtExit: true, Toggles: 1 }, "off with the key after the suite");
+            // Read from the module's log: the lines the reader keeps include the suite's.
+            var folder = Path.Combine(root, "last-flight-suite/DCS"); var log = Path.Combine(folder, "Logs/dcs.log"); var module = LastFlight.ModuleLog(log)!;
+            var opened = new DateTimeOffset(2026, 12, 1, 9, 59, 0, TimeSpan.Zero);
+            AtomicFile.WriteText(log, "=== Log opened UTC 2026-12-01 09:59:00\n2026-12-01 10:50:10.000 INFO    VISUALIZER (1): render thread has stopped\n");
+            AtomicFile.WriteText(module, string.Join("\n", flight)); File.SetLastWriteTimeUtc(module, opened.AddMinutes(51).UtcDateTime);
+            Require(LastFlight.Read(new(log)) is { Engine: { OffSeconds: 0, OffAtExit: false } }, "read from the file");
         });
         Test("Last flight: a finished session's headset frames are kept although Pimax keeps writing its log; not while DCS runs", () =>
         {

@@ -75,8 +75,11 @@ function renderFlight() {
   // have headroom, so no setting here can raise it. Not with frame generation (DCS runs at a fraction of the refresh
   // rate on purpose) and not at the full refresh rate (divider 1).
   const capFps = v => fmt(v, Number.isInteger(v) ? 0 : 1);
+  // DCS's own frame limit at that rate holds it just as steadily: then that is what to change. Not with a limit in
+  // autoexec.cfg, which goes before the setting.
+  const pc = state?.inventory, dcsLimit = pc?.autoexecPath && (pc.autoexecMaxFps !== null || pc.autoexecPacingUnknown) ? 0 : Number(pc?.dcsSettings?.['graphics.maxFPS']) || 0, byDcs = f.cap?.fps > 0 && Math.abs(dcsLimit - f.cap.fps) <= f.cap.fps * .02;
   if (f.cap && f.cap.reports && f.cap.cappedReports / f.cap.reports >= 0.5 && !f.framegen && f.cap.divider !== 1)
-    rows.push(['Frame rate held',f.cap.fps ? `${capFps(f.cap.fps)} FPS` : 'Capped',`${share(f.cap.cappedReports/f.cap.reports)} of the flight`+(f.cap.refreshHz && f.cap.divider ? ` at ${fmt(f.cap.refreshHz)} Hz / ${f.cap.divider}` : '')+' by the headset software (motion smoothing). CPU and GPU had room to spare, so optimizations cannot raise it. Turn off motion smoothing or raise the refresh rate to go higher.',true]);
+    rows.push(['Frame rate held',f.cap.fps ? `${capFps(f.cap.fps)} FPS` : 'Capped',`${share(f.cap.cappedReports/f.cap.reports)} of the flight`+(f.cap.refreshHz && f.cap.divider ? ` at ${fmt(f.cap.refreshHz)} Hz / ${f.cap.divider}` : '')+(byDcs ? ` by DCS's frame limit (${capFps(dcsLimit)} FPS). CPU and GPU had room to spare. Raise Frame limit to go higher.` : ' by the headset software (motion smoothing). CPU and GPU had room to spare, so optimizations cannot raise it. Turn off motion smoothing or raise the refresh rate to go higher.'),true]);
   // Eye tracking that did not reach the bundled Quad Views: once the desktop Tobii software has taken the headset's
   // tracker, only a headset restart gives it back.
   if (f.eyeTracking && eyeTrackedVr(profile) && profile.quadViews === 'QuadViewsFoveated')
@@ -85,7 +88,7 @@ function renderFlight() {
       MetaLink:'Eye tracking over Link needs a Quest Pro and a Meta developer account. Otherwise set Focus movement to Fixed.',
       QuestPro:'Turn on Forward tracking data to PC in Virtual Desktop, then start DCS again.'}[headsetOf(profile)]
       ?? 'Restart the headset in Pimax Play, then start DCS again. Desktop Tobii software can hold its eye tracker.';
-    rows.push(['Eye tracking',came ? 'Reached Quad Views' : f.eyeTracking.supported ? 'No gaze arrived' : 'Did not reach Quad Views',came ? 'The focus area followed your eyes.' : 'The focus area stayed in the center. '+fix,!came]);
+    rows.push(['Eye tracking',came ? 'Reached Quad Views' : f.eyeTracking.supported ? 'No gaze arrived' : 'Did not reach Quad Views',came ? f.eyeTracking.gazeCame ? 'The focus area followed your eyes.' : '' : 'The focus area stayed in the center. '+fix,!came]);
   }
   $('flightDetails').hidden = false;
   body.innerHTML = rows.length ? `<dl class="flight-grid">${rows.map(([k,v,d,warn]) => `<div class="flight-item${warn === true ? ' warn' : warn ? ' '+warn : ''}"><dt>${k}</dt><dd><b>${escape(v)}</b><small title="${escape(d)}">${escape(d)}</small></dd></div>`).join('')}</dl>` : '<p class="fine">The logs hold no data for this flight.</p>';

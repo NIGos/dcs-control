@@ -81,7 +81,8 @@ public sealed record BoostResult(string State, int Moved, int Restored, IReadOnl
 /// <param name="SkippedPercent">Share of all calls the fix skipped, weighted by calls.</param>
 /// <summary>Quad Views' "Eye tracking is supported" or "is not supported" for the last session.</summary>
 /// <param name="NoGaze">Supported, but no gaze ever came: SteamVR offers eye tracking for every headset, with an eye tracker or not.</param>
-public sealed record EyeTrackingState(bool Supported, bool NoGaze = false);
+/// <param name="GazeCame">A gaze came. Neither this nor NoGaze: the log does not say.</param>
+public sealed record EyeTrackingState(bool Supported, bool NoGaze = false, bool GazeCame = false);
 public sealed record PrefetchResult(double AverageCallsPerSecond, double PeakCallsPerSecond, double SkippedPercent, int Reports);
 /// <summary>How long the frame rate was held by the headset runtime (Virtual Desktop's or Meta's motion smoothing at
 /// half the refresh rate, for example), from the engine optimizations module's 10 s performance reports. While held,

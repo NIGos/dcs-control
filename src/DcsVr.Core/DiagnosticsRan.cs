@@ -204,9 +204,21 @@ public static partial class Diagnostics
 
     /// <summary>The applied profile against the logs of the last DCS start, one row per part. Every input is optional:
     /// a part without its log says so.</summary>
+    /// <param name="appliedAt">When the profile was applied. After the DCS start the flight never had it: a row says so and
+    /// no difference counts as a mismatch.</param>
     /// <param name="panelLayer">Whether dcs.log lists the headset panel's layer (<see cref="PanelLayerListed"/>).</param>
     public static IReadOnlyList<RanRow> ConfiguredVsRan(VrProfile? applied, FlightSummary? flight, EngineStatus? engine, PupilShiftStatus? pupil,
-        QuadViewsRun? quadViews, LaunchEvidence? launch, string? appliedAppVersion = null, bool? panelLayer = null)
+        QuadViewsRun? quadViews, LaunchEvidence? launch, string? appliedAppVersion = null, bool? panelLayer = null, DateTimeOffset? appliedAt = null)
+    {
+        var rows = RanRows(applied, flight, engine, pupil, quadViews, launch, appliedAppVersion, panelLayer);
+        if (applied is null || appliedAt is not { } at || (flight?.Start ?? launch?.SessionStart) is not { } began || at <= began) return rows;
+        var time = LogClock.Minutes(at.LocalDateTime);
+        // The files installed now are no matter of that flight: their row stays as it is.
+        return [new("Settings", $"applied {time}, after this DCS start", "not used yet: they start with the next DCS start", false) { Set = "Applied " + time + ", after this start", Said = "Not used yet: they start with the next launch" },
+            .. rows.Select(r => r.Part == "Installed files" ? r : r with { Mismatch = false })];
+    }
+    private static List<RanRow> RanRows(VrProfile? applied, FlightSummary? flight, EngineStatus? engine, PupilShiftStatus? pupil,
+        QuadViewsRun? quadViews, LaunchEvidence? launch, string? appliedAppVersion, bool? panelLayer)
     {
         var rows = new List<RanRow>();
         var p = applied?.ForLaunch();
@@ -222,6 +234,8 @@ public static partial class Diagnostics
         var in2D = launch is { State: "launch-dcs", In2D: true };
         void AddVr(string part, string configured, string ran, bool mismatch, string? said = null, string? name = null, string? set = null) =>
             rows.Add((in2D ? new RanRow(part, configured, NotExpectedIn2D, false) : new RanRow(part, configured, ran, mismatch)) with { Name = name, Set = set, Said = in2D ? "Not used: DCS ran in 2D" : said });
+        // A layer that was not loaded leaves its last log as it was: one from before this DCS start says nothing about it.
+        bool Old(DateTime? written) => launch?.SessionStart is { } began && written is { } at && FlightFeatures.Before(began, at);
         static string Clock(DateTimeOffset at) => LogClock.Minutes(at.LocalDateTime);
         rows.Add(new("DCS start", "Launch DCS (gives DCS the profile's OpenXR settings)", launch?.State switch
         {
@@ -268,7 +282,10 @@ public static partial class Diagnostics
         });
         static string PageName(string name) => name switch { "ground routes" => "Faster ground vehicle routes", "low-power pacer" => "Low-power frame pacing", "sound culling" => "Fewer sound updates", _ => name };
 
-        // Quad Views: the bundled layer's own log; another provider has no log here.
+        // Quad Views: the bundled layer's own log; another provider has no log here. With Quad Views off an older log is
+        // shown as it is, with its time.
+        var quadOld = p is not null && p.QuadViews != QuadProvider.None && Old(quadViews?.LogTime) ? quadViews!.LogTime : null;
+        if (quadOld is not null) quadViews = new("no-log", null, null, null, null);
         var quadWanted = p is null ? noProfile : p.QuadViews switch
         {
             QuadProvider.None => "off",
@@ -281,7 +298,7 @@ public static partial class Diagnostics
             "bypassed" => "bypassed (\"layer will be bypassed\": DCS did not ask for quad views with D3D11)",
             "started" => "loaded, no runtime line",
             "other-app" => "no DCS start in Quad-Views-Foveated.log (last written for " + quadViews.Application + ")",
-            _ => "no Quad-Views-Foveated.log",
+            _ => quadOld is { } last ? $"no log from this DCS start (Quad-Views-Foveated.log is from {LogClock.Minutes(last)})" : "no Quad-Views-Foveated.log",
         } + (quadViews?.LogTime is { } qt ? $" [log {LogClock.Minutes(qt)}]" : "");
         // Quad Views off in the profile, yet the layer wrote its log for this DCS start: the pilot's own install ran (a VR
         // profile with none of our layers leaves it on, GitHub #65).
@@ -304,11 +321,12 @@ public static partial class Diagnostics
             AddVr("Light fixes", "on", string.Join(" ", even), true);
 
         // Pupil shift and Depth boost: the pupil shift layer's log.
+        var pupilOld = Old(pupil?.LogTime); if (pupilOld) pupil = null;
         var pupilWanted = p?.UsesPupilShift;
-        AddVr("Pupil shift", pupilWanted is null ? noProfile : OnOff(pupilWanted.Value), pupil is null ? "no layer log" : $"{pupil.State}: {pupil.Summary}",
+        AddVr("Pupil shift", pupilWanted is null ? noProfile : OnOff(pupilWanted.Value), pupil is null ? pupilOld ? "no layer log from this DCS start" : "no layer log" : $"{pupil.State}: {pupil.Summary}",
             pupilWanted == true && pupil?.State is not ("working" or "waiting") || pupilWanted == false && pupil?.State == "working", pupil is null ? noLog : Say(pupil.State, pupil.Summary));
         var depthWanted = p?.UsesDepthBoost;
-        AddVr("Depth boost", depthWanted is null ? noProfile : OnOff(depthWanted.Value), pupil?.Depth is { } d ? $"{d.State}: {d.Summary}" : "no depth line in the layer log",
+        AddVr("Depth boost", depthWanted is null ? noProfile : OnOff(depthWanted.Value), pupil?.Depth is { } d ? $"{d.State}: {d.Summary}" : pupilOld ? "no layer log from this DCS start" : "no depth line in the layer log",
             depthWanted == true && pupil?.Depth is null or { State: "off" or "no-gaze" or "no-engine" or "engine-stopped" }, pupil?.Depth is { } depth ? Say(depth.State, depth.Summary) : noLog);
 
         // Frame generation (OFXR flight log of the session).

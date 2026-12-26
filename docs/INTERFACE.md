@@ -195,7 +195,7 @@ The **cards** at the end of Help come from `ui\links.json` and the release notes
 
 Last flight is read after DCS exits from the logs the session left (`LastFlight` in Core, `lastFlight` in the bridge; answered outside the command lock and cached by file size and time, so a 40 MB OFXR log is read once):
 
-- The session: `Saved Games\DCS\Logs\dcs.log` ("=== Log opened UTC …", the last timestamped line, "=== Log closed."). Its date, start time and duration are the card title; a log without "Log closed" says DCS did not close normally.
+- The session: `Saved Games\DCS\Logs\dcs.log` ("=== Log opened UTC …", the last timestamped line, "=== Log closed."). Its date, start time and duration are the card title; a log without "Log closed", or with the lines of DCS's crash handler ("try to write track file"), says DCS did not close normally.
 - **Headset**: Pimax's `%LOCALAPPDATA%\Pimax\runtime\pvr_srv_log_*.txt`, the once-a-second "rendering fps:(a:…,c:…) Missed:(a:…) … Discard:(a:…)" lines of the DCS process within the session, loading seconds (under 1 FPS) left out: average FPS delivered, the share of seconds at the refresh rate, missed and discarded frames.
 - **Framegen**: OFXR's flight log of the session (`managed\profiles\*\ofxr\ofxr-bridge-flight-<start>-pid<n>.log`): the share of seconds at 1×, 2× and 3× from the frames shown (`adaptive_throughput` record 6 under adaptive cadence, each second shared by the refreshes each multiplier's frames took; `latency_status` at a fixed multiplier; GitHub #60), whether adaptive control ran and how often it switched (`adaptive_switch`).
 - **DCS frame time**: the median and 90th percentile of the per-second p90 that adaptive control judges, max(CPU, GPU) per DCS frame (`latency_status` a); only with Auto 2×/3×.

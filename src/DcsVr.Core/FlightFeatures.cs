@@ -55,6 +55,8 @@ public static class FlightFeatures
         return ran;
     }
 
+    /// <summary>A log last written at <paramref name="local"/> is from before the DCS start at <paramref name="start"/>.</summary>
+    internal static bool Before(DateTimeOffset start, DateTime local) => local < start.LocalDateTime.AddMinutes(-1);
     private static bool During(FlightSummary flight, DateTime local) =>
-        local >= flight.Start.LocalDateTime.AddMinutes(-1) && local <= flight.End.LocalDateTime.AddMinutes(2);
+        !Before(flight.Start, local) && local <= flight.End.LocalDateTime.AddMinutes(2);
 }

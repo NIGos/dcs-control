@@ -388,6 +388,18 @@ static class InterfaceTests
             var wrong = table.Zip(got).Where(x => x.First.Modifiers != x.Second).Select(x => $"{x.First.What}: {x.Second}, not {x.First.Modifiers}").ToArray();
             Require(got.Length == table.Length && wrong.Length == 0, string.Join("; ", wrong));
         });
+        Test("Last flight: the focus area followed the eyes only when the log says a gaze came (Node)", () =>
+        {
+            // The page's own renderFlight on a flight that has nothing but the eye tracking line.
+            var output = InPageRules("const nodes = {}, $ = id => nodes[id] ??= {innerHTML:'',textContent:''}, escape = x => String(x), renderTrouble = () => {}, renderNavigation = () => {}, renderFlightChanges = () => {}, headsetOf = p => p.runtime; let state = {}, flight, profile = {quadViews:'QuadViewsFoveated',gaze:'EyeTracked',runtime:'SteamVr'};\n"
+                + $"require('vm').runInThisContext(require('fs').readFileSync({System.Text.Json.JsonSerializer.Serialize(Path.Combine(workspace, "src/DcsVr.App/ui/flight.js"))},'utf8')); renderFlightStrip = renderShare = () => {{}};\n",
+                "[{supported:true,gazeCame:true},{supported:true},{supported:true,noGaze:true},{supported:false}].map(eyeTracking => { flight = {flight:{start:'2026-12-01T10:00:00Z',end:'2026-12-01T10:30:00Z',closed:true,eyeTracking}}; renderFlight(); return $('flightBody').innerHTML; })");
+            if (output is null) { Skip("node is not on PATH"); return; }
+            var got = System.Text.Json.JsonDocument.Parse(output).RootElement.EnumerateArray().Select(e => e.GetString()!).ToArray();
+            Require(got[0].Contains("Reached Quad Views") && got[0].Contains("The focus area followed your eyes."), "a gaze came: " + got[0]);
+            Require(got[1].Contains("Reached Quad Views") && !got[1].Contains("followed your eyes"), "the log does not say: " + got[1]);
+            Require(got[2].Contains("No gaze arrived") && got[2].Contains("stayed in the center") && got[3].Contains("Did not reach Quad Views"), "no gaze: " + got[2] + " / " + got[3]);
+        });
         Test("DLSS 5 area: the faster model's times only while the file is known to be version 310.9 (Node)", () =>
         {
             // A file the profile names itself has no version here: the model is offered, the times stay Original's, the longer ones.
@@ -399,6 +411,30 @@ static class InterfaceTests
             var got = System.Text.Json.JsonDocument.Parse(output).RootElement.EnumerateArray().Select(e => e.GetString()).ToArray();
             Require(got.SequenceEqual(["offered, faster", "offered, faster", "offered", "hidden", "hidden", "offered", "offered"]), string.Join(" / ", got));
         });
+        Test("Set and ran is read again when DCS starts or closes while Last flight is open, and an old table is never copied (Node)", () =>
+        {
+            // The page's own pollDcs and refreshRan; the app's answers, the timers and what else the page draws are stand-ins.
+            var output = InPageRules($"const UI = {System.Text.Json.JsonSerializer.Serialize(Path.Combine(workspace, "src/DcsVr.App/ui/"))};\n" + """
+                const write = process.stdout.write.bind(process.stdout); process.stdout.write = () => true;
+                const nodes = {}, $ = id => nodes[id] ??= {innerHTML:'',get firstChild() { return this.innerHTML; },classList:{remove() {}}}, escape = x => String(x), document = {addEventListener() {}}; let page = 'flight', state = {}, busy = false, profile = null, running = false, reads = 0, timers = [];
+                setInterval = () => 0; clearTimeout = id => { delete timers[id-1]; }; setTimeout = (call, delay) => timers.push({call,delay});
+                const request = async action => action === 'dcsStatus' ? {dcsRunning:running} : {rows:[{part:'Quad Views',configured:'On',ran:'read '+(++reads)}],text:'read '+reads};
+                for (const file of ['status.js','live.js']) require('vm').runInThisContext(require('fs').readFileSync(UI+file,'utf8'));
+                for (const name of ['followFlight','updateControls','renderPage','sendChangedSoon','renderOriginals','updateWorkflow','renderDashboard','renderInventory','renderChecks','loadFlight','loadNotices','showLaunchNotice']) globalThis[name] = () => {};
+                async function dcs(now) { running = now; await pollDcs(); }
+                async function fire() { const due = timers.filter(Boolean); timers = []; due.forEach(t => t.call()); await new Promise(setImmediate); return due.map(t => t.delay); }
+                async function run() {
+                  const seen = [], see = what => seen.push([what,ranCopy,/read \d+/.exec($('ranTable').innerHTML)?.[0]].join('|'));
+                  await refreshRan(); see('opened'); await dcs(true); see('DCS started'); await fire(); see('read'); await dcs(true); await fire(); see('no change');
+                  await dcs(false); see('DCS closed'); const delays = await fire(); see('read after '+delays);
+                  page = 'home'; await dcs(true); await dcs(false); await fire(); see('on another page'); return seen;
+                }
+                """, "(run().then(r => write(JSON.stringify(r)), e => write(JSON.stringify([String(e.stack)]))),0)");
+            if (output is null) { Skip("node is not on PATH"); return; }
+            // What was done | the text Copy has | the table shown.
+            var got = System.Text.Json.JsonDocument.Parse(output).RootElement.EnumerateArray().Select(e => e.GetString()!).ToArray();
+            Require(got.SequenceEqual(["opened|read 1|read 1", "DCS started||read 1", "read|read 2|read 2", "no change|read 2|read 2", "DCS closed||read 2", "read after 3000|read 3|read 3", "on another page||read 3"]), string.Join(" / ", got));
+        });
         Test("Two keys that AltGr works at once: the page and the app name the same pairs (Node)", () =>
         {
             Hotkey[] keys = [default, .. from vk in new[] { 75, 120 } from modifiers in Enumerable.Range(0, 8) select new Hotkey(vk, modifiers)];
@@ -409,6 +445,19 @@ static class InterfaceTests
             var pairs = keys.SelectMany((a, i) => keys.Select((b, j) => (A: a, B: b, Page: page.GetProperty("pairs")[i][j].GetBoolean()))).ToArray();
             var wrong = pairs.Where(p => p.Page != NeuralHotkeys.AltGrWorksBoth(p.A, p.B)).Select(p => $"{p.A.Code} and {p.B.Code}").ToArray();
             Require(pairs.Count(p => p.Page) == 8 && wrong.Length == 0, string.Join("; ", wrong));
+        });
+        Test("Last flight: a frame rate held at DCS's own frame limit names that limit, not motion smoothing (Node)", () =>
+        {
+            var output = InPageRules("const nodes = {}, $ = id => nodes[id] ??= {innerHTML:'',textContent:''}, escape = x => String(x), renderTrouble = () => {}, renderNavigation = () => {}, renderFlightChanges = () => {}; let state, flight, profile = {};\n"
+                + $"require('vm').runInThisContext(require('fs').readFileSync({System.Text.Json.JsonSerializer.Serialize(Path.Combine(workspace, "src/DcsVr.App/ui/flight.js"))},'utf8')); renderFlightStrip = renderShare = () => {{}};\n",
+                """
+                [{dcsSettings:{'graphics.maxFPS':'45'}},{dcsSettings:{'graphics.maxFPS':'180'}},{dcsSettings:{}},undefined,{dcsSettings:{'graphics.maxFPS':'45'},autoexecPath:'x',autoexecMaxFps:'90'}]
+                  .map(inventory => { state = {inventory}; flight = {flight:{start:'2026-12-01T10:00:00Z',end:'2026-12-01T10:30:00Z',closed:true,cap:{fps:45,refreshHz:90,divider:2,reports:10,cappedReports:9}}}; renderFlight(); return $('flightBody').innerHTML; })
+                """);
+            if (output is null) { Skip("node is not on PATH"); return; }
+            var got = System.Text.Json.JsonDocument.Parse(output).RootElement.EnumerateArray().Select(e => e.GetString()!).ToArray();
+            Require(got[0].Contains("by DCS's frame limit (45 FPS)") && got[0].Contains("Raise Frame limit") && !got[0].Contains("motion smoothing"), "held at DCS's limit: " + got[0]);
+            Require(got[1..].All(t => t.Contains("Frame rate held") && t.Contains("by the headset software (motion smoothing)") && !t.Contains("frame limit")), "another limit, none read, or one in autoexec.cfg: " + string.Join(" / ", got[1..]));
         });
         Test("Far depth's help says it grows with Depth boost's eye distance (FAR_DEPTH.md section 1: the rendered IPD, Depth boost included)", () =>
         {
