@@ -1335,6 +1335,8 @@ int Relocate(const Options& options) {
     const std::wstring folder = TempFolder() + L"\\DcsControl-Uninstall-" + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64());
     const std::wstring copy = folder + L"\\" + kUninstallerName;
     if (!CreateDirectoryW(folder.c_str(), nullptr) || !CopyFileW(SelfPath().c_str(), copy.c_str(), FALSE)) {
+        const DWORD code = GetLastError();
+        Log(L"Could not copy the uninstaller to " + copy + L" (error " + std::to_wstring(code) + L").");
         if (!options.quiet) MessageBoxW(nullptr, L"The uninstaller could not copy itself into the temporary folder. Check the free disk space.", kUninstallTitle, MB_OK | MB_ICONERROR);
         return 1;
     }
@@ -1345,7 +1347,13 @@ int Relocate(const Options& options) {
     if (!options.uninstallKey.empty()) command += L" --uninstall-key " + Quote(options.uninstallKey);
     STARTUPINFOW startup{sizeof(startup)};
     PROCESS_INFORMATION process{};
-    if (!CreateProcessW(copy.c_str(), command.data(), nullptr, nullptr, FALSE, 0, nullptr, folder.c_str(), &startup, &process)) { DeleteTree(folder); return 1; }
+    if (!CreateProcessW(copy.c_str(), command.data(), nullptr, nullptr, FALSE, 0, nullptr, folder.c_str(), &startup, &process)) {
+        const DWORD code = GetLastError();
+        Log(L"Could not start " + copy + L" (error " + std::to_wstring(code) + L").");
+        DeleteTree(folder);
+        if (!options.quiet) MessageBoxW(nullptr, L"The uninstaller could not start from the temporary folder. Windows or an antivirus may have blocked it. Nothing was removed.", kUninstallTitle, MB_OK | MB_ICONERROR);
+        return 1;
+    }
     AllowSetForegroundWindow(process.dwProcessId);
     CloseHandle(process.hThread);
     CloseHandle(process.hProcess);
