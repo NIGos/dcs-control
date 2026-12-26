@@ -39,6 +39,7 @@ inline M4 MulM(const M4& x, const M4& y) {
   return m;
 }
 inline bool NonZero(const double v[3]) { return v[0] != 0 || v[1] != 0 || v[2] != 0; }
+inline double Norm3(const double v[3]) { return std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]); }
 // Gauss-Jordan with partial pivoting; false when singular or not finite.
 inline bool Inv4(const M4& in, M4* out) {
   double a[4][8];

@@ -396,8 +396,6 @@ bool StoreShift(const PrevStore& p, double dp[3]) {
   return true;
 }
 
-inline double Norm3(const double v[3]) { return std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]); }
-
 // A matrix as 16 compact values, rows separated by '|'.
 void FmtM(char* out, size_t n, const M4& m) {
   size_t k = 0;
