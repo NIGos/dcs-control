@@ -19680,9 +19680,9 @@ void fetch_output_fence(
         }
         // DCS Control (0255): the checks of the submission this frame makes.
         // DCS Control (0264): behind them, as in the submission, the last read
-        // of the history slot it reads from, with that read's own fence
-        // (busy_source_fence, null for the other checks). Asked only for a
-        // frame one of the three wait keys gives a bound.
+        // of the history slot it reads from (a history that copies only), with
+        // that read's own fence (busy_source_fence, null for the other checks).
+        // Asked only for a frame one of the three wait keys gives a bound.
         Microsoft::WRL::ComPtr<ID3D12Fence> busy_source_fence;
         const auto ask_busy = [&]() noexcept {
             busy_source_fence.Reset();

@@ -12,9 +12,9 @@
 #            frame takes the old way.
 #   warm     not given back, prime_busy_wait_us=2000, the GPU
 #            80 ms late: ends at 2 ms; cold_busy_wait_us=10000 is not used.
-#   source_* (0264) off, kept and late again, the late work the last read of
-#            the history slot the prime reads from (here the application's own
-#            shared texture, read in place): check 5, or 0, unasked, with no key.
+#   source, source_key  the late work is the last read of the source the prime
+#            reads (here the application's own shared texture, read in place):
+#            the frame is made at once, behind that read.
 foreach(required_variable IN ITEMS LAYER_DLL CALL_CHAIN PIPELINE_INI WORK_DIR)
     if(NOT DEFINED ${required_variable})
         message(FATAL_ERROR "${required_variable} was not provided")
@@ -66,9 +66,14 @@ function(busy_record contents result arm out_us out_b)
     set(${out_b} ${CMAKE_MATCH_2} PARENT_SCOPE)
 endfunction()
 
-# After the hold: runtime swapchains made, continuity resets.
+# After the hold (the refusal, or the line given): runtime swapchains made, continuity resets.
 function(expect_after contents arm made resets)
-    string(FIND "${contents}" "op=synthesis_busy" at)
+    set(from "op=synthesis_busy result=[123] ")
+    if(ARGC GREATER 4)
+        set(from "${ARGV4}")
+    endif()
+    string(REGEX MATCH "${from}" line "${contents}")
+    string(FIND "${contents}" "${line}" at)
     string(SUBSTRING "${contents}" ${at} -1 after)
     count_matches("${after}" "op=d3d11_bridge result=9 " made_now)
     count_matches("${after}" "op=continuity_reset result=0 " resets_now)
@@ -131,38 +136,21 @@ if(waited LESS 1900 OR NOT b EQUAL expected)
 endif()
 expect_after("${warm}" warm 0 1)
 
-# DCS Control (0264): the history slot's last read.
-set(late_source "XRFG_TEST_SOURCE_BUSY=1")
-run_arm(source_off 80000 "lazy_runtime_reclaim_ms=200" source_off ${late_source})
-expect_given_back("${source_off}" source_off TRUE)
-busy_record("${source_off}" 1 source_off source_us b)
-math(EXPR expected "${prime} << 8")
-if(NOT source_us EQUAL 0 OR NOT b EQUAL expected)
-    message(FATAL_ERROR "prime busy (source_off): waited ${source_us} us, b=${b} (expected 0, ${expected})")
-endif()
-expect_after("${source_off}" source_off 1 1)
-
-foreach(attempt RANGE 1 4)
-    run_arm(source_kept 1000 "lazy_runtime_reclaim_ms=200\ncold_busy_wait_us=10000" source_kept ${late_source})
-    if(source_kept MATCHES "op=synthesis_busy result=2 ")
-        break()
+# The last read of the source late: nothing is refused, waited for or made again, with a wait key or without.
+foreach(arm IN ITEMS source source_key)
+    set(keys "lazy_runtime_reclaim_ms=200")
+    if(arm STREQUAL "source_key")
+        string(APPEND keys "\ncold_busy_wait_us=10000")
     endif()
+    run_arm(${arm} 80000 "${keys}" contents "XRFG_TEST_SOURCE_BUSY=1")
+    expect_given_back("${contents}" ${arm} TRUE)
+    if(contents MATCHES "op=synthesis_busy result=[12] [^\n]*")
+        message(FATAL_ERROR "prime busy (${arm}): refused or waited for: ${CMAKE_MATCH_0}")
+    endif()
+    if(NOT contents MATCHES "op=synthesis_busy result=4 dur_us=0 a=([1-9][0-9]*) b=([0-9]+)")
+        message(FATAL_ERROR "prime busy (${arm}): no read behind an unfinished one")
+    endif()
+    expect_after("${contents}" ${arm} 0 0 "op=d3d11_bridge result=10 ")
 endforeach()
-expect_given_back("${source_kept}" source_kept TRUE)
-busy_record("${source_kept}" 2 source_kept source_us b)
-math(EXPR expected "5 | ((${prime} | ${cold}) << 8) | (10000 << 32)")
-if(source_us EQUAL 0 OR NOT b EQUAL expected)
-    message(FATAL_ERROR "prime busy (source_kept): waited ${source_us} us, b=${b} (expected more than 0, ${expected})")
-endif()
-expect_after("${source_kept}" source_kept 0 0)
-
-run_arm(source_late 80000 "lazy_runtime_reclaim_ms=200\ncold_busy_wait_us=10000" source_late ${late_source})
-expect_given_back("${source_late}" source_late TRUE)
-busy_record("${source_late}" 1 source_late source_late_us b)
-if(source_late_us LESS 9900 OR NOT b EQUAL expected)
-    message(FATAL_ERROR "prime busy (source_late): waited ${source_late_us} us, b=${b} (expected 10000, ${expected})")
-endif()
-expect_after("${source_late}" source_late 1 1)
-message(STATUS "the source's last read: kept after ${source_us} us; given up after ${source_late_us} us")
 
 message(STATUS "refused prime: off made 1 again; kept after ${kept_us} us, none made; late gave up after ${late_us} us; warm after ${waited} us")
