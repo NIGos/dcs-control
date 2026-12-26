@@ -670,6 +670,8 @@ static class HeadsetTests
                 // Link: Meta's service alone never contradicts another headset.
                 var linked = Checks(link, onLink);
                 Require(linked.Single(c => c.Id == "route-mismatch").State == CheckState.Pass && linked.All(c => c.Id != "virtual-desktop") && linked.Single(c => c.Id == "headset") is { Guide: "metalink" }, "Link's own checks");
+                Require(Checks(link with { Gaze = GazeMode.EyeTracked, QuadViews = QuadProvider.None, NeuralRendering = true }, onLink).Single(c => c.Id == "gaze-live").Detail.Contains("only with Quad Views")
+                    && Checks(steam with { Gaze = GazeMode.EyeTracked, QuadViews = QuadProvider.None, NeuralRendering = true }, onSteam).Single(c => c.Id == "gaze-live").Detail.Contains("stays in the center"), "DLSS 5 alone: the gaze is a check too");
                 Require(Checks(link, new(null, "Nothing runs.", default)).All(c => c.Id is not ("virtual-desktop" or "route-mismatch")), "Link not started yet");
                 Require(Checks(new VrProfile(), onLink).All(c => c.Id != "route-mismatch"), "a Pimax profile beside Meta's service");
                 Require(Checks(quest, onLink).Single(c => c.Id == "virtual-desktop").State == CheckState.Warning, "Virtual Desktop is still asked for");

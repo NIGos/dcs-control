@@ -171,8 +171,12 @@ public static class Readiness
         Add("headset", CheckState.Manual, "Headset and tracking", "Connect the Quest in Virtual Desktop and check its refresh rate and resolution there. Keep Synchronous Spacewarp off: it halves the frame rate.", HeadsetRoute.HeadsetGuide(profile.Runtime));
         else
         Add("headset", CheckState.Manual, "Headset and tracking", "Connect your headset. Before launching DCS, check the image, eye distance, tracking and resolution in Pimax Play (or SteamVR).", HeadsetRoute.HeadsetGuide(profile.Runtime));
-        if (profile.Gaze == GazeMode.EyeTracked && profile.QuadViews != QuadProvider.None)
-            if (profile.OnMetaLink)
+        // Also for DLSS 5 and Foveated Super Resolution without Quad Views, whose focus area follows the eyes too. Cheeky reads
+        // no XR_FB_eye_tracking_social, the only gaze Link gives (docs/HEADSETS.md).
+        if (!profile.Desktop && profile.Gaze == GazeMode.EyeTracked && (profile.QuadViews != QuadProvider.None || profile.UsesCheeky))
+            if (profile.OnMetaLink && profile.QuadViews == QuadProvider.None)
+                Add("gaze-live", CheckState.Manual, "Eye tracking needs Quad Views", "Over Link, the focus area follows your eyes only with Quad Views on. Without Quad Views it stays in the center: turn on Quad Views, or set Focus movement to Fixed.", "eyetracking");
+            else if (profile.OnMetaLink)
                 Add("gaze-live", CheckState.Manual, "Eye tracking calibration", "Only a Quest Pro sends eye tracking over Link, with a developer account: in Meta Horizon Link, turn on Developer runtime features and Eye tracking over Link. Then check in the headset that the focus area follows your eyes. Without it, the focus area stays in the center.", "eyetracking");
             else if (profile.OnSteamVrHeadset)
                 Add("gaze-live", CheckState.Manual, "Eye tracking calibration", "Turn on and calibrate eye tracking in your headset's software, and turn it on in SteamVR. Then check in the headset that the focus area follows your eyes. If the headset sends SteamVR no eye tracking, the focus area stays in the center.", "eyetracking");
