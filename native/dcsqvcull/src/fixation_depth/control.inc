@@ -487,7 +487,7 @@ void LogStats() {
   }
   Log("fixation depth: frames %llu, runs %llu, dispatches %llu, published %llu (valid %llu); no gaze %llu, stale "
       "%llu, no target %llu, ring full %llu, map late %llu, no SRV %llu, bad cPerView %llu, bad projection %llu; "
-      "view check ok %llu (of which %llu confirmed by DCS's located views against a GazeOut of another frame) / "
+      "view check ok %llu (of which %llu confirmed by DCS's located or submitted views against a GazeOut of another frame) / "
       "mismatch %llu / no match %llu (convention %d), retargets %llu, OM unbinds %llu",
       static_cast<unsigned long long>(g_frames.load()), static_cast<unsigned long long>(g_runs.load()),
       static_cast<unsigned long long>(g_dispatches.load()), static_cast<unsigned long long>(g_published.load()),

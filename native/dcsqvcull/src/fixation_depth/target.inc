@@ -26,6 +26,19 @@ int LocatedViewHasFov(uint32_t view, const double dcs[4], int convention) {
   return seen ? 0 : -1;
 }
 
+bool SubmittedViewHasFov(uint32_t view, const double dcs[4], int convention) {
+  if (view > 3) return false;
+  LARGE_INTEGER now, freq;
+  QueryPerformanceCounter(&now);
+  QueryPerformanceFrequency(&freq);
+  bool found = false;
+  AcquireSRWLockShared(&cmask::g_subLock);
+  for (const cmask::Submitted& s : cmask::g_sub)
+    found = found || (s.qpc && now.QuadPart - s.qpc <= freq.QuadPart / 2 && FovEqualsLocated(dcs, s.fov[view], convention));
+  ReleaseSRWLockShared(&cmask::g_subLock);
+  return found;
+}
+
 // Debug (with a dump request): the whole depth texture copied and read back
 // right away (one stall), to check the shader's samples against the truth.
 void DebugWholeTexture(const Run& r) {

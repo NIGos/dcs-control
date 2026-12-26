@@ -150,7 +150,10 @@ void ProcessJob(const Job& j) {
       if (m.best < 0) {
         g_noMatch++;
       } else if (m.decisive && m.best != static_cast<int>(j.meta.view) && j.meta.hmdMode &&
-                 LocatedViewHasFov(j.meta.view, s.dcsFov, m.convention) == 1) {
+                 (LocatedViewHasFov(j.meta.view, s.dcsFov, m.convention) == 1 ||
+                  SubmittedViewHasFov(j.meta.view, s.dcsFov, m.convention))) {
+        // (Submitted: with Pimax's own Quad Views DCS moves the focus FOVs itself. At one head angle the left one is
+        // the right one at rest; the offset went to -1 for ~4 frames there and they had no mask and no symbols.)
         // #64 round 5: DCS locates the next frame's views (its simulation thread) while the render thread draws
         // this one, so the GazeOut read at the run can be the next frame's; in a fast head turn its focus FOVs move
         // and the run seemed to match the other focus view. The FOV of view `view` that DCS itself located for a

@@ -47,6 +47,34 @@ Pose PredictPose(int v) {
   return g_lastPose[v];
 }
 
+// Pimax's own Quad Views: while the eyes (or the head under them) turn, DCS draws and submits the focus views with a FOV
+// it moved itself; xrLocateViews' record keeps the one at rest, and the symbols lie elsewhere in the view than it says.
+// Each focus view's FOV as drawn, from its G-buffer run's projection (cockpit_mask.h NoteRun), before its overlay pass.
+struct DrawnFov {
+  uint64_t frame = ~0ull;  // g_s.frame
+  double tan[4] = {};
+};
+DrawnFov g_drawn[kViews];
+void NoteDrawnFov(int v, const float proj[16]) {
+  const Proj p = ParseProj(proj);
+  if (v < 2 || v >= kViews || !p.ok) return;
+  DcsFov(p, g_drawn[v].tan);
+  g_drawn[v].frame = g_s.frame;
+}
+// The pose view v is drawn with: PredictPose, with the drawn FOV when DCS located no such one lately. With the bundled
+// Quad Views DCS always draws with a located FOV: nothing changes there.
+Pose DrawnPose(int v) {
+  Pose p = PredictPose(v);
+  if (v < 2 || v >= kViews || !p.ok || g_drawn[v].frame != g_s.frame) return p;
+  const double* t = g_drawn[v].tan;
+  double off = 0;
+  for (int k = 0; k < 4; ++k) off = std::max(off, std::fabs(t[k] - p.tan[k]));
+  if (off <= kFovTol || !(t[1] > t[0]) || !(t[2] > t[3]) || LocatedViewHasFov(static_cast<uint32_t>(v), t, 0) != 0) return p;
+  for (int k = 0; k < 4; ++k) p.tan[k] = static_cast<float>(t[k]);
+  g_fovMoved++;
+  return p;
+}
+
 // R2 #3: the head's forward direction of the frame being rendered: the located periphery views (PredictPose's record),
 // else the last committed ones.
 bool FrameHeadDir(double d[3]) {
@@ -211,7 +239,7 @@ void PassBegin(int v, bool late = false) {
     ckipd::ocpu::g_symViews |= 1u << v;
     return;
   }
-  fv.pose = PredictPose(v);
+  fv.pose = DrawnPose(v);
   const bool learnt = L.col.ok || HelmetExtent(L, g_frameN).ok;
   fv.scan = ScanDue(L, g_frameN, v, learnt);  // R101: + every kScanFallback frames in the fallback / overflow
   if (fv.scan && !EnsureSig(v, L.bw, L.bh)) fv.scan = false;  // f7: not now (stays due: L.scanReq / lastScan kept)

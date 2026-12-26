@@ -258,7 +258,8 @@ std::atomic<uint64_t> g_frames{0}, g_commits{0}, g_viewsPresent{0}, g_viewsWin{0
     g_learnCol{0}, g_learnHel{0}, g_pupilFrames{0}, g_noRenderPoint{0}, g_predicted{0}, g_predictFallback{0},
     g_alphaValid{0}, g_alphaInvalid{0}, g_readbacks{0}, g_resets{0}, g_ringFull{0}, g_focusRepeats{0},
     g_hudOnlyViews{0}, g_alphaVotes[3] = {}, g_cbWrites{0}, g_recentViews{0}, g_staleReadbacks{0}, g_noPoseViews{0},
-    g_helClipViews{0}, g_helFirstViews{0};  // #64
+    g_helClipViews{0}, g_helFirstViews{0},  // #64
+    g_fovMoved{0};       // focus views drawn with a FOV DCS did not locate (DrawnPose)
 // RC live (REVIEW_R3 #1 could not be shown in a log): each view's last cut-window centre in its pixels and what it was
 // centred on (0 none yet, 1 head, 2 gaze, 3 the view's axis), for the cost line (StatsText), no line of its own.
 std::atomic<int> g_ctrX[kViews] = {}, g_ctrY[kViews] = {}, g_ctrSrc[kViews] = {};

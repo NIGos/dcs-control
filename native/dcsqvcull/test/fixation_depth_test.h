@@ -488,6 +488,43 @@ void TestLocatedIdentity() {
   // Records older than half a second do not count (the hook not recording any more).
   for (uint32_t i = 0; i < static_cast<uint32_t>(ct::kRing); ++i) ct::g_ring[i].q0 = 1;
   Check(LocatedViewHasFov(2, run, 0) == -1, "fixdepth #64 r5: no recent located call -> -1 (the old FOV check rules)");
+  // Pimax's own Quad Views: DCS turned the focus FOVs itself, and view 2 as drawn is view 3 as located. Judged by the
+  // whole worker step: with the frame as submitted no offset; the views truly in another order still give one.
+  {
+    push(frN);
+    GazeOut rest{};
+    rest.viewCount = 4;
+    memcpy(rest.fovTan, frN, sizeof(frN));
+    auto judge = [&](const float drawn2[4]) {
+      cmask::XrFrameInfo xr;
+      xr.poses = true, xr.viewCount = 4;
+      for (int v = 0; v < 4; ++v) ang(frN[v], xr.fov[v]);
+      ang(drawn2, xr.fov[2]);
+      for (auto& s : cmask::g_sub) s = {};
+      cmask::NoteSubmitted(xr);
+      Job j;
+      j.gpu = true;
+      j.meta.gaze = rest;
+      j.meta.view = 2, j.meta.rank = 2, j.meta.hmdMode = true;
+      j.meta.G = 3, j.meta.half = 1, j.meta.stride = 1;
+      j.meta.coneDeg = kConeDeg, j.meta.ringDeg = kRingDeg;
+      j.meta.vp = Viewport{0, 0, 100, 100, 0, 1};
+      j.data.assign(static_cast<size_t>(kHeader) + 18, 0.0f);
+      float P[16];
+      MakeProj(P, frN[3][0], frN[3][1], frN[3][2], frN[3][3], 0.05, 0, true);  // the run: view 3's FOV at rest
+      memcpy(j.data.data(), P, sizeof(P));
+      g_hmdOffset = 0, g_mismatchStreak = 0;
+      for (int f = 0; f < 3; ++f) ProcessJob(j);
+      return g_hmdOffset.exchange(0);
+    };
+    const int turned = judge(frN[3]), swappedViews = judge(frN[2]);
+    for (auto& s : cmask::g_sub) s = {};
+    g_mismatchStreak = 0;
+    char what[200];
+    sprintf_s(what, "fixdepth: a focus FOV DCS turned itself (native Quad Views) keeps the view order (offset %d); views "
+                    "truly in another order still move it (%d)", turned, swappedViews);
+    Check(turned == 0 && swappedViews == -1, what);
+  }
   for (auto& r : ct::g_ring) r = ct::Rec{};
   ct::g_ringN = 0;
 }

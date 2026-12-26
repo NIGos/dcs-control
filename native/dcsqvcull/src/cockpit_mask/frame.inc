@@ -105,6 +105,7 @@ void NoteRun(const Run& r, int idx, int hmdCount, ID3D11RenderTargetView* mvRtv 
                 static_cast<unsigned long long>(g_s.frame), idx, m[0],m[1],m[2], m[4],m[5],m[6],
                 m[8],m[9],m[10], m[12],m[13],m[14]);
   }
+  if (!g_sIdle && hmdCount == 4 && r.cpuProj && g_hmdOffset.load() == 0) sym::NoteDrawnFov(idx, r.proj);
   const uint32_t cfgViews = g_views.load(std::memory_order_relaxed) | (g_focusViewsKept.load(std::memory_order_relaxed) ? 12u : 0u);
   if (g_idle || !Active() || idx < 0 || idx > 3 || !(cfgViews & (1u << idx))) return;
   if ((hmdCount != 2 && hmdCount != 4) || idx >= hmdCount || g_hmdOffset.load() != 0) {

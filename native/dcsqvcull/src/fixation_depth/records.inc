@@ -453,7 +453,8 @@ Match MatchFov(const GazeOut& g, const double dcs[4], double tol = 0.03, double 
 
 // #64 round 5: the FOV the run was rendered with (tangents, MatchFov's convention) against one view of one of DCS's
 // own xrLocateViews calls (XrFovf angles). Exact up to float rounding: DCS builds its projection from that FOV.
-inline bool FovEqualsLocated(const double dcs[4], const float ang[4], int convention, double tol = 2e-3) {
+constexpr double kFovTol = 2e-3;
+inline bool FovEqualsLocated(const double dcs[4], const float ang[4], int convention, double tol = kFovTol) {
   for (int k = 0; k < 4; ++k) {
     if (!(ang[k] > -1.5f && ang[k] < 1.5f)) return false;
     double t = std::tan(static_cast<double>(ang[k]));
@@ -467,3 +468,6 @@ inline bool FovEqualsLocated(const double dcs[4], const float ang[4], int conven
 // -1 = no record to tell (the hook not recording: it records only with the cockpit mask export and a reader, i.e.
 // frame generation; REVIEW_R3 #3).
 int LocatedViewHasFov(uint32_t view, const double dcs[4], int convention);
+// Whether DCS submitted view `view` with this FOV in one of its last frames. With Pimax's own Quad Views DCS moves the
+// focus views' FOV itself, so no located one is the run's; the run's frame was submitted before its read-back is judged.
+bool SubmittedViewHasFov(uint32_t view, const double dcs[4], int convention);

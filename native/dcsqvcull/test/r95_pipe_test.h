@@ -211,12 +211,12 @@ bool MakeRig(Rig& r, D3D_DRIVER_TYPE drv) {
 }
 
 // The HUD's pixel box in view v with pose (q, fov): its tracking-space field projected (the test's DCS draws it there).
-cmask::sym::Box HudBox(int v, const float q[4]) {
+cmask::sym::Box HudBox(int v, const float q[4], const float fov[4]) {
   cmask::sym::Cone cone;
   cone.ok = true;
   const double k = 3.14159265358979 / 180;
   cone.az0 = kHudAz0 * k, cone.az1 = kHudAz1 * k, cone.el0 = kHudEl0 * k, cone.el1 = kHudEl1 * k;
-  const cmask::sym::Box b = cmask::sym::ProjectCone(cone, cmask::sym::PoseOf(q, kFov[v]), kOW[v], kOH[v]);
+  const cmask::sym::Box b = cmask::sym::ProjectCone(cone, cmask::sym::PoseOf(q, fov), kOW[v], kOH[v]);
   return cmask::sym::Clip(b, int(kOW[v]), int(kOH[v]));
 }
 
@@ -282,6 +282,10 @@ struct Pipe {
   int sceneShift = 0;     // the scene moved right by this many pixels in every view (wrapped)
   int video = 0;          // a helmet display with a picture in it: 1 an opaque one, 2 light added to the scene
   double yaw = 0;
+  // DCS turns the focus views' FOV by this angle and draws and submits them so (Pimax's own Quad Views); the runtime's
+  // located FOV stays at rest, or turns with it (locatedTurns: the bundled Quad Views). ownFov: the focus views' G-buffer runs.
+  float focusTurn = 0;
+  bool ownFov = false, locatedTurns = false;
   cmask::XrFrameInfo xi{};
   bool readback = false;
   bool twoViews = false;  // the commit's XrFrameInfo of a stereo submission (no Quad Views)
@@ -337,6 +341,13 @@ FrameOut Frame(Pipe& p, int64_t displayTime) {
   float hq[4];
   QuatYawPitch(p.yaw, 0, 0, hq);
   for (int v = 0; v < 4; ++v) memcpy(g_lq[v], hq, 16), memcpy(g_lf[v], kFov[v], 16);
+  float fov[4][4];  // as DCS draws and submits them
+  memcpy(fov, kFov, sizeof(fov));
+  for (int v = 2; v < 4; ++v)
+    for (int k = 0; k < 2; ++k) {
+      fov[v][k] += p.focusTurn;
+      if (p.locatedTurns) g_lf[v][k] = fov[v][k];
+    }
   {
     alignas(8) uint8_t info[40] = {};
     *reinterpret_cast<int32_t*>(info) = 6;
@@ -349,7 +360,7 @@ FrameOut Frame(Pipe& p, int64_t displayTime) {
   p.xi.displayTime = displayTime;
   p.xi.poses = !p.noPoses;
   p.xi.viewCount = p.twoViews ? 2 : 4;
-  for (int v = 0; v < 4; ++v) memcpy(p.xi.q[v], hq, 16), memcpy(p.xi.fov[v], kFov[v], 16);
+  for (int v = 0; v < 4; ++v) memcpy(p.xi.q[v], hq, 16), memcpy(p.xi.fov[v], fov[v], 16);
   OnBoundary(&p.casc, true, 0);
   OnBoundary(&p.casc, false, 0);
   const std::vector<float> cbData = fartest::CbData(r.g0, r.g0.P);
@@ -376,6 +387,16 @@ FrameOut Frame(Pipe& p, int64_t displayTime) {
       OnBoundary(&p.lit, false, 0);
     } else {
       OnBoundary(&p.gbuf, true, 0);
+      if (p.ownFov && v >= 2) {  // the view's run, with its projection
+        float P[16];
+        fdtest::MakeProj(P, std::tan(fov[v][0]), std::tan(fov[v][1]), std::tan(fov[v][2]), std::tan(fov[v][3]), 0.05, 0, true);
+        const std::vector<float> own = fartest::CbData(r.g0, P);
+        c->OMSetRenderTargets(0, nullptr, r.g0.dsv);
+        const D3D11_VIEWPORT vp{0, 0, float(r.g0.w), float(r.g0.h), 0, 1};
+        c->RSSetViewports(1, &vp);
+        c->UpdateSubresource(r.g0.cb, 0, nullptr, own.data(), 0, 0);
+        c->VSSetConstantBuffers(7, 1, &r.g0.cb);
+      }
       BindDefault(r);
       OnBoundary(&p.gbuf, false, 0);
     }
@@ -395,7 +416,7 @@ FrameOut Frame(Pipe& p, int64_t displayTime) {
     if (p.dlssPass == 1) OnBoundary(&p.ovlDlss, true, 0), OnBoundary(&p.ovlDlss, false, 0);
     OnBoundary(&hdrPass, true, 0);
     Bind(r, r.hdrRtv[v], kOW[v], kOH[v]);
-    fo.hud[v] = HudBox(v, hq);
+    fo.hud[v] = HudBox(v, hq, fov[v]);
     const float hudCol[4] = {0.15f, 4.0f, 0.2f, 1.0f}, mfdCol[4] = {0.3f, 0.12f, 0.05f, 1.0f}, helCol[4] = {0.1f, 1.5f, 0.1f, 1.0f};
     // R94's F-16 replay: 129 HUD records, 37 COMMON, 2 helmet (right eye); each reported before it is drawn
     auto Rec = [&](int c9) {  // (ovl_cpu.h reports a pass's records only with its view bit set)
