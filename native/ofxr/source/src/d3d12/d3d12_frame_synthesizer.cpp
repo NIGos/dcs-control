@@ -2147,13 +2147,33 @@ struct D3D12FrameSynthesizer::Impl {
     // HUD symbology per layer (round 4): the eye's input and whether the eye
     // has symbology, for this swapchain's layer. Not linked: exactly
     // hud_eye_input / eye_present, the composed image's model.
-    [[nodiscard]] HudEyeInput hud_input_of(const D3D12HudSymbology& symbology, UINT eye) const noexcept {
+    // A bare view (D3D12ReprojectionView::bare_eye) holds one image alone too.
+    [[nodiscard]] static bool bare_view(const D3D12ReprojectionView& view) noexcept {
+        return view.bare_eye < 2U;
+    }
+    [[nodiscard]] HudEyeInput hud_input_of(
+        const D3D12HudSymbology& symbology, const D3D12ReprojectionView& view, UINT eye) const noexcept {
+        if (bare_view(view)) {
+            return hud_layer_eye_input(symbology, eye, view.bare_focus);
+        }
         return foveated_linked() ? hud_layer_eye_input(symbology, eye, foveated_focus)
                                  : hud_eye_input(symbology, eye);
     }
-    [[nodiscard]] bool hud_present_of(const D3D12HudSymbology& symbology, UINT eye) const noexcept {
+    [[nodiscard]] bool hud_present_of(
+        const D3D12HudSymbology& symbology, const D3D12ReprojectionView& view, UINT eye) const noexcept {
+        if (bare_view(view)) {
+            return hud_layer_eye_present(symbology, eye, view.bare_focus);
+        }
         return foveated_linked() ? hud_layer_eye_present(symbology, eye, foveated_focus)
                                  : symbology.eye_present(eye);
+    }
+    // Whether this view's image is a focus image alone, and whether it holds
+    // the focus image's symbols (alone, or composed into the wide image).
+    [[nodiscard]] bool focus_image(const D3D12ReprojectionView& view) const noexcept {
+        return bare_view(view) ? view.bare_focus : foveated_focus_layer();
+    }
+    [[nodiscard]] bool holds_focus_symbols(const D3D12ReprojectionView& view) const noexcept {
+        return bare_view(view) ? view.bare_focus : foveated_focus_layer() || !foveated_linked();
     }
     // Foveated layers: the session's queued Waits (set_queue_wait_ledger);
     // null: wait_once is queue->Wait.
@@ -5699,10 +5719,13 @@ struct D3D12FrameSynthesizer::Impl {
         }
     }
 
-    // The eye of a frame's mask a view uses: its mask_view, or for a direct
-    // caller (no mask_view) the view's own index.
+    // The eye of a frame's mask a view uses: a bare view's eye, its mask_view,
+    // or for a direct caller (neither) the view's own index.
     [[nodiscard]] static UINT cockpit_mask_eye(
         const D3D12ReprojectionView& view, UINT view_index) noexcept {
+        if (bare_view(view)) {
+            return view.bare_eye;
+        }
         return view.mask_view < 2U ? view.mask_view : (view_index < 2U ? view_index : 2U);
     }
 
@@ -5816,8 +5839,9 @@ struct D3D12FrameSynthesizer::Impl {
                     ? &previous_frame->focus[previous_eye]
                     : nullptr;
                 bool band = false;
-                // Foveated layers: no inset focus edge inside either layer's image.
-                if (current_focus != nullptr && previous_focus != nullptr && !nvidia_options.foveated_layers) {
+                // Foveated layers and bare views: no inset focus edge inside either image.
+                if (current_focus != nullptr && previous_focus != nullptr && !nvidia_options.foveated_layers &&
+                    !bare_view(target_views[index])) {
                     const float moved = focus_edge_motion_pixels(previous_focus->fov_tan,
                         current_focus->fov_tan, mapping.target_to_source_rotation,
                         mapping.target_tangents, mapping.target_rect[2], mapping.target_rect[3]);
@@ -7411,7 +7435,7 @@ struct D3D12FrameSynthesizer::Impl {
             frame.views = std::min<UINT>(source.view_count, kMaxReprojectionViews);
             for (UINT index = 0; index < frame.views; ++index) {
                 const UINT eye = cockpit_mask_eye(source.views[index], index);
-                if (!hud_present_of(masks[role]->hud_symbology, eye)) {
+                if (!hud_present_of(masks[role]->hud_symbology, source.views[index], eye)) {
                     continue;
                 }
                 const UINT slice = resolved_array_slice(
@@ -7420,7 +7444,8 @@ struct D3D12FrameSynthesizer::Impl {
                     return false;
                 }
                 const D3D12ImageRect rect = resolved_rect(source.views[index].image_rect, width, height);
-                const D3D12_RECT box = hud_pass_rect(hud_input_of(masks[role]->hud_symbology, eye),
+                const D3D12_RECT box = hud_pass_rect(
+                    hud_input_of(masks[role]->hud_symbology, source.views[index], eye),
                     HudImageRect{rect.offset_x, rect.offset_y, rect.width, rect.height});
                 if (box.right <= box.left || box.bottom <= box.top) {
                     continue;
@@ -7439,7 +7464,10 @@ struct D3D12FrameSynthesizer::Impl {
         }
         // 0242: standard pair first, then optional full-image backups. Never
         // latch the session failure on a wide frame crossing a layout change.
-        const bool wide = pair_hud_display.reserve_views && (foveated_focus_layer() || !foveated_linked());
+        bool wide = false;
+        for (UINT i = 0; i < current_source.view_count && pair_hud_display.reserve_views != 0; ++i) {
+            wide = wide || holds_focus_symbols(current_source.views[i]);
+        }
         if (!ensure_hud_backups(needed_width, needed_height, needed_views, wide)) {
             hud_pair.in_place = false;
             return false;
@@ -7448,7 +7476,8 @@ struct D3D12FrameSynthesizer::Impl {
             unsigned mask = 0;
             for (UINT i = 0; i < current_source.view_count; ++i) {
                 const auto eye = cockpit_mask_eye(current_source.views[i], i);
-                if (eye < 2) mask |= (4U << eye) & pair_hud_display.reserve_views;
+                if (eye < 2 && holds_focus_symbols(current_source.views[i]))
+                    mask |= (4U << eye) & pair_hud_display.reserve_views;
             }
             if ((mask & ~helmet_reserved) &&
                 ensure_hud_backups(width, height, current_source.view_count, true, true)) helmet_reserved |= mask;
@@ -7534,8 +7563,8 @@ struct D3D12FrameSynthesizer::Impl {
                 ok = ok &&
                     hud_passes->record_removal(list, slot_index, call++, backup, frame.frame, srgb,
                         frame.slices[index], HudImageRect{rect.offset_x, rect.offset_y, rect.width, rect.height},
-                        hud_input_of(mask.hud_symbology, eye), mask.hud_texture.Get(), mask.hud_class_texture.Get(),
-                        box.left, box.top, index);
+                        hud_input_of(mask.hud_symbology, source.views[index], eye), mask.hud_texture.Get(),
+                        mask.hud_class_texture.Get(), box.left, box.top, index);
             }
             const std::array<D3D12_RESOURCE_BARRIER, 2> after_draw{
                 transition_barrier(frame.frame, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COMMON),
@@ -7605,9 +7634,11 @@ struct D3D12FrameSynthesizer::Impl {
         // Every view: both frames with symbology for its eye, or neither.
         UINT active_views = 0;
         for (UINT index = 0; index < view_count; ++index) {
-            const bool now = hud_present_of(current->hud_symbology, cockpit_mask_eye(target_views[index], index));
+            const D3D12ReprojectionView& target = target_views[index];
+            const D3D12ReprojectionView& source = previous_source.views[index];
+            const bool now = hud_present_of(current->hud_symbology, target, cockpit_mask_eye(target, index));
             const bool before =
-                hud_present_of(previous_frame->hud_symbology, cockpit_mask_eye(previous_source.views[index], index));
+                hud_present_of(previous_frame->hud_symbology, source, cockpit_mask_eye(source, index));
             if (now != before) {
                 count_hud_fallback(kHudFallbackNone, view_count);
                 return;
@@ -7668,10 +7699,11 @@ struct D3D12FrameSynthesizer::Impl {
             return;
         }
         // Full clean copies already cover the entire image.
-        if (pair_hud_display.reserve_views && (foveated_focus_layer() || !foveated_linked())) {
+        if (pair_hud_display.reserve_views) {
             for (UINT i = 0; i < view_count; ++i) {
                 const auto eye = cockpit_mask_eye(target_views[i], i);
-                if (eye < 2) helmet_head_lock::trial.ready.fetch_or(pair_hud_display.reserve_views & (4U << eye));
+                if (eye < 2 && holds_focus_symbols(target_views[i]))
+                    helmet_head_lock::trial.ready.fetch_or(pair_hud_display.reserve_views & (4U << eye));
             }
         }
         int previous_entry = -1;
@@ -7710,7 +7742,7 @@ struct D3D12FrameSynthesizer::Impl {
             bool ok = true;
             for (UINT index = 0; index < source.view_count; ++index) {
                 const UINT eye = cockpit_mask_eye(source.views[index], index);
-                if (!hud_present_of(frame.hud_symbology, eye)) {
+                if (!hud_present_of(frame.hud_symbology, source.views[index], eye)) {
                     continue;
                 }
                 const UINT slice = resolved_array_slice(
@@ -7720,7 +7752,7 @@ struct D3D12FrameSynthesizer::Impl {
                 ok = ok && slice != std::numeric_limits<UINT>::max() &&
                     hud_passes->record_removal(list, slot_index, call++, image, target, srgb, slice,
                         HudImageRect{rect.offset_x, rect.offset_y, rect.width, rect.height},
-                        hud_input_of(frame.hud_symbology, eye), frame.hud_texture.Get(),
+                        hud_input_of(frame.hud_symbology, source.views[index], eye), frame.hud_texture.Get(),
                         frame.hud_class_texture.Get());
             }
             const std::array<D3D12_RESOURCE_BARRIER, 2> after_draw{
@@ -7859,8 +7891,9 @@ struct D3D12FrameSynthesizer::Impl {
         std::array<bool, HudAlphaLatch::kViews> alpha{};
         for (UINT index = 0; index < view_count && index < current_source.view_count; ++index) {
             const UINT eye = cockpit_mask_eye(current_source.views[index], index);
-            if (eye >= HudAlphaLatch::kViews || !hud_present_of(current->hud_symbology, eye) ||
-                !hud_present_of(previous_frame->hud_symbology, eye)) {
+            if (eye >= HudAlphaLatch::kViews ||
+                !hud_present_of(current->hud_symbology, current_source.views[index], eye) ||
+                !hud_present_of(previous_frame->hud_symbology, current_source.views[index], eye)) {
                 continue;
             }
             const HudAlphaLatch::Decision decision = hud_alpha_latch.decide(current->hud_symbology.generation, eye,
@@ -7892,7 +7925,7 @@ struct D3D12FrameSynthesizer::Impl {
             }
             for (UINT index = 0; index < view_count && index < source.view_count; ++index) {
                 const UINT eye = cockpit_mask_eye(source.views[index], index);
-                if (!hud_present_of(frame.hud_symbology, eye) ||
+                if (!hud_present_of(frame.hud_symbology, source.views[index], eye) ||
                     hud_pair.next_call >= D3D12HudSymbologyPasses::kCallsPerSlot) {
                     continue;
                 }
@@ -7910,11 +7943,11 @@ struct D3D12FrameSynthesizer::Impl {
                 rotation.target_to_source = mapping.target_to_source_rotation;
                 rotation.target_tangents = mapping.target_tangents;
                 rotation.source_tangents = mapping.source_tangents;
-                // Foveated layers, round 4: the focus layer's field of view
+                // Foveated layers, round 4: a focus image's field of view
                 // moves with the gaze between the two frames, so the helmet
                 // symbology of the previous frame (head-locked: the same
                 // tangent, not the same pixel) is found by its tangents.
-                rotation.helmet_by_tangents = foveated_focus_layer() && !from_current;
+                rotation.helmet_by_tangents = focus_image(source.views[index]) && !from_current;
                 // DCS Control (0230): the helmet symbology head-locked on the
                 // headset, from the eye's predicted orientation at this
                 // output's display time (none: as above).
@@ -7936,14 +7969,15 @@ struct D3D12FrameSynthesizer::Impl {
                 bool helmet_rotated = false; // DCS Control (0230)
                 const bool recorded = hud_passes->record_readd(list, slot_index, hud_pair.next_call++, destination,
                     srgb, slice, HudImageRect{rect.offset_x, rect.offset_y, rect.width, rect.height},
-                    hud_input_of(frame.hud_symbology, eye), frame.hud_texture.Get(), frame.hud_class_texture.Get(),
-                    clean, rotation, with_alpha, &helmet_rotated);
+                    hud_input_of(frame.hud_symbology, source.views[index], eye), frame.hud_texture.Get(),
+                    frame.hud_class_texture.Get(), clean, rotation, with_alpha, &helmet_rotated);
                 if (pair_hud_display.trial_time && eye < 2 && output < 2 && recorded && from_current) {
                     const unsigned mode = pair_hud_display.mode;
                     const bool correct = mode == 5 ? rotation.omit_helmet : mode == 4 ? !helmet_rotated :
                         helmet_rotated && (mode == 1 || pair_hud_display.relative);
                     for (unsigned v = eye; correct && v < 4; v += 2) {
-                        if (foveated_linked() && (v >= 2) != foveated_focus_layer()) continue;
+                        if ((foveated_linked() || bare_view(source.views[index])) &&
+                            (v >= 2) != focus_image(source.views[index])) continue;
                         const auto& m = frame.hud_symbology.views[v];
                         if (!m.present) continue;
                         if (mode == 3 && v >= 2) {
@@ -7966,14 +8000,14 @@ struct D3D12FrameSynthesizer::Impl {
                         const auto& t = target_views[index].pose.orientation;
                         if (const auto base = helmet_head_lock::target_to_display({s.x,s.y,s.z,s.w}, {t.x,t.y,t.z,t.w}))
                             bridge_flight_logger().event(BridgeFlightOperation::pose_drift,
-                                foveated_focus_layer() ? 17 : 16, pair_hud_display.trace_time,
+                                focus_image(source.views[index]) ? 17 : 16, pair_hud_display.trace_time,
                                 helmet_head_lock::pack(*base), second);
                     }
                     const auto& q = rotation.helmet_to_source;
                     const auto actual = helmet_rotated ? helmet_head_lock::Quat{q[0], q[1], q[2], q[3]}
                                                        : helmet_head_lock::Quat{};
                     bridge_flight_logger().event(BridgeFlightOperation::pose_drift,
-                        foveated_focus_layer() ? 15 : 14, pair_hud_display.trace_time,
+                        focus_image(source.views[index]) ? 15 : 14, pair_hud_display.trace_time,
                         helmet_head_lock::pack(actual), (helmet_rotated ? 1U : 0U) | (from_current ? 2U : 0U) | second);
                 }
                 if (recorded && current->counters) {

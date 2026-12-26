@@ -18719,6 +18719,8 @@ build_reprojection_views(
         destination.mask_view = reference.view_index < 2
             ? static_cast<std::uint32_t>(reference.view_index)
             : std::numeric_limits<std::uint32_t>::max();
+        xrfg::mark_bare_view(destination, reference.view_index,
+            snapshot.layers[reference.projection_index].views.size());
     }
     return output;
 }

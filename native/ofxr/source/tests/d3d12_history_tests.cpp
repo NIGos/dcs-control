@@ -7665,6 +7665,7 @@ int main() {
         test_cockpit_mask_pupil_relabel(fixture); // DCS Control (0132)
         test_cockpit_depth_composition(fixture); // DCS Control (0035)
         test_focus_edge_band(fixture); // DCS Control (0034)
+        test_bare_views(fixture);
         test_synthesis_on_a_dedicated_queue(fixture);
         test_reconfigure_keeps_fence_values_in_flight(fixture); // DCS Control (0288)
         test_double_wide_single_slice_views(fixture);
