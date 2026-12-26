@@ -1,7 +1,7 @@
 # Clear edges: views turned ahead
 
-State: 2026-12-26, branch `feat/clear-edges`. The forecast and the contract between the layers are here and tested. The
-layers, the app and the soft rim are not built on them yet, and nothing has flown.
+State: 2026-12-26, branch `feat/clear-edges`. The forecast, the contract between the layers, OFXR's part and the soft rim of
+its composed picture are here and tested without a headset. Nothing has flown.
 
 ## What it is for
 
@@ -105,6 +105,37 @@ It adds nothing, and the head comes back bit for bit, when
 
 `EdgeLead` has no lock of its own: its owner calls it under one.
 
+## OFXR's part
+
+[`edge_lead_layer.cpp`](../native/ofxr/source/src/layer/edge_lead_layer.cpp) answers `xrLocateViews` and `xrLocateSpace`. At the
+first question for a display time it asks the runtime for the head twice, now and at that time, and keeps the one answer for
+16 display times. OFXR's own questions go straight to the runtime and are never turned.
+
+- **Keys** count from the display time of the next `xrWaitFrame`. Times DCS already asked for keep their answer, so switching
+  the option while DCS runs never gives one frame two heads. 16 frames after it was switched off the hooks are one load again.
+- **The clock**: OFXR asks the runtime for `XR_KHR_win32_convert_performance_counter_time` if the option is on when DCS starts.
+  Switched on later, or with a runtime that has no such function, "now" is estimated from the hand-overs. The
+  estimate runs a little ahead of the runtime's clock, never behind it.
+- **A recentre** the runtime announces cuts the head's path at its time.
+- **The flight log** has one operation, `edge_lead`, every 10 seconds while the option is on. Its fields are described in
+  [`bridge_flight_logger.hpp`](../native/ofxr/source/include/xrfg/bridge_flight_logger.hpp): noise at rest, how close the lead
+  was, the cost of the head questions, eye places that came back changed, and the strip without a picture at three head
+  speeds, with and without the forecast. The strip is computed from the poses. It is not a look at the panel.
+
+## The soft rim
+
+The composed picture gets whole extra pixels at both sides, at the pixel pitch it already has, and its field of view is
+widened by exactly those pixels ([`edge_rim.hpp`](../native/ofxr/source/include/xrfg/edge_rim.hpp)). The picture itself is
+composed as before. The rim repeats its nearest border, blurred more the farther out
+([`edge_rim.hlsl`](../native/ofxr/source/src/d3d12/edge_rim.hlsl)). The renderer draws nothing more.
+
+There is no rim where the runtime hides the edges of the view with a mesh, or says that the field of view cannot change; the
+forecast then keeps its designed settings. And OFXR draws none where it does not compose the picture: with the foveated single
+layer off, or on a frame that falls back to two layers.
+
+The images get their size at the start of a session. If the option is switched on later, the forecast begins at once and the
+rim at the next start. Switched off, the same images are sent without their rim.
+
 ## Why in OFXR, with frame generation off too
 
 `tests/layer_edge_lead_tests.cpp` runs the built layer over a fake runtime with the ini the app writes then: the hooks of
@@ -119,12 +150,21 @@ the option off their hooks cost one load each.
   (`edge_lead_reference.py`, limit 0.05 degrees), and the block: absent, empty, another version, overwritten, switched
   off, undone, read while written.
 - `xrfg_layer_edge_lead_off`: the layer with frame generation and this option off changes nothing.
+- `xrfg_layer_edge_lead_on`, `_log`: the built layer over a fake runtime with a turning head. Every pose DCS gets, 10,000 calls
+  from several spaces, no eye place changed; switched off and on, a recentre, a second session, the block and the log.
+- `xrfg_layer_edge_lead_1x`, `_2x`, `_3x`, `_rim`: with frame generation. Every picture goes to the runtime with the pose DCS was
+  given; the rim's pixels, field of view, and off and on. On a PC so busy that most display times are past when DCS asks, the
+  first three cannot judge the lead and say skipped.
+- `xrfg_foveated_composer_tests`: the rim at full size on the software GPU.
+- `xrfg_d3d12_edge_lead_frames`: generated pictures between views that lead the head, against today's, with known motion.
 
 ## Open
 
 Nothing here is proven in DCS yet.
 
 - Whether the Pimax takes a picture that is both wider than the display and turned: decides the rim. A headset probe.
+- What NVIDIA's optical flow makes of the larger steps between two frames. The offline test has known motion.
+- `xrLocateSpaces` (OpenXR 1.1), hand joints and `xrGetEyeGazesFB` are not turned.
 - When the panel really lights up after the hand-over (0 to 24 ms). Decides how good the forecast is, not whether it is
   safe.
 - How DLSS, DLSS 5 and optical flow take the larger steps of the drawn view.

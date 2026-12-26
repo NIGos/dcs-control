@@ -244,6 +244,14 @@ public:
         samples_ = std::min(samples_ + 1, ring_.size());
     }
 
+    // The world was set anew (a recentre): the head's path so far does not lead to the next answer. What is known about the
+    // runtime and its clock stays.
+    void recentred() noexcept {
+        samples_ = 0;
+        asked_ = 0;
+        cover_.drop();
+    }
+
     // `told`: the display time DCS had for this picture. Its distance to the hand-over is one constant per session (the two
     // clocks and the layer's target), whatever the cadence.
     void shown(std::int64_t told, std::int64_t handed_over) noexcept {

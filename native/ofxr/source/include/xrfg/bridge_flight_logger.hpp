@@ -1209,6 +1209,27 @@ enum class BridgeFlightOperation : std::uint32_t {
     //   result=8, beside each 9: a= frames with such a pending GPU wait, b=
     //     stalled frames with one.
     stall_note,
+    // "Clear edges" (docs/EDGE_LEAD.md, xrfg/edge_lead_layer.hpp), nothing while it is off. Results 2 to 8 are written every
+    // 10 s and before each new 1, and count from the last 1. "x, y" is x in bits 0-31, y in bits 32-63.
+    //   result=1, the keys as followed from here on: a= edge_lead (0-15), edge_lead_light_ms (16-31, signed), edge_rim
+    //     (32-39); b= the display time they count from; c= 1 the runtime tells its clock (else it is estimated), 2 the block
+    //     for the other layers is there, 4 the runtime gave no spaces to ask the head in: nothing is done, 8 the runtime
+    //     leaves no room for a rim.
+    //   result=2, the forecast: a= display times answered, of them turned; b= the turn's mean, its most (1/1000 degree);
+    //     c= the head's noise at rest (1/1000000 degree), the share of the way the runtime predicts itself (1/1000; 1000
+    //     also while it is not known: move the head).
+    //   result=3, the lead: a= real pictures with a forecast hand-over, of them handed over within 11 ms of it; b= the
+    //     distance's mean, its most (us); c= its signed mean (us, int32; positive: later than forecast).
+    //   result=4, the layer's own questions for the head: a= how many, of them without an answer; b= mean, most (ns).
+    //   result=5, DCS's views as they came back in xrEndFrame against what it was given: a= compared, no match (another
+    //     space or display time); b= eye places changed, directions changed; c= the most, 1/1000000 m, 1/1000 degree.
+    //   results 6, 7, 8, the strip without a picture at the worse side of the view, at 20-60, 60-100 and over 100 deg/s of
+    //     head speed (missing_strip, xrfg/edge_lead_stats.hpp), 1/1000 degree: dur_us= pictures, repeats included; a= as
+    //     without the option, median, worst tenth; b= with the forecast, the same; c= the widest, without and with. A rim
+    //     covers its width of it.
+    //   result=9, the composed images were made with a rim: a= pixels left, right of the left eye's picture; b= the picture's
+    //     own width, height.
+    edge_lead,
 };
 
 struct BridgeFlightToken {
