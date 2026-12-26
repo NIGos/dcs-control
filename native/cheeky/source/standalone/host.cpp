@@ -4,6 +4,7 @@
 #include "overlay.hpp"
 #include "dcs_nr_hotkey.hpp"
 #include "../src/dcs_log_roll.hpp"
+#include "../src/dcs_menu_env.hpp"
 #include <d3d11.h>
 #include <d3d12.h>
 #include <dxgi1_6.h>
@@ -143,6 +144,8 @@ void present_frame(IDXGISwapChain* chain, UINT flags) noexcept {
             },
             [](const char* text) { return runtime_command && runtime_command(attachment, text); },
             [](const char* message) { log_host(message); });
+        // DCS VR Control: the first presentation subclasses the game's window and hooks GetAsyncKeyState.
+        if (!cheeky::dcsvr::dcs_cheeky_menu()) return;
         cheeky::standalone::overlay_present(chain, queue.Get(), ui);
         static const char* last_status{};
         const auto status=cheeky::standalone::overlay_status();
@@ -334,7 +337,8 @@ bool start_host(std::uint32_t host,bool vulkan) {
         if (!start(&input)) { log_host("Resident runtime refused startup; see its log"); return false; }
         if (!vulkan && !install_graphics_hooks()) { runtime_detach(attachment); attachment=0; log_host("Graphics hook discovery failed"); return false; }
         active_host=host; started=true;
-        log_host("Host ready; waiting for game graphics. F8 opens settings.");
+        log_host(cheeky::dcsvr::dcs_cheeky_menu() ? "Host ready; waiting for game graphics. F8 opens settings."
+            : "Host ready; waiting for game graphics.");
         return true;
     } catch (...) {
         if (runtime_detach && attachment && !started) { runtime_detach(attachment); attachment=0; }

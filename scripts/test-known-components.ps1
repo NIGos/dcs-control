@@ -41,7 +41,8 @@ foreach (`$file in '$($build.Files -join "', '")') { `$path = Join-Path '$ws' `$
     $zip = [IO.Compression.ZipFile]::Open((Join-Path $ws $CheekyArchive.Path), 'Create')
     try { foreach ($one in @{ Name = 'dxgi.dll'; Text = 'their loader' }, @{ Name = $CheekyArchive.Host; Text = 'their host' }) { $writer = [IO.StreamWriter]::new($zip.CreateEntry($one.Name).Open()); $writer.Write($one.Text); $writer.Dispose() } } finally { $zip.Dispose() }
     . (Join-Path $ws 'scripts/build-stamp.ps1')
-    Save-BuildStamp 'cheeky' 3>$null 6>$null
+    function Get-BuildStampDrift { }  # no checkout here
+    Start-BuildStamp 'cheeky'; Save-BuildStamp 'cheeky' 3>$null 6>$null
     $list = 'src/DcsVr.Core/KnownComponents.txt'
     Write-File $list "# files`n$('1' * 64) dcsqvcull/DcsQvCull.dll (9.9.8)`n"
     Save-Commit

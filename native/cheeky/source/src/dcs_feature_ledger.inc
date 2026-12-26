@@ -179,11 +179,12 @@ void dcs_trace_feature_create(unsigned route, std::uint32_t feature, const NgxPa
 // exits (flight 2026-10-06: 0 releases, 16 live features at the second load).
 // The private resources this layer keeps per view - the D3D11->D3D12
 // transport textures, the private D3D12 SR feature and the DLSS-NR feature,
-// about half a GiB per mission for the two focus views - would stay with
-// them. When the game creates a feature, every other view idle for at least
-// dcs_idle_view_ms gives them back. Nothing else changes: the game's handle
-// stays valid, and should it ever be evaluated again its view is rebuilt as
-// on its first evaluation (the bilinear hold releases a view the same way).
+// about half a GiB per mission for the two focus views, or the private D3D11
+// features of Foveated SR alone - would stay with them. When the game creates
+// a feature, every other view idle for at least dcs_idle_view_ms gives them
+// back. Nothing else changes: the game's handle stays valid, and should it ever
+// be evaluated again its view is rebuilt as on its first evaluation (the
+// bilinear hold releases a view the same way).
 constexpr std::uint64_t dcs_idle_view_ms = 5000;
 // A restart or mission change creates the new set 1 to 2 s after the old one's last frame: too early for
 // dcs_idle_view_ms, and no further create follows, so the finished mission's private SR and DLSS-NR stayed for the
@@ -250,6 +251,7 @@ void dcs_release_views(const void* const current, const bool superseded) noexcep
             continue;
         }
         release_d3d11_peripheral_dlaa_view(handle);
+        dcs_release_d3d11_private_feature(handle);
         const auto after = dcs_vram_sample();
         trace_event("FEATURE_IDLE released private resources handle=%p idle_s=%.1f evaluations=%llu "
             "vram_before_mb=%.1f vram_after_mb=%.1f delta_mb=%+.1f (the game's handle stays valid)",

@@ -1,6 +1,7 @@
 # Records which sources a prebuilt component was built from, so build-release.ps1 refuses a DLL that is
 # older than them (it copies Quad Views, OFXR and Cheeky as built, without rebuilding them).
 #   . (Join-Path $PSScriptRoot 'build-stamp.ps1')
+#   Start-BuildStamp 'quadviews'                      # once its sources are in the checkout, before anything is compiled
 #   Save-BuildStamp 'quadviews'                       # at the end of a successful build
 #   Assert-BuildStampCurrent 'quadviews'              # in build-release.ps1
 #   Save-BuildStamp 'ofxr' -LocalOnly 'why'           # a build for this machine only (see below)
@@ -66,15 +67,30 @@ function Get-BuildToolset {
     $sdk = if ($sdk -and $sdk -notmatch '%') { $sdk.Trim().TrimEnd('\') } else { 'unknown' }
     return "MSVC $vc, cl $cl, Windows SDK $sdk"
 }
+# The fingerprint is the one from before the compile: a source changed while the build ran leaves a stamp that is old at
+# once, not one that vouches for a DLL without that change. (Kept when this file is read twice in one build.)
+if (-not $BuildStampStarted) { $BuildStampStarted = @{} }
+function Start-BuildStamp([string]$Name) { $BuildStampStarted[$Name] = Get-BuildInputsFingerprint $Name }
+# What differs between the component's checkout and the pin plus our sources; nothing for one built from this repository.
+$BuildStampLayers = @{ quadviews = 'Get-QuadViewsLayer'; ofxr = 'Get-OfxrLayer'; cheeky = 'Get-CheekyLayer' }
+function Get-BuildStampDrift([string]$Name) {
+    if (-not $BuildStampLayers[$Name]) { return }
+    . (Join-Path $PSScriptRoot 'layer-source.ps1')
+    Get-LayerSourceDrift (& $BuildStampLayers[$Name])
+}
 # "output <path> <sha256>": one line per DLL of $BuildStampOutputs (a missing one is left out, so the stamp cannot vouch
 # for it). "retries <text>" (OFXR, -Retries): which pacing tests needed a retry to pass, "none" when none did
 # (scripts/build-ofxr-djules75.ps1); build-release.ps1 -Sign refuses any other value unless -AcceptOfxrRetries.
 # "skipped <test; test>" (-Skipped, OFXR and Quad Views): the tests that did not run for this DLL, "none" when all did;
 # scripts/release-gates.ps1 holds them against release-skip-allow.txt.
 function Save-BuildStamp([string]$Name, [string]$LocalOnly, [string]$Retries, [string]$Skipped) {
+    if (-not $BuildStampStarted[$Name]) { throw "No stamp for ${Name}: its build script did not call Start-BuildStamp before it compiled." }
+    if (-not $LocalOnly -and ($drift = @(Get-BuildStampDrift $Name)).Count) {
+        throw "No stamp for ${Name}: its checkout and our sources differ now, so one of them changed during the build ($(($drift | Select-Object -First 4) -join '; ')). Run $($BuildStampScripts[$Name]) again."
+    }
     $stamp = Get-BuildStampPath $Name
     New-Item -ItemType Directory -Path (Split-Path -Parent $stamp) -Force | Out-Null
-    $lines = @(Get-BuildInputsFingerprint $Name)
+    $lines = @($BuildStampStarted[$Name])
     $lines += 'toolset ' + (Get-BuildToolset)
     $root = Split-Path -Parent $PSScriptRoot
     foreach ($output in @($BuildStampOutputs[$Name])) {

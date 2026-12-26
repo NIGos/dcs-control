@@ -16,7 +16,7 @@ The application-facing four-view projection is forwarded unchanged. For `XR_VIEW
 
 ## Routing and fallback
 
-Before each intercepted DX11 SR evaluation, the adapter requires a focused session, a ready focus snapshot, a predicted display time and a QPC publication no older than 50 ms. It requires exactly one match against the two submitted focus regions.
+Before each intercepted DX11 SR evaluation, the adapter requires a running four-view session, a ready focus snapshot, a predicted display time and a QPC publication no older than 250 ms. The session need not have the input focus: with a headset menu open DCS goes on drawing, and so does DLSS 5. It requires exactly one match against the two submitted focus regions.
 
 An exact match uses canonical COM resource identity, a single-slice output and the full submitted rectangle. Otherwise the upstream observed-copy graph must connect the NGX output region to the submitted focus resource and subresource. A one-mip destination makes `imageArrayIndex` the exact D3D subresource index, allowing proven copies into slices 2/3 without enlarging Cheeky's two-view processing ABI. Destination rectangles, array bounds and mip count are validated. Multiple-mip layouts are rejected. The copy graph has bounded, expiring history and invalidates known destroyed resources.
 

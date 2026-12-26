@@ -262,7 +262,11 @@ internal static partial class WebVerification
         var bridge = new WebBridge(service,capture: (_,_) => inventory,offline:true,flightSources:(_,_) => flight with { DcsLog = Path.Combine(logs, "dcs.log") },updates:update.Updates,releaseNotesPath:update.NotesPath,setupTemp:setupTemp,hrtfConverter:new FixtureHrtfConverter(),linksPath:links,notices:noticeFixture.Notices);
         using var source = new HwndSource(new HwndSourceParameters("DCS Control offline web verification") { Width = 1320, Height = 920, WindowStyle = unchecked((int)0x80000000), PositionX = -32000, PositionY = -32000 });
         var software = SoftwareOnly ? " --disable-gpu --disable-webgl --in-process-gpu --single-process --disable-sync --host-resolver-rules=\"MAP * ~NOTFOUND\"" : "";
-        Task<CoreWebView2Environment> Browser(string folder, string arguments) => CoreWebView2Environment.CreateAsync(null,Path.Combine(fixture,folder),new CoreWebView2EnvironmentOptions(WebHost.BrowserArguments + arguments + " --disable-background-networking --disable-component-update --no-first-run --disable-renderer-backgrounding --disable-background-timer-throttling --disable-features=CalculateNativeWinOcclusion"));
+        // The browser's PDF viewer, and a page that ends without its browser, need processes of their own: as one process (the
+        // software fixture) the browser ends.
+        var separate = software.Replace(" --in-process-gpu --single-process", "");
+        static string Arguments(string more) => WebHost.BrowserArguments + more + " --disable-background-networking --disable-component-update --no-first-run --disable-renderer-backgrounding --disable-background-timer-throttling --disable-features=CalculateNativeWinOcclusion";
+        Task<CoreWebView2Environment> Browser(string folder, string arguments) => CoreWebView2Environment.CreateAsync(null,Path.Combine(fixture,folder),new CoreWebView2EnvironmentOptions(Arguments(arguments)));
         var env = await Browser("browser", software);
         Log("Environment ready, creating hidden controller (software fixture: " + SoftwareOnly + ")");
         CoreWebView2Controller controller;
@@ -280,6 +284,7 @@ internal static partial class WebVerification
             controller.Bounds = new System.Drawing.Rectangle(0,0,1320,920); controller.IsVisible = true;
             var core = controller.CoreWebView2;
             await HelmetProfiles(env, source.Handle, Path.Combine(fixture, "helmet"), inventory, flight, links, Log);
+            await BrowserEnds(Path.Combine(fixture, "browser-ends"), Arguments(separate), inventory, flight, links, Log);
             var checkErrors = await WatchErrors(core);
             // Every reply to the page is walked: a whole number past 2^53 arrives rounded in JavaScript (End DCS's start
             // ticks did, 0.7.6), so it must travel as a string. The first one found fails the verification, by name.
@@ -353,8 +358,7 @@ internal static partial class WebVerification
             if (demoRoot is not null && Environment.GetEnvironmentVariable("DCSVR_SMOKE_VIDEO_VIEWS") == "3") { await CaptureList(core, controller, service, output, neural, Log); return; }
             // DCSVR_SMOKE_FOCUS=<file.json>: close-ups of single settings for a UI text review, instead of the page matrix.
             if (Environment.GetEnvironmentVariable("DCSVR_SMOKE_FOCUS") is { Length: > 0 } focusList) { await FocusViews(core, controller, output, focusList, Log); return; }
-            // The browser's PDF viewer needs processes of its own: as one process (the software fixture) the browser ends.
-            await ManualView(SoftwareOnly ? await Browser("browser-manual", software.Replace(" --in-process-gpu --single-process", "")) : env, source.Handle, output, Log);
+            await ManualView(SoftwareOnly ? await Browser("browser-manual", separate) : env, source.Handle, output, Log);
             var screenshots = new List<object>(); var index = 0;
             // Every page of the rail, in a fixed order (the first ten as before); a page added to the rail without being
             // listed here fails the run, so no page goes without screenshots.

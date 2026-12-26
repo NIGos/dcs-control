@@ -355,7 +355,7 @@ int compat_layer(const wchar_t* proxy, const wchar_t* importer) {
         L"\"" + (fixture.directory / fs::path(importer).filename()).wstring() + L"\"" };
     for (const auto& command : commands) {
         const DWORD code = run_hidden(command, fixture.directory.c_str());
-        if (code == 77) { std::puts("SKIP loader: this Windows does not load its compatibility layer from __COMPAT_LAYER"); return 0; }
+        if (code == 77) { std::puts("SKIP loader: this Windows does not load its compatibility layer from __COMPAT_LAYER"); return 77; }
         char text[16]{};
         sprintf_s(text, "0x%08lX", code);
         const auto log = fs::exists(fixture.log) ? read_log(fixture.log) : std::wstring(L"(no loader log)");

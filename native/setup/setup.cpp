@@ -65,6 +65,7 @@ struct Progress {
     std::atomic<bool> done{false};
     bool ok = false;
     std::wstring error, note;
+    std::wstring gone;  // uninstall: what was removed, the last page's first line
     void Stage(const std::wstring& text) { std::lock_guard<std::mutex> guard(lock); stage = text; }
     std::wstring Current() { std::lock_guard<std::mutex> guard(lock); return stage; }
 };
@@ -696,6 +697,14 @@ void Uninstall(const Options& options, Progress& progress, bool restoreDcs, bool
         const std::wstring last = LogTail(4096, true);
         return fail(L"The uninstaller stopped" + (last.empty() ? std::wstring(L".") : L": " + last));
     }
+    // A shortcut that could not be removed stops nothing: the installer says it in this run's log (Invoke-ForShortcut).
+    const std::string said = ReadBytes(g_log, 1 << 16);
+    const bool menuLeft = said.find("The Start menu shortcut could not be removed: ") != std::string::npos;
+    const bool desktopLeft = said.find("The desktop shortcut could not be removed: ") != std::string::npos;
+    progress.gone = std::wstring(L"DCS Control's program files") + (menuLeft || desktopLeft ? L"" : L", its shortcuts") + L" and its entry in Settings \u2192 Apps are gone."
+        + (menuLeft && desktopLeft ? L" Its Start menu and desktop shortcuts could not be removed: delete them yourself."
+            : menuLeft ? L" Its Start menu shortcut could not be removed: delete it yourself."
+            : desktopLeft ? L" Its desktop shortcut could not be removed: delete it yourself." : L"");
     // What the installer's ledger does not list: this uninstaller, the ledger's own journals and the folders left empty.
     const std::wstring uninstaller = root + L"\\" + kUninstallerName;
     for (int attempt = 0; attempt < 20 && Exists(uninstaller) && !DeleteFileW(uninstaller.c_str()); ++attempt) Sleep(250);
@@ -723,6 +732,7 @@ void Uninstall(const Options& options, Progress& progress, bool restoreDcs, bool
         progress.note += (progress.note.empty() ? L"" : L"\n") + std::wstring(L"DCS Control's OpenXR layer folder could not be removed: ") + layers + L". You can delete it yourself.";
     }
     Log(L"Uninstalled from " + root + L".");
+    Log(progress.gone);
     progress.ok = true;
 }
 
@@ -1005,7 +1015,7 @@ void Finish() {
     if (uninstall) {
         Header(progress.ok ? L"DCS Control was removed" : L"DCS Control was not removed", progress.ok ? L"Thank you for flying with it." : L"Nothing more was changed.");
         if (progress.ok) {
-            text = L"DCS Control's program files, its shortcuts and its entry in Settings \u2192 Apps are gone.";
+            text = progress.gone;
             const std::vector<std::wstring> state = StateFolders();
             if (!state.empty()) text += L"\n\nYour profiles, settings and DCS backups are kept in " + state.front() + L"; installing DCS Control again picks them up.";
             if (g_ui.dcs.Any() && !g_ui.restoring) text += L"\n\nDCS still has DCS Control's changes; installing DCS Control again and pressing Back to stock DCS undoes them.";
@@ -1015,9 +1025,13 @@ void Finish() {
         const wchar_t* done = g_ui.upgrade ? L"DCS Control is updated" : L"DCS Control is installed";
         const wchar_t* failed = g_ui.options.update || g_ui.upgrade ? L"DCS Control was not updated" : L"DCS Control was not installed";
         Header(progress.ok ? done : failed, L"Version " DCSC_VERSION_TEXT);
-        if (progress.ok)
-            text = L"DCS Control " DCSC_VERSION_TEXT L" is in " + g_ui.options.destination + L".\n\nOpen it from the Start menu" + (g_ui.options.desktopShortcut ? L" or the desktop shortcut" : L"")
+        if (progress.ok) {
+            // Only the shortcuts that are there: one Windows refused is a line in the log, not a failed installation.
+            const bool menu = Exists(StartMenuFolder(g_ui.options) + L"\\DCS Control.lnk"), desktop = Exists(DesktopFolder(g_ui.options) + L"\\DCS Control.lnk");
+            text = L"DCS Control " DCSC_VERSION_TEXT L" is in " + g_ui.options.destination + L".\n\nOpen it "
+                + (menu ? (desktop ? L"from the Start menu or the desktop shortcut" : L"from the Start menu") : desktop ? L"from the desktop shortcut" : L"with DcsControl.exe in that folder")
                 + L". To remove it, use Settings \u2192 Apps \u2192 DCS Control \u2192 Uninstall.";
+        }
     }
     if (!progress.ok) text = progress.error + L"\n\nThe log has the details: " + g_log;
     SetText(kText, text);

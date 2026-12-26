@@ -212,7 +212,7 @@ if ($forBuild) {
             }
         }
         . (Join-Path $checkoutScripts 'release-gates.ps1')
-        $skips = Get-StampSkipProblems ([ordered]@{ ofxr = (Get-BuildStamp 'ofxr').Skipped; quadviews = (Get-BuildStamp 'quadviews').Skipped })
+        $skips = Get-StampSkipProblems ([ordered]@{ ofxr = (Get-BuildStamp 'ofxr').Skipped; quadviews = (Get-BuildStamp 'quadviews').Skipped; cheeky = (Get-BuildStamp 'cheeky').Skipped })
         $notRun = @($skips.Problems) + @($skips.Missing | ForEach-Object { "not recorded: $_" })
         if ($notRun.Count -and $AcceptDcsSkips) { Warn "tests that did not run, accepted by -AcceptDcsSkips '$AcceptDcsSkips': $($notRun -join '; ')" }
         elseif ($notRun.Count) { $stale++; FailRelease "tests that did not run for a prebuilt component: $($notRun -join '; '). Run its build script where they can run, list them in scripts/release-skip-allow.txt, or build with -AcceptDcsSkips `"<why>`"" }

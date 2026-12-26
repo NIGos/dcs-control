@@ -137,6 +137,8 @@ if ((Get-FileHash -LiteralPath $openvrHeader -Algorithm SHA256).Hash -ne $openvr
 # pinned checkout. Only what differs is written, so the build below compiles what changed; an edit made by hand in
 # external/ofxr-djules75 stops it here.
 Sync-LayerSource $forkLayer
+. (Join-Path $PSScriptRoot 'build-stamp.ps1')
+Start-BuildStamp 'ofxr'
 # The shared-memory contract headers in native/ofxr/source must match their canonical copies: a drifted copy
 # stops the build here rather than shipping a layer that reads the engine module's blocks differently.
 & (Join-Path $PSScriptRoot 'check-contracts.ps1')

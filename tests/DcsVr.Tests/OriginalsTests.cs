@@ -83,9 +83,9 @@ static class OriginalsTests
         {
             var f = LeftoverFixture("sweep");
             var found = Leftovers.Find([f.Bin], [f.SavedGames], f.Own, []).ToList();
-            Require(found.Count == 12, "Loader, Cheeky runtime and companions, loader log, chained dxgi2.dll, hook, module, payload and INI: " + found.Count);
+            Require(found.Count == 11, "Cheeky runtime and companions, loader log, chained dxgi2.dll, hook, module, payload and INI: " + found.Count);
             Require(found.Single(l => l.RenameTo is not null) is { } chained && chained.Path.EndsWith("dxgi2.dll") && chained.RenameTo!.EndsWith("dxgi.dll"), "dxgi2.dll is put back, not removed");
-            Require(found.FindIndex(l => l.RenameTo is not null) > found.FindIndex(l => l.Path.EndsWith(@"bin\dxgi.dll")), "The loader goes before dxgi2.dll takes its name");
+            Require(!found.Any(l => l.Path.EndsWith(@"bin\dxgi.dll")), "The loader goes when dxgi2.dll takes its place, not before");
             Require(Leftovers.Remove(found, _ => { }).Count == 0, "Nothing refused");
             Require(File.ReadAllText(Path.Combine(f.Bin, "dxgi.dll")).StartsWith("MZ ReShade") && !File.Exists(Path.Combine(f.Bin, "dxgi2.dll")), "The pilot's own dxgi.dll is back under its name");
             Require(!Directory.Exists(Path.Combine(f.Bin, "CheekyFoveatedDLSS")) && !File.Exists(Path.Combine(f.Bin, "CheekyFoveatedDLSS-Loader.log")) && File.Exists(Path.Combine(f.Bin, "DCS.exe")), "Cheeky's folder goes, DCS stays");
@@ -93,6 +93,29 @@ static class OriginalsTests
             var module = Path.Combine(f.SavedGames, "Scripts/DcsQvCull");
             Require(File.Exists(Path.Combine(module, "report_1.txt")) && !Directory.Exists(Path.Combine(module, "payload")) && !File.Exists(Path.Combine(module, "DcsQvCull.ini")), "An unknown file keeps its folder; the emptied payload folder goes");
             Require(Leftovers.Find([f.Bin], [f.SavedGames], f.Own, []).Count == 0, "A second pass finds nothing");
+        });
+        Test("Leftovers: a dxgi2.dll that cannot be moved leaves the DLSS 5 loader and what tells it is ours, so the next try puts it back", () =>
+        {
+            var f = LeftoverFixture("held");
+            var dxgi = Path.Combine(f.Bin, "dxgi.dll"); var chained = Path.Combine(f.Bin, "dxgi2.dll"); var cheeky = Path.Combine(f.Bin, "CheekyFoveatedDLSS");
+            // The loader of Cheeky's public release, as up to 0.7.8: only the runtime beside it tells that it is DCS Control's.
+            var upstream = new HashSet<string>([Hashing.FileSha256(dxgi)], StringComparer.OrdinalIgnoreCase);
+            var first = Leftovers.Find([f.Bin], [f.SavedGames], f.Own, [], upstream); IReadOnlyList<string> problems;
+            using (new FileStream(chained, FileMode.Open, FileAccess.Read, FileShare.Read)) problems = Leftovers.Remove(first, _ => { });
+            Require(problems.Count == 1 && problems[0].Contains("dxgi2.dll"), string.Join(" | ", problems));
+            Require(File.ReadAllText(dxgi).StartsWith("MZ DCS Control's") && File.ReadAllText(chained).StartsWith("MZ ReShade") && File.Exists(Path.Combine(cheeky, "CheekyFoveatedDLSSRuntime.dll")), "bin is as it was");
+            Require(!File.Exists(Path.Combine(f.SavedGames, "Scripts/Hooks/DcsQvCull.lua")), "the other files are gone");
+            // Released, over a loader that is read-only by now.
+            File.SetAttributes(dxgi, FileAttributes.ReadOnly);
+            Require(Leftovers.Remove(Leftovers.Find([f.Bin], [f.SavedGames], f.Own, [], upstream), _ => { }).Count == 0, "Nothing refused");
+            Require(File.ReadAllText(dxgi).StartsWith("MZ ReShade") && !File.Exists(chained) && !Directory.Exists(cheeky), "The pilot's own dxgi.dll is back, DLSS 5's files are gone");
+            // One that cannot even be read, on a PC that never read it before: nothing tells that it is DCS Control's.
+            f = LeftoverFixture("closed"); dxgi = Path.Combine(f.Bin, "dxgi.dll"); chained = Path.Combine(f.Bin, "dxgi2.dll"); cheeky = Path.Combine(f.Bin, "CheekyFoveatedDLSS");
+            upstream = new HashSet<string>([Hashing.FileSha256(dxgi)], StringComparer.OrdinalIgnoreCase);
+            using (new FileStream(chained, FileMode.Open, FileAccess.Read, FileShare.None)) problems = Leftovers.Remove(Leftovers.Find([f.Bin], [f.SavedGames], f.Own, [], upstream), _ => { });
+            Require(problems.Count == 1 && problems[0].Contains("dxgi2.dll"), "unread: " + string.Join(" | ", problems));
+            Require(File.ReadAllText(dxgi).StartsWith("MZ DCS Control's") && File.Exists(chained) && File.Exists(Path.Combine(cheeky, "CheekyFoveatedDLSSRuntime.dll")), "unread: bin is as it was");
+            Require(Leftovers.Remove(Leftovers.Find([f.Bin], [f.SavedGames], f.Own, [], upstream), _ => { }).Count == 0 && File.ReadAllText(dxgi).StartsWith("MZ ReShade") && !File.Exists(chained) && !Directory.Exists(cheeky), "unread: the next try");
         });
         Test("Leftovers: the empty menu scene goes too (its presence alone turns Unload menu hangar on); a scene of the pilot's stays", () =>
         {
@@ -129,11 +152,11 @@ static class OriginalsTests
             Require(bare.Count == 0, "Without proof nothing in bin is a leftover (a Cheeky the pilot installed): " + string.Join(", ", bare.Select(l => Path.GetFileName(l.Path))));
             Make("leftovers/upstream/dcs/bin/CheekyFoveatedDLSS/" + Leftovers.OwnerMark, Leftovers.OwnerMarkText);
             var marked = Leftovers.Find([f.Bin], [], f.Own, [], upstream);
-            Require(marked.Any(l => l.Path == dxgi) && marked.Any(l => l.Path == host) && marked.Any(l => l.Path.EndsWith(Leftovers.OwnerMark)) && marked.Any(l => l.RenameTo is not null), "With DCS Control's mark they are ours, the mark too");
+            Require(marked.Any(l => l.RenameTo == dxgi) && marked.Any(l => l.Path == host) && marked.Any(l => l.Path.EndsWith(Leftovers.OwnerMark)), "With DCS Control's mark they are ours, the mark too");
             // The focus route: the runtime DCS Control built is proof for the upstream loader beside it.
             File.Delete(Path.Combine(cheeky, Leftovers.OwnerMark));
             var focus = Leftovers.Find([f.Bin], [], f.Own, [], new HashSet<string>([Hashing.FileSha256(dxgi)], StringComparer.OrdinalIgnoreCase));
-            Require(focus.Any(l => l.Path == dxgi) && focus.Any(l => l.Path == host), "A DCS Control-built runtime proves the loader is ours");
+            Require(focus.Any(l => l.RenameTo == dxgi) && focus.Any(l => l.Path == host), "A DCS Control-built runtime proves the loader is ours");
             Require(Leftovers.UpstreamHashes.Contains("d9401877c6609106bd0d121eed5c29ecc5261e2c99378b1321ee16ad19ad3b0c") && !Leftovers.UpstreamHashes.Contains(Leftovers.KnownComponentHashes.First(h => !Leftovers.UpstreamHashes.Contains(h))),
                 "The pinned loader is upstream-identical; DCS Control's own builds are not");
             // GitHub #80: from 0.8.0 the loader is DCS Control's own build, recorded under the same component names.
@@ -177,7 +200,7 @@ static class OriginalsTests
             var service = new ControlService(distribution, Path.Combine(root, "leftovers/service-state"));
             var exe = Path.Combine(f.Bin, "DCS.exe"); var options = Path.Combine(f.SavedGames, "Config/options.lua");
             Require(service.LeftoverFiles(null, null).Count == 0, "Without a DCS given, nothing is searched (never the pilot's real Saved Games)");
-            Require(service.LeftoverFiles(exe, options).Count == 12 && service.Originals.Status().Count == 0, "Found, though the record is empty");
+            Require(service.LeftoverFiles(exe, options).Count == 11 && service.Originals.Status().Count == 0, "Found, though the record is empty");
             Require(service.RestoreOriginals(exe, options).Complete, "Back to stock DCS completes");
             Require(service.LeftoverFiles(exe, options).Count == 0 && File.ReadAllText(Path.Combine(f.Bin, "dxgi.dll")).StartsWith("MZ ReShade"), "Removed, and the pilot's dxgi.dll is back");
             Require(File.ReadAllText(service.Originals.LogPath).Contains("Leftover without a record: removed"), "Each one is logged");
@@ -220,10 +243,10 @@ static class OriginalsTests
             // A newer version's record is not damage: nothing is touched, and the page says to install that version.
             File.WriteAllText(baseline, "{\"schemaVersion\": 3, \"files\": [], \"state\": \"clean\"}");
             Require(service.Originals.Status() is { State: "damaged", Problem: { } newer } && newer.Contains("newer version"), "Newer record shown, no exception");
-            Require(service.RestoreOriginals(exe, options) is { Complete: false } refused && refused.Conflicts.Single() == OriginalsStore.NewerMessage && service.LeftoverFiles(exe, options).Count == 12, "Refused, nothing removed");
+            Require(service.RestoreOriginals(exe, options) is { Complete: false } refused && refused.Conflicts.Single() == OriginalsStore.NewerMessage && service.LeftoverFiles(exe, options).Count == 11, "Refused, nothing removed");
             File.WriteAllText(baseline, "{\"schemaVersion\": 2, \"files\": [{\"path\": "); File.WriteAllText(baseline + ".prev", "\0\0\0");
             Require(service.Originals.Status() is { State: "damaged", Count: 0, Problem: { } problem } && problem.StartsWith(OriginalsStore.DamagedMessage), "A plain damaged state, never an exception");
-            Require(service.Originals.ReadCurrent() is null && service.ReadAppliedProfile() is null && service.LeftoverFiles(exe, options).Count == 12, "Reads that only look keep working");
+            Require(service.Originals.ReadCurrent() is null && service.ReadAppliedProfile() is null && service.LeftoverFiles(exe, options).Count == 11, "Reads that only look keep working");
             var shown = new InventorySnapshot { DcsExecutable = exe, OptionsPath = options, DcsSettings = new Dictionary<string, string> { ["graphics.maxFPS"] = "89" } };
             Require(ReferenceEquals(service.WithOwnFrameCap(shown), shown), "so does the pilot's own frame limit, which the page reads with every state");
             Throws<OriginalsDamagedException>(() => service.SyncApplied(new VrProfile { FpsLimit = FpsLimitMode.Custom, RenderedFpsCap = 60 }, new() { DcsExecutable = exe, OptionsPath = options }));

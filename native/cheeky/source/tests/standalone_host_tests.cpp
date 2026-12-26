@@ -35,6 +35,7 @@ std::string snapshot(CheekyHostSnapshotFn get) {
     std::array<char,32768> out{}; require(get(out.data(),static_cast<std::uint32_t>(out.size())),"Host snapshot"); return out.data();
 }
 #include "dcs_software_discovery_tests.inc"
+#include "dcs_menu_switch_tests.inc"
 }
 int main(int argc,char** argv) {
     try {
@@ -52,6 +53,7 @@ int main(int argc,char** argv) {
         for (const auto* name : {L"CheekyFoveatedDLSSHost.dll",L"CheekyFoveatedDLSSRuntime.dll"})
             std::filesystem::copy_file(bin/"CheekyFoveatedDLSS"/name,root/name);
         if(mode.starts_with("startup-time")) { measure_host_start(root,mode.ends_with("-game")); return 0; } // DCS Control
+        if(mode.starts_with("menu-")) { verify_menu_switch(root,mode=="menu-on"); return 0; } // DCS Control
         if(mode.starts_with("startup-")) { verify_software_discovery(root,dx11,mode.ends_with("-late")); return 0; }
         if(!chained_table)std::filesystem::copy_file(bin/"test-fixtures"/"nvngx_dlss.dll",root/"nvngx_dlssnr.dll");
         // Exercise the direct DX11 route here. A separate suite exercises its

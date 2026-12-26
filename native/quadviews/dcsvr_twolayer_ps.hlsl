@@ -10,22 +10,24 @@
 //                  render target view does any sRGB encoding.
 //  focusLayer = 1, the focus: the colour NOT premultiplied, alpha = the fade of the composition exactly
 //                  (ProjectionPS.hlsl: the rounded shape fading to exactly 0 at r = 1, or upstream's rectangle). The
-//                  target is R8G8B8A8_UNORM, not sRGB: the Pimax compositor blends the encoded values, and an sRGB
-//                  focus layer shows as a ring. The bytes must still hold sRGB-encoded colour, and the source is read
-//                  linear when the application's swapchain is sRGB (and the sharpened texture is linear float then):
-//                  encodeSrgb = 1 applies the transfer function here. With a UNORM application swapchain the source
-//                  already holds encoded values: encodeSrgb = 0.
+//                  target is R8G8B8A8_UNORM on the Pimax runtime, not sRGB: its compositor blends the encoded values,
+//                  and an sRGB focus layer shows as a ring there. The bytes must still hold sRGB-encoded colour, and the
+//                  source is read linear when the application's swapchain is sRGB (and the sharpened texture is linear
+//                  float then): encodeSrgb = 1 applies the transfer function here. With a UNORM application swapchain
+//                  the source already holds encoded values: encodeSrgb = 0.
 //
 // Focus alpha convention (dcsvr_two_layers_alpha, Quad Views 0023; dcsvrEdge.z):
 //  0 the above: encoded colour not premultiplied, flags SOURCE_ALPHA | UNPREMULTIPLIED, UNORM target.
 //  1 premultiplied on the encoded values (bytes = encoded colour x alpha), flags SOURCE_ALPHA alone, UNORM target.
 //  2 the same bytes in an R8G8B8A8_UNORM_SRGB target: the pass returns the linear value whose sRGB encoding is the
 //    encoded colour x alpha, so the render target view stores exactly mode 1's bytes in an sRGB swapchain.
+//  3 0's bytes and flags in an R8G8B8A8_UNORM_SRGB target: the opaque focus below on every runtime but Pimax's. OpenXR
+//    has a UNORM swapchain mean linear light: a compositor that goes by it shows 0's encoded bytes too bright.
 // The runtime probe (tools/runtime-probe) measured the Pimax compositor blending every variant on the stored (encoded)
 // values; 1 and 2 are the OpenXR default convention, which needs no UNPREMULTIPLIED handling in the compositor.
 //
 // Opaque focus (dcsvr_two_layers_alpha 3, Quad Views 0024, 0025 and 0031;
-// dcsvrEdge.w = 1, z 0, focus pass only): the focus pass decides the fade, and every
+// dcsvrEdge.w = 1, z 0 or 3, focus pass only): the focus pass decides the fade, and every
 // texel's colour is chosen for the alpha it stores. It computes the composed result over the whole focus rectangle
 // itself: the focus colour as in 0 (edge match tent, Far depth, fill) blended over the
 // periphery image (t3, the source the periphery layer shows) with the composition's fade, focus * a + periphery * (1 - a).
@@ -35,9 +37,11 @@
 // The layer goes out with mode 0's flags, and its alpha is the wide ramp below (0031; 0025 had a thin rim). Where alpha a
 // is between 0 and 1 the colour is chosen so that the runtime's blend over the periphery layer (on the encoded values,
 // as measured) gives the composed colour: P + (C - P) / a, P the periphery, C the composed colour, encoded, a as stored
-// (8 bits). Where a is 0 the colour is the composed one: the periphery layer shows there (the composed colour is the
-// periphery there), and the same colour shows if a display path ever ignores the alpha (the flickering rectangle of
-// mode 0, whose transparent texels hold the focus image). Where a is 1 it is the composed colour too.
+// (8 bits). Frame generation joins the two layers by the same blend (OFXR's foveated_compose.hlsl), whatever the
+// swapchain's format; a runtime that blends linear light shows the ramp of a frame passed through a little brighter
+// where P and C differ. Where a is 0 the colour is the composed one: the periphery layer shows there (the composed
+// colour is the periphery there), and the same colour shows if a display path ever ignores the alpha (the flickering
+// rectangle of mode 0, whose transparent texels hold the focus image). Where a is 1 it is the composed colour too.
 //
 // Why the alpha must change slowly (0031, the thin warm line along all four edges of the focus rectangle in the Pimax
 // screen mirror, absent from its undistorted mirror; flights of 2026-11-22). The runtime's distortion samples each
@@ -92,7 +96,8 @@ cbuffer ConstantBuffer : register(b0) {
     float4 dcsvrDebug; // x the periphery black, y the focus colour outside the fade from t1; band match (0037, focus pass):
                        // z its strength (0 off), w this eye's byte offset in t4
     float4 dcsvrEdge; // edge match: x the share of the fade band (0 off), y k (one periphery texel in focus texels);
-                      // z the focus alpha convention (0 unpremultiplied, 1 premultiplied, 2 premultiplied, sRGB target)
+                      // z the focus alpha convention (0 unpremultiplied, 1 premultiplied, 2 premultiplied, sRGB target,
+                      // 3 unpremultiplied, sRGB target)
                       // w 1: opaque focus (0024), the composed result written by the focus pass
     float4 dcsvrBand; // opaque focus: focus uv -> periphery uv, xy scale, zw offset
     float4 dcsvrFade; // focus fade-in (dcsvr_focus_fade_in, opaque focus): x rendered frames to full (0 off), y z the
@@ -138,6 +143,15 @@ float3 DcsvrSrgbToLinear(float3 c) {
     float3 low = c / 12.92;
     float3 high = pow((c + 0.055) / 1.055, 2.4);
     return float3(c.r <= 0.04045 ? low.r : high.r, c.g <= 0.04045 ? low.g : high.g, c.b <= 0.04045 ? low.b : high.b);
+}
+
+// What the focus pass returns for encoded colour that is stored as it is. For an sRGB target the linear value of the byte
+// a UNORM target would hold: the target's own encoding then gives that byte.
+float3 DcsvrStored(float3 encoded) {
+    [branch] if (dcsvrEdge.z == 3) {
+        return DcsvrSrgbToLinear(round(encoded * 255) / 255);
+    }
+    return encoded;
 }
 
 float4 main(in float4 position : SV_POSITION, in float2 texcoord : PROJ_COORD0, in float3 projectedFocusCoord : PROJ_COORD1) : SV_TARGET {
@@ -271,15 +285,15 @@ float4 main(in float4 position : SV_POSITION, in float2 texcoord : PROJ_COORD0, 
         const float3 composedEncoded = encodeSrgb != 0 ? DcsvrLinearToSrgb(composed) : saturate(composed);
         [branch] if (layerAlpha > 0 && layerAlpha < 1) {
             const float3 peripheryEncoded = encodeSrgb != 0 ? DcsvrLinearToSrgb(periphery.rgb) : saturate(periphery.rgb);
-            return float4(saturate(peripheryEncoded + (composedEncoded - peripheryEncoded) / layerAlpha), layerAlpha);
+            return float4(DcsvrStored(saturate(peripheryEncoded + (composedEncoded - peripheryEncoded) / layerAlpha)), layerAlpha);
         }
-        return float4(composedEncoded, layerAlpha);
+        return float4(DcsvrStored(composedEncoded), layerAlpha);
     }
     float3 rgb = encodeSrgb != 0 ? DcsvrLinearToSrgb(color.rgb) : saturate(color.rgb);
-    [branch] if (dcsvrEdge.z >= 2) {
+    [branch] if (dcsvrEdge.z == 2) {
         return float4(DcsvrSrgbToLinear(rgb * alpha), alpha);
-    } else if (dcsvrEdge.z >= 1) {
+    } else if (dcsvrEdge.z == 1) {
         return float4(rgb * alpha, alpha);
     }
-    return float4(rgb, alpha);
+    return float4(DcsvrStored(rgb), alpha);
 }

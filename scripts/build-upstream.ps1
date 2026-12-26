@@ -13,6 +13,8 @@ $nativeBuild = Join-Path $workspaceRoot ('artifacts/native/' + $Component)
 $nativeOptions = @('-DCMAKE_BUILD_TYPE=Release')
 if ($Component -eq 'cheeky') {
     & (Join-Path $PSScriptRoot 'cheeky-source.ps1') -Force:$Force
+    . (Join-Path $PSScriptRoot 'build-stamp.ps1')
+    Start-BuildStamp 'cheeky'
     # The Python launcher, not plain "python" (on a PC without Python on PATH that is the Store stub): scripts/python.ps1.
     . (Join-Path $PSScriptRoot 'python.ps1')
 }
@@ -58,8 +60,9 @@ if ($Component -eq 'cheeky') {
 # so not part of the fingerprint.
 $testOutput = '(?i)\\(uevr-test-data|standalone-host-tests|runtime-host-test-data|core-discovery-[^\\]*|[^\\]*-\d+-\d+)\\'
 $testFingerprint = Get-NativeTestFingerprint $nativeBuild @((Join-Path $nativeSource 'tests'), (Join-Path $nativeSource 'assets'), (Join-Path $nativeBuild 'CTestTestfile.cmake')) $testOutput
-if (Test-NativeTestsCurrent $nativeBuild $testFingerprint) {
-    if ($Component -eq 'cheeky') { . (Join-Path $PSScriptRoot 'build-stamp.ps1'); Save-BuildStamp 'cheeky' }
+$skipRecord = Join-Path $nativeBuild 'tests-skipped.txt'  # what that pass did not run: the stamp's "skipped" line
+if (($Component -ne 'cheeky' -or (Test-Path -LiteralPath $skipRecord)) -and (Test-NativeTestsCurrent $nativeBuild $testFingerprint)) {
+    if ($Component -eq 'cheeky') { Save-BuildStamp 'cheeky' -Skipped (Get-Content -LiteralPath $skipRecord -Raw).Trim() }
     return
 }
 # ctest runs directly, not through msvc.cmd: cmd would split the exclusion pattern at its '|'. So it passes msvc.cmd's
@@ -80,6 +83,7 @@ function Stop-FailedTests([string]$Message) {
     $kept = Save-FailedTestLogs $Component $nativeBuild $data $testsStarted (Join-Path $workspaceRoot 'artifacts/test-failures')
     throw "$Message$(if ($kept) { " Logs kept in $kept" })"
 }
+$testLines = [Collections.Generic.List[string]]::new()
 foreach ($phase in @(@('-LE', 'alone'), @('-L', 'alone'))) {
     $runOptions = $testOptions + $phase
     if ($phase[0] -eq '-L') {
@@ -88,15 +92,22 @@ foreach ($phase in @(@('-LE', 'alone'), @('-L', 'alone'))) {
     }
     $gate = Get-CtestGateCode $runOptions -Hold
     if ($gate -ne 0) { throw "Native tests not started (quiet-lock gate ${gate}: $(if ($gate -eq 3) { 'the pilot is using the PC' } else { 'the quiet lock was not released in time' }))." }
-    & $ctest @runOptions
+    & $ctest @runOptions | ForEach-Object { Write-Host $_; $testLines.Add("$_") }
     if ($LASTEXITCODE -ne 0) { Stop-FailedTests 'Native tests failed.' }
 }
 if ($Component -eq 'cheeky') {
     # Through msvc.cmd: its gate waits again for a lock taken while the first run was going.
-    & $nativeWrapper ctest --test-dir $nativeBuild --no-tests=error --output-on-failure --parallel 1 -R MixedCalibration
+    & $nativeWrapper ctest --test-dir $nativeBuild --no-tests=error --output-on-failure --parallel 1 -R MixedCalibration | ForEach-Object { Write-Host $_; $testLines.Add("$_") }
     if ($LASTEXITCODE -ne 0) { Stop-FailedTests 'Mixed calibration tests failed.' }
 }
 if ($timingSkip -and @(Get-CtestTimingTests ($testOptions + @('-L', 'alone'))).Count) { return }   # timing tests not run: nothing recorded
+if ($Component -ne 'cheeky') { Save-NativeTestsPassed $nativeBuild $testFingerprint; return }
+# Not run: what ctest skipped, and the tests left out above (every overlay test shows a window). release-gates.ps1 asks for each.
+$notRun = @(Get-TestSkips $testLines) + @(& $nativeWrapper ctest --test-dir $nativeBuild -N --no-tests=error -R '[Oo]verlay' | ForEach-Object { if ($_ -match '^\s*Test\s+#\d+:\s+(\S+)') { "SKIP $($Matches[1]) (excluded)" } })
+if ($LASTEXITCODE -ne 0) { throw 'ctest did not list the tests left out.' }
+$notRun = if ($notRun.Count) { $notRun -join '; ' } else { 'none' }
+if ($notRun -ne 'none') { Write-Warning "Cheeky tests not run, recorded in the build stamp: $notRun" }
+Set-Content -LiteralPath $skipRecord -Value $notRun -Encoding utf8
 Save-NativeTestsPassed $nativeBuild $testFingerprint
 # Built and tested: build-release.ps1 ships the Cheeky DLLs only while their sources match this stamp.
-if ($Component -eq 'cheeky') { . (Join-Path $PSScriptRoot 'build-stamp.ps1'); Save-BuildStamp 'cheeky' }
+Save-BuildStamp 'cheeky' -Skipped $notRun

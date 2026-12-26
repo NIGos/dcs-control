@@ -31,9 +31,15 @@ The components talk to each other in DCS through shared memory; those headers ar
    | Changed | Run |
    |---|---|
    | anything | `pwsh scripts/check.ps1` (6 s; the commit hook runs the part your files need) |
-   | `src/`, `tests/` | `scripts/bootstrap-sdk.ps1` once, then `.tools/dotnet/dotnet.exe run --project tests/DcsVr.Tests -c Release`; before a merge `pwsh scripts/check.ps1 -Build` |
+   | `src/`, `tests/` | `scripts/bootstrap-sdk.ps1` once, then `.tools/dotnet/dotnet.exe run --project tests/DcsVr.Tests -c Release`; some fail without the built layers, see below; before a merge `pwsh scripts/check.ps1 -Build` |
    | `native/<component>` | its build script, which also tests it ([BUILDING](docs/BUILDING.md#build-and-test)) |
    | `scripts/`, `tools/` | the test beside it, `pwsh scripts/test-scripts.ps1 -Only <path>`; all of them: 6 minutes |
+
+   A fresh clone or worktree lacks what the C# tests read of the built layers (`external\quadviews`, `artifacts\native`)
+   and the packages (`.cache\packages`): about 75 tests fail there, most with `Could not find a part of the path`. That is
+   not your change. Compare the names in `artifacts/tests/last-failed.txt` with those of a run before it; `-- --only "<text>"`
+   at the end of the command runs your area alone. The whole suite, [everything built](docs/BUILDING.md#build-and-test), is
+   run here before the merge.
 
 4. Open the pull request against `main`. What needs DCS, a graphics card or an NVIDIA file is run here before the merge.
    A branch is merged, not squashed or rebased: other branches stand on its commits.

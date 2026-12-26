@@ -286,7 +286,8 @@ layer never gave a valid focus FOV. `probe_run.log` says which.
   `peripheral_multiplier`, `focus_multiplier`, the sections (they set the recommended sizes and the focus FOV).
 - Writes its log to `%LOCALAPPDATA%\Quad-Views-Foveated\Quad-Views-Foveated.log`: **the same file an installed Quad
   Views uses**; a probe run replaces its content. Expected lines: `Session is using quad views`, the recommended
-  resolutions, and in two-layer mode `DCSVR two layers: on, ...` then `... focus swapchain WxH format 28`.
+  resolutions, and in two-layer mode `DCSVR two layers: on, ...` then `... focus swapchain WxH format 28` (29, sRGB, with
+  `dcsvr_two_layers_alpha=3` on a runtime whose name does not hold "Pimax").
   `... off for this session, composing as before` = a swapchain was refused and the run measured the composed path.
 
 ### Frame generation (`XR_APILAYER_XRFrameBridge_diagnostic`)

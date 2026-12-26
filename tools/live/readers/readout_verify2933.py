@@ -4,6 +4,7 @@
                                  [--proof] [--item <item>] [--arm-name <arm>]
   py -3 -I readout_verify2933.py --early --arm <run>\\early --item verify2933 [--arm-name verify]     (the rig's watchdog)
   py -3 -I readout_verify2933.py --check-source [--repo <checkout>]      every source literal below is in the repo's source
+                                                                         (a file, or the parts in the folder named like it)
 
 Writes <round>\\readout-verify2933.md and <round>\\readout-verify2933.json ({"item", "verdict", "rows"}). Exit 0 (any
 verdict), 2 on bad arguments. Read only; standard library + readout_block1 / early / exitrule.
@@ -93,6 +94,7 @@ import datetime as dt
 import json
 import os
 import re
+import subprocess
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -424,17 +426,32 @@ def early_check(argv):
 
 
 # ---------------------------------------------------------------------------------------------------- --check-source
-def check_source(repo):
+def source_text(repo, f, commit=''):
+    """The text of a source file and of its parts, the files in the folder named like it (x.h: x/*). None: no such file.
+    With a commit: as that commit has them, whatever the checkout holds."""
+    parts = os.path.splitext(f)[0]
+    if commit:
+        def git(*a):
+            return subprocess.run(['git', '-C', repo, *a], capture_output=True, text=True, encoding='utf-8', errors='replace')
+        names = git('ls-tree', '-r', '-z', '--name-only', commit, '--', f, parts + '/').stdout.split('\0')
+        texts = [git('show', f'{commit}:{n}').stdout for n in names if n] if f in names else []
+    else:
+        def read(p):
+            with open(p, encoding='utf-8', errors='replace') as h:
+                return h.read()
+        p, folder = os.path.join(repo, *f.split('/')), os.path.join(repo, *parts.split('/'))
+        files = [p] + [os.path.join(d, n) for d, _, ns in os.walk(folder) for n in sorted(ns)]
+        texts = [read(x) for x in files] if os.path.isfile(p) else []
+    return '\n'.join(texts) if texts else None
+
+
+def check_source(repo, commit=''):
     """[(row, literal, file, found)] for every literal of ROWS in the repo's source."""
     out = []
     for k, _, _, f, lits in ROWS:
         if not f:
             continue
-        p = os.path.join(repo, *f.split('/'))
-        try:
-            txt = open(p, encoding='utf-8', errors='replace').read()
-        except OSError:
-            txt = None
+        txt = source_text(repo, f, commit)
         for s in lits:
             out.append((k, s, f, txt is not None and s in txt))
     return out

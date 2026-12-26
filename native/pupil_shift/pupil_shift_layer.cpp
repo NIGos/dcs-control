@@ -274,7 +274,7 @@ io::SettingsWatcher ini_watcher(
         return true;
     },
     [](const wchar_t* section, const wchar_t* key, const wchar_t* fallback, wchar_t* out, unsigned size) {
-        GetPrivateProfileStringW(section, key, fallback, out, size, (module_dir + L"PupilShift.ini").c_str());
+        return io::read_ini_key((module_dir + L"PupilShift.ini").c_str(), section, key, fallback, out, size);
     });
 
 // Applies one read of PupilShift.ini (under the main lock): everything of it on the same frame.

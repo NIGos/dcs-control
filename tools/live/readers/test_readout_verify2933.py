@@ -1,7 +1,7 @@
 """Synthetic test of readout_verify2933.py (no flight): a fake verify start with the lines as r10/integ writes them, then one
 broken copy per check (each must FAIL its own row and the verdict), the --early watchdog and --check-source.
   py -3 -I test_readout_verify2933.py"""
-import contextlib, datetime as dt, io, json, os, shutil, sys, tempfile
+import contextlib, datetime as dt, io, json, os, shutil, subprocess, sys, tempfile
 
 os.environ['DCSC_DCS_VERSION'] = '2.9.33.31054'  # the fixtures are of 2.9.33
 os.environ['DCSC_EXIT_SYSTEM'] = '0'      # exitrule: no machine-wide CrashDumps / WER reads in the synthetic tests
@@ -199,6 +199,26 @@ def main():
             with contextlib.redirect_stdout(out):
                 rc = rv.main(['--early', '--arm', d, '--item', 'verify2933', '--arm-name', 'verify'])
             check(rc == want, f'--early {tag}: exit {want}', out.getvalue())
+        # a source file cut into parts: x.h and x/*.inc, on disk and at a commit
+        src = os.path.join(tmp, 'src'); os.makedirs(os.path.join(src, 'a', 'x', 'deep'))
+        for n, t in (('a/x.h', 'head text'), ('a/x/part.inc', 'part text'), ('a/x/deep/more.inc', 'deep text'), ('a/xy.h', 'another file')):
+            with open(os.path.join(src, *n.split('/')), 'w') as h:
+                h.write(t)
+        def git(*a):
+            return subprocess.run(['git', '-C', src, '-c', 'user.name=test', '-c', 'user.email=test@example.invalid', '-c', 'core.hooksPath=none', *a], capture_output=True, text=True, check=True).stdout.strip()
+        git('init', '-q'); git('add', '.'); git('commit', '-qm', 'one'); one = git('rev-parse', 'HEAD')
+        on_disk, at_one = rv.source_text(src, 'a/x.h'), rv.source_text(src, 'a/x.h', one)
+        check(all(w in t for t in (on_disk, at_one) for w in ('head text', 'part text', 'deep text')), 'source: a file and its parts', repr((on_disk, at_one)))
+        check('another file' not in on_disk + at_one, 'source: no other file')
+        shutil.rmtree(os.path.join(src, 'a', 'x'))
+        check('part text' in rv.source_text(src, 'a/x.h', one) and 'part text' not in rv.source_text(src, 'a/x.h'), 'source: a commit is read as it was, not as the checkout is')
+        check(rv.source_text(src, 'a/gone.h') is None and rv.source_text(src, 'a/gone.h', one) is None and rv.source_text(src, 'a/x.h', 'f' * 40) is None,
+              'source: no file, or no such commit, is no text')
+        here = os.path.normpath(os.path.join(HERE, '..', '..', '..'))
+        if os.path.exists(os.path.join(here, 'native', 'dcsqvcull')):   # not in the working folder of the flights
+            import readout_verify_r12 as r12
+            miss = [(k, s) for k, s, _, ok in r12.check_source(here) if not ok]
+            check([k for k, _ in miss] == ['analysed_rva'], 'source: the literals of the verify flight are in this checkout, in the parts too', repr(miss))
         # --check-source against the r10 checkout (skipped when it is not on this machine)
         if os.path.isdir(rv.REPO_DEFAULT):
             out = io.StringIO()
