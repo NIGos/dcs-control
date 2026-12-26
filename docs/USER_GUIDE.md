@@ -34,7 +34,7 @@
 - **Light fixes.** City lights, stars and sun glare look the same inside and outside the Quad Views focus area. They correct a bug in DCS and are on by default. See [Light fixes](#light-fixes).
 - **More headsets.** Quad Views, frame generation and DLSS 5 also run on a [SteamVR headset](#steamvr-headset), such as a Bigscreen Beyond, Valve Index, HTC Vive or PlayStation VR2, and on a Quest or Rift with [Meta Quest (Link)](#meta-quest-link). Both are **experimental**.
 - **DLSS 5 model.** With version 310.9 of the DLSS 5 file, **Faster** takes about 40 to 45% less graphics card time than **Original**. See [DLSS 5](#dlss-5).
-- **Less video memory.** **Low-memory frame generation** saves up to about 2 GB, and **Unload the menu hangar** removes DCS's VR menu hangar while you fly. See [Flight helpers](#flight-helpers).
+- **Less video memory.** **Low-memory frame generation** saves up to about 2 GB, and **Unload the menu hangar** removes DCS's VR menu hangar while you fly. See [Flight helpers](#flight-helpers). On AMD graphics cards, the multi-threaded shadows and G-buffer use far less.
 - **Focus area.** **Move focus with head angle** shifts a fixed focus area as you turn or tilt your head, and **From Pimax Play** also takes over the position you set there. See [Quad Views](#quad-views).
 - **The manual in the app.** The **?** next to a page's title opens it at the section about that page.
 
@@ -299,7 +299,7 @@ The gains of single parts don't add up: the slower of processor and graphics car
 
 Each part looks for the DCS code it needs and stays off when it does not find it, for example after a DCS update. DCS then does that work as usual. When the graphics card is the slower one, the multi-threaded parts step back by themselves.
 
-- **The key in flight** (Alt+Shift+F11; AltGr+Shift+F11 works too) turns all parts off and on: one beep for off, two for on. **Key beeps** turns the sounds off.
+- **The key in flight** (Alt+Shift+F11) turns all parts off and on: one beep for off, two for on. **Key beeps** turns the sounds off.
 - **Status in DCS** says whether DCS loaded the module and which parts run. While shaders are being prepared it shows how far it is (see [the FAQ](#engine-opt-warming-up)).
 - **Prepare shaders in the main menu** (on) does that work after a DCS or app update while you are still in the menu. **Shader compile threads** sets how many threads it uses. **Clear cache** deletes the prepared shaders (only while DCS is closed).
 
@@ -314,7 +314,7 @@ DCS goes first while you fly. Off by default, and undone when DCS exits.
 - **DCS priority**: Above normal (default), Normal or High. High can leave too little processor time for sound, input and headset services.
 - **Move Pimax services** keeps them off the main DCS cores.
 - **Move background apps** runs the programs in your list, such as browsers or OneDrive, on slower cores at lower priority. It also moves Razer programs and SimHaptic off the cores DCS renders on, with their priority unchanged, where the processor has enough other cores.
-- **Administrator rights** lets it move system services too, and SimHaptic when it runs as administrator. Windows asks at launch. DCS still runs under your user account.
+- **Administrator rights** lets it move system services too, and SimHaptic when it runs as administrator. Windows asks at launch. DCS still runs under your user account. Turn it on only on a PC whose programs you trust: any program of your Windows account could change the helper it starts.
 - **At launch on this PC** shows the plan before you launch: which programs, which cores and what needs administrator rights.
 
 DCS needs to have run once on this PC, because the ranking of the cores comes from its log. Until then only DCS's priority changes.
@@ -422,9 +422,8 @@ When the graphics card is still busy as the next frame comes in, that frame wait
 
 ![Generated picture](screenshots/framegen-image-quality.png)
 
-- The **Helmet symbols** setting reduces double images on displays such as the Apache’s IHADSS, the A-10C II’s HMCS and the OH-58D’s ODA during head turns. It works with **Sharp HUD on or off**. **Best** (default) covers the whole sharp area of Quad Views. **Faster** saves video memory but can occasionally cut off symbols at the edge of the sharp area during fast head turns. With **Off**, symbols can double in head turns. A change applies at the next DCS start.
-- **Sharp HUD** (off by default): a sharper HUD in fast motion. About 0.15 ms per frame and 160 MB of video memory. The symbols move at the rate DCS draws them, about 20 times a second.
-- Helmet symbols and Sharp HUD need **Color Grading** off in DCS's graphics settings, and Anti-aliasing on DLAA, DLSS or off. The helmets of the A-10C II and OH-58D also work with Color Grading.
+- The **Helmet symbols** setting reduces double images on displays such as the Apache’s IHADSS, the A-10C II’s HMCS and the OH-58D’s ODA during head turns. It works with **Sharp HUD on or off**. **Best** (default) covers the whole sharp area of Quad Views. **Faster** saves video memory but can occasionally cut off symbols at the edge of the sharp area during fast head turns. With **Off**, symbols can double in head turns. The setting needs **MSAA** off in DCS, and **Color Grading** too except on the A-10C II and the OH-58D. A change applies at the next DCS start.
+- **Sharp HUD** (off by default): a sharper HUD in fast motion. About 0.15 ms per frame and 160 MB of video memory. The symbols move at the rate DCS draws them, about 20 times a second. It needs **Color Grading** and **MSAA** off in DCS.
 - **Smooth mouse cursor** (off): the cursor moves at the headset's rate. Where you click does not change.
 
 **DCS frame limit**
@@ -458,7 +457,7 @@ NVIDIA's neural rendering of light and materials. With Quad Views it works on th
 
 **RTX 20, 30 and 40 cards.** NVIDIA's file runs on RTX 50 cards only. Community patches make it run on older RTX cards, and DCS Control accepts such a file when you choose it with **Browse**. It is not NVIDIA's release: use it at your own risk. On an RTX 50 card use NVIDIA's original file.
 
-- **DLSS 5 area**: the whole focus area, or its central 90, 80, 70 or 50%. This decides most of the cost. On an RTX 5090 at full resolution the model **Original** takes about 11 ms per frame for both eyes on the whole area, and about 5 ms on its central 50%.
+- **DLSS 5 area**: the whole focus area, or its central 90, 80, 70 or 50%. This decides most of the cost. On an RTX 5090 at full resolution the whole area takes about 11 ms per frame for both eyes with the model **Original** and about 6 ms with **Faster**; its central 50% takes about 5 and 3 ms. The page shows the time of each choice for your model.
 - **Working scale**: lower values reduce load and detail.
 - **Model** (with version 310.9): **Faster** (default) takes about 40 to 45% less graphics card time. **Original** is the model of version 310.8 and changes the picture more.
 - **Intensity**: 1 is full strength. Lowering it does not save time. **Style**: Standard, Natural or Cinematic.
@@ -489,7 +488,7 @@ Color correction in the headset. Off by default, about 0.05–0.1 ms per frame.
 - **Panel color correction**: for oversaturated colors on Crystal Super panels. Use this correction or Pimax's, not both.
 - The **Color mode key** (none set; Alt+Shift+F9 is free) goes through Off, Fix and Enhanced.
 
-Turn off **Color Grading** in DCS's graphics settings to use Fix or Enhanced. The effects under Color and vision, and Far depth, don't work with **MSAA**: set Anti-aliasing in DCS to DLAA, DLSS or off.
+Turn off **Color Grading** in DCS's graphics settings to use Fix or Enhanced. The effects under Color and vision, Far depth, Helmet symbols and Sharp HUD don't work with **MSAA**: set Anti-aliasing in DCS to DLAA, DLSS or off.
 
 ### Light fixes
 
@@ -574,9 +573,11 @@ Launch DCS sets DCS's **Speaker layout** to **Stereo** while it is on. Don't use
 | **Alt+Shift+F6** | 3D headphone audio |
 | **Ctrl+Alt+F11** | Starts or stops the test suite (fixed) |
 
-Click a key, then press the new one. Esc cancels, Backspace clears. Keys need Ctrl, Alt or Shift, except F-keys, Pause, Scroll Lock, Insert, Home, End, Page Up and Page Down. AltGr counts as Alt. Shift together with Ctrl or Alt works whatever window is in front, simpler keys and joystick buttons only while DCS is. A combination DCS uses by default is accepted with a note. Ctrl+Alt with F8 to F12, Page Up or Page Down is reserved.
+Click a key, then press the new one. Esc cancels, Backspace clears. Keys need Ctrl, Alt or Shift, except F-keys, Pause, Scroll Lock, Insert, Home, End, Page Up and Page Down. A combination DCS uses by default is accepted with a note. Ctrl+Alt with F8 to F12, Page Up or Page Down is reserved.
 
 The **headset panel key** and the **frame generation key** can be a joystick or HOTAS button. Of two identical sticks, the first one works.
+
+**AltGr** counts as Alt. A key with Shift and Ctrl or Alt also works while another window, such as a kneeboard, is in front of DCS. Any other key you choose, and a joystick button, work only with DCS in front.
 
 The **frame generation key** offers only the modes the flight allows. A flight that cannot change its multiplier has Native and its fixed one. A new key applies at the next DCS start. Match refresh then sets DCS's frame limit to the full refresh rate, so Native is not held at half.
 
@@ -623,7 +624,7 @@ A preset is a named copy of all your settings: one for day flying, one for night
 
 ### VR add-ons
 
-Other programs that add to VR in every game, such as OpenKneeboard, OpenXR Toolkit, XRNeckSafer or motion compensation, and whether each works with your settings. **Off for DCS** turns one off only when DCS starts from DCS Control; other games keep it. It shows only for programs that allow this. **Keep VectorXR head rotation** is explained in [VectorXR head rotation](#vectorxr-head-rotation).
+Other programs that add to VR in every game, such as OpenKneeboard, OpenXR Toolkit, XRNeckSafer or motion compensation, and whether each works with your settings. **Off for DCS** turns one off only when DCS starts from DCS Control; other games keep it. It shows only for programs that allow this. An OpenXR frame generation (OFXR) of your own stays off for DCS, except with **Optimizations only**; use **Frame generation** under Picture instead. **Keep VectorXR head rotation** is explained in [VectorXR head rotation](#vectorxr-head-rotation).
 
 ### Help
 

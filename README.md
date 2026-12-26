@@ -130,7 +130,7 @@ More answers: [Troubleshooting and FAQ](docs/USER_GUIDE.md#troubleshooting-and-f
 
 ## What's new
 
-**New in 0.8.2:** city lights, stars and sun glare look the same across the whole Quad Views picture, DLSS 5 has a faster model, and SteamVR headsets and Meta Quest (Link) get the VR features. Frame generation can use up to about 2 GB less video memory, and the manual opens inside the app.
+**New in 0.8.2:** city lights, stars and sun glare look the same across the whole Quad Views picture, DLSS 5 has a faster model, and SteamVR headsets and Meta Quest (Link) get the VR features. Frame generation can use up to about 2 GB less video memory, Engine Optimizations far less on AMD graphics cards, and the manual opens inside the app.
 
 **0.8.1** put the video tour on the Help page.
 
@@ -149,7 +149,7 @@ If it saves you some frames and you'd like to buy me a coffee: [ko-fi.com/nigos]
 DCS Control's own code is licensed under the GNU General Public License v3.0 or later ([LICENSE](LICENSE)). It builds on other people's work, each under its own licence:
 
 - **Quad-Views-Foveated** by mbucchia (MIT)
-- **CheekyFoveatedDLSS** (GPL-3.0), with local changes for the Quad Views focus views
+- **CheekyFoveatedDLSS** (GPL-3.0), with local changes
 - **OFXR Bridge** by tig3rmast3r and the **djules75 fork** (LGPL-3.0-or-later), with local patches
 - **Sboys CustomHeadsetOpenVR** (GPL-2.0 source; downloaded from its official release, not bundled)
 - **AMD FidelityFX SDK** (MIT), **Microsoft .NET** and the **WebView2 SDK**
