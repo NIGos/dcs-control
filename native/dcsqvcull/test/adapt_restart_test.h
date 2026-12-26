@@ -18,9 +18,11 @@ struct Trace {
 };
 inline bool Usable(float v) { return v > 1e-6f && v < 1e6f; }
 
-// A mission's first frames, `frames` of them, 1 / fps apart: DCS's luminance is dcs(seconds). The first one is the reset.
+// A mission's first frames, 1 / fps apart: DCS's luminance is dcs(seconds). The first one is the reset. The state of
+// every frame is copied into `log` and read once at the end: a wait per frame takes minutes on a loaded PC.
 struct Sim {
   Rig& r;
+  ID3D11Buffer* log = nullptr;
   double fps = 45;
   bool quad = true;
   float peri = 0.056f, focus = 0.18f;  // the meters (focus 0: view 2 does not run)
@@ -44,12 +46,24 @@ struct Sim {
     c->Dispatch(1, 1, 1);
     if (quad && focus > 0) Word(cpass::kStFocus, focus);
     if (!t) return;
-    const std::vector<float> st = cmtest::ReadState(r);
-    const uint32_t valid = reinterpret_cast<const uint32_t*>(st.data())[cpass::kStValid / 4];
+    const D3D11_BOX box{0, 0, 0, kWords * 4, 1, 1};
+    c->CopySubresourceRegion(log, 0, static_cast<UINT>(t->dcs.size()) * kWords * 4, 0, 0, r.obj.state, 0, &box);
     t->dcs.push_back(dcs);
-    t->valid.push_back(valid);
-    t->shown.push_back(valid == 1 ? st[cpass::kStAdapted / 4] : dcs);  // as the tone map's shader
-    t->target.push_back(st[cpass::kStTarget / 4]);
+  }
+  static constexpr UINT kWords = 4, kFrames = 2048;  // the state's words of a frame (up to kStTarget), frames in the log
+  // What the frames of `t` left in the log.
+  void Read(Trace& t) {
+    const size_t n = t.dcs.size();
+    t.valid.assign(n, 0), t.shown = t.target = t.dcs;
+    D3D11_MAPPED_SUBRESOURCE m{};
+    if (n > kFrames || FAILED(r.ctx->Map(log, 0, D3D11_MAP_READ, 0, &m))) return;  // (never valid: the checks fail)
+    for (size_t i = 0; i < n; ++i) {
+      const float* st = static_cast<const float*>(m.pData) + i * kWords;
+      t.valid[i] = reinterpret_cast<const uint32_t*>(st)[cpass::kStValid / 4];
+      if (t.valid[i] == 1) t.shown[i] = st[cpass::kStAdapted / 4];  // as the tone map's shader
+      t.target[i] = st[cpass::kStTarget / 4];
+    }
+    r.ctx->Unmap(log, 0);
   }
   void Word(UINT at, float v) {
     const D3D11_BOX box{at, 0, 0, at + 4, 1, 1};
@@ -61,9 +75,10 @@ struct Sim {
     for (int i = 0; i < 20; ++i) Frame(dcs, 0, nullptr);
   }
   template <class F>
-  Trace Run(double seconds, F dcs) {
+  Trace Run(double seconds, F dcs, float reset = 1) {
     Trace t;
-    for (int i = 0; i <= static_cast<int>(seconds * fps); ++i) Frame(dcs(i / fps), i == 0 ? 1.0f : 0.0f, &t);
+    for (int i = 0; i <= static_cast<int>(seconds * fps); ++i) Frame(dcs(i / fps), i == 0 ? reset : 0.0f, &t);
+    Read(t);
     return t;
   }
   double Factor() const { return quad && focus > 0 ? std::pow(focus / peri, p.meterFocus) : 1.0; }
@@ -131,13 +146,15 @@ inline double Late(const Trace& t, const std::vector<float>& shown, double to, d
 
 inline void Run() {
   Rig r;
-  if (!cmtest::MakeRig(r)) {
+  Sim s{r};
+  D3D11_BUFFER_DESC ld{};
+  ld.ByteWidth = Sim::kFrames * Sim::kWords * 4, ld.Usage = D3D11_USAGE_STAGING, ld.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+  if (!cmtest::MakeRig(r) || FAILED(r.dev->CreateBuffer(&ld, nullptr, &s.log))) {
     Check(false, "adaptation restart: WARP rig");
     r.Release();
     return;
   }
   const float inf = std::numeric_limits<float>::infinity();
-  Sim s{r};
   // Unusable for a second, then 1e5 falling to 0.03 within 6 s, then steady; with the focus view's meter and without it
   // (that wait ends after 8 frames and must not end this one), and the same seconds at any frame rate.
   for (const auto& [focus, fps] : {std::pair{true, 45.0}, std::pair{false, 45.0}, std::pair{true, 30.0}, std::pair{true, 120.0}}) {
@@ -171,11 +188,11 @@ inline void Run() {
   }
   {  // Frozen: huge, or far too low and then huge (a value that stands still has not settled when it is this far off).
     s.Before();
-    const Trace a = s.Run(9, [](double x) { return x < 3 ? 2e5f : Dcs(2e5, 0.18, 4, x - 3); });
+    const Trace a = s.Run(22, [](double x) { return x < 16 ? 2e5f : Dcs(2e5, 0.18, 4, x - 16); });
     s.Before();
     const Trace b = s.Run(9, [](double x) { return x < 1 ? 0.001f : Dcs(4e5, 0.18, 4, x - 1); });
-    Check(a.FirstValid() > 3 * 45 + 100 && Follows(a, 0.1) && b.FirstValid() > 45 + 100 && Follows(b, 0.1),
-          "adaptation restart: a value that stands still far from the scene's meter is not taken");
+    Check(a.FirstValid() > 16 * 45 + 100 && Follows(a, 0.1) && b.FirstValid() > 45 + 100 && Follows(b, 0.1),
+          "adaptation restart: a value that stands still far from the scene's meter is not taken, however long");
     Sim n = s;  // night: DCS's value stands far above the meter for good
     n.peri = 5e-5f, n.focus = 2e-5f;
     n.Before();
@@ -193,15 +210,63 @@ inline void Run() {
     s.Before(0.18f);
     s.Frame(0.19f, 2, &t);
     s.Frame(0.21f, 0, &t);
+    s.Read(t);
     Check(t.valid[1] == 1 && std::fabs(std::log(t.shown[1] / (0.21 * s.Factor()))) < 1e-3,
           "adaptation restart: a mode switch in flight does not wait");
     Trace w;
     s.Before();
     for (int i = 0; i < 9 * 45; ++i) s.Frame(Dcs(1e5, 0.18, 4, i / 45.0), i == 0 ? 1.0f : i == 60 ? 2.0f : 0.0f, &w);
+    s.Read(w);
     Check(w.FirstValid() > 100 && Follows(w, 0.1), "adaptation restart: new parameters during the wait do not end it");
   }
+  // The F10 map opened after a gap, as logged: 0.00349 for seconds, a huge value, then the map's own. The meters are two
+  // the logs hold with that 0.00349: the nearest to it (it is 0.51 of the first) and the ones of its longest stand.
+  struct Map {
+    float peri, focus;
+    double stand, to;
+  };
+  for (const Map& m : {Map{0.00689f, 0.00618f, 11.6, 0.0187}, Map{0.0263f, 0.0197f, 17, 0.0379}}) {
+    Sim q = s;
+    q.peri = m.peri, q.focus = m.focus;
+    const auto dcs = [&](double x) {
+      return x < m.stand ? 0.00349f : x < m.stand + 0.5 ? inf : Dcs(1e6 * (1 - 1e-6), m.to, 3.55, x - m.stand - 0.5);
+    };
+    q.Before();
+    const Trace t = q.Run(m.stand + 9, dcs, 3);
+    printf("     (0.00349 for %.1f s at the meter %.5f: ours taken at %.2f s, DCS's settled at %.2f s)\n", m.stand, m.peri,
+           t.FirstValid() / q.fps, Settled(t, m.to) / q.fps);
+    Check(Follows(t, 0.1) && Late(t, t.shown, m.to, q.fps) < 0.3,
+          "adaptation restart: the F10 map's low value is not taken, however long it stands");
+    // Taken as ours before the gap already (the map opened without one): after the gap it is no scene that goes on.
+    q.Before();
+    for (int i = 0; i < 90; ++i) q.Frame(0.00349f, 0, nullptr);
+    const Trace g = q.Run(m.stand + 9, dcs, 3);
+    Check(Follows(g, 0.1) && Late(g, g.shown, m.to, q.fps) < 0.3,
+          "adaptation restart: nor when it was there before the gap");
+  }
+  {  // A gap in flight (reset 3), DCS's value as before: at once, as ever. Another value: when it has settled.
+    s.Before(0.18f);
+    const Trace same = s.Run(1, [](double) { return 0.19f; }, 3);
+    s.Before(0.18f);
+    const Trace other = s.Run(1, [](double) { return 0.3f; }, 3);
+    Check(same.valid[1] == 1 && std::fabs(std::log(same.shown[1] / (0.19 * s.Factor()))) < 1e-3 && other.FirstValid() == 3,
+          "adaptation restart: a stall in flight does not wait, unless DCS's value has changed");
+    Trace w;  // a gap while the wait is still on
+    s.Before();
+    for (int i = 0; i < 9 * 45; ++i) s.Frame(Dcs(1e5, 0.18, 4, i / 45.0), i == 0 ? 1.0f : i == 60 || i == 100 ? 3.0f : 0.0f, &w);
+    s.Read(w);
+    Check(w.FirstValid() > 100 && Follows(w, 0.1), "adaptation restart: a gap during the wait does not end it");
+  }
+  {  // Fix with eye adaptation (no MeterFocus): the same guard, on the same periphery meter.
+    Sim q = s;
+    q.p = cgrade::FixDefaults();
+    q.p.adaptBright = 0.4, q.p.adaptDark = 1.5;
+    q.Before();
+    const Trace t = q.Run(10, [&](double x) { return x < 0.3 ? 0.00068f : x < 0.8 ? inf : Dcs(1e6 * (1 - 1e-6), 0.18, 3.55, x - 0.8); });
+    Check(Follows(t, 0.1) && Late(t, t.shown, 0.18, q.fps) < 0.3, "adaptation restart: Fix with eye adaptation waits as well");
+  }
   for (const Flight& f : kFlights) {
-    Sim q{r};
+    Sim q = s;
     q.quad = f.quad, q.peri = f.peri, q.focus = f.focus;
     q.Before();
     // A second over 1e6 first, as the logs show ("valid 0" at the reset).
@@ -220,6 +285,7 @@ inline void Run() {
   ID3D11UnorderedAccessView* none = nullptr;
   r.ctx->CSSetUnorderedAccessViews(0, 1, &none, nullptr);
   r.ctx->CSSetShader(nullptr, nullptr, 0);
+  s.log->Release();
   r.Release();
 }
 
