@@ -1129,7 +1129,9 @@ if(WIN32 AND XRFG_BUILD_LAYER)
         foreach(mode quad stereo)
             add_test(NAME xrfg_layer_bare_views_${mode} COMMAND xrfg_layer_bare_views_tests
                 $<TARGET_FILE:XR_APILAYER_XRFrameBridge_diagnostic> ${mode})
-            set_tests_properties(xrfg_layer_bare_views_${mode} PROPERTIES TIMEOUT 60)
+            # Under 1 s; on a PC with every core taken every wait for WARP is
+            # slow and it takes half a minute.
+            set_tests_properties(xrfg_layer_bare_views_${mode} PROPERTIES TIMEOUT 180)
         endforeach()
         # DCS Control (0066): ofxr_bridge.ini's optical flow keys rewritten
         # while generation runs (D3D12 on WARP, the D3D11 bridge, DCS's

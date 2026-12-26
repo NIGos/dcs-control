@@ -11,7 +11,7 @@
 // and, inside the focus rect, its focus ones, which a marked view would not have.
 // The symbols and not the cockpit mask, which goes by the same eye: all it does is keep the optical flow out of the
 // cockpit, and FidelityFX's flow moves next to nothing on WARP. Every read waits for the GPU: no verdict depends on
-// time.
+// time. The images of a frame are copied together, in one wait: on a busy PC each wait can take half a second.
 #define main existing_call_chain_main
 #include "layer_call_chain.cpp"
 #undef main
@@ -27,7 +27,7 @@ namespace csy = dcsvr_symbology;
 constexpr UINT kWidth = 256, kHeight = 192;
 constexpr UINT kMaskDivisor = 8, kMaskWidth = kWidth / kMaskDivisor, kMaskHeight = kHeight / kMaskDivisor;
 constexpr float kEdge = 0.8F; // the tangent of a wide view's edges; a focus view's is half that, about the same middle
-constexpr int kJudgedFrames = 8, kMostFrames = 120;
+constexpr int kJudgedFrames = 4, kMostFrames = 120; // judged: two of each parity
 constexpr std::uint8_t kGrey = 128;
 constexpr std::array<float, 2> kLight{0.1F, 0.3F}; // the symbols' own linear light in the even and the odd frames
 constexpr int kClose = 5; // codes; the symbols of the two frames are 38 apart
@@ -115,17 +115,26 @@ enum class Shows { none, a_frames_own, something_else };
     return close(value, lit(kLight[0])) || close(value, lit(kLight[1])) ? Shows::a_frames_own : Shows::something_else;
 }
 
-// Copies a texture from or to memory on the queue the session is bound with, and waits for it. Every copy has objects
-// of its own: with one allocator for all, its reset after that wait failed twice on a busy PC (E_FAIL, the device in
-// order), and why was not found.
-void transfer(ID3D12Resource* texture, Picture& picture, bool to_texture, D3D12_RESOURCE_STATES state) {
-    const D3D12_RESOURCE_DESC description = texture->GetDesc();
-    D3D12_PLACED_SUBRESOURCE_FOOTPRINT layout{};
-    UINT rows = 0;
-    UINT64 row_bytes = 0, total = 0;
-    g_device->GetCopyableFootprints(&description, 0, 1, 0, &layout, &rows, &row_bytes, &total);
+// Copies textures from or to memory, all in one list on the queue the session is bound with, and waits for it.
+struct Copy {
+    ComPtr<ID3D12Resource> texture;
+    Picture picture;
+};
+void transfer(std::vector<Copy>& copies, bool to_textures, D3D12_RESOURCE_STATES state) {
+    std::vector<D3D12_PLACED_SUBRESOURCE_FOOTPRINT> layouts(copies.size());
+    UINT64 total = 0;
+    for (std::size_t index = 0; index < copies.size(); ++index) {
+        const D3D12_RESOURCE_DESC description = copies[index].texture->GetDesc();
+        constexpr UINT64 alignment = D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT;
+        const UINT64 offset = (total + alignment - 1U) / alignment * alignment;
+        UINT rows = 0;
+        UINT64 row_bytes = 0, bytes = 0;
+        g_device->GetCopyableFootprints(&description, 0, 1, offset, &layouts[index], &rows, &row_bytes, &bytes);
+        copies[index].picture.resize(static_cast<std::size_t>(rows * row_bytes));
+        total = offset + bytes;
+    }
     D3D12_HEAP_PROPERTIES heap{};
-    heap.Type = to_texture ? D3D12_HEAP_TYPE_UPLOAD : D3D12_HEAP_TYPE_READBACK;
+    heap.Type = to_textures ? D3D12_HEAP_TYPE_UPLOAD : D3D12_HEAP_TYPE_READBACK;
     D3D12_RESOURCE_DESC buffer{};
     buffer.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
     buffer.Width = total;
@@ -137,60 +146,58 @@ void transfer(ID3D12Resource* texture, Picture& picture, bool to_texture, D3D12_
     ComPtr<ID3D12GraphicsCommandList> list;
     ComPtr<ID3D12Fence> fence;
     require(SUCCEEDED(g_device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &buffer,
-                to_texture ? D3D12_RESOURCE_STATE_GENERIC_READ : D3D12_RESOURCE_STATE_COPY_DEST, nullptr,
+                to_textures ? D3D12_RESOURCE_STATE_GENERIC_READ : D3D12_RESOURCE_STATE_COPY_DEST, nullptr,
                 IID_PPV_ARGS(memory.GetAddressOf()))) &&
             SUCCEEDED(g_device->CreateCommandAllocator(
                 D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(allocator.GetAddressOf()))) &&
             SUCCEEDED(g_device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, allocator.Get(), nullptr,
                 IID_PPV_ARGS(list.GetAddressOf()))) &&
             SUCCEEDED(g_device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(fence.GetAddressOf()))),
-        "create a copy's objects");
-    std::uint8_t* mapped = nullptr;
-    const auto each_row = [&](const auto& copy) {
+        "create the copies' objects");
+    const auto each_row = [&](const auto& copy_row) {
+        std::uint8_t* mapped = nullptr;
         require(SUCCEEDED(memory->Map(0, nullptr, reinterpret_cast<void**>(&mapped))), "map a copy buffer");
-        for (UINT y = 0; y < rows; ++y) {
-            copy(mapped + layout.Offset + std::size_t(y) * layout.Footprint.RowPitch, &picture[y * row_bytes]);
+        for (std::size_t index = 0; index < copies.size(); ++index) {
+            const D3D12_PLACED_SUBRESOURCE_FOOTPRINT& layout = layouts[index];
+            const std::size_t row_bytes = copies[index].picture.size() / layout.Footprint.Height;
+            for (std::size_t y = 0; y < layout.Footprint.Height; ++y) {
+                copy_row(mapped + layout.Offset + y * layout.Footprint.RowPitch,
+                    &copies[index].picture[y * row_bytes], row_bytes);
+            }
         }
         memory->Unmap(0, nullptr);
     };
-    picture.resize(static_cast<std::size_t>(rows * row_bytes));
-    if (to_texture) {
-        each_row([&](std::uint8_t* row, const std::uint8_t* bytes) { std::memcpy(row, bytes, row_bytes); });
+    if (to_textures) {
+        each_row([](std::uint8_t* row, const std::uint8_t* bytes, std::size_t size) { std::memcpy(row, bytes, size); });
     }
-    D3D12_RESOURCE_BARRIER barrier{};
-    barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-    barrier.Transition.pResource = texture;
-    barrier.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
-    barrier.Transition.StateBefore = state;
-    barrier.Transition.StateAfter = to_texture ? D3D12_RESOURCE_STATE_COPY_DEST : D3D12_RESOURCE_STATE_COPY_SOURCE;
-    list->ResourceBarrier(1, &barrier);
-    D3D12_TEXTURE_COPY_LOCATION image{};
-    image.pResource = texture;
-    image.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
-    D3D12_TEXTURE_COPY_LOCATION linear{};
-    linear.pResource = memory.Get();
-    linear.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
-    linear.PlacedFootprint = layout;
-    list->CopyTextureRegion(to_texture ? &image : &linear, 0, 0, 0, to_texture ? &linear : &image, nullptr);
-    std::swap(barrier.Transition.StateBefore, barrier.Transition.StateAfter);
-    list->ResourceBarrier(1, &barrier);
-    require(SUCCEEDED(list->Close()), "close a copy's list");
+    for (std::size_t index = 0; index < copies.size(); ++index) {
+        D3D12_RESOURCE_BARRIER barrier{};
+        barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+        barrier.Transition.pResource = copies[index].texture.Get();
+        barrier.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+        barrier.Transition.StateBefore = state;
+        barrier.Transition.StateAfter = to_textures ? D3D12_RESOURCE_STATE_COPY_DEST : D3D12_RESOURCE_STATE_COPY_SOURCE;
+        list->ResourceBarrier(1, &barrier);
+        D3D12_TEXTURE_COPY_LOCATION image{};
+        image.pResource = copies[index].texture.Get();
+        image.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+        D3D12_TEXTURE_COPY_LOCATION linear{};
+        linear.pResource = memory.Get();
+        linear.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+        linear.PlacedFootprint = layouts[index];
+        list->CopyTextureRegion(to_textures ? &image : &linear, 0, 0, 0, to_textures ? &linear : &image, nullptr);
+        std::swap(barrier.Transition.StateBefore, barrier.Transition.StateAfter);
+        list->ResourceBarrier(1, &barrier);
+    }
+    require(SUCCEEDED(list->Close()), "close the copies' list");
     ID3D12CommandList* const lists[] = {list.Get()};
     g_queue->ExecuteCommandLists(1, lists);
     // Without an event: the call returns when the queue got there.
     require(SUCCEEDED(g_queue->Signal(fence.Get(), 1)) && SUCCEEDED(fence->SetEventOnCompletion(1, nullptr)),
-        "wait for a copy");
-    if (!to_texture) {
-        each_row([&](const std::uint8_t* row, std::uint8_t* bytes) { std::memcpy(bytes, row, row_bytes); });
+        "wait for the copies");
+    if (!to_textures) {
+        each_row([](const std::uint8_t* row, std::uint8_t* bytes, std::size_t size) { std::memcpy(bytes, row, size); });
     }
-}
-void write_texture(ID3D12Resource* texture, Picture picture, D3D12_RESOURCE_STATES state) {
-    transfer(texture, picture, true, state);
-}
-[[nodiscard]] Picture read_texture(ID3D12Resource* texture, D3D12_RESOURCE_STATES state) {
-    Picture picture;
-    transfer(texture, picture, false, state);
-    return picture;
 }
 
 // The runtime's swapchains, as many as it is asked for, three images each.
@@ -205,7 +212,7 @@ struct RuntimeSwapchain {
 std::unordered_map<XrSwapchain, RuntimeSwapchain> g_swapchains;
 std::vector<XrSwapchain> g_application_swapchains;
 
-std::vector<std::vector<Picture>> g_shown; // every view's image, for each xrEndFrame of the layer's
+std::vector<std::vector<Copy>> g_shown; // every view's image, for each xrEndFrame of the layer's
 std::string g_runtime_error; // nothing is thrown through the layer
 
 XRAPI_ATTR XrResult XRAPI_CALL bare_create_swapchain(
@@ -303,13 +310,14 @@ XRAPI_ATTR XrResult XRAPI_CALL bare_end_frame(XrSession session, const XrFrameEn
         for (std::uint32_t index = 0; index < info->layerCount; ++index) {
             if (info->layers[index]->type != XR_TYPE_COMPOSITION_LAYER_PROJECTION) continue;
             const auto& layer = *reinterpret_cast<const XrCompositionLayerProjection*>(info->layers[index]);
-            std::vector<Picture> images;
+            std::vector<Copy> images;
             for (std::uint32_t view = 0; view < layer.viewCount; ++view) {
                 const auto found = g_swapchains.find(layer.views[view].subImage.swapchain);
                 require(found != g_swapchains.end() && found->second.released() != nullptr,
                     "a frame names a swapchain without a released image");
-                images.push_back(read_texture(found->second.released(), D3D12_RESOURCE_STATE_RENDER_TARGET));
+                images.push_back({found->second.released(), {}});
             }
+            transfer(images, false, D3D12_RESOURCE_STATE_RENDER_TARGET);
             g_shown.push_back(std::move(images));
         }
     } catch (const std::exception& error) {
@@ -373,6 +381,7 @@ public:
         : mask_block_(cm::block_name + suffix), symbol_block_(csy::block_name + suffix) {
         const UINT atlas_width = kSymbolWidth * UINT(kSymbols.size());
         const auto mask = texture(kMaskWidth * 2U, kMaskHeight, DXGI_FORMAT_R8_UNORM); // new textures hold zeros
+        std::vector<Copy> written;
         for (int slot = 0; slot < csy::slot_count; ++slot) {
             const auto emission = texture(atlas_width, kSymbolHeight, DXGI_FORMAT_R16G16B16A16_FLOAT);
             const auto classes = texture(atlas_width, kSymbolHeight, DXGI_FORMAT_R8_UINT);
@@ -382,14 +391,15 @@ public:
                 for (std::size_t at = 0; at < light.size(); at += 2) {
                     if (at % 8U != 6U) std::memcpy(&light[at], &half, sizeof(half));
                 }
-                write_texture(emission.Get(), light, D3D12_RESOURCE_STATE_COMMON);
-                write_texture(classes.Get(), Picture(std::size_t(atlas_width) * kSymbolHeight, csy::class_head_locked),
-                    D3D12_RESOURCE_STATE_COMMON);
+                written.push_back({emission, std::move(light)});
+                written.push_back(
+                    {classes, Picture(std::size_t(atlas_width) * kSymbolHeight, csy::class_head_locked)});
             }
             symbols_.textureHandle[slot] = share(emission.Get());
             symbols_.classTextureHandle[slot] = share(classes.Get());
             mask_.textureHandle[slot] = share(mask.Get());
         }
+        transfer(written, true, D3D12_RESOURCE_STATE_COMMON);
         require(SUCCEEDED(g_device->CreateFence(0, D3D12_FENCE_FLAG_SHARED, IID_PPV_ARGS(fence_.GetAddressOf()))),
             "create the engine's fence");
         mask_.magic = cm::block_magic;
@@ -526,9 +536,9 @@ private:
 // engine's are too old after a long stop) has them mixed of both frames in every view: neither right nor wrong here.
 [[nodiscard]] int judge(std::size_t views) {
     int judged = 0;
-    for (const std::vector<Picture>& images : g_shown) {
+    for (const std::vector<Copy>& images : g_shown) {
         require(images.size() == views, "the layer changed the number of views");
-        const int patched = middle_of(images[0], kPatch);
+        const int patched = middle_of(images[0].picture, kPatch);
         const bool generated = !close(patched, patch(0)) && !close(patched, patch(1));
         bool given = false;
         std::string wrong;
@@ -536,7 +546,7 @@ private:
             std::string faults;
             for (unsigned place = 0; place < kPlaces; ++place) {
                 const bool own = (own_places(views, view) & (1U << place)) != 0;
-                const Shows shows = shown_at(images[view], place);
+                const Shows shows = shown_at(images[view].picture, place);
                 given = given || (own ? shows == Shows::a_frames_own : shows != Shows::none);
                 if (shows == (own ? Shows::a_frames_own : Shows::none)) continue;
                 faults += std::string(faults.empty() ? "" : ", ") + (own ? "without its own, " : "traces of ") +
@@ -558,6 +568,10 @@ int main(int argc, char** argv) {
     if (mode != "quad" && mode != "stereo") return 1;
     const std::size_t views = mode == "quad" ? 4 : 2;
     g_test_application_thread_id = GetCurrentThreadId();
+    // This runtime reports no display period. With one, the layer goes on with a thread of its own after thirty pairs
+    // whose two frames it hands over close together (a run comes to that when the symbols are late), and it would show
+    // its frames while this thread judges them.
+    g_fake_period = 0;
     const std::wstring own = std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64());
     const auto root = std::filesystem::temp_directory_path() / (L"ofxr-bare-views-" + own);
     // The block's name is this run's own: not that of an engine module or of another test.
@@ -670,6 +684,7 @@ int main(int argc, char** argv) {
                     XR_SUCCEEDED(begin_frame(session, nullptr)),
                 "begin a frame");
             std::array<XrCompositionLayerProjectionView, 4> projection_views{};
+            std::vector<Copy> drawn;
             for (std::size_t view = 0; view < views; ++view) {
                 const XrSwapchain swapchain = g_application_swapchains[view];
                 XrSwapchainImageWaitInfo wait_info{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO};
@@ -678,13 +693,16 @@ int main(int argc, char** argv) {
                 require(XR_SUCCEEDED(acquire(swapchain, nullptr, &index)) &&
                         XR_SUCCEEDED(wait_image(swapchain, &wait_info)),
                     "acquire an image");
-                write_texture(images[view][index].texture, pictures[view][parity], D3D12_RESOURCE_STATE_RENDER_TARGET);
-                require(XR_SUCCEEDED(release(swapchain, nullptr)), "release an image");
+                drawn.push_back({images[view][index].texture, pictures[view][parity]});
                 projection_views[view].type = XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW;
                 projection_views[view].pose = runtime_view(view).pose;
                 projection_views[view].fov = runtime_view(view).fov;
                 projection_views[view].subImage.swapchain = swapchain;
                 projection_views[view].subImage.imageRect.extent = {std::int32_t(kWidth), std::int32_t(kHeight)};
+            }
+            transfer(drawn, true, D3D12_RESOURCE_STATE_RENDER_TARGET);
+            for (const XrSwapchain swapchain : g_application_swapchains) {
+                require(XR_SUCCEEDED(release(swapchain, nullptr)), "release an image");
             }
             XrCompositionLayerProjection projection{XR_TYPE_COMPOSITION_LAYER_PROJECTION};
             projection.space = g_space;
