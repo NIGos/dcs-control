@@ -17,8 +17,9 @@ public sealed record FlightSources(string? DcsLog, string? PimaxLogDirectory = n
 /// <summary>A summary of the last DCS session, read from logs after DCS exits. Parts without a source are null.</summary>
 public sealed record FlightSummary(DateTimeOffset Start, DateTimeOffset End, bool Closed, int? DcsPid, HeadsetFrames? Headset, FramegenShare? Framegen,
     FrameTimes? FrameTime, NeuralState? Dlss5, BoostResult? Boost, PrefetchResult? Prefetch, EyeTrackingState? EyeTracking = null, FrameCap? Cap = null,
-    EngineFlight? Engine = null, AudioStatus? Audio = null, DlssRepairFlight? DlssRepair = null)
+    EngineFlight? Engine = null, AudioStatus? Audio = null, DlssRepairFlight? DlssRepair = null, bool FramegenLog = false)
 {
+    // FramegenLog: OFXR wrote a log in this session. With no Framegen it generated nothing: Native all the time.
     public TimeSpan Duration => End - Start;
     /// <summary>Only when needed: DCS's CPU frame time while frames were generated beside the limit it had to stay under
     /// for 1X, at the flight's refresh rate (the headset's compositor rate, else the module's); null without either
@@ -44,8 +45,10 @@ public sealed record HeadsetFrames(double AverageFps, double CompositorFps, doub
 /// <param name="LiveChanges">Times the pilot changed the frame generation mode in flight (Live mode): adaptive_switch
 /// result=4 (a fixed mode chosen while adaptive control ran), and presenter_transition 700 with c=2 that no adaptive_switch
 /// follows (a fixed 2X to 3X or back). Not in <see cref="Switches"/>, which counts what adaptive control decided.</param>
+/// <param name="SecondsNative">Seconds in Native, between presses of the frame generation key: OFXR writes no
+/// once-a-second record there.</param>
 public sealed record FramegenShare(int Seconds2x, int Seconds3x, int Switches, bool Adaptive, int Seconds1x = 0, bool Cadence = false, double? GpuAt1xMs = null,
-    PassThroughPreference Preference = PassThroughPreference.Steady, double? CpuGeneratingMs = null, int LiveChanges = 0)
+    PassThroughPreference Preference = PassThroughPreference.Steady, double? CpuGeneratingMs = null, int LiveChanges = 0, int SecondsNative = 0)
 {
     /// <summary>OFXR's 1X entry limit for DCS's CPU time per frame (CadenceConfig::one_enter_cpu_fraction, fork patch
     /// 0075): 0.95 of the refresh period with Balanced and Prefer refresh rate; Steady keeps one limit for both (0.80).</summary>

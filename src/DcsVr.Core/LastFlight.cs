@@ -37,7 +37,7 @@ public static partial class LastFlight
             moduleLines is null ? null : ParseFrameCap(moduleLines),
             moduleLines is null ? null : ParseEngine(moduleLines),
             moduleLines is null ? null : ParseAudio(moduleLines),
-            moduleLines is null ? null : ParseDlssRepair(moduleLines));
+            moduleLines is null ? null : ParseDlssRepair(moduleLines), ofxrLines is not null);
     }
 
     /// <summary>3D headphone audio in the session (<see cref="Binaural.ParseStatus"/>): on (sounds, cost), off with the

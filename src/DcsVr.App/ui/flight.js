@@ -30,11 +30,11 @@ function renderFlight() {
   if (f.headset) rows.push(['Headset',`${fmt(f.headset.averageFps,1)} FPS`,`${share(f.headset.atRefreshShare)} of the time at ${fmt(f.headset.compositorFps)} Hz · ${fmt(f.headset.missed)} missed, ${fmt(f.headset.discarded)} discarded`]);
   if (f.framegen) {
     // Seconds at each level; 1× is full rate with generation paused (adaptive cadence).
-    const g = f.framegen, total = (g.seconds1x || 0) + g.seconds2x + g.seconds3x;
+    const g = f.framegen, native = g.secondsNative || 0, total = native + (g.seconds1x || 0) + g.seconds2x + g.seconds3x;
     // With frame generation only when needed, the 1× share is the time DCS kept up on its own: no generated frames ("None").
-    const parts = [['None',g.seconds1x || 0],['2×',g.seconds2x],['3×',g.seconds3x]].filter(([,v]) => v > 0);
+    const parts = [['Native',native],['None',g.seconds1x || 0],['2×',g.seconds2x],['3×',g.seconds3x]].filter(([,v]) => v > 0);
     // Cadence on without any 1× time (DCS never kept up) is still "Only when needed", not Auto.
-    const one = g.seconds1x || 0, mode = g.cadence || one ? 'Only when needed' : g.adaptive ? 'Auto' : 'Fixed';
+    const one = g.seconds1x || 0, mode = native && native === total ? 'No generated frames' : g.cadence || one ? 'Only when needed' : g.adaptive ? 'Auto' : 'Fixed';
     // Only when needed that generated most of the flight: why. Frames pass through only while OFXR's estimate of DCS's
     // CPU and GPU time per frame stays under a share of one refresh period, set by Stop generating
     // (FramegenShare.PassThroughShare: Steady 80%, Balanced 110%, Prefer refresh rate 125%; the estimate reads high).

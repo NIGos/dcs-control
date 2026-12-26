@@ -154,8 +154,12 @@ public static partial class LastFlight
         // keyWindow: once-a-second records left in which a transition or result 4 is the key press's own (0228 logs 228 at
         // the press; the multiplier poll then applies it), counted once with the 228.
         int live = 0, passedOver = 0, keyWindow = 0; var transitionPending = false;
+        // Native writes no once-a-second record: its time is what lies between the key's records (228), from the log's
+        // first line for a session that started in it, to its last line.
+        double? firstMs = null, nativeFrom = null; double lastMs = 0, native = 0; var keyed = false;
         foreach (var line in lines)
         {
+            if (LogMsRegex().Match(line) is { Success: true } at && double.TryParse(at.Groups[1].Value, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var ms)) { firstMs ??= ms; lastMs = ms; }
             var m = OfxrLineRegex().Match(line);
             if (!m.Success) continue;
             if (transitionPending)
@@ -210,7 +214,14 @@ public static partial class LastFlight
             // stopped (the pilot chose a fixed mode in flight, a stall, the session's end: nothing was decided), and 4,
             // the multiplier the pilot chose in flight (the live mode switch writes it as a=old b=new).
             // 228: the frame generation key (OFXR 0228, #68): a = new mode, b = old. The pilot's own change, not cadence's.
-            else if (result == 228) { if (a != b) { live++; keyWindow = 2; } }
+            else if (result == 228)
+            {
+                if (a != b) { live++; keyWindow = 2; }
+                if (!keyed && b == 1) nativeFrom = firstMs;
+                keyed = true;
+                if (a == 1) nativeFrom ??= lastMs;
+                else if (nativeFrom is { } from) { native += Math.Max(0, lastMs - from); nativeFrom = null; }
+            }
             // 14-39 are adaptive cadence's; 40-45 are free cadence / frame contract records (dev keys), not a cadence switch.
             else if (result is >= 14 and < 40) cadence = true;
             else if (result == 12) cadence = true;
@@ -229,11 +240,14 @@ public static partial class LastFlight
         if (shownSeconds > 0) { one = (int)Math.Round(shown1); two = (int)Math.Round(shown2); three = (int)Math.Round(shown3); }
         // The seconds at a fixed multiplier stay as latency_status says (a flight at 2X switched to Only when needed later).
         two += fixed2; three += fixed3;
-        if (one + two + three == 0 && frames.Count == 0) return null;
+        if (nativeFrom is { } since) native += Math.Max(0, lastMs - since);
+        var atNative = (int)Math.Round(native / 1000);
+        if (one + two + three + atNative == 0 && frames.Count == 0) return null;
         frames.Sort(); gpuAtOne.Sort(); cpuGenerating.Sort();
-        return new(one + two + three == 0 ? null : new(two, three, switches, adaptive, one, cadence || one > 0, gpuAtOne.Count == 0 ? null : Percentile(gpuAtOne, .5), preference,
-            cpuGenerating.Count == 0 ? null : Percentile(cpuGenerating, .5), live),frames.Count == 0 ? null : new(Percentile(frames, .5), Percentile(frames, .9), frames.Count));
+        return new(one + two + three + atNative == 0 ? null : new(two, three, switches, adaptive, one, cadence || one > 0, gpuAtOne.Count == 0 ? null : Percentile(gpuAtOne, .5), preference,
+            cpuGenerating.Count == 0 ? null : Percentile(cpuGenerating, .5), live, atNative),frames.Count == 0 ? null : new(Percentile(frames, .5), Percentile(frames, .9), frames.Count));
     }
     [GeneratedRegex(@"\bop=(latency_status|adaptive_switch|adaptive_throughput|presenter_transition) result=(-?\d+) dur_us=\d+ a=(\d+) b=(\d+)(?: c=(\d+))?")] private static partial Regex OfxrLineRegex();
+    [GeneratedRegex(@"\bms=(\d+(?:\.\d+)?) ")] private static partial Regex LogMsRegex();
     private static double Percentile(List<double> sorted, double q) => Math.Round(sorted[Math.Clamp((int)Math.Ceiling(q * sorted.Count) - 1, 0, sorted.Count - 1)], 1);
 }

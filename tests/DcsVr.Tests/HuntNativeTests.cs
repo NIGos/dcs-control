@@ -12,5 +12,21 @@ static class HuntNativeTests
             var p = new VrProfile { FrameGen = FrameGeneration.Nvidia, NvidiaFlowScale = 100 };
             Require(ConfigurationWriters.Ofxr(p).Contains("\nnvidia_input_scale=100") && ConfigurationWriters.Ofxr(p with { FrameGen = FrameGeneration.FidelityFx }).Contains("\nnvidia_input_scale=50"));
         });
+        Test("Time in Native counts in Last flight, and a flight all in Native is no mismatch", () =>
+        {
+            static string Key(int ms, int now, int before) => $"seq=1 ms={ms}.500 tid=1 phase=I op=adaptive_switch result=228 dur_us=0 a={now} b={before} c=1";
+            static string Second(int ms) => $"seq=1 ms={ms}.500 tid=1 phase=I op=latency_status result=12 dur_us=0 a=14012 b=30 c=13888";
+            const string head = "seq=1 ms=0.000 tid=1 phase=I op=logger result=401 dur_us=0 a=128 b=0 c=24208", end = "seq=9 ms=600000.000 tid=1 phase=I op=logger result=0 dur_us=0 a=0 b=0 c=24208";
+            FramegenShare? Share(params string[] lines) => LastFlight.ParseOfxr([head, .. lines, end])?.Share;
+            Require(Share(Second(1000), Key(2000, 1, 0), Key(302000, 0, 1), Second(303000)) is { SecondsNative: 300, Seconds2x: 2, LiveChanges: 2 }, "Auto, Native, Auto");
+            Require(Share(Key(120000, 1, 0)) is { SecondsNative: 480 }, "Native to the end of the log");
+            Require(Share(Key(120000, 0, 1), Second(121000)) is { SecondsNative: 120 or 121, Seconds2x: 1 }, "started in Native");
+            Require(Share() is null, "no key and no second: nothing known");
+            var profile = new VrProfile { FrameGen = FrameGeneration.Nvidia, FrameGenFactor = VrProfile.FrameGenNative, DiagnosticRecorder = true };
+            var flight = new FlightSummary(DateTimeOffset.Now.AddMinutes(-10), DateTimeOffset.Now, true, null, null, null, null, null, null, null, FramegenLog: true);
+            RanRow Row(VrProfile p, FlightSummary f) => Diagnostics.ConfiguredVsRan(p, f, null, null, null, null, null, null).Single(r => r.ToString().Contains("Frame generation (OFXR)", StringComparison.Ordinal));
+            Require(profile.StartsNative && Row(profile, flight) is { Mismatch: false } row && row.ToString().Contains("Native, no generated frames", StringComparison.Ordinal), Row(profile, flight).ToString());
+            Require(Row(profile, flight with { FramegenLog = false }).Mismatch && Row(profile with { FrameGenFactor = 2 }, flight).Mismatch, "no log, or 2x asked and none made: still one");
+        });
     }
 }
