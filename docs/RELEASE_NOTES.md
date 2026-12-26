@@ -37,8 +37,9 @@ City lights, stars and sun glare fixed with Quad Views, better DLSS 5 colors, an
 
 **Frame generation:**
 
-- With Pimax native Quad Views, generated frames had wrong cockpit edges in the right eye's focus area, helmet symbols and
-  Sharp HUD in the wrong place, and a second, see-through copy of the crew menu (George in the AH-64D) that followed your eyes.
+- With Pimax native Quad Views, generated frames had wrong cockpit edges in the right eye's focus area, and helmet symbols
+  and Sharp HUD in the wrong place.
+- With Pimax native Quad Views, crew menus such as George's in the AH-64D could appear a second time and follow your eyes.
 - After a hitch, the world could stay slightly ahead of or behind your head for up to 30 seconds, mostly on **Auto** with
   a Pimax.
 - With **Helmet symbols** on **Best**, symbols were doubled away from the middle of very large focus images, mostly with

@@ -98,6 +98,24 @@ with 0.8 to 6 degrees a real frame (75 deg/s is 1.7 at 45 fps, 2.5 at 30).
 for the session, seen in flight 20261224-1037). Measure: `read_monocle.py`, limits in
 [MEASUREMENTS](MEASUREMENTS.md#q-new-fix-monocle-rim).
 
+## Crew menus
+
+DCS's files give the VR menus of the AH-64D's George and the Mi-24P's Petrovich, and the F-14's LANTIRN panel, the type of
+a helmet symbol (HELMET), in both eyes. The engine takes them as such after the tone map, and frame generation places them
+as it places the symbols. The F-14's Jester menu is another type (COMMON) and stays in the image.
+
+**0.7.8 to 0.8.1: a second menu that follows the eyes.** With Pimax native Quad Views DCS hands over four images, and
+frame generation took both focus images for the finished picture of the whole left eye. The left eye's symbols therefore
+went into the generated focus images as well, shrunk to the focus area, and moved with it. The IHADSS does not show this:
+DCS draws it for the right eye alone. Mended by 0d9b5fc6 (every image gets the symbols of its own view); bundled Quad Views
+and plain stereo never had it. Tests on WARP: the engine's "crew menu" cases (the IHADSS and a menu in one view, the menu
+in the focus and beside it, Sharp HUD switched in flight).
+
+DcsQvCull.log counts them: `helmet symbols and crew menus after the tone map: frames taken by view ... left in the image
+... (reasons)`. The line is missing while the aircraft draws none. "Left" above 0 with a menu open says that DCS draws it
+for the left eye. A menu that opens stays in the image, at its own place, until a scan of the view has found it (up to
+64 frames). No flight with a menu open has been read yet: [queue](MEASUREMENTS.md#q-new-fix-crew-menu-ghost).
+
 ## Real helmet evidence gate
 
 The 0244 marker passed 72/72 on the rig. The marker key still selects the

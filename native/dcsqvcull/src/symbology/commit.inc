@@ -356,7 +356,7 @@ bool Commit(const Frame& f, uint64_t seq, int64_t displayTime, bool paired, cons
     if (!fv.seen || (fv.lateOnly && !fv.runs)) continue;  // (no overlay of ours in the view: no record, as before)
     const Learn& L = g_l[v];
     csy::EmissionView& m = s.view[v];
-    if (fv.late) g_lateViews++, late = true;
+    if (fv.late) g_lateViews++, g_lateOf[v]++, late = true;
     m.flags = csy::view_flags::valid | (fv.untouched ? csy::view_flags::untouched_hdr : 0u) |
               (fv.preDlss ? csy::view_flags::pre_dlss_hud : 0u) | (fv.overflow ? csy::view_flags::overflow : 0u);
     m.x = pk.x[v], m.y = pk.y[v], m.capW = m.capH = pk.cap[v];

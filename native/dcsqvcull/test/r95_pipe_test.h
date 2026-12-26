@@ -32,6 +32,12 @@ inline cmask::sym::Box HelBox(int v) {
   return b;
 }
 
+// A crew member's menu (AH-64D George): high in the view, in both eyes; in the right focus view over a part of the helmet's.
+inline cmask::sym::Box MenuBox(int v) {
+  static const cmask::sym::Box k[4] = {{true, 70, 12, 104, 36}, {true, 56, 12, 90, 36}, {true, 30, 20, 96, 70}, {true, 112, 20, 178, 70}};
+  return k[v];
+}
+
 float g_lq[4][4], g_lf[4][4];  // the fake runtime's located views
 int32_t __stdcall FakeLocate4(void*, const void*, void*, uint32_t cap, uint32_t* count, void* views) {
   if (count) *count = 4;
@@ -263,6 +269,8 @@ struct Pipe {
   bool lateScene = false;   // a gradient in the 8-bit target (the fixture's stock tone map draws plain magenta)
   int lateCut = 0;          // the OverlayLDRPass's viewport smaller by this much (a box that is not the view's)
   int lateLost = 0;         // records after which the target was not bound as DCS left it
+  int crewMenu = 0;         // a crew member's menu in the OverlayLDRPass, in both eyes: 1 also in the focus views, 2 beside them
+  bool menuOn = true;       // ... drawn (its records are reported either way)
   // GitHub #79: a full-view scene overlay (a tinted visor) typed HELMET, an element of its own: 1 drawn after the
   // helmet's symbols, 2 before them, 3 in the middle of helElems, 4 after them in two halves; its colour, and the part of the view it covers from the top.
   int veil = 0;
@@ -454,7 +462,7 @@ FrameOut Frame(Pipe& p, int64_t displayTime) {
     c->PSSetShaderResources(0, 3, n3);
     BindDefault(r);
     OnBoundary(&p.tone, false, 0);
-    if (p.lateHelmet) {  // OverlayLDRPass: a COMMON panel, then the helmet over a part of it in two runs
+    if (p.lateHelmet || p.crewMenu) {  // OverlayLDRPass: a COMMON panel, then the helmet over a part of it in two runs
       if (p.lateScene) {
         std::vector<uint8_t> img(size_t(kOW[v]) * kOH[v] * 4, 255);
         for (UINT y = 0; y < kOH[v]; ++y)
@@ -474,7 +482,14 @@ FrameOut Frame(Pipe& p, int64_t displayTime) {
       };
       const float panel[4] = {0.2f, 0.1f, 0.05f, 0.5f}, hel[4] = {0.1f, 0.9f, 0.15f, 1.0f};
       LateRec(0);
-      if (v & 1) {
+      if (p.crewMenu) {  // a dark translucent panel with a bright frame; beside the focus views it changes nothing there
+        const cmask::sym::Box b = MenuBox(v);
+        const float dark[4] = {0.02f, 0.03f, 0.02f, 0.6f};
+        LateRec(2);
+        if (p.menuOn && (v < 2 || p.crewMenu == 1)) DrawRect(r, v, b, 1, dark, r.bHud), DrawRect(r, v, b, 2, hel, r.bHud);
+        LateRec(0);
+      }
+      if (p.lateHelmet && (v & 1)) {
         const cmask::sym::Box b = HelBox(v);
         DrawRect(r, v, {true, b.x0 - 6, b.y0 - 6, b.x0 + 8, b.y0 + 8}, 1, panel, r.bHud);
         for (int part = 0; part < 2; ++part) {  // two runs: the second starts from the first one's E
@@ -632,8 +647,10 @@ ViewCheck CheckView(const csy::EmissionView& m, const Atl& a, const FrameOut& A,
   return k;
 }
 
-// E of a late helmet's frame (the 8-bit target's bytes) against the same frame without the symbols, per view.
-ViewCheck CheckLateView(const csy::EmissionView& m, const Atl& a, const FrameOut& A, const FrameOut& B, int v, bool hw) {
+// E of a late helmet's frame (the 8-bit target's bytes) against the same frame without the symbols, per view. menu: a crew
+// menu drawn late, beside or over a helmet that went through the tone map.
+ViewCheck CheckLateView(const csy::EmissionView& m, const Atl& a, const FrameOut& A, const FrameOut& B, int v, bool hw,
+                        const cmask::sym::Box* menu = nullptr) {
   ViewCheck k;
   for (UINT y = 0; y < kOH[v]; ++y)
     for (UINT x = 0; x < kOW[v]; ++x) {
@@ -650,7 +667,8 @@ ViewCheck CheckLateView(const csy::EmissionView& m, const Atl& a, const FrameOut
       }
       ++k.symTex;
       const cmask::sym::Box h = HelBox(v);
-      const bool inHel = h.ok && int(x) >= h.x0 && int(x) < h.x1 && int(y) >= h.y0 && int(y) < h.y1;
+      const bool inMenu = menu && menu->ok && int(x) >= menu->x0 && int(x) < menu->x1 && int(y) >= menu->y0 && int(y) < menu->y1;
+      const bool inHel = inMenu || (h.ok && int(x) >= h.x0 && int(x) < h.x1 && int(y) >= h.y0 && int(y) < h.y1);
       k.clsBad += a.cls[at] != (inHel ? 2 : 1);
       for (int c = 0; c < 3; ++c) {
         const double d = std::fabs(Dec8(A.F[v][tp + c]) - a.E[at * 4 + c] - Dec8(B.F[v][tp + c]));
@@ -663,7 +681,7 @@ ViewCheck CheckLateView(const csy::EmissionView& m, const Atl& a, const FrameOut
         const double e = std::fabs(a.E[at * 4 + c]);
         const double step = e > 0 ? std::ldexp(1.0, std::max(std::ilogb(e), -14) - 10) : 0;
         const int mid = (h.x0 + h.x1) / 2;
-        const int stores = inHel && int(x) >= mid && int(x) < mid + 4 ? 2 : 1;  // (the strip both helmet runs draw)
+        const int stores = inMenu || (inHel && int(x) >= mid && int(x) < mid + 4) ? 2 : 1;  // (two runs draw there)
         // the HUD's texels went through the tone map: the GPU's own rounding of that frame may be one code off (CheckView)
         const double code = hw && !inHel ? 1.5 * std::max(b < 255 ? Dec8(uint8_t(b + 1)) - Dec8(uint8_t(b)) : 0.0,
                                                           b > 0 ? Dec8(uint8_t(b)) - Dec8(uint8_t(b - 1)) : 0.0)

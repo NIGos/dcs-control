@@ -649,6 +649,7 @@ void CheckLate(int v) {
   fv.lateBad = !usable || !sameBox || fv.learnOnly;
   const bool foreign = !usable || (L.tgtOk && !sameBox);
   if (foreign) g_lateBad++;
+  else if (fv.lateBad) g_lateLeft[kLeftNew]++;
   if (const int note = foreign ? 2 : 1; !(g_lateNote.load() & note)) {
     g_lateNote.fetch_or(note);
     Log("symbology: helmet symbols drawn after the tone map (view %d): target %ux%u, viewport %u,%u %ux%u: %s", v,
@@ -663,7 +664,11 @@ void RunStartLate(int v, int t) {
   FrameView& fv = g_fv[v];
   const Learn& L = g_l[v];
   int op;
-  if (AccRun(fv, 2) && EnsureLatePre(std::max({g_r.sCap[0], g_r.sCap[1], g_r.wide.side}))) {
+  if (!AccRun(fv, 2)) {
+    g_lateLeft[g_veil.search ? kLeftSearch : fv.overflow ? kLeftLarge : fv.win ? kLeftHud : kLeftNew]++;
+  } else if (!EnsureLatePre(std::max({g_r.sCap[0], g_r.sCap[1], g_r.wide.side}))) {
+    g_lateLeft[kLeftMemory]++;
+  } else {
     TsBegin(op, kGCopy);
     const D3D11_BOX b{L.bx + fv.wx, L.by + fv.wy, 0, L.bx + fv.wx + fv.ww, L.by + fv.wy + fv.wh, 1};
     g_s.ctx->CopySubresourceRegion(g_lp.tex, 0, 0, 0, 0, L.lateTex, 0, &b);

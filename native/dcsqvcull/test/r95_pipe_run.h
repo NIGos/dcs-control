@@ -28,6 +28,7 @@ bool Contains(const csy::EmissionView& m, const cmask::sym::Box& b) {
 }
 
 #include "visor_test.h"
+#include "crew_menu_test.h"
 
 void Test(D3D_DRIVER_TYPE drv, bool hw) {
   Pipe p;
@@ -1144,6 +1145,7 @@ void Test(D3D_DRIVER_TYPE drv, bool hw) {
           what);
   }
   if (!hw) VisorTest(p, dt);
+  if (!hw) CrewMenuTest(p, dt);
   // L7 the stop (fixation_depth.h Shutdown's Uninstall(false)): R76's record, released.
   {
     const SetRec before = Rec(p);

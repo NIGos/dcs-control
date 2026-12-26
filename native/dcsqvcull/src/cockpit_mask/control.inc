@@ -632,6 +632,7 @@ void LogStats() {
         symMain.c_str(), g_sIdleA.load() ? "idle" : "active", age, u(g_sToIdle), u(g_sToActive),
         u(cpass::g_symDraws), u(cpass::g_symNoPs));
     Log("cockpit mask: %s", symCost.c_str());  // R97
+    if (const std::string late = sym::LateText(); !late.empty()) Log("cockpit mask: %s", late.c_str());
   }
   if (g_dview.load()) {  // R69
     const uint64_t hb = cdp::reader_heartbeat_of(g_dview.load()).load(std::memory_order_acquire);

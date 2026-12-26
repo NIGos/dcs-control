@@ -46,8 +46,10 @@
 // first such run of a view whose tone map left no E clears the rectangle first). No tone map is involved, so
 // dec(F) - E == dec(C) holds to the byte as above. The window is the view's one window of the frame, chosen at its
 // OverlayHDRPass (or at the OverlayLDRPass when it had none); the helmet's extent is learnt by the same scans. COLLIMATOR
-// and COMMON records of that pass stay in the image. The contract's emission_flags::ldr_overlay stays unset (readers do
-// not need it: E and the class mean the same). E.a is 0 there, and counted as no coverage alpha.
+// and COMMON records of that pass stay in the image. The VR menus of a crew member are HELMET indicators in DCS's files too
+// (AH-64D George, Mi-24P Petrovich's wheel, the F-14's LANTIRN panel): taken as the symbols are, in every view DCS draws
+// them in, beside the IHADSS of the OverlayHDRPass. The contract's emission_flags::ldr_overlay stays unset (readers do not
+// need it: E and the class mean the same). E.a is 0 there, and counted as no coverage alpha.
 // Scene overlays (GitHub #79): a HELMET indicator need not be symbols. The tinted visor of the F-4E, F-14, OH-58D, JF-17,
 // F-15E and M-2000C, the helmet glass of the C-101, Mirage F1 and F-104 and the SA342's sunglasses are full-view quads of
 // that type. Their E is the scene's own light times -(1 - k): taken out and put back head-locked it leaves a ghost of the

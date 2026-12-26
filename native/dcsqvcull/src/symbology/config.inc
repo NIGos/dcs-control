@@ -209,6 +209,23 @@ std::string CentresText() {
   }
   return t.empty() ? std::string("none yet") : t;
 }
+// The helmet symbols and crew menus DCS drew after the tone map (George's and Petrovich's VR menus are HELMET indicators
+// too): taken by view, left in the image by reason. Empty while the aircraft drew none.
+std::string LateText() {
+  auto u = [](const std::atomic<uint64_t>& a) { return static_cast<unsigned long long>(a.load(std::memory_order_relaxed)); };
+  unsigned long long left = u(g_lateBad);
+  for (const auto& n : g_lateLeft) left += u(n);
+  if (!left && !u(g_lateRuns)) return {};
+  char b[640];
+  sprintf_s(b,
+            "helmet symbols and crew menus after the tone map: frames taken by view %llu left, %llu right, %llu left focus, "
+            "%llu right focus; runs taken %llu, left in the image %llu (place not known yet %llu, a tinted glass looked for "
+            "%llu, larger than the window %llu, the HUD kept instead %llu, no memory %llu, another target %llu)",
+            u(g_lateOf[0]), u(g_lateOf[1]), u(g_lateOf[2]), u(g_lateOf[3]), u(g_lateRuns), left, u(g_lateLeft[kLeftNew]),
+            u(g_lateLeft[kLeftSearch]), u(g_lateLeft[kLeftLarge]), u(g_lateLeft[kLeftHud]), u(g_lateLeft[kLeftMemory]),
+            u(g_lateBad));
+  return b;
+}
 // extra (R97): the cost breakdown and the alpha votes (a second log line: the first stays R96's format).
 std::string StatsText(std::string* extra = nullptr) {
   auto u = [](const std::atomic<uint64_t>& a) { return static_cast<unsigned long long>(a.load()); };
