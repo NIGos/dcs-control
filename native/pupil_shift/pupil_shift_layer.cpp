@@ -44,6 +44,7 @@
 #include "perception_shm.h"
 #include "dcsvr_drs_preset_filter.h"
 #include "dcsvr_pupil_fov.h"
+#include "dcsvr_edge_lead.h"
 #include "gaze_ring.hpp"
 #include "head_pose_publisher.hpp"
 #include "pupil_math.hpp"
@@ -145,6 +146,11 @@ std::uint64_t display_frames{};  // display times Depth boost has processed (the
 dcsvr_perception::SharedBlock<dcsvr_perception::GazeOut> gaze_block;
 dcsvr_perception::SharedBlock<dcsvr_perception::DepthIn> depth_block;
 wchar_t shm_suffix[64]{};
+// "Clear edges" (docs/EDGE_LEAD.md): OFXR gives DCS views that look where the head will look, by another turn in every frame.
+// The gaze is measured, filtered and judged in the views the runtime gave (`given` below), or the turn would read as a
+// movement of the eyes. What is a place on the picture (tangents, a shifted field of view, the engine's grid) belongs to
+// the views DCS draws. Opened with the instance; without the block nothing was turned.
+dcsvr_edge_lead::Mapping edge_turns;
 unsigned shm_retry{};
 XrTime gaze_out_time{};
 // The gaze Depth boost used for a display time (world space), kept for the GazeOut block.
@@ -1135,8 +1141,10 @@ bool cockpit_stereo_acked_locked() {
 }
 
 // BoostOut for a display time, once per new time, while Depth boost is enabled (perception_shm.h): the true and the
-// rendered eye distance, for the engine's dual camera (the cockpit at the true distance).
-void write_boost_out_locked(XrTime time, float base_ipd_m, float rendered_ipd_m) {
+// rendered eye distance, for the engine's dual camera (the cockpit at the true distance). line: from the left eye to the
+// right one in view 0's axes while "Clear edges" is on (the engine cannot learn a direction that changes in every frame);
+// places: the same between the places the views end up at.
+void write_boost_out_locked(XrTime time, float base_ipd_m, float rendered_ipd_m, Vec3 line = {0, 0, 0}, Vec3 places = {0, 0, 0}) {
     // Once the block exists, a record for every display time, Depth boost enabled or not (then flags 0, scale 1): the
     // engine never keeps an earlier frame's distance. It is only created while Depth boost is enabled.
     if (time <= boost_out_time || (!depth_settings.enabled && !boost_block.get())) return;
@@ -1162,6 +1170,8 @@ void write_boost_out_locked(XrTime time, float base_ipd_m, float rendered_ipd_m)
     }
     out.flags = (depth_active() ? dcsvr_perception::boost_flags::enabled : 0u) |
         (applied ? dcsvr_perception::boost_flags::applied : 0u);
+    out.eyeLine[0] = line.x; out.eyeLine[1] = line.y; out.eyeLine[2] = line.z;
+    out.placesLine[0] = places.y; out.placesLine[1] = places.z;
     dcsvr_perception::seqlock_write(boost_block.get(), out);
     boost_last_base = base_ipd_m;
 }
@@ -1292,8 +1302,8 @@ void write_fov_submitted_locked(XrTime time, const XrCompositionLayerProjectionV
 // GazeOut for a display time, once per new time, after the views are final (fovTan is what DCS renders with). The gaze
 // is Depth boost's (Pimax PVR per-eye, else the selected source), or SimulateGaze's direction in each eye's frame, or
 // (PublishGaze without Depth boost) the frame's selected gaze, eye_gaze: Quad Views' export, the OpenXR eye gaze or the
-// focus views, in each primary view's frame.
-void write_gaze_out_locked(XrTime time, const XrView* views, std::uint32_t n, Vec3 simulated, const EyeGazes& eye_gaze,
+// focus views, in each primary view's frame. given: the orientations the gaze is in; views: what DCS draws.
+void write_gaze_out_locked(XrTime time, const XrView* views, const XrView* given, std::uint32_t n, Vec3 simulated, const EyeGazes& eye_gaze,
                            const pvr::Sample& pvr_sample) {
     if (!gaze_out_wanted(depth_settings.enabled, settings.simulate, settings.publish_gaze) || time <= gaze_out_time || !open_blocks_locked()) return;
     gaze_out_time = time;
@@ -1310,7 +1320,7 @@ void write_gaze_out_locked(XrTime time, const XrView* views, std::uint32_t n, Ve
     bool saccade = false;
     if (settings.simulate) {
         valid = true;
-        for (int e = 0; e < 2; ++e) world[e] = rotate(to_quat(views[e].pose.orientation), normalized(simulated));
+        for (int e = 0; e < 2; ++e) world[e] = rotate(to_quat(given[e].pose.orientation), normalized(simulated));
     } else if (depth_settings.enabled && depth_gaze.valid) {
         valid = true;
         per_eye = depth_gaze.per_eye;
@@ -1322,13 +1332,13 @@ void write_gaze_out_locked(XrTime time, const XrView* views, std::uint32_t n, Ve
         per_eye = true;
         saccade = pvr_saccade;
         const Vec3 el = to_vec(views[0].pose.position), er = to_vec(views[1].pose.position);
-        const HeadBasis head = head_basis(el, er, head_forward(to_quat(views[0].pose.orientation), to_quat(views[1].pose.orientation)));
+        const HeadBasis head = head_basis(el, er, head_forward(to_quat(given[0].pose.orientation), to_quat(given[1].pose.orientation)));
         world[0] = pvr::head_to_world(head, pvr_sample.head[0]);
         world[1] = pvr::head_to_world(head, pvr_sample.head[1]);
     } else if (!depth_settings.enabled && settings.publish_gaze && eye_gaze.source != GazeSource::none) {
         valid = true;
         saccade = eye_gaze.saccade;
-        for (int e = 0; e < 2; ++e) world[e] = rotate(to_quat(views[e].pose.orientation), eye_gaze.local[e]);
+        for (int e = 0; e < 2; ++e) world[e] = rotate(to_quat(given[e].pose.orientation), eye_gaze.local[e]);
     }
     for (std::uint32_t v = 0; v < n && v < 4; ++v) {
         const XrFovf& f = views[v].fov;
@@ -1394,7 +1404,8 @@ const char* predict_fallback_reason() {
     return "no samples from PVR eye tracking";
 }
 
-void update_depth_locked(const XrView* views, std::uint32_t n, const EyeGazes& gaze, XrTime time, float base_ipd, const pvr::Sample& pvr_sample,
+// views: as the runtime gave them; drawn: the same as DCS draws them (the engine's grid is in their axes).
+void update_depth_locked(const XrView* views, const XrView* drawn, std::uint32_t n, const EyeGazes& gaze, XrTime time, float base_ipd, const pvr::Sample& pvr_sample,
     const std::vector<pvr_hook::RawSample>& stream, double now_s) {
     const bool configured = depth_settings.enabled;
     if (!configured) { depth = DepthBoostController{}; decider = FixationDecider{}; depth_gaze = DepthGaze{}; gate.update({}, depth_settings, predict_settings); predict_effective = false; return; }
@@ -1440,7 +1451,7 @@ void update_depth_locked(const XrView* views, std::uint32_t n, const EyeGazes& g
     if (predict_effective) ++ps.effective_frames;
     pose_ring[pose_next++ % pose_ring.size()] = [&] {
         PoseAt p; p.time = time; p.frame = display_frames; p.count = std::min<std::uint32_t>(n, 4);
-        for (std::uint32_t v = 0; v < p.count; ++v) p.q[v] = to_quat(views[v].pose.orientation);
+        for (std::uint32_t v = 0; v < p.count; ++v) p.q[v] = to_quat(drawn[v].pose.orientation);
         return p;
     }();
     bool valid = false, fresh = false, per_eye = false;
@@ -1789,6 +1800,9 @@ void publish_head_pose(XrSession session, const XrViewLocateInfo* info, const Xr
         if (have && f.fallbacks++ == 0) log("head pose: from the eye views (no VIEW space location)\n");
     }
     if (!have) return;
+    // Both ways to locate it give the head DCS draws with: the turn goes along, for the reader to know the head's own.
+    dcsvr_edge_lead::Entry turned;
+    if (dcsvr_edge_lead::find(edge_turns.get(), info->displayTime, turned)) std::copy(turned.turn, turned.turn + 4, s.turn);
     const std::int64_t qpc_locate = qpc_now();
     LARGE_INTEGER display{};
     const std::int64_t qpc_display = f.to_qpc && XR_SUCCEEDED(f.to_qpc(f.instance, info->displayTime, &display)) ? display.QuadPart : 0;
@@ -2193,9 +2207,21 @@ XRAPI_ATTR XrResult XRAPI_CALL hook_LocateViews(XrSession session, const XrViewL
         return result;
     }
 
+    // The views as the runtime gave them (edge_turns): the located ones, unless OFXR turned this display time's.
+    dcsvr_edge_lead::Entry turned;
+    const bool views_turned = dcsvr_edge_lead::find(edge_turns.get(), info->displayTime, turned);
+    XrView given[4]{};
+    std::copy(views, views + *count, given);
+    if (views_turned)
+        for (std::uint32_t v = 0; v < *count; ++v) {
+            float q[4]{given[v].pose.orientation.x, given[v].pose.orientation.y, given[v].pose.orientation.z, given[v].pose.orientation.w};
+            dcsvr_edge_lead::view_to_given(turned, v % 2, q);
+            given[v].pose.orientation = {q[0], q[1], q[2], q[3]};
+        }
+
     // The OpenXR eye gaze for this display time, in the views' base space (a runtime call: outside the main lock).
     const char* xr_absent{};
-    const XrEyeGaze xr_gaze = locate_eye_gaze(session, info, views, xr_absent);
+    const XrEyeGaze xr_gaze = locate_eye_gaze(session, info, given, xr_absent);
     // Pimax PVR per-eye gaze for Depth boost (runtime calls, outside the main lock).
     pvr::Sample pvr_sample;
     // The predictive transition's high-rate stream: the sampler runs while wanted; its samples since the last frame, and
@@ -2227,7 +2253,7 @@ XRAPI_ATTR XrResult XRAPI_CALL hook_LocateViews(XrSession session, const XrViewL
     Vec3 gaze_log{};
     bool have_gaze{};
     float shift_mm{};
-    const Quat q_left = to_quat(views[0].pose.orientation), q_right = to_quat(views[1].pose.orientation);
+    const Quat q_left = to_quat(given[0].pose.orientation), q_right = to_quat(given[1].pose.orientation);
     const Vec3 rest_world = head_forward(q_left, q_right);
     // The gaze, before anything moves: Quad Views' export for this display time (it has just located it, below this
     // layer), else the focus views' centres in each primary view's frame.
@@ -2250,8 +2276,8 @@ XRAPI_ATTR XrResult XRAPI_CALL hook_LocateViews(XrSession session, const XrViewL
     Vec3 focus_local[2]{};
     if (quad)
         for (std::uint32_t eye = 0; eye < 2; ++eye)
-            focus_local[eye] = rotate(conjugate(to_quat(views[eye].pose.orientation)),
-                rotate(to_quat(views[eye + 2].pose.orientation), gaze_from_focus_fov(to_fov(views[eye + 2].fov))));
+            focus_local[eye] = rotate(conjugate(to_quat(given[eye].pose.orientation)),
+                rotate(to_quat(given[eye + 2].pose.orientation), gaze_from_focus_fov(to_fov(views[eye + 2].fov))));
     const Vec3 simulated{std::tan(settings.simulate_x_deg / 57.2958f), std::tan(settings.simulate_y_deg / 57.2958f), -1};
     const EyeGazes eye_gaze = plausible_gaze(select_gaze(settings.simulate, simulated, qv_flags, qv_left, qv_right, focus_gaze, focus_local, xr_gaze));
     log_gaze_source_locked(eye_gaze.source, xr_gaze.present, xr_absent);
@@ -2260,9 +2286,16 @@ XRAPI_ATTR XrResult XRAPI_CALL hook_LocateViews(XrSession session, const XrViewL
     // whatever the pupil shift's switch says: that switch compares the pupil shift only, at the same IPD.
     const float runtime_ipd = length(to_vec(views[1].pose.position) - to_vec(views[0].pose.position));
     const float base_ipd = settings.ipd > 0 ? settings.ipd : runtime_ipd;
-    update_depth_locked(views, n, plausible_gaze(select_gaze(false, {}, qv_flags, qv_left, qv_right, focus_gaze, focus_local, xr_gaze)), info->displayTime, base_ipd, pvr_sample,
+    update_depth_locked(given, views, n, plausible_gaze(select_gaze(false, {}, qv_flags, qv_left, qv_right, focus_gaze, focus_local, xr_gaze)), info->displayTime, base_ipd, pvr_sample,
         stream, now_s);
     const float scale = depth.scale();
+    // While the option is on the line goes along with every frame, turned or not: the engine then never changes over.
+    const bool line_wanted = (views_turned || dcsvr_edge_lead::mode(edge_turns.get()) == dcsvr_edge_lead::modes::on) && runtime_ipd > 0.001f;
+    const auto between_eyes = [&] {
+        return line_wanted ? normalized(rotate(conjugate(to_quat(views[0].pose.orientation)), to_vec(views[1].pose.position) - to_vec(views[0].pose.position)))
+                           : Vec3{0, 0, 0};
+    };
+    const Vec3 line = between_eyes();
     bool moved_ipd{};
     // Ipd > 0 only while the app has DCS's own custom IPD off: applied with both switches off too (turned off in flight,
     // DCS's option comes back only at the next launch).
@@ -2298,14 +2331,14 @@ XRAPI_ATTR XrResult XRAPI_CALL hook_LocateViews(XrSession session, const XrViewL
             const Vec3* raw = eye_gaze.source != GazeSource::none ? eye_gaze.local : nullptr;
             const bool filtered = pupil_filter.update(raw, std::min(pupil_dt, 0.1f), settings.smooth_s, pupil_filtered);
             Vec3 rest_eye[2];
-            for (std::uint32_t eye = 0; eye < 2; ++eye) rest_eye[eye] = rotate(conjugate(to_quat(views[eye].pose.orientation)), rest_world);
+            for (std::uint32_t eye = 0; eye < 2; ++eye) rest_eye[eye] = rotate(conjugate(to_quat(given[eye].pose.orientation)), rest_world);
             pupil_filtered_valid = pupil_lock.update(raw, filtered, pupil_filtered, rest_eye, pupil_filter.noise_deg(), std::min(pupil_dt, 0.1f), pupil_locked);
         }
         if (pupil_filtered_valid) pupil_gaze = pupil_locked;
     }
     if (pupil_gaze) {
         for (std::uint32_t eye = 0; eye < 2; ++eye) {
-            const Quat qp = to_quat(views[eye].pose.orientation);
+            const Quat qp = to_quat(given[eye].pose.orientation);
             // Straight ahead in this eye's frame: the head's forward, not the (possibly canted) view axis.
             const Vec3 rest = rotate(conjugate(qp), rest_world);
             const Vec3 gaze = clamp_gaze(pupil_gaze[eye], rest, settings.max_gaze_deg);
@@ -2334,14 +2367,14 @@ XRAPI_ATTR XrResult XRAPI_CALL hook_LocateViews(XrSession session, const XrViewL
             (settings.ipd > 0 ? 1ULL << 49 : 1ULL << 48), std::memory_order_release);
     }
     for (std::uint32_t i = 0; i < n; ++i) frame.shifted[i] = views[i];
-    account_locked(frame.original.data(), n, have_gaze ? &gaze_log : nullptr, shift_mm, cant_deg(q_left, q_right),
+    account_locked(given, n, have_gaze ? &gaze_log : nullptr, shift_mm, cant_deg(q_left, q_right),
         length(to_vec(views[1].pose.position) - to_vec(views[0].pose.position)) * 1000, eye_gaze.source, qv_flags, xr_gaze);
     if (have_gaze || moved_ipd) {
         frames.push_back(frame);
         while (frames.size() > 8) frames.pop_front();
     }
-    write_gaze_out_locked(info->displayTime, views, n, simulated, eye_gaze, pvr_sample);
-    write_boost_out_locked(info->displayTime, base_ipd, rendered_ipd_now);
+    write_gaze_out_locked(info->displayTime, views, given, n, simulated, eye_gaze, pvr_sample);
+    write_boost_out_locked(info->displayTime, base_ipd, rendered_ipd_now, line, between_eyes());
     write_fov_located_locked(info->displayTime, frame.original.data(), views, n,
         (have_gaze ? dcsvr_pupil_fov::entry_flags::pupil : 0u) | (moved_ipd ? dcsvr_pupil_fov::entry_flags::ipd : 0u));
     return result;
@@ -2605,6 +2638,7 @@ XRAPI_ATTR XrResult XRAPI_CALL hook_CreateApiLayerInstance(const XrInstanceCreat
             }
             update_predict_wanted_locked();
             if (!GetEnvironmentVariableW(L"DCSVR_PERCEPTION_SHM_SUFFIX", shm_suffix, 64) || shm_suffix[0] == 0) shm_suffix[0] = 0;
+            if (!edge_turns.open(shm_suffix)) log("clear edges: shared memory %ls%ls FAILED\n", dcsvr_edge_lead::block_name, shm_suffix);
             // The engine's dual camera opens Local\DcsVrDepthBoost_v1 to read: created here, at instance creation, whenever
             // Depth boost is enabled (write_boost_out_locked retries about once a second if this fails).
             if (depth_settings.enabled && !boost_block.get()) {
