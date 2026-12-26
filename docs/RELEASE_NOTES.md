@@ -120,7 +120,14 @@ City lights, stars and sun glare fixed with Quad Views, better DLSS 5 colors, an
   (ReShade) back when the file was in use.
 - In some Windows languages, such as Finnish, Thai or Arabic, the app could not tell how DCS was last started. VR add-ons said
   the wrong thing about Ultraleap, OpenXR Toolkit and a frame generation layer of your own.
-- Diagnostic packages could contain a long PC name.
+- After updating from a version before 0.5.0, or straight from 0.5.8, your profile could be replaced by the default settings.
+- A preset with a setting listed under To fix could not be opened again.
+- Guided setup, **Read settings from this PC** and a change of headset could replace your focus settings with another headset's.
+- After a crash that DCS caught itself, **Last flight** said that DCS had closed normally.
+- After a DCS update, the app did not always say which engine optimizations were off.
+- Choosing **Fixed** focus, or turning Quad Views off, for the next flight also changed the one you were flying.
+- Installing right after closing DCS could fail while CPU Boost was still putting its changes back.
+- Diagnostic packages could contain a long PC name, or a Windows user name with accents.
 
 # 0.8.1 preview
 
