@@ -1333,6 +1333,10 @@ void KnownPure() {
   a.unsettled = 1;
   Check(is(LeverStatus(a, nullptr, false, 0, 0), "NOT CULLING: the packing has not settled"), "tcull status: the packing still compares shaders");
   a.unsettled = 0;
+  a.otherPasses = 400, a.views = false;
+  Check(is(LeverStatus(a, nullptr, false, 0, 0), "idle: the views are not told apart"), "tcull status: trees drawn, but no view known");
+  a.views = true;
+  Check(is(LeverStatus(a, nullptr, false, 0, 0), "idle: no packed"), "tcull status: trees in the focus views only");
   a.treeFrames = 100, a.v[0].why[kFew] = 5;
   Check(is(LeverStatus(a, nullptr, false, 0, 0), "idle: no batch"), "tcull status: small batches only");
   a.v[1].why[kOk] = 9, a.closed = 100;

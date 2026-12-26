@@ -100,15 +100,14 @@ struct ViewSizes {
 enum Class { kUnknown = 0, kPeriph = 1, kFocus = 2 };
 constexpr uint32_t kSizeTolerance = 2;
 inline const char* ClassName(int c) { return c == kPeriph ? "periphery" : c == kFocus ? "focus" : "unknown view"; }
+inline bool Near(uint32_t a, uint32_t b) { return (a > b ? a - b : b - a) <= kSizeTolerance; }
 inline bool SizesUsable(const ViewSizes& s) {
   const auto ok = [](const Size& z) { return z.w >= 16 && z.h >= 16 && z.w <= 16384 && z.h <= 16384; };
-  const auto pair = [&](const Size& p, const Size& f) {
-    return ok(p) && ok(f) && static_cast<uint64_t>(p.w) * p.h < static_cast<uint64_t>(f.w) * f.h &&
-           (p.w + kSizeTolerance < f.w || p.h + kSizeTolerance < f.h);
-  };
+  // Different is enough: the log says which is which, and a focus view can be the smaller one (a small focus at a high
+  // periphery resolution, Pimax Play's Performance).
+  const auto pair = [&](const Size& p, const Size& f) { return ok(p) && ok(f) && !(Near(p.w, f.w) && Near(p.h, f.h)); };
   return pair(s.periph, s.focus) && pair(s.PeriphRight(), s.FocusRight());
 }
-inline bool Near(uint32_t a, uint32_t b) { return (a > b ? a - b : b - a) <= kSizeTolerance; }
 inline Class Classify(uint32_t outW, uint32_t outH, const ViewSizes& s) {
   if (!SizesUsable(s) || !outW || !outH) return kUnknown;
   const auto is = [&](const Size& z) { return Near(outW, z.w) && Near(outH, z.h); };

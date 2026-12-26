@@ -190,14 +190,16 @@ void Pure() {
   Check(Classify(1043, 1028, s) == kUnknown && Classify(1500, 1500, s) == kUnknown && Classify(0, 0, s) == kUnknown &&
             Classify(604, 596, s) == kUnknown && Classify(5424, 5356, s) == kUnknown,
         "R122 classify: any other size (render size, stereo, 2D) is unknown");
-  ViewSizes bad = s;
-  std::swap(bad.periph, bad.focus);
   ViewSizes zero;
   ViewSizes same = s;
   same.focus = same.periph;
-  Check(!SizesUsable(bad) && !SizesUsable(zero) && !SizesUsable(same) && Classify(1040, 1028, bad) == kUnknown &&
-            Classify(1040, 1028, zero) == kUnknown && Classify(1040, 1028, same) == kUnknown,
-        "R122 classify: sizes that make no sense (periphery not smaller, zero, equal) classify nothing");
+  Check(!SizesUsable(zero) && !SizesUsable(same) && Classify(1040, 1028, zero) == kUnknown && Classify(1040, 1028, same) == kUnknown,
+        "R122 classify: sizes that make no sense (zero, equal) classify nothing");
+  // A focus picture smaller than the periphery's (Pimax Play's Performance): Quad Views' log names which is which.
+  ViewSizes tight;
+  tight.periph = {1628, 1606}, tight.focus = {1452, 1604};
+  Check(SizesUsable(tight) && Classify(1628, 1606, tight) == kPeriph && Classify(1452, 1604, tight) == kFocus,
+        "R122 classify: a focus view smaller than the periphery's is told apart too");
 
   // QVFR's log.
   ViewSizes v;
@@ -207,9 +209,11 @@ void Pure() {
         "R122 QVFR log: the last session's sizes");
   ViewSizes u;
   Check(!ParseQvfrLog("Recommended peripheral resolution: 1040x1028\n", &u) && !ParseQvfrLog("", &u) &&
-            !ParseQvfrLog("Recommended peripheral resolution: 2028x2004\nRecommended focus resolution: 1040x1028\n", &u) &&
-            u.periph.w == 0,
-        "R122 QVFR log: a missing or inconsistent line gives no sizes");
+            !ParseQvfrLog("Recommended peripheral resolution: 1040x1028\nRecommended focus resolution: 1040x1028\n", &u) &&
+            u.periph.w == 0 &&
+            ParseQvfrLog("Recommended peripheral resolution: 2028x2004\nRecommended focus resolution: 1040x1028\n", &u) &&
+            u.periph.w == 2028 && u.focus.w == 1040,
+        "R122 QVFR log: a missing line or equal sizes give no sizes, a focus smaller than the periphery does");
   // Eyes of different sizes (GitHub #78): the right eye's follow on the same lines (Quad Views patch 0044).
   const char* const uneven =
       "x: Recommended peripheral resolution: 1828x1708 (0.320x density), right eye 1700x1708\r\n"
