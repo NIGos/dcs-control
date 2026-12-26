@@ -348,6 +348,10 @@ public sealed class ApplicationInstaller(string destination)
     /// stopped every installer test (32 of them) for nothing. Unset, as for every real install: any DCS Control counts.</summary>
     internal const string TestRootOnlyVariable = "DCSC_TESTS_INSTALL_ROOT_ONLY";
 
+    /// <summary>How long the CPU Boost helper may still run once DCS has closed: it waits 30 s for a DCS that restarts
+    /// itself (BoostRuntime.RestartGrace), then puts back what it changed.</summary>
+    internal static TimeSpan HelperWait { get; set; } = TimeSpan.FromSeconds(45);
+
     private void EnsureAppClosed()
     {
         var rootOnly = Environment.GetEnvironmentVariable(TestRootOnlyVariable) == "1";
@@ -362,7 +366,17 @@ public sealed class ApplicationInstaller(string destination)
         }
         finally { foreach (var p in processes) p.Dispose(); }
         // The CPU Boost helper (DcsVr.Cli from this installation) runs until DCS exits and holds its files open. The
-        // installer itself is a DcsVr.Cli too, possibly from this folder: it never counts.
+        // installer itself is a DcsVr.Cli too, possibly from this folder: it never counts. After DCS has closed it ends by
+        // itself, so it is waited for.
+        for (var waited = Stopwatch.StartNew(); HelperRuns(); Thread.Sleep(500))
+        {
+            if (DcsProcess.AnyRunning()) throw new InvalidOperationException("CPU Boost from this installation is still running with DCS. Close DCS first, then install or uninstall DCS Control.");
+            if (waited.Elapsed >= HelperWait) throw new InvalidOperationException("CPU Boost from this installation is still running. Try again in a minute.");
+        }
+    }
+
+    private bool HelperRuns()
+    {
         var helpers = Process.GetProcessesByName("DcsVr.Cli");
         try
         {
@@ -372,9 +386,9 @@ public sealed class ApplicationInstaller(string destination)
                 // QueryFullProcessImageName reads an elevated helper too (MainModule is refused); a helper whose path
                 // cannot be read at all may be this installation's, so it blocks as well.
                 var image = SystemPaths.ProcessImagePath(helper.Id);
-                if (image is null || Path.GetFullPath(image).StartsWith(Root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
-                    throw new InvalidOperationException("CPU Boost from this installation is still running with DCS. Close DCS first, then install or uninstall DCS Control.");
+                if (image is null || Path.GetFullPath(image).StartsWith(Root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)) return true;
             }
+            return false;
         }
         finally { foreach (var p in helpers) p.Dispose(); }
     }

@@ -56,16 +56,24 @@ DcsVr.Tests.EngineKeysTests.Register(Test, Require, workspace); // every Engine 
 DcsVr.Tests.VectorXrTests.Register(Test, Require, root, workspace);
 // The ASCII folder for DCS's OpenXR layers when the Windows user folder has other letters (LayerLocationTests.cs).
 DcsVr.Tests.LayerLocationTests.Register(Test, Require, root);
+// The state folder from before the rename against a DcsControl folder without a state (StateFolderTests.cs).
+DcsVr.Tests.StateFolderTests.Register();
 // Every preset, route and option: valid files, known keys, invariant culture, the round trip, Live mode (SettingsMatrixTests.cs).
 DcsVr.Tests.SettingsMatrixTests.Register(Test, Require, Skip, workspace, root);
 // Helpers merged by the technical-debt pass, each against a copy of the code it replaced (SharedHelperTests.cs).
 DcsVr.Tests.SharedHelperTests.Register(Test, Require, root);
 // The pre-flight video memory line on Home: thresholds, who is named, the restart note (VramCensusTests.cs).
 DcsVr.Tests.VramCensusTests.Register(Test, Require);
+// Installing and uninstalling right after a flight, while the CPU Boost helper still runs (InstallAfterFlightTests.cs).
+DcsVr.Tests.InstallAfterFlightTests.Register();
 // End DCS across the page: the echo read exactly, no rounded numbers in replies, real stand-in processes (EndDcsTests.cs).
 DcsVr.Tests.EndDcsTests.Register(Test, Require, Skip, root);
+// The user name in the setup's log, whose lines are in two encodings (SetupLogNameTests.cs).
+DcsVr.Tests.SetupLogNameTests.Register();
 // The project's signed notices and the DCS build line on Home (NoticesTests.cs).
 DcsVr.Tests.NoticesTests.Register(Test, Require, root, workspace);
+// Update and Go back while a setup's window is still open (SetupOpenTests.cs).
+DcsVr.Tests.SetupOpenTests.Register();
 // settings.json under concurrent writers, and which imported profiles get the one-time updates (CoreStateTests.cs).
 DcsVr.Tests.CoreStateTests.Register(Test, Require, root, workspace);
 // The 2026-12-13 state/update review: damaged settings.json, durable going-back copies, Lua/INI edge cases, temp sweeps (StateAuditTests.cs).
@@ -86,6 +94,7 @@ DcsVr.Tests.OriginalsTests.Register();
 DcsVr.Tests.ReleaseTests.Register();
 DcsVr.Tests.InstallerTests.Register();
 DcsVr.Tests.InstallerShortcutTests.Register();
+DcsVr.Tests.InstallerModulePathTests.Register();
 DcsVr.Tests.BrowserRecoveryTests.Register();
 DcsVr.Tests.ProfileTests.Register();
 DcsVr.Tests.ProfileMigrationTests.Register();

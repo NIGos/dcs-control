@@ -28,12 +28,19 @@ public sealed partial class ControlService(string distributionRoot, string state
     public const string DevelopmentMarker = "DCSC_DEV";
     /// <summary>%LOCALAPPDATA%\DcsControl; an installation that already keeps its state in the folder of the app's earlier
     /// name (%LOCALAPPDATA%\DcsVrControl, before it was renamed DCS Control) goes on using it, so its record of original
-    /// files and its applied profile stay exactly where Back to stock DCS expects them.</summary>
+    /// files and its applied profile stay exactly where Back to stock DCS expects them. A DcsControl folder without a state
+    /// of its own does not count then: the engine module makes one in flight for the addresses it found (resolve\).
+    /// The same rule stands in native/setup/setup.cpp (StateFolders) and scripts/installer.ps1.</summary>
     public static string DefaultStateRoot => StateRootIn(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData));
     public static string StateRootIn(string localAppData)
     {
         var current = Path.Combine(localAppData, "DcsControl"); var earlier = Path.Combine(localAppData, LegacyStateFolder);
-        return !Directory.Exists(current) && Directory.Exists(earlier) ? earlier : current;
+        return Directory.Exists(earlier) && !HoldsState(current) ? earlier : current;
+    }
+    private static bool HoldsState(string folder)
+    {
+        try { return Directory.Exists(folder) && Directory.EnumerateFileSystemEntries(folder).Any(e => !Path.GetFileName(e).Equals("resolve", StringComparison.OrdinalIgnoreCase)); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return true; }
     }
     /// <summary>The state folder's name before the app was renamed DCS Control.</summary>
     public const string LegacyStateFolder = "DcsVrControl";

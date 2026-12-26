@@ -629,7 +629,7 @@ A preset is a named copy of all your settings: one for day flying, one for night
 - **DCS program** and **DCS settings file** are found by themselves. Change them only if you have more than one DCS.
 - **Show the DCS launcher** (off): see [The DCS launcher option](#the-dcs-launcher-option).
 - **Sboys driver**, with Pimax through SteamVR: **Download and verify** gets the official 1.3.1 release into `%LOCALAPPDATA%\Programs\CustomHeadset-1.3.1`. In its tool choose About, Install driver. SteamVR then runs the driver from that folder, so keep it. More in [SETUP.md](SETUP.md#sboys--steamvr-route).
-- **OpenXR runtime file**: leave it empty to use the runtime registered in Windows.
+- **OpenXR runtime file**: leave it empty to use the runtime of the headset you chose. Choose a file only for another runtime, such as PICO's (see [Pico 4](#pico-4)).
 
 ### VR add-ons
 

@@ -399,6 +399,18 @@ public sealed partial class Updates
         }
     }
 
+    /// <summary>The name the setup and the uninstaller hold while they run (native/setup/setup.cpp).</summary>
+    internal const string SetupMutex = @"Local\DcsControl.Setup";
+    /// <summary>A setup's window is still open, for example with the reason an update failed. It holds its downloaded file, so
+    /// a new download cannot take its place, and a second setup would not run.</summary>
+    public static bool SetupOpen(string name = SetupMutex)
+    {
+        try { if (!Mutex.TryOpenExisting(name, out var held)) return false; held.Dispose(); return true; }
+        catch (UnauthorizedAccessException) { return true; }   // one that runs as administrator
+        catch (IOException) { return false; }
+    }
+    public const string SetupOpenMessage = "DCS Control's setup is still open. Close its window, then try again.";
+
     /// <summary>Starts the setup, which waits for this app to exit. Throws <see cref="Blocked"/> when it does not start, or
     /// ends within <paramref name="wait"/>: closing the app would then only leave the pilot without it.</summary>
     public static async Task StartSetup(Func<System.Diagnostics.Process?> start, TimeSpan wait)

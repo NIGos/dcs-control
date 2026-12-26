@@ -17,6 +17,9 @@ param(
     [string]$UninstallKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\DcsControl'
 )
 $ErrorActionPreference = 'Stop'
+# Started below PowerShell 7 (its window, or an app opened from it), Windows PowerShell finds that one's modules first and
+# cannot load them: the signature check of a downloaded runtime then fails. Its own modules go first.
+$env:PSModulePath = (Join-Path $PSHOME 'Modules') + ';' + $env:PSModulePath
 # A failure ends with its cause as one plain line. The setup shows the last line of this script's output on its failure
 # page, and Windows PowerShell's own error report ends with "+ FullyQualifiedErrorId ..." instead of the cause.
 trap { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }
@@ -161,9 +164,11 @@ if ($Action -eq 'Uninstall') {
     $standard = [IO.Path]::GetFullPath((Join-Path $env:LOCALAPPDATA 'Programs/DcsControl')).TrimEnd('\','/')
     $registered = if ($UninstallKey -eq $realUninstallKey -and (Test-Path -LiteralPath $UninstallKey)) { (Get-ItemProperty -LiteralPath $UninstallKey -Name InstallLocation -ErrorAction SilentlyContinue).InstallLocation }
     $ownInstall = $UninstallKey -eq $realUninstallKey -and ($installRoot -eq $standard -or ($registered -and $applicationRoots -contains [IO.Path]::GetFullPath($registered).TrimEnd('\','/')))
-    # The state folder the app uses (ControlService.StateRootIn): the pre-rename DcsVrControl one while DcsControl is absent.
+    # The state folder the app uses (ControlService.StateRootIn): the pre-rename DcsVrControl one while DcsControl is absent
+    # or holds nothing but the engine module's resolve folder.
     $currentState = Join-Path $env:LOCALAPPDATA 'DcsControl'; $legacyState = Join-Path $env:LOCALAPPDATA 'DcsVrControl'
-    $stateRoot = if (-not (Test-Path -LiteralPath $currentState) -and (Test-Path -LiteralPath $legacyState)) { $legacyState } else { $currentState }
+    $holdsState = @(Get-ChildItem -LiteralPath $currentState -Force -ErrorAction SilentlyContinue | Where-Object { $_.Name -ne 'resolve' }).Count -gt 0
+    $stateRoot = if (-not $holdsState -and (Test-Path -LiteralPath $legacyState)) { $legacyState } else { $currentState }
     $setups = Join-Path $stateRoot 'setups'
     if ($ownInstall -and (Test-Path -LiteralPath $setups)) { Remove-Item -LiteralPath $setups -Recurse -Force -ErrorAction SilentlyContinue }
 }

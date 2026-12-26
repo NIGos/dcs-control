@@ -625,6 +625,10 @@ public static partial class Diagnostics
             .SelectMany(n => new[] { n, System.Text.Json.JsonEncodedText.Encode(n).ToString(), Uri.EscapeDataString(n), n.Replace(' ', '+') }.Distinct(StringComparer.Ordinal)
                 .Select(spelling => (Spelling: spelling, Edge: EverydayAccountNames.Contains(n) ? @"\w" : @"\p{L}\p{M}")))
             .DistinctBy(n => n.Spelling, StringComparer.Ordinal).OrderByDescending(n => n.Spelling.Length).ToArray();
+        // The setup's log also holds lines Windows PowerShell wrote in the console's code page: there a letter outside ASCII
+        // is damaged, or written as its nearest plain letter. As a profile folder the name is known by its other letters.
+        var damagedFolder = folder.Any(c => !char.IsAscii(c)) && folder.Any(char.IsAsciiLetterOrDigit)
+            ? new Regex(@"(?<=Users[\\/]{1,2})" + string.Concat(folder.Select(c => char.IsAscii(c) ? Regex.Escape(c.ToString()) : @"[^\\/\r\n]{1,2}")) + @"(?=[\\/""']|\r?$)", RegexOptions.IgnoreCase | RegexOptions.Multiline) : null;
         var serials = knownSerials ?? new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         // Windows gives a PC's short (NetBIOS) name, cut to 15 characters; other programs log the whole one.
         var pcName = @"(?<![\w-])" + Regex.Escape(machine) + (machine.Length == 15 ? @"[\w-]*" : @"(?![\w-])");
@@ -640,6 +644,7 @@ public static partial class Diagnostics
             if (machine.Length >= 3) text = Regex.Replace(text, pcName, "<pc>", RegexOptions.IgnoreCase);
             // Short names are removed where they are a profile folder, anywhere else only from three letters up.
             if (folder.Length is > 0 and < 3) text = Regex.Replace(text, @"(?<=Users[\\/]{1,2})" + Regex.Escape(folder) + @"(?=[\\/""]|$)", "<user>", RegexOptions.IgnoreCase);
+            if (damagedFolder is not null) text = damagedFolder.Replace(text, "<user>");
             foreach (var (name, edge) in names) text = Regex.Replace(text, "(?<![" + edge + "])" + Regex.Escape(name) + "(?![" + edge + "])", "<user>", RegexOptions.IgnoreCase);
             // An 8.3 short name of the profile folder ("C:\Users\GIUSEP~1") starts with the name too.
             text = ShortProfileRegex().Replace(text, "<user>");
