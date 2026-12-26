@@ -241,6 +241,18 @@ public sealed record VrProfile
     [WrittenWhenChanged] public bool FrameGenLowMemory { get; init; }
     /// <summary>It runs: frame generation in VR without the foveated kind, which holds textures of its own already.</summary>
     [JsonIgnore] public bool UsesLowMemoryFrameGen => FrameGenLowMemory && FrameGen != FrameGeneration.Off && !Desktop && !UsesFoveatedFrameGen;
+    /// <summary>Clear edges (docs/EDGE_LEAD.md): DCS draws for where the head will point when the picture lights up, and the
+    /// picture has a soft edge at both sides, so a fast look shows no black strip. OFXR does it, with frame generation or
+    /// without. Off by default until flown; a value this version does not know is off.</summary>
+    [WrittenWhenChanged] [JsonConverter(typeof(OnlyTrueConverter))] public bool ClearEdges { get; init; }
+    /// <summary>It runs: in VR, on every route. A headset whose software looks ahead by itself gets nothing added (the layer
+    /// finds out in flight).</summary>
+    [JsonIgnore] public bool UsesClearEdges => ClearEdges && !Desktop;
+    /// <summary>The picture has the soft edge: only where a layer of ours puts it together from the focus area and the
+    /// rest, OFXR with foveated frame generation or the bundled Quad Views without frame generation.</summary>
+    [JsonIgnore] public bool UsesEdgeRim => EdgeLead.RimDegrees > 0 && UsesClearEdges && (UsesFoveatedFrameGen || UsesQuadEdgeRim);
+    /// <summary>The bundled Quad Views draw the soft edge (<see cref="UsesEdgeRim"/>).</summary>
+    [JsonIgnore] public bool UsesQuadEdgeRim => EdgeLead.RimDegrees > 0 && UsesClearEdges && FrameGen == FrameGeneration.Off && UsesBundledQuadViews;
     /// <summary>OFXR smooth_cursor (fork patch 0010): generated frames find DCS's mouse cursor in the two real frames
     /// and draw it at its in-between position, so it moves at the headset's rate instead of fading between two places.
     /// Only the generated frames change; where a click lands does not. Off by default until flown.</summary>
