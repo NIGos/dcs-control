@@ -77,6 +77,7 @@ Prefer a portable copy? Unzip `DcsControl-0.8.2-preview-win-x64.zip` and keep th
 
 - **Quad Views** draws a sharp focus area and a lighter periphery, which saves graphics card time. With a Pimax, keep Quad Views on in Pimax Play: the app uses the focus area you set there.
 - **Frame generation** on Auto steps in only while DCS can't keep up with the headset. **Sharp HUD** keeps the symbols clean.
+- **Clear edges** draws for where your head is going, so fast looks show less black at the sides.
 - **DLSS 5** adds NVIDIA's neural rendering to the focus area.
 - **Light fixes** correct city lights, stars and sun glare, which DCS draws differently inside and outside the focus area.
 - **Color, night vision, glare and depth** options make the picture more natural.
