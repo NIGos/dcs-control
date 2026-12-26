@@ -43,6 +43,13 @@ check = subprocess.run(['pwsh', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-Fi
 if check.returncode != 0:
     sys.exit('The upstream sources in external/ do not match this checkout: nothing was packed.')
 
+# Every upstream tree must be a checkout of its own: in a plain folder git answers for this repository, which ignores
+# external/, so the tree would be missing from the archive without a word.
+upstream = ['ofxr', 'ofxr-djules75', 'cheeky', 'quadviews', 'sboys', 'ofxr/external/FidelityFX-SDK-v1.1.4']
+absent = [f'external/{name}' for name in upstream if not (root / 'external' / name / '.git').exists()]
+if absent:
+    sys.exit(f'No git checkout in {", ".join(absent)}: the sources archive would lack it, so nothing was packed.')
+
 destination = root / f'artifacts/release/DcsControl-{product_version()}-sources.zip'
 destination.parent.mkdir(parents=True, exist_ok=True)
 revisions = {}
@@ -74,7 +81,8 @@ with zipfile.ZipFile(destination, 'w', zipfile.ZIP_DEFLATED, compresslevel=6) as
     for relative in filter(None, git(root, *listing).split('\0')):
         add(root / relative, 'manager/' + relative)
     revisions['manager'] = git(root, 'rev-parse', 'HEAD').strip() + (' (with uncommitted changes)' if dirty else '')
-    for name in ['ofxr', 'ofxr-djules75', 'cheeky', 'quadviews', 'sboys']:
+    # The last one, OFXR's build dependency, is a separate checkout, not an upstream gitlink: packed at the end.
+    for name in upstream[:-1]:
         repository(root / 'external' / name, 'upstream/' + name)
     # The host and runtime of the profiles without Quad Views are built from the pinned source as it is; the runtime's one
     # corrected shader is made by manager/scripts/cheeky-stereo-runtime.py.
@@ -84,8 +92,7 @@ with zipfile.ZipFile(destination, 'w', zipfile.ZIP_DEFLATED, compresslevel=6) as
             if not entry.is_dir() and Path(entry.filename).suffix.lower() not in {'.exe', '.dll', '.lib', '.pdb'}:
                 archive.writestr('upstream/cheeky-0.5.4/' + entry.filename, tree.read(entry))
     revisions['upstream/cheeky-0.5.4'] = revisions['upstream/cheeky']
-    # OFXR's build dependency is a separate checkout, not an upstream gitlink.
-    repository(root / 'external/ofxr/external/FidelityFX-SDK-v1.1.4', 'upstream/ofxr/external/FidelityFX-SDK-v1.1.4')
+    repository(root / 'external' / upstream[-1], 'upstream/' + upstream[-1])
     archive.writestr('UPSTREAM_REVISIONS.json', json.dumps(revisions, indent=2))
     archive.writestr('SOURCE_README.txt', 'Corresponding source. Build instructions: manager/README.md and manager/docs/THIRD_PARTY.md.\nThe Cheeky focus adapter, the Quad Views changes and the FidelityFX build fixes are included. The shipped OFXR layer is upstream/ofxr-djules75: tag 0.2.9.1 with DCS Control\'s changes.\nThe files DCS Control changed in OFXR, Quad Views and Cheeky, or added to them, are in manager/native/ofxr/source, manager/native/quadviews and manager/native/cheeky/source; the build scripts write them over the pinned upstream commit.\nUPSTREAM_REVISIONS.json lists base commits; snapshots include local modifications.\nGeneral-purpose SDK executables, binary libraries and debug symbols are excluded. Obtain MSVC, Windows SDK and the FidelityFX SDK build tools from the pinned official distributions before overlaying these source snapshots.\nSboys private functionality is not included. Vendor packages retain their own terms.\n')
 
