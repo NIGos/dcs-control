@@ -3228,6 +3228,8 @@ set(XRFG_DCS_ALONE_ONLY_TESTS
         xrfg_layer_async_arm_warm_private_images
         xrfg_layer_async_arm_warm_private_images_off
         xrfg_layer_arm_refused_stalled
+        # Its last refusal is a held slot's repeat, which a full processor may leave out.
+        xrfg_layer_pipelined_deep_hold_refused_frames
         xrfg_layer_two_layers_deep_hold_3x
         xrfg_layer_two_layers_deep_hold_3x_twin
         xrfg_layer_two_layers_deep_hold_auto

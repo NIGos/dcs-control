@@ -634,6 +634,17 @@ bool g_free_slots_mode = false;
 // records of the modes in the flight log.
 bool g_free_live_mode = false;
 std::filesystem::path g_free_live_ini;
+// The new file over the old one. The layer's watcher may have that open for its
+// read: tried again for a second.
+bool replace_live_ini(const std::filesystem::path& temporary) {
+    for (int attempt = 0; attempt < 50; ++attempt) {
+        if (MoveFileExW(temporary.c_str(), g_free_live_ini.c_str(), MOVEFILE_REPLACE_EXISTING) != FALSE) {
+            return true;
+        }
+        Sleep(20);
+    }
+    return false;
+}
 // Rewrites the two keys of the ini the layer's live watcher reads (the file
 // replaced whole, as the app writes it).
 bool set_live_free_keys(bool free, bool slots) {
@@ -667,7 +678,7 @@ bool set_live_free_keys(bool free, bool slots) {
         std::ofstream out(temporary, std::ios::binary | std::ios::trunc);
         out << text;
     }
-    return MoveFileExW(temporary.c_str(), g_free_live_ini.c_str(), MOVEFILE_REPLACE_EXISTING) != FALSE;
+    return replace_live_ini(temporary);
 }
 // DCS Control (0288): one key's value rewritten in the same way, as the app
 // writes the ini while DCS runs.
@@ -688,7 +699,7 @@ bool set_live_key(const std::string& key, const std::string& value) {
         std::ofstream out(temporary, std::ios::binary | std::ios::trunc);
         out << text;
     }
-    return MoveFileExW(temporary.c_str(), g_free_live_ini.c_str(), MOVEFILE_REPLACE_EXISTING) != FALSE;
+    return replace_live_ini(temporary);
 }
 // dcs-free-cadence-ahead (DCS Control, 0219): dcs-free-cadence-slots with
 // DCS's own call order (flight 2026-12-10): the wait for the next frame is
