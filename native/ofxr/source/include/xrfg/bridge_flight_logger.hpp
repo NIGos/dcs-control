@@ -843,6 +843,8 @@ enum class BridgeFlightOperation : std::uint32_t {
     //   result=6 (DCS Control 0281), an image count unlike the first slot's:
     //     given back and tried again, as result=5; b= its images, c= the time
     //     to the next try in ms. After four of them, result=3 with c= 2.
+    //   result=7, the same as a ring is made: that slot is made again at
+    //     once, up to four times a ring; b= its images, c= the slot.
     synthetic_slot,
     // DCS Control (0039): where synthetics were placed in time, with `[ofxr]
     // slot_content_time`. DCS Control (0057): no longer written (the key is

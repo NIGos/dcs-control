@@ -2021,6 +2021,8 @@ if(WIN32 AND XRFG_BUILD_LAYER)
             "second_slot|dcs-cadence|ofxr_bridge_adaptive_cadence_shallow.ini|private_ring_textures=1|-DTEXTURES=1,-DSECOND_TEXTURE_FAILS=2"
             # 0281: the first two second slots come with another image count: tried again, and 3X comes later.
             "off_second_slot_count|dcs-cadence|ofxr_bridge_adaptive_cadence_shallow.ini|-|-DSECOND_TEXTURE_FAILS=0,-DSECOND_SLOT_SHORT=2"
+            # The first four second slots of the real frames, too: made again, and generation comes as ever.
+            "off_current_slot_count|dcs-deep-hold|ofxr_bridge_pipelined_deep_hold.ini|-|-DTINT=1,-DCURRENT_SLOT_SHORT=4"
             # And with triple_depth_keep (0257), every 40th release a slot late.
             "3x_keep|dcs-triple-deep|ofxr_bridge_triple_deep.ini|pipelined_deep_hold=1,private_ring_textures=1,triple_depth_keep=1|-DTEXTURES=1,-DHOLD_WAKE_LATE=40,-DFALLBACK_IDLE_MS=1"
             # DCS Control (0278): `[ofxr] current_in_place`: real frames composed from the history's texture itself.

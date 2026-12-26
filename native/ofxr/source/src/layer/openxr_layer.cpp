@@ -5445,6 +5445,10 @@ void retire_lazy_synthetic_slot(
     }
 }
 
+// DCS Control (0281): how often a slot whose number of images is not the first
+// slot's is made again before the ring, or 3X, stays out for the session.
+constexpr std::uint32_t kLazyCountTries = 4;
+
 struct CreatedPrivateRing {
     std::array<CreatedPrivateSwapchain, kPrivateRingSlotMax> slots{};
     // Every slot's destination images end to end, in slot order, which is the
@@ -5517,6 +5521,7 @@ void destroy_private_ring(
             *refusal = XR_SUCCESS;
         }
     }
+    std::uint32_t made_again = 0;
     for (std::size_t slot = 0; slot < slot_count; ++slot) {
         {
             const xrfg::vram::Scope vram_scope(category,
@@ -5538,6 +5543,19 @@ void destroy_private_ring(
             : !created.d3d11_resources.empty()
                 ? created.d3d11_resources.size()
                 : created.vulkan_resources.size();
+        // The runtime chooses the count at every creation and may give the
+        // first slot's the next time (kLazyCountTries).
+        if (slot != 0 && count != 0 && count != output->images_per_slot &&
+            made_again < kLazyCountTries) {
+            ++made_again;
+            xrfg::bridge_flight_logger().event(
+                xrfg::BridgeFlightOperation::synthetic_slot, 7,
+                handle_value(state->handle), count, slot);
+            destroy_private_image(state->session->dispatch, output->slots[slot].state);
+            output->slots[slot] = {};
+            --slot;
+            continue;
+        }
         // A flat destination index assumes one stride for every slot, so a
         // runtime that hands out different image counts is not usable here.
         if (count == 0 ||
@@ -22571,10 +22589,6 @@ void start_second_synthetic(
     } catch (...) {
     }
 }
-
-// DCS Control (0281): how often a second synthetic slot whose number of images
-// is not the first slot's is made again before 3X stays out for the session.
-constexpr std::uint32_t kLazyCountTries = 4;
 
 // DCS Control (0034): takes a made second synthetic slot into the ring - the
 // synthesizer's destinations, then the ring itself - between two frames, so
