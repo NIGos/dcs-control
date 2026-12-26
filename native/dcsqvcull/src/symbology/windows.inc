@@ -355,7 +355,7 @@ inline WinOut ChooseWindow(const Box& col, const Box& hel, uint32_t outW, uint32
 // GitHub #64: the helmet's symbology alone wider or taller than the capacity (the AH-64D's IHADSS in a high-density
 // focus view: 1965 overflows in 1994 commits live, so that view had no E and its symbols were moved by frame
 // generation as before). Instead of an overflow (present 0) the window is cut to the capacity on that axis, around the
-// view's centre (the head's boresight in a periphery view, the gaze in a focus view: where the pilot looks), moved
+// view's centre (the head's boresight in a periphery view, the gaze in a focus view: where the pilot looks; the head with the larger window), moved
 // inside the helmet's extent (with ChooseWindow's margin) and the view. The symbols inside it are head-locked in the
 // generated frames; the rest stays in the image (the contract's "a symbol pixel outside the window is not in E":
 // today's behaviour there, never worse). An axis that fits keeps ChooseWindow's window. Not any: no helmet in view.
@@ -769,7 +769,7 @@ inline bool ScanDue(const Field& L, uint64_t frame, int v, bool learnt) {
          (learnt && (L.recent || L.hold.over || L.helClip || L.helFirst) && (frame + static_cast<uint64_t>(v) * 2) % kScanFallback == 0);
 }
 // head (optional): the cut window's centre direction in the tracking space (WindowCentreDir: the head's forward
-// direction, HeadDir (R2 #3), or in a focus view with eye tracking the gaze, REVIEW_R3 #1). placed: HelmetPlaced
+// direction, HeadDir (R2 #3), or in a focus view with eye tracking the gaze (the head with the larger window), REVIEW_R3 #1). placed: HelmetPlaced
 // instead of HelmetExtent (the larger cut window, kWideCut).
 std::atomic<bool> g_helmetFirst{true};  // #64 R2 #4 (tests of R97 / R101's HUD-only logic switch it off)
 inline WinOut DecideWindow(Field& L, const Pose& pose, uint32_t W, uint32_t H, uint32_t cap, uint64_t frame,
