@@ -16,7 +16,7 @@ try {
     Write-File 'scripts/check-written-keys.ps1' 'exit 0'; Write-File 'scripts/build-jobs.ps1' 'function Get-BuildJobs { 1 }'
     Write-File 'scripts/layer-source.ps1' "function Get-QuadViewsLayer { [pscustomobject]@{ Pin = 'pin'; Checkout = '$ws/external/quadviews' -replace '/', '\' } }`nfunction Sync-LayerSource { }`nfunction Get-LayerSourceHash { 'x' }`nfunction Get-LayerSourceDrift { }"
     # The last test the script starts: it says whether the whole suite ran.
-    Write-File 'scripts/build-depthwarp-test.ps1' "param([switch]`$Quick)`nAdd-Content -LiteralPath '$ws/runs.txt' 'run'`nif (Test-Path -LiteralPath '$ws/fail') { throw 'Far depth test failed.' }`n'SKIP far depth real layer: no DLL'"
+    Write-File 'scripts/build-depthwarp-test.ps1' "param([switch]`$Quick, [switch]`$NoRun, [switch]`$NoBuild)`nif (`$NoRun) { return }`nAdd-Content -LiteralPath '$ws/runs.txt' 'run'`nif (Test-Path -LiteralPath '$ws/fail') { throw 'Far depth test failed.' }`n'SKIP far depth real layer: no DLL'"
     Write-File 'bin/git.cmd' "@echo pin`r`n"
     $env:PATH = "$(Join-Path $ws 'bin');$env:PATH"
     # A program that passes, for every test the script compiles; and what msbuild leaves.

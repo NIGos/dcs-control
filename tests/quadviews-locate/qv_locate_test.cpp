@@ -658,12 +658,13 @@ int wmain(int argc, wchar_t** argv) {
     CreateDirectoryW(argv[2], nullptr);
     std::vector<Run> runs;
     size_t finished = 0;
+    constexpr size_t AtOnce = 24;  // most of a run is waiting: Quad Views keeps a lost gaze for 600 ms of the clock
     for (const auto& layout : layouts::All)
         for (const Setting& setting : Settings)
             for (const wchar_t* distance : {L"none", Distances[0], Distances[1], Distances[2]}) {
                 // Without the key: what the constant says, once fixed and once tracked in each layout.
                 if (*distance == L'n' && wcscmp(setting.name, L"fixed") && wcscmp(setting.name, L"tracked")) continue;
-                if (runs.size() - finished == 8) Finish(runs[finished++]);  // most of a tracked run is waiting
+                if (runs.size() - finished == AtOnce) Finish(runs[finished++]);
                 runs.push_back(Start(argv, layout, setting, distance));
             }
     // Another layout's views before: every focus as in a session that began with these.
@@ -673,7 +674,7 @@ int wmain(int argc, wchar_t** argv) {
             if (wcscmp(setting.name, L"fixed-right") && wcscmp(setting.name, L"tracked-offset") && wcscmp(setting.name, L"head") && wcscmp(setting.name, L"filter")) continue;
             for (const wchar_t* distance : Distances)
                 for (const wchar_t* change : {L"flight", L"session"}) {
-                    if (runs.size() - finished == 8) Finish(runs[finished++]);
+                    if (runs.size() - finished == AtOnce) Finish(runs[finished++]);
                     runs.push_back(Start(argv, layoutOf(after), setting, distance, change, before));
                 }
         }

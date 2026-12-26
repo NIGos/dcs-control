@@ -20,10 +20,13 @@
 #include "dcsvr_depthwarp.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <fstream>
 #include <map>
 #include <memory>
+#include <mutex>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -738,7 +741,10 @@ namespace {
     }
     void WriteText(const std::wstring& path, const std::string& text) { std::ofstream(path.c_str(), std::ios::binary) << text; }
 
+    // Runs go side by side. A child inherits the handles that are open when it starts: no file of another run may be then.
+    std::mutex g_files;
     bool Run(const wchar_t* dll, const std::wstring& folder, const Case& c, int key, Result& r) {
+        std::unique_lock files(g_files);
         const std::wstring own = folder + L"\\" + c.name + (key ? L"-1" : L"-0");
         CreateDirectoryW(own.c_str(), nullptr);
         CreateDirectoryW((own + L"\\Quad-Views-Foveated").c_str(), nullptr);
@@ -754,12 +760,14 @@ namespace {
         PROCESS_INFORMATION process{};
         fflush(stdout);
         if (!CreateProcessW(nullptr, command.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr, nullptr, &start, &process)) return false;
+        files.unlock();
         const bool ended = WaitForSingleObject(process.hProcess, 120'000) == WAIT_OBJECT_0;
         DWORD code = 1;
         if (ended) GetExitCodeProcess(process.hProcess, &code);
         else TerminateProcess(process.hProcess, 1);
         CloseHandle(process.hThread);
         CloseHandle(process.hProcess);
+        files.lock();
         r.log = ReadAll(log);
         const std::string bytes = ReadAll(result);
         DeleteFileW(result.c_str());
@@ -783,27 +791,47 @@ int wmain(int argc, wchar_t** argv) {
     if (argc == 5) return One(argv);
     Need(argc == 3, "usage: qv_frame_test <layer.dll> <folder>");
     CreateDirectoryW(argv[2], nullptr);
+    // Every run first, four at a time (each draws on the processor with threads of its own), then judged in the cases' order.
+    const auto twice = [](const Case& c) { return !c.scene && c.kind == Case::Pictures; };  // with the key off and on
+    struct Ran {
+        bool right = false;
+        Result result;
+    };
+    Ran ran[std::size(Cases)][2];
+    std::vector<std::pair<size_t, int>> runs;
+    for (size_t i = 0; i < std::size(Cases); i++)
+        for (int key = 0; key < (twice(Cases[i]) ? 2 : 1); key++) runs.push_back({i, key});
+    std::atomic<size_t> next = 0;
+    std::vector<std::thread> workers;
+    for (int i = 0; i < 4; i++)
+        workers.emplace_back([&] {
+            for (size_t at; (at = next++) < runs.size();) {
+                const auto [which, key] = runs[at];
+                ran[which][key].right = Run(argv[1], argv[2], Cases[which], key, ran[which][key].result);
+            }
+        });
+    for (std::thread& worker : workers) worker.join();
     std::map<std::wstring, std::vector<uint8_t>> outputs;
     std::vector<std::string> bands;
-    for (const Case& c : Cases) {
+    for (size_t i = 0; i < std::size(Cases); i++) {
+        const Case& c = Cases[i];
         char name[64]{};
         WideCharToMultiByte(CP_UTF8, 0, c.name, -1, name, sizeof(name), nullptr, nullptr);
         const std::string n = std::string(name) + ": ";
-        if (c.scene || c.kind != Case::Pictures) {
-            Result r;
-            const bool right = Run(argv[1], argv[2], c, 0, r);
-            Check(right, n + r.log);
+        if (!twice(c)) {
+            const Result& r = ran[i][0].result;
+            Check(ran[i][0].right, n + r.log);
             if (c.kind == Case::Band) bands.push_back(r.log);
             continue;
         }
-        Result off, on;
-        if (!Run(argv[1], argv[2], c, 0, off) || !Run(argv[1], argv[2], c, 1, on)) {
+        Result &off = ran[i][0].result, &on = ran[i][1].result;
+        if (!ran[i][0].right || !ran[i][1].right) {
             Check(false, n + "both runs end well");
             continue;
         }
         size_t different = off.out.size() == on.out.size() ? 0 : ~size_t(0);
         if (!different)
-            for (size_t i = 0; i < off.out.size(); i++) different += off.out[i] != on.out[i];
+            for (size_t at = 0; at < off.out.size(); at++) different += off.out[at] != on.out[at];
         char text[256];
         snprintf(text, sizeof(text), "%zu bytes in %d frames, %zu differ", on.out.size(), Frames, different);
         Check(!on.out.empty() && different == 0, n + "the submitted images are the same: " + text);
@@ -814,6 +842,7 @@ int wmain(int argc, wchar_t** argv) {
         if (*c.says) Check(on.log.find(c.says) != std::string::npos, n + "the log says \"" + c.says + "\"");
         else Check(on.log.find("picture made") == std::string::npos, n + "nothing is made");
         outputs[c.name] = std::move(off.out);
+        on.out = {};
     }
     const auto pictures = [&](size_t i) { return bands[i].substr(std::min(bands[i].find("pictures"), bands[i].size())); };
     Check(bands.size() == 2 && bands[0].rfind("2 read-backs", 0) == 0 && bands[1].rfind("88 read-backs", 0) == 0 && !pictures(0).empty() && pictures(0) == pictures(1),
