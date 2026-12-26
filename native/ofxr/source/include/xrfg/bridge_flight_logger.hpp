@@ -1132,7 +1132,9 @@ enum class BridgeFlightOperation : std::uint32_t {
     //   result=4, not refused, with logging only: of one swapchain's history
     //     read in place, a= the reads queued while the texture's last read was
     //     still on the GPU (the GPU orders them), b= all its reads, c= the
-    //     window in ms. The first at once, then every 10 s with any.
+    //     window in ms. The first at once, then every 10 s with any: a window
+    //     without a queued read writes nothing, so the records of a flight
+    //     added up do not give the share of all its reads.
     synthesis_busy,
     // DCS Control (0156): the GPU time of the layer's copies, with
     // `[diagnostics] copy_timers=1` (a developer key; the app never writes

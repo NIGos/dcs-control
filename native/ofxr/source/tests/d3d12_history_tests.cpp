@@ -7941,6 +7941,7 @@ int main() {
             test_focus_edge_band( // DCS Control (0034)
                 nvidia_fixture,
                 xrfg::D3D12OpticalFlowBackend::nvidia);
+            test_bare_views(nvidia_fixture, xrfg::D3D12OpticalFlowBackend::nvidia);
             test_stereo_motion_synthesis_beats_same_pixel_blend(
                 nvidia_fixture,
                 xrfg::D3D12OpticalFlowBackend::nvidia,

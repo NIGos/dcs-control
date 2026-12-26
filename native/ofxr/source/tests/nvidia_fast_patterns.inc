@@ -1324,7 +1324,7 @@ void test_focus_edge_band(D3D12WarpFixture& fixture,
 
 // Bare views (D3D12ReprojectionView::bare_eye) of the two eyes in the order right, left: their cockpit masks and depth
 // are those of their own eyes, whatever slice they lie on, on wide and focus images alike; and no focus edge is
-// looked for inside them.
+// looked for inside them, though the frames name a moving one: they are made as without it.
 void test_bare_views(D3D12WarpFixture& fixture,
     xrfg::D3D12OpticalFlowBackend backend = xrfg::D3D12OpticalFlowBackend::fidelity_fx) {
     constexpr UINT width = 320, height = 240, divisor = 2;
@@ -1334,8 +1334,9 @@ void test_bare_views(D3D12WarpFixture& fixture,
     const std::array<StereoPattern, 2> images{
         StereoPattern{scenes[0].image[1], scenes[0].image[0]}, StereoPattern{scenes[1].image[1], scenes[1].image[0]}};
     auto counters = std::make_shared<xrfg::CockpitMaskPairCounters>();
-    // `swapped`: the frames name the eyes by the slices they lie on here.
-    const auto run = [&](bool depth, bool swapped, std::optional<bool> marked_focus) {
+    // `swapped`: the frames name the eyes by the slices they lie on here. `insets`: they name each eye's focus image
+    // too, moved between the two.
+    const auto run = [&](bool depth, bool swapped, bool insets, std::optional<bool> marked_focus) {
         std::array<std::shared_ptr<xrfg::D3D12CockpitMaskFrame>, 2> frames;
         std::array<ReprojectionViews, 2> views;
         for (std::size_t which = 0; which < frames.size(); ++which) {
@@ -1343,7 +1344,7 @@ void test_bare_views(D3D12WarpFixture& fixture,
                 fixture, width, height, scenes[which], divisor, cameras[which], depth, counters);
             for (UINT eye = 0; eye < kEyeCount; ++eye) {
                 const float inset = 0.02F * static_cast<float>(which);
-                frames[which]->focus[eye].valid = true;
+                frames[which]->focus[eye].valid = insets;
                 frames[which]->focus[eye].fov_tan = {-0.1F + inset, 0.1F + inset, 0.1F, -0.1F};
             }
             if (swapped) {
@@ -1361,16 +1362,19 @@ void test_bare_views(D3D12WarpFixture& fixture,
             fixture, images[0], images[1], width, height, options, frames, backend, true, &views[0], &views[1]);
     };
     for (const bool depth : {false, true}) {
-        const StereoPattern expected = run(depth, true, std::nullopt);
-        require(run(depth, false, std::nullopt) != expected, "bare views: the eyes' masks are alike, this proves nothing");
+        const StereoPattern expected = run(depth, true, false, std::nullopt);
+        require(run(depth, false, false, std::nullopt) != expected,
+            "bare views: the eyes' masks are alike, this proves nothing");
+        require(counters->focus_band_eyes.load() == 0, "bare views: a focus edge without one in the frames");
+        static_cast<void>(run(depth, true, true, std::nullopt));
         require(counters->focus_band_eyes.load() != 0, "bare views: no focus edge to look for");
         counters->focus_band_eyes = 0;
         for (const bool focus : {false, true}) {
-            require(run(depth, false, focus) == expected,
-                depth ? "bare views: a view reads the other eye's cockpit depth"
-                      : "bare views: a view reads the other eye's cockpit mask");
+            const StereoPattern made = run(depth, false, true, focus);
+            require(counters->focus_band_eyes.load() == 0, "bare views: a focus edge is looked for inside a bare image");
+            require(made == expected, depth ? "bare views: a view reads the other eye's cockpit depth"
+                                            : "bare views: a view reads the other eye's cockpit mask");
         }
-        require(counters->focus_band_eyes.load() == 0, "bare views: a focus edge is looked for inside a bare image");
     }
     std::cout << "bare views (" << (backend == xrfg::D3D12OpticalFlowBackend::nvidia ? "NVIDIA" : "FidelityFX")
               << "): each its own eye's cockpit mask and depth, no focus edge inside\n";
