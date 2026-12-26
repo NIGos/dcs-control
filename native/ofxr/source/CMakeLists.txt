@@ -1135,8 +1135,9 @@ if(WIN32 AND XRFG_BUILD_LAYER)
                 $<TARGET_FILE:XR_APILAYER_XRFrameBridge_diagnostic> d3d11 ${marker})
             set_tests_properties(xrfg_layer_marker_d3d11_${marker} PROPERTIES TIMEOUT 30)
         endforeach()
-        # "Clear edges" (docs/EDGE_LEAD.md): the built layer over a runtime of the tests' own (edge_lead_runtime.hpp).
-        foreach(program layer_edge_lead_tests)
+        # "Clear edges" (docs/EDGE_LEAD.md): the built layer over a runtime of the tests' own (edge_lead_runtime.hpp), without and
+        # with frame generation.
+        foreach(program layer_edge_lead_tests layer_edge_lead_fg_tests)
             add_executable(xrfg_${program} tests/${program}.cpp)
             target_include_directories(xrfg_${program} PRIVATE include "${XRFG_OPENXR_SDK_ROOT}/include")
             target_compile_features(xrfg_${program} PRIVATE cxx_std_20)
@@ -1152,6 +1153,11 @@ if(WIN32 AND XRFG_BUILD_LAYER)
             add_test(NAME xrfg_layer_edge_lead_${mode} COMMAND xrfg_layer_edge_lead_tests
                 $<TARGET_FILE:XR_APILAYER_XRFrameBridge_diagnostic> ${mode})
             set_tests_properties(xrfg_layer_edge_lead_${mode} PROPERTIES TIMEOUT 60)
+        endforeach()
+        foreach(mode 1x 2x 3x rim)
+            add_test(NAME xrfg_layer_edge_lead_${mode} COMMAND xrfg_layer_edge_lead_fg_tests
+                $<TARGET_FILE:XR_APILAYER_XRFrameBridge_diagnostic> ${mode})
+            set_tests_properties(xrfg_layer_edge_lead_${mode} PROPERTIES TIMEOUT 180 SKIP_RETURN_CODE 77)
         endforeach()
         # DCS Control (0066): ofxr_bridge.ini's optical flow keys rewritten
         # while generation runs (D3D12 on WARP, the D3D11 bridge, DCS's
@@ -2878,16 +2884,16 @@ if(WIN32 AND XRFG_BUILD_LAYER)
         add_test(NAME xrfg_d3d12_fg_cover COMMAND xrfg_d3d12_history_tests)
         set_tests_properties(xrfg_d3d12_fg_cover PROPERTIES
             ENVIRONMENT "XRFG_TEST_FG_COVER=1" TIMEOUT 900 SKIP_RETURN_CODE 77)
+        # "Clear edges" (docs/EDGE_LEAD.md): generated pictures between views that lead the head (WARP, known motion).
+        add_test(NAME xrfg_d3d12_edge_lead_frames COMMAND xrfg_d3d12_history_tests)
+        set_tests_properties(xrfg_d3d12_edge_lead_frames PROPERTIES
+            ENVIRONMENT "XRFG_TEST_EDGE_LEAD_FRAMES=1" TIMEOUT 600)
         # DCS Control (0038): [ofxr] parallel_eye_synthesis (a synthesis queue
         # per eye swapchain) against the shared queue, every byte of every
         # output, then back to back; on NVIDIA hardware, skipped without one.
         add_test(NAME xrfg_d3d12_parallel_eye_synthesis COMMAND xrfg_d3d12_history_tests)
         set_tests_properties(xrfg_d3d12_parallel_eye_synthesis PROPERTIES
             ENVIRONMENT "XRFG_TEST_PARALLEL_EYES=1" TIMEOUT 600 SKIP_RETURN_CODE 77)
-        # "Clear edges" (docs/EDGE_LEAD.md): generated pictures between views that lead the head (WARP, known motion).
-        add_test(NAME xrfg_d3d12_edge_lead_frames COMMAND xrfg_d3d12_history_tests)
-        set_tests_properties(xrfg_d3d12_edge_lead_frames PROPERTIES
-            ENVIRONMENT "XRFG_TEST_EDGE_LEAD_FRAMES=1" TIMEOUT 600)
         # DCS Control (0125): a quality key turned on right after the start
         # never waits for the _extras compositions on the submitting thread
         # (made in the background at creation with DCS's MVs); timed, so run
@@ -3158,6 +3164,9 @@ set(XRFG_DCS_ALONE_ONLY_TESTS
         xrfg_layer_two_layers_deep_hold_composed_opaque
         xrfg_layer_two_layers_deep_hold_composed_refused
         xrfg_layer_two_layers_deep_hold_release_offset
+        xrfg_layer_edge_lead_1x
+        xrfg_layer_edge_lead_2x
+        xrfg_layer_edge_lead_3x
         xrfg_layer_adaptive_lazy_slot
         xrfg_layer_adaptive_frame_gen_cadence_off
         xrfg_layer_adaptive_throughput_down
