@@ -374,7 +374,10 @@ inline void TestWideGaze(uint32_t cap) {
         sy::NoteHelmet(F, symbols(g[0], g[1]), f - 2, pose(g[0], g[1]), W, H);
       }
       const int* g = at(f);
-      const sy::WinOut w = sy::SpreadWindow(sy::DecideWindow(F, pose(g[0], g[1]), W, H, cap, f, nullptr, false, on), W, H, cap);
+      const float gaze[2] = {float(g[0] * kPx), float(-g[1] * kPx)};
+      double dir[3];
+      const double* centre = sy::WindowCentreDir(3, pose(g[0], g[1]), gaze, nullptr, dir);  // the gaze, as the engine asks
+      const sy::WinOut w = sy::SpreadWindow(sy::DecideWindow(F, pose(g[0], g[1]), W, H, cap, f, centre, false, on), W, H, cap);
       if (f < 2) continue;
       (on ? placed : joined) += holds(w, symbols(g[0], g[1]));
       frames += on;
@@ -383,11 +386,11 @@ inline void TestWideGaze(uint32_t cap) {
   }
   Check(placed == frames && side && inside && joined < frames / 2,
         "the larger window keeps the Apache's symbols whole at every glance (their places joined in view pixels lost them)");
-  // The view's FOV one frame late (a glance of 380 px that the frame's pose does not know yet): the whole window's room.
+  // The view's FOV one frame late (a glance of 370 px that the frame's pose does not know yet): the whole window's room.
   sy::Field F;
   sy::NoteHelmet(F, symbols(0, 0), 1, pose(0, 0), W, H);
   const sy::WinOut tight = sy::DecideWindow(F, pose(0, 0), W, H, cap, 2, nullptr, false, true);
-  Check(holds(sy::SpreadWindow(tight, W, H, cap), symbols(380, 380)) && !holds(tight, symbols(380, 380)),
+  Check(holds(sy::SpreadWindow(tight, W, H, cap), symbols(370, 370)) && !holds(tight, symbols(370, 370)),
         "a glance the pose does not know yet stays inside the whole window");
   // At the view's edge, a window already that large, one without symbols, an overflow; a box without a pose.
   const sy::WinOut e = sy::SpreadWindow({true, false, 4000, 0, 556, 300}, W, H, cap), n = sy::SpreadWindow({}, W, H, cap);
