@@ -1,8 +1,8 @@
 # Fast head-turn compensation: views turned ahead (first called "Clear edges")
 
-State: 2026-12-26, branch `feat/clear-edges`. Every part is here (OFXR, Quad Views, the pupil shift, the engine's dual camera, 3D
-audio, the app) and they pass their tests together, without a headset. Nothing has flown. Next:
-[the edge probe, then a flight](MEASUREMENTS.md#q-new-feat-head-turn).
+State: 2026-12-26. Every part is here (OFXR, Quad Views, the pupil shift, the engine's dual camera, 3D audio, the app) and they
+pass their tests together, without a headset. The rim passed its probe in a Pimax Crystal Super the same day
+([EDGE.md](../tools/runtime-probe/EDGE.md)). Next: [a flight](MEASUREMENTS.md#q-new-feat-head-turn).
 
 ## What it is for
 
@@ -200,8 +200,6 @@ the option off their hooks cost one load each.
 
 Nothing here is proven in DCS yet.
 
-- Whether the Pimax takes a picture that is both wider than the display and turned: decides the rim. A headset probe, ready:
-  [tools/runtime-probe/EDGE.md](../tools/runtime-probe/EDGE.md).
 - What NVIDIA's optical flow makes of the larger steps between two frames. The offline test has known motion.
 - `xrLocateSpaces` (OpenXR 1.1), hand joints and `xrGetEyeGazesFB` are not turned.
 - When the panel really lights up after the hand-over (0 to 24 ms). Decides how good the forecast is, not whether it is
