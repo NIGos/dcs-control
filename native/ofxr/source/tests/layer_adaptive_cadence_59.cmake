@@ -19,6 +19,8 @@
 #   pause   a 95 ms stall outside xrEndFrame re-presented (407), no 408 for
 #           it, and 1X not left on missed slots.
 #   close   the session ended at 1X: the teardown's 408 (c=2) within 150 ms.
+#   slots   a refresh predicted twice, one skipped, at 2 and at 1X: judged by
+#           the call chain alone.
 foreach(required_variable IN ITEMS LAYER_DLL CALL_CHAIN CADENCE_INI WORK_DIR MODE)
     if(NOT DEFINED ${required_variable})
         message(FATAL_ERROR "${required_variable} was not provided")
@@ -100,6 +102,8 @@ elseif(MODE STREQUAL "dcs-cadence-stall_two")
     if(contents MATCHES "op=adaptive_switch result=8 ")
         message(FATAL_ERROR "The steady 2X scenario entered 1X")
     endif()
+elseif(MODE STREQUAL "dcs-cadence-slots_two")
+    set(expected "")
 elseif(MODE STREQUAL "dcs-cadence-steady_two")
     # DCS Control (0138): the same without the held pair: no slot
     # re-presented at a deadline, 2X's or 1X's.

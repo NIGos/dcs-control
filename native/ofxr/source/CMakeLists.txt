@@ -2149,7 +2149,10 @@ if(WIN32 AND XRFG_BUILD_LAYER)
         # DCS Control (0138): and stall_two / steady_two, the stall's shape at
         # a steady 2X (adaptive cadence held at 2), with and without the held
         # pair; their fixed-2X twins follow the loop.
+        # slots_two / slots_one: a refresh the runtime predicts twice, and one it
+        # skips, at 2 and at 1X (the told times after it).
         foreach(cadence_case IN ITEMS exit jitter stall stall_left stall_two steady_two
+                slots_two slots_one
                 idle reidle pause close)
             add_test(
                 NAME xrfg_layer_adaptive_cadence_${cadence_case}
@@ -3047,6 +3050,8 @@ set(XRFG_DCS_PACING_TESTS
         xrfg_layer_adaptive_free_cadence_live
         xrfg_layer_adaptive_cadence_stall_two
         xrfg_layer_adaptive_cadence_steady_two
+        xrfg_layer_adaptive_cadence_slots_two
+        xrfg_layer_adaptive_cadence_slots_one
         xrfg_layer_fixed_two_stall
         xrfg_layer_fixed_two_steady
         xrfg_layer_fixed_two_stall_off

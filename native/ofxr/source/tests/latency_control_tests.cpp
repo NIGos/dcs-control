@@ -3429,7 +3429,22 @@ void cadence_frame_tests() {
     require(cadence_told_time(kAt, 2, 0, kAt + 5 * kPeriod, kPeriod) == kAt + 5 * kPeriod,
         "drifted three periods: re-anchored");
     require(cadence_told_time(kAt, 2, -3, kAt + 2 * kPeriod, kPeriod) == kAt + 2 * kPeriod,
-        "never at or before the one before");
+        "never before the one before");
+    require(cadence_told_time(kAt, 1, -1, kAt + kPeriod, kPeriod) == kAt,
+        "1X, a refresh predicted twice: lands on the one before's");
+    // What the runtime's next prediction says of the slots between.
+    require(cadence_wait_slip(kPeriod, kPeriod) == 0 &&
+                cadence_wait_slip(kPeriod * 3 / 5, kPeriod) == 0 &&
+                cadence_wait_slip(kPeriod * 7 / 5, kPeriod) == 0,
+        "a refresh on");
+    require(cadence_wait_slip(0, kPeriod) == -1 && cadence_wait_slip(1, kPeriod) == -1,
+        "the same refresh again");
+    require(cadence_wait_slip(2 * kPeriod - 1, kPeriod) == 1 &&
+                cadence_wait_slip(3 * kPeriod, kPeriod) == 2,
+        "refreshes skipped");
+    require(cadence_wait_slip(-1, kPeriod) == 0 && cadence_wait_slip(8 * kPeriod, kPeriod) == 0 &&
+                cadence_wait_slip(kPeriod, 0) == 0,
+        "not a cadence: a session change, no period");
     // The admission bound: the frame before last gone, and the synthetic
     // slots this one takes.
     require(cadence_admission_bound(2, 2, true) == 2, "2 after 2: as 2X deep");
@@ -4097,6 +4112,43 @@ void cadence_resync_rephase_tests() {
             levels.rephase_until[1] == 5 * kSecond + CadenceTimeResync::kRephaseWindow &&
             levels.rephase_until[2] == levels.rephase_until[1],
         "rephase: 2 and 3, not 1X");
+}
+
+// A told time taken from the estimate although there was one before: every
+// frame after is off by what the estimate missed, often against the offset's
+// last move. Frames of 2 on a presenter that shows them first in, first out.
+void cadence_resync_reanchor_tests() {
+    constexpr Nanoseconds kP = 11'111'111;
+    for (const std::int64_t away : {-203, 203}) {
+        CadenceTimeResync resync{};
+        Nanoseconds base = kSecond;
+        Nanoseconds told = base;
+        Nanoseconds shown = base + 2 * kP;
+        std::uint32_t off = 0;
+        const auto frame = [&](std::int64_t slip, Nanoseconds apart) {
+            const Nanoseconds estimate = base + (2 + slip) * kP + apart;
+            base = resync.next_base(base, 2, slip, estimate, kP, told);
+            shown += (2 + slip) * kP;
+            const std::int64_t with = resync.periods_for(2);
+            told = base + with * kP;
+            off += xrfg::latency::residual_periods(shown - told, kP) != 0 ? 1U : 0U;
+            static_cast<void>(resync.observe(2, told, shown - told, kP, told, with));
+        };
+        for (int index = 0; index < 500; ++index) {
+            frame(0, kP / 2);
+        }
+        require(resync.periods_for(2) == 2 && resync.moves == 1, "re-anchor: 2 learns its +2");
+        off = 0;
+        frame(1, kP / 2);
+        require(off == 0 && resync.rephase_until[1] == 0,
+            "re-anchor: a lost slot alone is carried, no window");
+        frame(1, away * kP / 100);
+        for (int index = 0; index < 500; ++index) {
+            frame(0, kP / 2);
+        }
+        require(off > 0 && off <= CadenceTimeResync::kConfirmCadence + 1 && resync.held == 0,
+            "re-anchor: right again within a dozen frames, was off for " + std::to_string(off));
+    }
 }
 
 // DCS Control (0062): R114 - a load swapped every 20 s (a square wave), and
@@ -6163,6 +6215,7 @@ int main() {
         cadence_resync_per_level_tests(); // DCS Control (0061)
         cadence_resync_level_hold_tests(); // DCS Control (0062)
         cadence_resync_rephase_tests(); // DCS Control (0074)
+        cadence_resync_reanchor_tests();
         triple_release_tests();
         triple_slack_tests();
         display_time_tests();

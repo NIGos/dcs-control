@@ -9954,12 +9954,14 @@ XrResult layer_wait_frame_impl(
                 }
             }
             if (base == 0) {
-                base = static_cast<XrTime>(xrfg::latency::cadence_told_time(
+                base = static_cast<XrTime>(state->cadence_resync.next_base(
                     static_cast<xrfg::latency::Nanoseconds>(state->cadence_told_base),
                     cadence_frames,
                     slip,
                     static_cast<xrfg::latency::Nanoseconds>(estimate),
-                    static_cast<xrfg::latency::Nanoseconds>(cadence_period)));
+                    static_cast<xrfg::latency::Nanoseconds>(cadence_period),
+                    static_cast<xrfg::latency::Nanoseconds>(
+                        state->last_virtual_display_time)));
             }
             state->cadence_told_base = base;
             // DCS Control (0059): plus this level's resynchronised offset
@@ -14448,9 +14450,9 @@ void continuous_presenter_main(
         // application, at a time this thread does not know.
         const auto wait_returned = std::chrono::steady_clock::now();
         const bool slot_timed = !adopted_frame_state.has_value();
-        // DCS Control (0032): scanouts the runtime skipped, under adaptive
-        // cadence; recorded after the lock.
-        std::uint32_t cadence_skipped = 0;
+        // DCS Control (0032): scanouts the runtime skipped, or one it
+        // predicted twice (-1), under adaptive cadence; recorded after the lock.
+        std::int64_t cadence_skipped = 0;
         // DCS Control (0063): a display period replaced by a longer one,
         // recorded after the lock (presenter_transition 409).
         XrDuration period_rise_from = 0;
@@ -14515,23 +14517,20 @@ void continuous_presenter_main(
             // DCS Control (0032): a slot the runtime went past - its
             // predicted display time advancing by more than a period, judged
             // on the display's own - puts every frame still to go out a slot
-            // later (cadence_slip). And at 1X the application's frame is the
-            // only one a slot gets, so it is a missed slot: with a late
-            // hand-over (below), the miss signal a full rate has.
+            // later (cadence_slip), and one it predicts again a slot earlier
+            // (xrfg::latency::cadence_wait_slip). And at 1X the application's
+            // frame is the only one a slot gets, so a slot gone past is a
+            // missed one: with a late hand-over (below), the miss signal a full
+            // rate has.
             if (state->presenter_last_predicted_valid &&
                 state->presenter_display_period > 0 &&
-                state->cadence_running.load(std::memory_order_relaxed) &&
-                frame_state.predictedDisplayTime >
-                    state->presenter_last_predicted_display) {
-                const XrDuration period = state->presenter_display_period;
-                const XrDuration advance = frame_state.predictedDisplayTime -
-                    state->presenter_last_predicted_display;
-                if (advance < period * 8) {
-                    const XrDuration slots = (advance + period / 2) / period;
-                    cadence_skipped = slots > 1
-                        ? static_cast<std::uint32_t>(slots - 1)
-                        : 0U;
-                }
+                state->cadence_running.load(std::memory_order_relaxed)) {
+                cadence_skipped = xrfg::latency::cadence_wait_slip(
+                    static_cast<xrfg::latency::Nanoseconds>(
+                        frame_state.predictedDisplayTime -
+                        state->presenter_last_predicted_display),
+                    static_cast<xrfg::latency::Nanoseconds>(
+                        state->presenter_display_period));
                 // DCS Control (0059): every frame told so far lands that
                 // much later, as designed: not judged by the resync.
                 if (cadence_skipped != 0) {
@@ -14691,10 +14690,11 @@ void continuous_presenter_main(
         }
         if (cadence_skipped != 0) {
             state->cadence_slip.fetch_add(cadence_skipped);
-            if (state->adaptive_active.load() &&
+            if (cadence_skipped > 0 && state->adaptive_active.load() &&
                 state->cadence_hold.load(std::memory_order_relaxed) == 1) {
-                state->adaptive_missed_slots.fetch_add(cadence_skipped);
-                state->cadence_missed_second.fetch_add(cadence_skipped);
+                const auto missed = static_cast<std::uint32_t>(cadence_skipped);
+                state->adaptive_missed_slots.fetch_add(missed);
+                state->cadence_missed_second.fetch_add(missed);
             }
         }
 

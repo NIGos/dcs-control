@@ -742,6 +742,15 @@ bool g_cadence_stall_left_mode = false;
 bool g_cadence_two_mode = false;
 bool g_cadence_two_stall_mode = false;
 bool g_cadence_jitter_shape = false; // either of the two
+// dcs-cadence-slots_two, _one: steady_two's shape, and the stall's at 1X, with
+// nothing held: three times half a second apart the runtime predicts one
+// refresh twice (a nanosecond on, as Pimax's does), then as often its
+// xrEndFrame takes 12 ms and a refresh is skipped. Every real frame but those
+// already queued at such a moment must be shown at its told time. Both set
+// g_cadence_stall_mode.
+bool g_cadence_slots_mode = false;
+std::atomic<bool> g_repeat_prediction{false};
+std::atomic<int> g_presenter_end_late_ms{0};
 // DCS Control (0073): while these scenarios are at 1X the test application does
 // not wait for its queue after each frame, as DCS does not: on WARP that wait
 // is 5.8-6.5 ms of the 10 ms period on this machine (since 2026-11-08), which
@@ -1849,6 +1858,12 @@ XRAPI_ATTR XrResult XRAPI_CALL fake_wait_frame(
     if (g_fixed_display_grid && grid_points > 1) {
         g_next_display_time += kFakeDisplayPeriod * (grid_points - 1);
     }
+    static XrTime last_predicted = 0;
+    if (GetCurrentThreadId() != g_test_application_thread_id &&
+        g_repeat_prediction.exchange(false)) {
+        g_next_display_time = last_predicted + 1;
+    }
+    last_predicted = g_next_display_time;
     frame_state->predictedDisplayTime = g_next_display_time;
     frame_state->predictedDisplayPeriod = reported_period;
     frame_state->shouldRender =
@@ -2053,6 +2068,11 @@ XRAPI_ATTR XrResult XRAPI_CALL fake_end_frame(
             return XR_ERROR_CALL_ORDER_INVALID;
         }
         g_begun_display_time.reset();
+    }
+    if (GetCurrentThreadId() != g_test_application_thread_id) {
+        if (const int late = g_presenter_end_late_ms.exchange(0); late > 0) {
+            precise_sleep(std::chrono::milliseconds(late));
+        }
     }
     if (g_two_layer_mode) {
         two_layer_check(end_info);
@@ -4899,9 +4919,13 @@ int call_chain_main(int argc, char** argv) {
             argc == 4 && std::strcmp(argv[3], "dcs-cadence-stall_left") == 0;
         g_cadence_two_stall_mode = // DCS Control (0138)
             argc == 4 && std::strcmp(argv[3], "dcs-cadence-stall_two") == 0;
-        g_cadence_two_mode = g_cadence_two_stall_mode ||
+        const bool slots_two = argc == 4 && std::strcmp(argv[3], "dcs-cadence-slots_two") == 0;
+        g_cadence_slots_mode = slots_two ||
+            (argc == 4 && std::strcmp(argv[3], "dcs-cadence-slots_one") == 0);
+        g_cadence_two_mode = g_cadence_two_stall_mode || slots_two ||
             (argc == 4 && std::strcmp(argv[3], "dcs-cadence-steady_two") == 0);
         g_cadence_stall_mode = g_cadence_stall_left_mode || g_cadence_two_mode ||
+            g_cadence_slots_mode ||
             (argc == 4 && std::strcmp(argv[3], "dcs-cadence-stall") == 0);
         // DCS Control (0060).
         g_cadence_idle_mode = argc == 4 && std::strcmp(argv[3], "dcs-cadence-idle") == 0;
@@ -7861,6 +7885,8 @@ int call_chain_main(int argc, char** argv) {
         double c59_presenter_gap_ms = 0.0;
         double c59_stall_end_ms = 0.0;
         std::size_t c59_from_mark = 0;
+        // dcs-cadence-slots_*: the told times of its two stretches.
+        std::array<std::pair<XrTime, XrTime>, 2> slots_told{};
         if (g_cadence_exit_mode || g_cadence_jitter_shape) {
             g_simulated_render_us = 0;
             // In 2X's shape first (the session starts inline, at one period).
@@ -8000,8 +8026,19 @@ int call_chain_main(int argc, char** argv) {
                 std::scoped_lock lock(g_presenter_end_mutex);
                 presenter_from = g_presenter_end_times.size();
             }
+            for (std::size_t kind = 0; g_cadence_slots_mode && kind < slots_told.size(); ++kind) {
+                slots_told[kind].first = pending.predictedDisplayTime;
+                for (int index = 0; sequence_succeeded && index < 150; ++index) {
+                    if (index % 50 == 5) {
+                        g_repeat_prediction = kind == 0;
+                        g_presenter_end_late_ms = kind == 0 ? 0 : 12;
+                    }
+                    sequence_succeeded = run_frame(true);
+                }
+                slots_told[kind].second = pending.predictedDisplayTime;
+            }
             // DCS Control (0138): the 2X variants hold a pair, not a prime.
-            if (HANDLE event = CreateEventW(nullptr, FALSE, FALSE,
+            if (HANDLE event = g_cadence_slots_mode ? nullptr : CreateEventW(nullptr, FALSE, FALSE,
                     ((g_cadence_two_mode ? L"XRFG_TEST_SLOW_PAIR_" : L"XRFG_TEST_SLOW_PRIME_") +
                      std::to_wstring(GetCurrentProcessId())).c_str());
                 event != nullptr) {
@@ -8682,6 +8719,8 @@ int call_chain_main(int argc, char** argv) {
             std::size_t exit_synthetics = 0;
             std::size_t exit_reals = 0;
             std::size_t empty = 0;
+            std::array<std::size_t, 2> slots_judged{};
+            std::array<std::size_t, 2> slots_off{};
             float previous_pose = std::numeric_limits<float>::quiet_NaN();
             std::ostringstream exit_residuals;
             for (std::size_t index = records_before_overlapping_frames;
@@ -8712,6 +8751,12 @@ int call_chain_main(int argc, char** argv) {
                 const XrDuration residual = record.display_time - time;
                 const bool off = (residual < 0 ? -residual : residual) * 4 >=
                     kFakeDisplayPeriod * 3;
+                for (std::size_t kind = 0; kind < slots_told.size(); ++kind) {
+                    if (time >= slots_told[kind].first && time < slots_told[kind].second) {
+                        ++slots_judged[kind];
+                        slots_off[kind] += off ? 1U : 0U;
+                    }
+                }
                 if (c59_one_told_from != 0 && time >= c59_one_told_from &&
                     time < c59_one_told_to) {
                     ++one_judged;
@@ -8748,6 +8793,18 @@ int call_chain_main(int argc, char** argv) {
                         << " frames at the limiter (application skipped " // 0073
                         << c59_app_skipped << "), empty " << empty
                         << ", longest xrEndFrame from 1X on " << g_cadence_longest_end_ms << " ms";
+            } else if (g_cadence_slots_mode) {
+                valid = sequence_succeeded && teardown_succeeded && presenter_seen &&
+                    violations == 0 && empty == 0 &&
+                    (c59_one_seen || g_cadence_two_mode) && c59_limited_held &&
+                    slots_judged[0] >= 100 && slots_judged[1] >= 100 &&
+                    // Three to five a time are queued already; 140 when one is lost.
+                    slots_off[0] >= 1 && slots_off[0] <= 40 && slots_off[1] <= 40;
+                summary << "1X entered " << c59_one_seen << " held " << c59_limited_held
+                        << "; real frames off their told time: " << slots_off[0] << " of "
+                        << slots_judged[0] << " over three refreshes predicted twice, "
+                        << slots_off[1] << " of " << slots_judged[1]
+                        << " over three late xrEndFrame, empty " << empty;
             } else if (g_cadence_idle_mode) {
                 // DCS Control (0060): see g_cadence_idle_mode.
                 valid = sequence_succeeded && teardown_succeeded && presenter_seen &&
@@ -8811,6 +8868,7 @@ int call_chain_main(int argc, char** argv) {
             }
             std::cout << (g_cadence_exit_mode     ? "OpenXR DCS cadence exit test passed: "
                           : g_cadence_jitter_mode ? "OpenXR DCS cadence jitter test passed: "
+                          : g_cadence_slots_mode  ? "OpenXR DCS cadence slots test passed: "
                           : g_cadence_idle_mode   ? "OpenXR DCS cadence idle test passed: " // 0060
                           : g_cadence_reidle_mode ? "OpenXR DCS cadence re-idle test passed: " // 0061
                           : g_cadence_pause_mode  ? "OpenXR DCS cadence pause test passed: "
