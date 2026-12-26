@@ -39,7 +39,9 @@ std::string environment(const char* name) {
     const auto length = GetEnvironmentVariableA(name, text, sizeof(text));
     return length > 0 && length < sizeof(text) ? std::string(text, length) : std::string();
 }
+std::atomic<bool (*)(const DiagnosticHotkey&)> keys_for_tests{nullptr};
 bool game_in_foreground() noexcept {
+    if (keys_for_tests.load(std::memory_order_relaxed)) return true;
     const auto window = GetForegroundWindow();
     DWORD process{};
     return window && GetWindowThreadProcessId(window, &process) && process == GetCurrentProcessId();
@@ -113,6 +115,16 @@ struct OpenXrFpsOverlay::Impl {
     };
     Surface number;
     Surface panel;
+    // What the panel's image holds: the key's line alone, not the whole panel.
+    bool panel_image_line{};
+    bool panel_was_shown{};
+    // Pixels drawn but not uploaded yet (the presenter was in the runtime, no
+    // image was free): tried again on every application frame until uploaded,
+    // drawn anew or hidden.
+    struct Unsent {
+        std::vector<std::uint32_t> number, panel;
+        bool panel_line{};
+    } unsent;
     // No additional lookup, images, space, or runtime calls for ordinary sessions.
     struct Probe {
         Surface cross;
@@ -151,6 +163,7 @@ struct OpenXrFpsOverlay::Impl {
     [[nodiscard]] bool panel_shown(std::int64_t now) const noexcept { return toggle.visible() || flashing(now); }
     // Held now: the key with exactly its modifiers, or the bound button.
     [[nodiscard]] bool key_down(const DiagnosticHotkey& key, int joystick_slot) const noexcept {
+        if (const auto test = keys_for_tests.load(std::memory_order_relaxed)) return test(key);
         if (key.joystick()) return joysticks && joysticks->down(joystick_slot);
         return key.virtual_key && diagnostic_hotkey_down(key,
             [](unsigned vk) { return (GetAsyncKeyState(static_cast<int>(vk)) & 0x8000) != 0; });
@@ -227,7 +240,8 @@ struct OpenXrFpsOverlay::Impl {
             else if (fence11 && fence11->GetCompletedValue() < last_fence)
                 result = fence11->SetEventOnCompletion(last_fence, event);
             else result = S_FALSE;
-            if (result == S_OK) WaitForSingleObject(event, INFINITE);
+            // A GPU that has stopped must not hold the session's end: what it may still write stays alive then.
+            if (result == S_OK && WaitForSingleObject(event, 2000) != WAIT_OBJECT_0) keep_uploads();
         }
         if (probe && probe->cross.swapchain && destroy_swapchain) destroy_swapchain(probe->cross.swapchain);
         if (panel.swapchain && destroy_swapchain) destroy_swapchain(panel.swapchain);
@@ -243,6 +257,25 @@ struct OpenXrFpsOverlay::Impl {
         if (pupil_ipd_module) FreeLibrary(pupil_ipd_module);
         if (periphery_module) FreeLibrary(periphery_module);
         if (far_depth_module) FreeLibrary(far_depth_module);
+    }
+
+    // Never freed: the uploads' lists, buffers and images, their fence and its
+    // event; the swapchains go with the session.
+    void keep_uploads() noexcept {
+        for (Surface* surface : {&number, &panel, probe ? &probe->cross : nullptr}) {
+            if (!surface) continue;
+            for (Image& image : surface->images) {
+                static_cast<void>(image.texture12.Detach());
+                static_cast<void>(image.upload.Detach());
+                static_cast<void>(image.allocator.Detach());
+                static_cast<void>(image.list.Detach());
+                static_cast<void>(image.texture11.Detach());
+            }
+            surface->swapchain = XR_NULL_HANDLE;
+        }
+        static_cast<void>(fence12.Detach());
+        static_cast<void>(fence11.Detach());
+        event = nullptr;
     }
 
     // DCS Control (0016): GetModuleHandleExW with flags 0 takes a module
@@ -396,7 +429,7 @@ struct OpenXrFpsOverlay::Impl {
         if (surface.failed || !surface.ready) return false;
         if (pixels.size() != static_cast<std::size_t>(surface.width) * surface.height) return false;
         // DCS Control (0045): checked before each runtime call; a skipped
-        // step keeps what is done (acquired, waited) for the next refresh.
+        // step keeps what is done (acquired, waited) for the next try.
         if (runtime_presenting()) return false;
         if (!surface.acquired) {
             XrSwapchainImageAcquireInfo info{XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO};
@@ -717,8 +750,15 @@ struct OpenXrFpsOverlay::Impl {
             flash_text.clear();
             next_refresh = now;
         }
+        // Up from hidden: the panel's image is from before.
+        const bool panel_on = panel_shown(now);
+        if (panel_on && !panel_was_shown) panel.image_valid = false;
+        panel_was_shown = panel_on;
         if (probe && probe->step == 2) sample_probe(info);
-        if (now < next_refresh) return false;
+        if (now < next_refresh) {
+            send_unsent(now);
+            return false;
+        }
         if (helmet_flash && flashing(now)) {
             try {
                 flash_text = helmet_handler(false,0);
@@ -865,6 +905,7 @@ struct OpenXrFpsOverlay::Impl {
         panel_position = read.panel_position;
         const bool counter_on = position != FpsOverlayPosition::off;
         const bool panel_on = panel_shown(now); // DCS Control (0228): or the key's line
+        if (!counter_on) number.image_valid = false; // its number is old when it comes back
         if ((!counter_on && !panel_on) || disabled || !read.eye_width) return false;
         const float left = read.left, right = read.right, down = read.down, up = read.up;
         if (counter_on) {
@@ -913,19 +954,34 @@ struct OpenXrFpsOverlay::Impl {
 
     // Under the lock again: the quads and the uploads (try-only at the
     // runtime gate, 0042). A suspend in the meantime drops the refresh.
-    void refresh_upload(const RefreshDraw& draw, const std::vector<std::uint32_t>& number_pixels,
-        const std::vector<std::uint32_t>& panel_pixels) {
+    void refresh_upload(const RefreshDraw& draw, std::int64_t now, std::vector<std::uint32_t>&& number_pixels,
+        std::vector<std::uint32_t>&& panel_pixels) {
+        unsent = {};
         if (disabled) return;
         if (draw.counter && position != FpsOverlayPosition::off) {
             number.quad.pose.position = {placement.x, placement.y, placement.z};
             number.quad.size = {placement.width, placement.height};
-            upload(number, number_pixels);
+            unsent.number = std::move(number_pixels);
         }
         if (draw.panel && panel.ready) {
+            unsent.panel = std::move(panel_pixels);
+            unsent.panel_line = draw.flash_only;
+        }
+        send_unsent(now);
+    }
+
+    void send_unsent(std::int64_t now) {
+        if (disabled || number.failed || position == FpsOverlayPosition::off) unsent.number = {};
+        if (disabled || panel.failed || !panel_shown(now)) unsent.panel = {};
+        if (!unsent.number.empty() && upload(number, unsent.number)) unsent.number = {};
+        // The panel's quad changes with its image, never before it.
+        if (!unsent.panel.empty() && upload(panel, unsent.panel)) {
+            unsent.panel = {};
+            panel_image_line = unsent.panel_line;
             // DCS Control (0228): the key's line alone shows the image's first
             // strip, the edge nearest the counter where the whole panel has it.
             const float full_height = panel_placement.height;
-            const std::uint32_t rows = draw.flash_only
+            const std::uint32_t rows = panel_image_line
                 ? std::min<std::uint32_t>(kDiagnosticPanelFlashHeight, panel.height) : panel.height;
             const float height = panel.height ? full_height * static_cast<float>(rows) / static_cast<float>(panel.height) : full_height;
             const FpsOverlayPosition corner = panel_position != FpsOverlayPosition::off ? panel_position : position;
@@ -934,10 +990,13 @@ struct OpenXrFpsOverlay::Impl {
             panel.quad.pose.position = {panel_placement.x, panel_placement.y + (on_top ? shift : -shift), panel_placement.z};
             panel.quad.size = {panel_placement.width, height};
             panel.quad.subImage.imageRect.extent.height = static_cast<std::int32_t>(rows);
-            upload(panel, panel_pixels);
         }
     }
 };
+
+void set_overlay_keys_for_tests(bool (*down)(const DiagnosticHotkey&)) noexcept {
+    keys_for_tests.store(down, std::memory_order_relaxed);
+}
 
 // DCS Control (0149): the reads read_refresh_inputs made itself before.
 void read_overlay_ini_values(
@@ -1043,7 +1102,7 @@ void OpenXrFpsOverlay::application_frame(const XrFrameEndInfo* info) noexcept {
             panel_pixels = rasterize_diagnostic_panel(draw.panel_width, draw.panel_height, lines, draw.bgra);
         }
         std::scoped_lock lock(impl.mutex);
-        impl.refresh_upload(draw, number_pixels, panel_pixels);
+        impl.refresh_upload(draw, now, std::move(number_pixels), std::move(panel_pixels));
     } catch (...) { /* Overlay is optional: never fail the game's frame. */ }
 }
 void OpenXrFpsOverlay::set_generation_status(const GenerationStatus& status) noexcept {
@@ -1078,6 +1137,7 @@ void OpenXrFpsOverlay::reset_metrics() noexcept {
     impl_->application_counter.reset();
     impl_->number.image_valid = false;
     impl_->panel.image_valid = false;
+    impl_->unsent = {};
     impl_->next_refresh = 0;
     impl_->placement_valid = false;
 }
@@ -1128,7 +1188,8 @@ XrResult OpenXrFpsOverlay::end_frame(
     const bool add_number = usable && impl.number.image_valid && !impl.number.failed &&
         impl.position != FpsOverlayPosition::off;
     const bool add_panel = usable && impl.panel.ready && impl.panel.image_valid && !impl.panel.failed &&
-        impl.panel_shown(now_ns()); // DCS Control (0228)
+        impl.panel_shown(now_ns()) && // DCS Control (0228)
+        impl.panel_image_line != impl.toggle.visible(); // a hidden panel's image is not the key's line, nor the reverse
     std::uint32_t room = usable && info->layerCount < impl.max_layers ? impl.max_layers - info->layerCount : 0;
     XrCompositionLayerQuad cross;
     bool marker = false, fresh = false;
@@ -1157,9 +1218,10 @@ XrResult OpenXrFpsOverlay::end_frame(
         if (add_panel && room) { layers[composed.layerCount++] = reinterpret_cast<const XrCompositionLayerBaseHeader*>(&panel_quad); --room; }
         submitted = &composed;
     }
-    lock.unlock();
-    // DCS Control (0045): uploads stay out of the runtime meanwhile.
+    // DCS Control (0045): uploads stay out of the runtime meanwhile. Said
+    // before the lock is given up, or one could start in between.
     impl.presenting.fetch_add(1, std::memory_order_acq_rel);
+    lock.unlock();
     const auto result = downstream_end(session, submitted);
     impl.presenting.fetch_sub(1, std::memory_order_acq_rel);
     if (impl.probe) {
