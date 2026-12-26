@@ -1303,6 +1303,9 @@ inline void GpuTests() {
     auto adaptedNow = [&](float lum) {  // a new frame with DCS's luminance lum: our adapted state (view 0's dispatch)
       SetLum(r, lum, lum);
       cpass::g_rt.lastView = 99;
+      LARGE_INTEGER now;  // 1/45 s after the one before: on a loaded PC a slow frame is no gap of over 1 s
+      QueryPerformanceCounter(&now);
+      cpass::g_rt.lastQpc.QuadPart = now.QuadPart - f.QuadPart / 45;
       // R81: the four views, as the hooks run a frame with focus views (the rig learnt four): view 2's focus meter
       // (MeterFocus) is part of the adaptation's target, and after a reset the state waits for a fresh one
       for (int v = 0; v < 4; ++v) DrawView(r, v);

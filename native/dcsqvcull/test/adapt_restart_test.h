@@ -179,6 +179,11 @@ inline void Run() {
     Check(own && v / s.fps < 1.2 && std::fabs(std::log(t.dcs[v] / 0.18)) < 0.1 && Follows(t, 0.1),
           "adaptation restart: too low a first value: ours only once DCS's has risen");
   }
+  {  // Far too low for a second, then right at once: that second counts as waited too, so ours goes on without a step.
+    s.Before();
+    const Trace t = s.Run(3, [](double x) { return x < 1 ? 0.00349f : 0.18f; });
+    Check(t.FirstValid() == 48 && Follows(t, 0.1), "adaptation restart: far too low, then right at once: ours from there, no jump");
+  }
   {  // A normal start, on the very value of the mission before: that one does not count as a frame.
     s.Before(0.18f);
     const Trace t = s.Run(2, [](double) { return 0.18f; });
