@@ -406,7 +406,9 @@ void MakeQueriesB(ID3D11Device* dev) {
   D3D11_QUERY_DESC qd{D3D11_QUERY_TIMESTAMP_DISJOINT, 0}, qt{D3D11_QUERY_TIMESTAMP, 0};
   for (int r = 0; r < kRing; ++r) {
     dev->CreateQuery(&qd, &g_b.dj[r]);
-    for (auto& t : g_b.ts[r]) dev->CreateQuery(&qt, &t[0]), dev->CreateQuery(&qt, &t[1]);
+    for (auto& t : g_b.ts[r])
+      for (auto*& q : t)
+        if (FAILED(dev->CreateQuery(&qt, &q)) || !q) RelP(g_b.dj[r]);  // refused: this set is never timed (TsBegin asks for dj)
   }
 }
 void ReleaseBase() {

@@ -580,7 +580,8 @@ void MakeQueries(ID3D11Device* dev) {
   for (int f = 0; f < kTsFrames; ++f) {
     dev->CreateQuery(&qd, &g_r.dj[f]);
     for (int v = 0; v < 4; ++v)
-      for (auto*& t : g_r.ts[f][v]) dev->CreateQuery(&q, &t);
+      for (auto*& t : g_r.ts[f][v])
+        if (FAILED(dev->CreateQuery(&q, &t)) || !t) RelP(g_r.dj[f]);  // refused: this set is never timed (BeginFrame asks for dj)
   }
 }
 void ReleaseQueries() {
