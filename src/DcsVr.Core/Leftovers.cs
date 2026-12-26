@@ -2,7 +2,7 @@ namespace DcsVr.Core;
 
 /// <summary>A file of DCS Control's in DCS's folders that the record of originals does not list. <paramref name="RenameTo"/>
 /// set: the file is the pilot's own dxgi.dll (ReShade, an overlay) that the DLSS 5 loader chained as dxgi2.dll; it goes
-/// back to that name instead of being removed.</summary>
+/// back to that name, over the loader, instead of being removed.</summary>
 public sealed record LeftoverFile(string Path, string Detail, string? RenameTo = null);
 
 /// <summary>
@@ -92,18 +92,20 @@ public static class Leftovers
             var cheeky = Path.Combine(bin, "CheekyFoveatedDLSS");
             // Proof that the upstream-identical files here are DCS Control's: a runtime it built, or its mark.
             var proof = CheekyAnchors.Any(f => Built(Path.Combine(cheeky, f))) || Free(Path.Combine(cheeky, OwnerMark));
+            // The loaders first: until they are gone, the files after them prove whose they are (Remove).
+            var loaders = Loaders.Select(f => Path.Combine(bin, f)).Where(f => Built(f) || proof && Own(f)).ToArray();
+            var dxgi = Path.Combine(bin, "dxgi.dll"); var chained = Path.Combine(bin, "dxgi2.dll");
+            // The pilot's own dxgi.dll, chained after the loader, takes the loader's place in one step. One that cannot be
+            // read now counts too: the loader never goes without it.
+            var putBack = loaders.Contains(dxgi, StringComparer.OrdinalIgnoreCase) && Free(chained) && !Own(chained);
+            foreach (var loader in loaders.Where(l => !putBack || !l.Equals(dxgi, StringComparison.OrdinalIgnoreCase))) Add(loader, "DLSS 5 loader, installed by DCS Control");
+            if (putBack) Add(chained, "your own dxgi.dll (ReShade, an overlay), put back as dxgi.dll", dxgi);
             var anchors = proof ? CheekyAnchors.Select(f => Path.Combine(cheeky, f)).Where(Own).ToArray() : [];
             foreach (var anchor in anchors) Add(anchor, "DLSS 5 runtime (Cheeky), installed by DCS Control");
             if (proof)
                 foreach (var companion in CheekyCompanions.Select(f => Path.Combine(cheeky, f)).Where(Free))
                     Add(companion, companion.EndsWith(".log", StringComparison.OrdinalIgnoreCase) ? "DLSS 5 log" : companion.EndsWith(".ini", StringComparison.OrdinalIgnoreCase) ? "DLSS 5 settings"
                         : companion.EndsWith(OwnerMark, StringComparison.OrdinalIgnoreCase) ? "DCS Control's mark on its DLSS 5 files" : "DCS Control's copy of your DLSS 5 runtime");
-            var loaders = Loaders.Select(f => Path.Combine(bin, f)).Where(f => Built(f) || proof && Own(f)).ToArray();
-            foreach (var loader in loaders) Add(loader, "DLSS 5 loader, installed by DCS Control");
-            var dxgi = Path.Combine(bin, "dxgi.dll"); var chained = Path.Combine(bin, "dxgi2.dll");
-            // The pilot's own dxgi.dll, chained after the loader: back to its name once the loader is gone.
-            if (loaders.Contains(dxgi, StringComparer.OrdinalIgnoreCase) && Free(chained) && HashOf(chained) is { } second && !own.Contains(second))
-                Add(chained, "your own dxgi.dll (ReShade, an overlay), put back as dxgi.dll", dxgi);
             var loaderLog = Path.Combine(bin, "CheekyFoveatedDLSS-Loader.log");
             if ((anchors.Length > 0 || loaders.Length > 0) && Free(loaderLog)) Add(loaderLog, "DLSS 5 loader log");
         }
@@ -139,19 +141,22 @@ public static class Leftovers
     }
 
     /// <summary>Removes the leftovers (or puts the chained dxgi.dll back), then the folders only DCS Control creates when
-    /// that leaves them empty. Returns what could not be done; <paramref name="log"/> gets one line per file.</summary>
+    /// that leaves them empty. Returns what could not be done; <paramref name="log"/> gets one line per file. A bin folder
+    /// whose loader could not go keeps its other DLSS 5 files too: with them the next <see cref="Find"/> still knows the
+    /// loader (and the pilot's dxgi.dll behind it), and DLSS 5 is never left half there.</summary>
     public static IReadOnlyList<string> Remove(IReadOnlyList<LeftoverFile> files, Action<string> log)
     {
-        var problems = new List<string>();
+        var problems = new List<string>(); var kept = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var file in files)
         {
+            var folder = Path.GetDirectoryName(file.Path)!;
+            if (kept.Contains(folder)) { log($"Left for the next time, with the DLSS 5 loader: {file.Path}."); continue; }
             try
             {
                 if (!File.Exists(file.Path)) continue;
                 if (file.RenameTo is { } target)
                 {
-                    if (File.Exists(target)) { problems.Add(file.Path + ": " + Path.GetFileName(target) + " is still there, so it was not put back under that name."); continue; }
-                    AtomicFile.Retry(() => File.Move(file.Path, target));
+                    AtomicFile.Retry(() => { if (File.Exists(target)) File.SetAttributes(target, FileAttributes.Normal); File.Move(file.Path, target, overwrite: true); });
                     log($"Leftover without a record: {file.Path} put back as {target} ({file.Detail}).");
                 }
                 else
@@ -164,6 +169,7 @@ public static class Leftovers
             {
                 problems.Add(FileProblem.Describe(file.Path, error));
                 log("Could not remove leftover " + file.Path + ": " + error.Message);
+                if (file.RenameTo is not null || Loaders.Contains(Path.GetFileName(file.Path), StringComparer.OrdinalIgnoreCase)) kept.Add(Path.Combine(folder, "CheekyFoveatedDLSS"));
             }
         }
         // Deepest first, so DcsQvCull\payload goes before DcsQvCull.

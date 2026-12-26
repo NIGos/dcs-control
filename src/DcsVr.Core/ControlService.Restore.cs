@@ -54,7 +54,7 @@ public sealed partial class ControlService
         {
             RemoveInterruptedWrites(leftovers);
             var problems = Leftovers.Remove(leftovers, originals.AppendLog);
-            originals.AppendLog($"Removed {leftovers.Count - problems.Count} of {leftovers.Count} DCS Control files the record did not list.");
+            originals.AppendLog($"Removed {leftovers.Count(f => !File.Exists(f.Path))} of {leftovers.Count} DCS Control files the record did not list.");
             if (problems.Count > 0) result = result with { Complete = false, Conflicts = [.. result.Conflicts, .. problems] };
         }
         // A saved runtime copy forgotten while this profile was applied is deleted once nothing installed uses it.
@@ -97,7 +97,7 @@ public sealed partial class ControlService
         var leftovers = LeftoverFiles(dcsExecutable, optionsPath);
         RemoveInterruptedWrites(leftovers);
         var problems = Leftovers.Remove(leftovers, originals.AppendLog);
-        originals.AppendLog($"Removed {leftovers.Count - problems.Count} of {leftovers.Count} DCS Control files found by their contents.");
+        originals.AppendLog($"Removed {leftovers.Count(f => !File.Exists(f.Path))} of {leftovers.Count} DCS Control files found by their contents.");
         if (problems.Count > 0) return new(false, ["The record of original files is damaged. Some of DCS Control's files could not be removed:", .. problems]);
         var kept = originals.SetAsideDamaged();
         var keptLayers = RemoveUnusedLayerFolder(originals);
