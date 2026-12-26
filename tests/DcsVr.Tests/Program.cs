@@ -72,6 +72,8 @@ DcsVr.Tests.EndDcsTests.Register(Test, Require, Skip, root);
 DcsVr.Tests.SetupLogNameTests.Register();
 // The project's signed notices and the DCS build line on Home (NoticesTests.cs).
 DcsVr.Tests.NoticesTests.Register(Test, Require, root, workspace);
+// Update and Go back while a setup's window is still open (SetupOpenTests.cs).
+DcsVr.Tests.SetupOpenTests.Register();
 // settings.json under concurrent writers, and which imported profiles get the one-time updates (CoreStateTests.cs).
 DcsVr.Tests.CoreStateTests.Register(Test, Require, root, workspace);
 // The 2026-12-13 state/update review: damaged settings.json, durable going-back copies, Lua/INI edge cases, temp sweeps (StateAuditTests.cs).

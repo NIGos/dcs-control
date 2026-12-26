@@ -253,6 +253,7 @@ internal sealed partial class WebBridge
         try
         {
             if (DcsRunning()) throw new InvalidOperationException("Close DCS before going back to the earlier version.");
+            if (!offline && Updates.SetupOpen()) throw new InvalidOperationException(Updates.SetupOpenMessage);
             _downloaded = null; _updateMessage = "Looking for the earlier version…";
             var version = target.Version;
             var setup = version is null ? null : await Task.Run(() => _updates.KeptSetup(version));
@@ -358,6 +359,7 @@ internal sealed partial class WebBridge
         try
         {
             if (DcsRunning()) throw new InvalidOperationException("Close DCS before updating DCS Control.");
+            if (!offline && Updates.SetupOpen()) throw new InvalidOperationException(Updates.SetupOpenMessage);
             _downloaded = null; _updateMessage = "Downloading DCS Control " + update.Short + "…";
             string setup;
             try { setup = await _updates.Download(update, new Progress<(long Done, long Total)>(p => _downloaded = p), cancel.Token); }
