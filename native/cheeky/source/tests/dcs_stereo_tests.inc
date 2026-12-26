@@ -1,5 +1,5 @@
-// DCS Control: the profiles without Quad Views, on DCS Control's runtime against the one they ran before (Cheeky's
-// release with one shader corrected, scripts/cheeky-stereo-runtime.py: bin/<config>/stereo).
+// DCS Control: the profiles without Quad Views, on DCS Control's runtime against the one they ran up to 0.8.1 (Cheeky's
+// release; here with one shader corrected, scripts/cheeky-stereo-runtime.py: bin/<config>/stereo).
 // --dcs-stereo-parity runs --transport-dcs-stereo-record once with each runtime, in its own process, and compares the
 // two records line by line: every parameter each private DLSS and DLSS 5 evaluation gets, how many features are created
 // and evaluated, and a hash of the game's output, for both eyes. The settings are those DCS Control writes for these
@@ -209,7 +209,7 @@ void record_dcs_stereo(CheekyRuntimeCommandFn command, CheekyRuntimeSnapshotFn g
     const Profile profiles[]{
         {"DLSS 5 before upscaling", "Enabled=0\nD3D11D3D12Transport=1\nPeripheralDlaa=0\nNrEnabled=1\nNrProcessingOrder=1", true},
         {"DLSS 5 before upscaling, foveated DLSS", "Enabled=1\nD3D11D3D12Transport=1\nPeripheralDlaa=1\nNrEnabled=1\nNrProcessingOrder=1", true},
-        {"DLSS 5 after upscaling", "Enabled=0\nD3D11D3D12Transport=1\nPeripheralDlaa=1\nNrEnabled=1\nNrProcessingOrder=0", true},
+        {"DLSS 5 after upscaling", "Enabled=0\nD3D11D3D12Transport=1\nPeripheralDlaa=0\nNrEnabled=1\nNrProcessingOrder=0", true},
         {"DLSS 5 after upscaling, foveated DLSS", "Enabled=1\nD3D11D3D12Transport=1\nPeripheralDlaa=1\nNrEnabled=1\nNrProcessingOrder=0", true},
         {"foveated DLSS, DLSS 5 off with its key", "Enabled=1\nD3D11D3D12Transport=1\nPeripheralDlaa=1\nNrEnabled=0\nNrProcessingOrder=1", false},
         {"foveated DLSS alone", "Enabled=1\nD3D11D3D12Transport=0\nPeripheralDlaa=1\nNrEnabled=0\nNrProcessingOrder=1", false},
@@ -277,6 +277,12 @@ void record_dcs_stereo(CheekyRuntimeCommandFn command, CheekyRuntimeSnapshotFn g
                 std::vector<std::vector<std::uint8_t>> pictures;
                 run(lines, pictures);
                 if (stalled) { end_attempt(); continue; }
+                // Without foveated DLSS the app writes PeripheralDlaa=0: one DLSS evaluation an eye and frame, the picture's own.
+                if (std::string(profile.body).starts_with("Enabled=0")) {
+                    const auto evaluations = std::count_if(lines.begin(), lines.end(), [](const auto& line) { return line.starts_with("  SR"); });
+                    if (static_cast<std::size_t>(evaluations) != pictures.size()) printf("%s: %td DLSS evaluations in %zu pictures\n", profile.name, evaluations, pictures.size());
+                    require(static_cast<std::size_t>(evaluations) == pictures.size(), "DLSS 5 without foveated DLSS makes no periphery DLAA");
+                }
                 std::ostringstream flown;
                 for (const auto& line : lines) flown << line << "\n";
                 flown << "  private DLSS features made while flying: " << sr_creates() - creates << "\n";
