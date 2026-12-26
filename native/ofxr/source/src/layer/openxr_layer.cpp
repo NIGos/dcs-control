@@ -21872,30 +21872,30 @@ struct PrivateDepthStrip {
 // The swapchains an application's frame names, for the D3D11 bridge's
 // release copies (D3D11BridgeSwapchain::release). Returns false when the
 // frame carries anything this layer cannot see every swapchain of - a layer
-// type or chained structure it does not know - and the caller then treats
-// every swapchain as named, which keeps every copy.
+// type or chained structure it does not know, passthrough for one - and the
+// caller then treats every swapchain as named, which keeps every copy. `named`
+// holds those it could read all the same.
 [[nodiscard]] bool collect_named_swapchains(
     const XrFrameEndInfo* end_info,
     std::vector<XrSwapchain>* named) {
     if (end_info == nullptr || end_info->type != XR_TYPE_FRAME_END_INFO ||
-        end_info->next != nullptr ||
         (end_info->layerCount != 0 && end_info->layers == nullptr)) {
         return false;
     }
+    bool complete = end_info->next == nullptr;
     for (std::uint32_t layer_index = 0; layer_index < end_info->layerCount; ++layer_index) {
         const XrCompositionLayerBaseHeader* const layer = end_info->layers[layer_index];
         if (layer == nullptr) {
             continue;
         }
-        if (layer->next != nullptr) {
-            return false;
-        }
+        complete = complete && layer->next == nullptr;
         switch (layer->type) {
             case XR_TYPE_COMPOSITION_LAYER_PROJECTION: {
                 const auto* projection =
                     reinterpret_cast<const XrCompositionLayerProjection*>(layer);
                 if (projection->viewCount != 0 && projection->views == nullptr) {
-                    return false;
+                    complete = false;
+                    break;
                 }
                 for (std::uint32_t view_index = 0; view_index < projection->viewCount;
                      ++view_index) {
@@ -21905,7 +21905,8 @@ struct PrivateDepthStrip {
                     for (const auto* next = static_cast<const XrBaseInStructure*>(view.next);
                          next != nullptr; next = next->next) {
                         if (next->type != XR_TYPE_COMPOSITION_LAYER_DEPTH_INFO_KHR) {
-                            return false;
+                            complete = false;
+                            continue;
                         }
                         named->push_back(
                             reinterpret_cast<const XrCompositionLayerDepthInfoKHR*>(next)
@@ -21935,10 +21936,11 @@ struct PrivateDepthStrip {
                     reinterpret_cast<const XrCompositionLayerCubeKHR*>(layer)->swapchain);
                 break;
             default:
-                return false;
+                complete = false;
+                break;
         }
     }
-    return true;
+    return complete;
 }
 
 // DCS Control (0156): with [diagnostics] copy_timers, one copy_gpu record
@@ -22126,9 +22128,9 @@ private:
 // `lazy_frame` (DCS VR Control, 0008): the frame whose lazy swapchains are
 // caught up (catch_up_lazy) - `frame` when that is given, otherwise the
 // application's own frame the caller is about to hand over. Only lazy
-// swapchains a known frame names are: one no frame names never costs a
-// runtime swapchain, and a frame this layer cannot read names none it can
-// translate either (translate_lazy_swapchains).
+// swapchains a frame is seen to name are: one no frame names never costs a
+// runtime swapchain, and one named where this layer cannot read it could not
+// be translated either (translate_lazy_swapchains).
 void catch_up_bridged_copies(
     const std::shared_ptr<SessionState>& state,
     const XrFrameEndInfo* frame,
@@ -22145,24 +22147,19 @@ void catch_up_bridged_copies(
         const bool every = frame == nullptr ||
             !collect_named_swapchains(frame, &named);
         // DCS VR Control (0008): what the lazy swapchains are caught up for.
-        bool lazy_known = false;
         std::vector<XrSwapchain> lazy_named_storage;
         const std::vector<XrSwapchain>* lazy_named = &named;
-        if (state->lazy_swapchain_count.load(std::memory_order_acquire) != 0) {
-            if (frame != nullptr) {
-                lazy_known = !every;
-            } else if (lazy_frame != nullptr) {
-                lazy_known = collect_named_swapchains(lazy_frame, &lazy_named_storage);
-                lazy_named = &lazy_named_storage;
-            }
+        if (frame == nullptr && lazy_frame != nullptr &&
+            state->lazy_swapchain_count.load(std::memory_order_acquire) != 0) {
+            static_cast<void>(collect_named_swapchains(lazy_frame, &lazy_named_storage));
+            lazy_named = &lazy_named_storage;
         }
         bool copied = false;
         std::vector<XrSwapchain> copied_handles; // DCS Control (0291)
         for (const auto& [handle, bridge, lazy_state] : walk.bridges()) {
             if (lazy_state) {
-                if (!lazy_known ||
-                    std::find(lazy_named->begin(), lazy_named->end(), handle) ==
-                        lazy_named->end()) {
+                if (std::find(lazy_named->begin(), lazy_named->end(), handle) ==
+                    lazy_named->end()) {
                     continue;
                 }
                 const HRESULT result = catch_up_lazy(*lazy_state, *bridge);

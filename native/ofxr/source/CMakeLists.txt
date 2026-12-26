@@ -1253,6 +1253,8 @@ if(WIN32 AND XRFG_BUILD_LAYER)
         set(hold_bridge_cases
             "lazy|dcs-deep-hold|pipelined_deep_hold|lazy_runtime_swapchains=1||op=presenter_transition result=406 "
             "eager|dcs-deep-hold|pipelined_deep_hold|lazy_runtime_swapchains=0||op=d3d11_bridge result=7 dur_us=0 a=782 b=0 c=1$"
+            # A frame with passthrough is never a repeat's: no hold with it. Its other layers come all the same.
+            "lazy_passthrough|dcs-deep-hold|pipelined_deep_hold|lazy_runtime_swapchains=1,pipelined_deep_hold_panels=0||op=presenter_transition"
             "triple_slot|dcs-triple-deep|triple_deep|pipelined_deep_hold=1||op=presenter_transition result=403 "
             "triple_slot_refused|dcs-triple-deep|triple_deep|pipelined_deep_hold=1|panel_slot|op=presenter_transition result=962 .* a=1 b=0 c=12$|1"
             "triple_slot_off|dcs-triple-deep|triple_deep|pipelined_deep_hold=1,pipelined_deep_hold_panels=0||op=presenter_transition result=403 |0"
@@ -1292,6 +1294,9 @@ if(WIN32 AND XRFG_BUILD_LAYER)
             set(hold_bridge_environment "XRFG_TEST_HOLD_PANEL=quad;XRFG_TEST_HOLD_PANEL_BRIDGE=1")
             if(hold_bridge_refuse)
                 list(APPEND hold_bridge_environment "XRFG_TEST_REFUSE_SUBMISSIONS=${hold_bridge_refuse}")
+            endif()
+            if(hold_bridge_name STREQUAL "lazy_passthrough")
+                list(APPEND hold_bridge_environment "XRFG_TEST_HOLD_PANEL_PASSTHROUGH=1")
             endif()
             set_tests_properties(xrfg_layer_hold_panel_bridge_${hold_bridge_name} PROPERTIES TIMEOUT 180
                 ENVIRONMENT "${hold_bridge_environment}")

@@ -416,6 +416,13 @@ std::atomic<std::uint32_t> g_hold_panel_unordered{0};
 // again as a repeat leaves its 30 ms in xrEndFrame. A read is stale if the
 // image is not what the application released: the bridge had yet to copy it.
 bool g_hold_panel_bridge = false;
+// XRFG_TEST_HOLD_PANEL_PASSTHROUGH=1: and a passthrough layer between the
+// projection and the panel. A frame that names it must bring the other two, and
+// the panel's image must not fall behind the application's (its reds count up).
+bool g_hold_panel_passthrough = false;
+std::atomic<std::uint32_t> g_hold_panel_old{0};
+std::atomic<std::uint32_t> g_passthrough_whole{0};
+std::atomic<std::uint32_t> g_passthrough_short{0};
 std::array<Microsoft::WRL::ComPtr<ID3D12Resource>, 3> g_hold_panel_images;
 std::mutex g_hold_panel_mutex;
 std::uint32_t g_hold_panel_acquires = 0;
@@ -2117,6 +2124,7 @@ XRAPI_ATTR XrResult XRAPI_CALL fake_end_frame(
     record.display_time = end_info->displayTime;
     record.layer_count = end_info->layerCount;
     bool saw_projection = false;
+    bool saw_passthrough = false;
     std::uint32_t recorded_views = 0;
     if (end_info != nullptr && end_info->layers != nullptr) {
         for (std::uint32_t layer_index = 0; layer_index < end_info->layerCount; ++layer_index) {
@@ -2125,6 +2133,8 @@ XRAPI_ATTR XrResult XRAPI_CALL fake_end_frame(
                 record.passthrough_layer_preserved = true;
                 record.passthrough_layer_index = layer_index;
             }
+            saw_passthrough = saw_passthrough ||
+                (layer != nullptr && layer->type == XR_TYPE_COMPOSITION_LAYER_PASSTHROUGH_FB);
             if (layer != nullptr &&
                 layer->type == XR_TYPE_COMPOSITION_LAYER_QUAD) {
                 ++record.quad_layer_count;
@@ -2202,6 +2212,9 @@ XRAPI_ATTR XrResult XRAPI_CALL fake_end_frame(
                 }
             }
         }
+    }
+    if (saw_passthrough) {
+        ++(saw_projection && record.panel_layer_count != 0 ? g_passthrough_whole : g_passthrough_short);
     }
     if (!saw_projection && end_info->layerCount != 0) {
         record.target = SubmittedTarget::mixed;
@@ -3967,6 +3980,7 @@ void hold_panel_read(std::size_t kind) {
         }
         image = g_hold_panel_images[static_cast<std::size_t>(g_hold_panel_newest)].Get();
         read.expected = g_hold_panel_newest_red;
+        g_hold_panel_old += (g_hold_panel_red + 250 - g_hold_panel_newest_red) % 250 > 3 ? 1U : 0U;
     }
     read.kind = kind;
     const D3D12_RESOURCE_DESC description = image->GetDesc();
@@ -5085,6 +5099,8 @@ int call_chain_main(int argc, char** argv) {
             g_hold_panel_gpu = GetEnvironmentVariableA("XRFG_TEST_HOLD_PANEL_GPU", nullptr, 0) != 0;
             g_hold_panel_bridge = GetEnvironmentVariableA("XRFG_TEST_HOLD_PANEL_BRIDGE", nullptr, 0) != 0;
             g_d3d11_bridge_mode = g_d3d11_bridge_mode || g_hold_panel_bridge;
+            g_hold_panel_passthrough =
+                GetEnvironmentVariableA("XRFG_TEST_HOLD_PANEL_PASSTHROUGH", nullptr, 0) != 0;
             g_unused_swapchain_mode = true;
         }
         g_deep_hold_mode = g_deep_hold_mode || g_release_offset_mode;
@@ -6023,7 +6039,9 @@ int call_chain_main(int argc, char** argv) {
     const XrCompositionLayerBaseHeader* layers[] = {
         reinterpret_cast<const XrCompositionLayerBaseHeader*>(&projection),
         reinterpret_cast<const XrCompositionLayerBaseHeader*>(&flight_quad),
+        nullptr, // XRFG_TEST_HOLD_PANEL_PASSTHROUGH
     };
+    XrCompositionLayerPassthroughFB passthrough{XR_TYPE_COMPOSITION_LAYER_PASSTHROUGH_FB};
     // DCS Control (0291): see g_hold_panel.
     XrSwapchain hold_panel_swapchain = XR_NULL_HANDLE;
     XrCompositionLayerCylinderKHR hold_panel_cylinder{XR_TYPE_COMPOSITION_LAYER_CYLINDER_KHR};
@@ -6070,6 +6088,10 @@ int call_chain_main(int argc, char** argv) {
             : g_hold_panel == XR_TYPE_COMPOSITION_LAYER_CYLINDER_KHR
                 ? reinterpret_cast<const XrCompositionLayerBaseHeader*>(&hold_panel_cylinder)
                 : reinterpret_cast<const XrCompositionLayerBaseHeader*>(&hold_panel_cube);
+        if (g_hold_panel_passthrough) {
+            layers[2] = std::exchange(
+                layers[1], reinterpret_cast<const XrCompositionLayerBaseHeader*>(&passthrough));
+        }
     }
     // Two layers: the focus layer over the periphery layer.
     std::array<XrCompositionLayerProjectionView, 2> two_layer_views{};
@@ -6193,7 +6215,7 @@ int call_chain_main(int argc, char** argv) {
         frame_end_info.layers = layers;
         if (g_hold_panel_bridge && hold_panel_swapchain != XR_NULL_HANDLE) { // 0291
             static std::uint32_t bridge_frames = 0;
-            frame_end_info.layerCount = hold_panel_show ? 2 : 1;
+            frame_end_info.layerCount = !hold_panel_show ? 1 : g_hold_panel_passthrough ? 3 : 2;
             if ((hold_panel_renew > 0 || (hold_panel_renew == 0 && bridge_frames++ % 3 == 0)) &&
                 !release_hold_panel()) {
                 std::cerr << "hold panel: its D3D11 image could not be handed over\n";
@@ -8761,6 +8783,9 @@ int call_chain_main(int argc, char** argv) {
                 (g_hold_panel == XR_TYPE_UNKNOWN || (panel_repeats > 0) == g_deep_hold_expected) &&
                 (!g_hold_panel_gpu || !g_deep_hold_expected || g_hold_panel_checked.load() > 0) &&
                 g_hold_panel_stale[kPanelRepeat].load() == 0 && g_hold_panel_stale[kPanelLeaving].load() == 0 &&
+                (!g_hold_panel_passthrough ||
+                 (g_passthrough_short.load() == 0 && g_passthrough_whole.load() >= 100 &&
+                  g_hold_panel_old.load() * 10 < g_passthrough_whole.load())) &&
                 (!g_hold_panel_bridge || !g_deep_hold_expected ||
                  (hold_panel_caught >= 3 && panel_back >= 10 && g_hold_panel_reads[kPanelLeaving].load() >= 3)) &&
                 arm_bound_kept &&
@@ -8783,6 +8808,11 @@ int call_chain_main(int argc, char** argv) {
                         << ", released beside a repeat " << g_hold_panel_stale[kPanelLeaving].load() << " of "
                         << g_hold_panel_reads[kPanelLeaving].load() << " (" << hold_panel_caught
                         << " caught); repeats from hiding it on " << panel_back;
+            }
+            if (g_hold_panel_passthrough) {
+                summary << "; frames with passthrough " << g_passthrough_whole.load() << " whole, "
+                        << g_passthrough_short.load() << " without the cockpit or the panel, "
+                        << g_hold_panel_old.load() << " with an old panel";
             }
             summary << " synthetics=" << synthetic_total
                     << " longest-end-frame-ms=" << g_longest_end_frame_ms
