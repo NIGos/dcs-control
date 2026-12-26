@@ -14,6 +14,18 @@ void ApplyShadowTexSkip() {
   shadowtex::SetAttached(on);
 }
 
+// DCS's own options (Saved Games\DCS\Config\options.lua) as text, read only; "" when it cannot be read.
+std::string DcsOptions() {
+  HANDLE h = CreateFileW((g_dir + L"..\\..\\Config\\options.lua").c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                         OPEN_EXISTING, 0, nullptr);
+  if (h == INVALID_HANDLE_VALUE) return {};
+  std::string text(1024 * 1024, '\0');
+  DWORD n = 0;
+  text.resize(ReadFile(h, text.data(), static_cast<DWORD>(text.size()), &n, nullptr) ? n : 0);
+  CloseHandle(h);
+  return text;
+}
+
 // The kill switch flipped (hotkey, bench mode 11, the suite's A/B): every
 // recorder job and re-record in flight belongs to the other state. A new
 // frame-heap generation makes them stale (their workers stop before their
@@ -225,17 +237,7 @@ void ColorTick() {
     const ULONGLONG now = GetTickCount64();
     if (!last || now - last >= 10000) {
       last = now;
-      int v = -1;
-      HANDLE h = CreateFileW((g_dir + L"..\\..\\Config\\options.lua").c_str(), GENERIC_READ,
-                             FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
-      if (h != INVALID_HANDLE_VALUE) {
-        std::string text(256 * 1024, '\0');
-        DWORD n = 0;
-        if (ReadFile(h, text.data(), static_cast<DWORD>(text.size()), &n, nullptr)) text.resize(n);
-        else text.clear();
-        CloseHandle(h);
-        v = vrfx::ParseGEffect(text);
-      }
+      const int v = vrfx::ParseGEffect(DcsOptions());
       vrfx::g_dcsGEffect = v;
       if (v != logged) {
         logged = v;

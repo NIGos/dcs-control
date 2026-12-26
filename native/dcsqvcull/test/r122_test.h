@@ -474,6 +474,18 @@ void Hooks() {
   Check(before09 == 3 && with09 == 5 && densAt != std::string::npos && densLog.find("pixel density", densAt + 30) == std::string::npos,
         "R122 hook: [DLSS] DcsPixelDensity 0.9: the periphery's features are known at DCS's sizes, one log line");
   Tick(5, 0, false, false);
+  {
+    const auto lua = [](const char* v) { return std::string("options = {\n\t[\"VR\"] = {\n\t\t[\"msaaMaskSize\"] = 0.42,\n\t\t[\"pixel_density\"] = ") + v + "\n\t},\n}\n"; };
+    Check(ParseDcsDensity(lua("0.9,")) == 0.9 && ParseDcsDensity(lua("1,")) == 1 && ParseDcsDensity(lua("1.3")) == 1.3 && ParseDcsDensity(lua("\"x\",")) == 0 &&
+              ParseDcsDensity(lua("nil,")) == 0 && ParseDcsDensity(lua("0,")) == 0 && ParseDcsDensity("") == 0 && ParseDcsDensity(lua("1,") + lua("2,")) == 0,
+          "R122: DCS's pixel density read from its options.lua; none for anything that is not one plain number");
+    int asked = 0;
+    const auto with = [&](const char* v) { return [&asked, lua, v] { return ++asked, lua(v); }; };
+    StartDensity restarted, none;
+    const bool first = restarted.Get(0.9, with("1.2,")) == 1.2 && restarted.Get(0.9, with("0.8,")) == 1.2 && asked == 1;
+    Check(first && restarted.Get(1, with("0.8,")) == 1.2 && none.Get(0.9, [] { return std::string(); }) == 0.9 && none.Get(0.8, with("2,")) == 0.8,
+          "R122: DCS restarted by itself runs with options.lua's density, not the last Launch's; one changed later in the session is the next start's");
+  }
 
   // A second payload generation (hot reload): the patch is found again and reused, not stacked.
   uint8_t patched[16];

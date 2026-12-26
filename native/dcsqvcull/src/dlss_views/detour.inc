@@ -119,6 +119,31 @@ inline ViewSizes AtDensity(const ViewSizes& s, double density) {
 }
 // [DLSS] DcsPixelDensity: 1 for anything DCS's option cannot be.
 inline double UsableDensity(double v) { return v >= 0.1 && v <= 10 ? v : 1; }
+// VR.pixel_density in DCS's options.lua; 0: none, or not one plain number.
+inline double ParseDcsDensity(const std::string& text) {
+  static const std::string key = "[\"pixel_density\"]";
+  size_t at = text.find(key);
+  if (at == std::string::npos || text.find(key, at + 1) != std::string::npos) return 0;
+  at = text.find_first_not_of(" \t", at + key.size());
+  if (at == std::string::npos || text[at] != '=') return 0;
+  at = text.find_first_not_of(" \t", at + 1);
+  if (at == std::string::npos) return 0;
+  double v = 0;
+  const char* const end = text.data() + text.size();
+  const auto [p, ec] = std::from_chars(text.data() + at, end, v);
+  return ec == std::errc{} && (p == end || strchr(",} \t\r\n", *p)) && v >= 0.1 && v <= 10 ? v : 0;
+}
+// The density DCS started with. DCS started again by itself (its "Restart now" after a change in its options) reads the new
+// options.lua, while DcsQvCull.ini has the one of the last Launch: options.lua as it was at the module's start goes first. `text`
+// is asked once: a density changed later in the same session is the next start's.
+struct StartDensity {
+  double at = -1;
+  template <class Text>
+  double Get(double ini, Text&& text) {
+    if (at < 0) at = ParseDcsDensity(text());
+    return at > 0 ? at : ini;
+  }
+};
 inline Class Classify(uint32_t outW, uint32_t outH, const ViewSizes& s) {
   if (!SizesUsable(s) || !outW || !outH) return kUnknown;
   const auto is = [&](const Size& z) { return Near(outW, z.w) && Near(outH, z.h); };
