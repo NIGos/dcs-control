@@ -89,6 +89,9 @@ struct Runtime {
     XrTime submitted_time{};
     std::map<XrSpace, Space> made{{kGaze, {Kind::gaze, {degrees_about(-4.0, 9.0, 0.0), {0.0, 0.0, -0.05}}}}};
     std::uintptr_t next_space{0x100};
+    std::map<XrSpace, std::array<XrView, 2>> answered; // the last views it gave in a space
+    bool has_clock{true};                // it tells its time to an instance that asks for the extension
+    std::vector<std::string> extensions; // the instance's
     void called() { other_thread |= GetCurrentThreadId() != thread; }
     [[nodiscard]] XrTime now() const {
         return real_time ? std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count() + 5'000'000'000
@@ -96,6 +99,7 @@ struct Runtime {
     }
 } g_runtime;
 constexpr XrDuration kPeriod = 11'111'111;
+constexpr const char* kClock = "XR_KHR_win32_convert_performance_counter_time";
 // The displays of a headset that is not flat: each eye looks 5 degrees outward.
 const std::array<Pose, 2> kEyes{{{degrees_about(0.0, 5.0, 0.0), {-0.0325, 0.0, 0.0}}, {degrees_about(0.0, -5.0, 0.0), {0.0325, 0.0, 0.0}}}};
 
@@ -148,9 +152,9 @@ XRAPI_ATTR XrResult XRAPI_CALL runtime_properties(XrInstance, XrInstanceProperti
     return XR_SUCCESS;
 }
 XRAPI_ATTR XrResult XRAPI_CALL runtime_extensions(const char*, std::uint32_t capacity, std::uint32_t* count, XrExtensionProperties* out) {
-    constexpr std::array<const char*, 2> kNames{"XR_KHR_D3D11_enable", "XR_KHR_D3D12_enable"};
-    *count = static_cast<std::uint32_t>(kNames.size());
-    for (std::uint32_t i = 0; i < kNames.size() && i < capacity; ++i) {
+    constexpr std::array<const char*, 3> kNames{"XR_KHR_D3D11_enable", "XR_KHR_D3D12_enable", kClock};
+    *count = g_runtime.has_clock ? 3 : 2;
+    for (std::uint32_t i = 0; i < *count && i < capacity; ++i) {
         strcpy_s(out[i].extensionName, kNames[i]);
         out[i].extensionVersion = 1;
     }
@@ -200,6 +204,7 @@ XRAPI_ATTR XrResult XRAPI_CALL runtime_locate_views(XrSession, const XrViewLocat
     for (std::uint32_t eye = 0; eye < 2; ++eye) {
         views[eye].pose = pose_of(head * kEyes[eye]);
         views[eye].fov = {-0.99F, 0.80F, 0.90F, -0.90F};
+        g_runtime.answered[info->space][eye] = views[eye];
     }
     return XR_SUCCESS;
 }
@@ -257,11 +262,13 @@ std::map<std::string, PFN_xrVoidFunction, std::less<>> g_functions{
     {"xrReleaseSwapchainImage", entry(runtime_no_release)},
 };
 XRAPI_ATTR XrResult XRAPI_CALL runtime_get(XrInstance, const char* name, PFN_xrVoidFunction* out) {
-    const auto known = g_functions.find(std::string_view(name));
+    const auto known = std::string_view(name) == "xrConvertWin32PerformanceCounterToTimeKHR" && std::ranges::count(g_runtime.extensions, kClock) != 1
+        ? g_functions.end() : g_functions.find(std::string_view(name));
     *out = known != g_functions.end() ? known->second : nullptr;
     return *out != nullptr ? XR_SUCCESS : XR_ERROR_FUNCTION_UNSUPPORTED;
 }
-XRAPI_ATTR XrResult XRAPI_CALL runtime_create_instance(const XrInstanceCreateInfo*, const XrApiLayerCreateInfo*, XrInstance* out) {
+XRAPI_ATTR XrResult XRAPI_CALL runtime_create_instance(const XrInstanceCreateInfo* info, const XrApiLayerCreateInfo*, XrInstance* out) {
+    g_runtime.extensions.assign(info->enabledExtensionNames, info->enabledExtensionNames + info->enabledExtensionCount);
     *out = handle<XrInstance>(0x31);
     return XR_SUCCESS;
 }
@@ -276,10 +283,14 @@ struct Layer {
     const char* extension{"XR_KHR_D3D11_enable"};
     std::string keys{"enabled=0\r\nd3d11_bridge=0\r\nvisibility_mask=0\r\nbackend=nvidia\r\n"}; // as DCS Control writes them without frame generation
     bool logging{};
-    void write_ini(const std::string& more) const {
-        std::ofstream(root / L"ofxr_bridge.ini", std::ios::binary | std::ios::trunc)
+    void write_ini(const std::string& more) const { // whole at once: the layer may read it at any time
+        std::ofstream(root / L"new.ini", std::ios::binary | std::ios::trunc)
             << "[ofxr]\r\n" << keys << more
-            << "[diagnostics]\r\nlogging_enabled=" << logging << "\r\n[overlay]\r\nposition=off\r\n";
+            << "[diagnostics]\r\nlogging_enabled=" << logging << "\r\nflush_each_event=" << logging << "\r\n[overlay]\r\nposition=off\r\n";
+        for (int i = 0; !MoveFileExW((root / L"new.ini").c_str(), (root / L"ofxr_bridge.ini").c_str(), MOVEFILE_REPLACE_EXISTING); ++i) {
+            require(i < 200, "write the ini");
+            Sleep(5); // it is being read
+        }
     }
     // The flight log's lines of one operation, once the layer has written them.
     [[nodiscard]] std::vector<std::string> log(const std::string& operation) const {

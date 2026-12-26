@@ -8196,41 +8196,38 @@ XrResult layer_create_api_layer_instance_impl(
             }
             return offered_listed && lists_extension(offered_extensions, name);
         };
-        if (asked_d3d11 && !asked_d3d12 && bridge_requested_by_ini) {
-            const bool runtime_has_d3d12 = offered("XR_KHR_D3D12_enable");
-            if (runtime_has_d3d12) {
+        // One of the layer's own beside the application's, if the runtime lists it.
+        const auto add = [&](const char* name) {
+            if (!offered(name)) {
+                return false;
+            }
+            if (forwarded_create_info == create_info) {
                 bridged_extensions.assign(
                     create_info->enabledExtensionNames,
                     create_info->enabledExtensionNames + create_info->enabledExtensionCount);
-                bridged_extensions.push_back("XR_KHR_D3D12_enable");
                 bridged_create_info = *create_info;
-                bridged_create_info.enabledExtensionNames = bridged_extensions.data();
-                bridged_create_info.enabledExtensionCount =
-                    static_cast<std::uint32_t>(bridged_extensions.size());
-                forwarded_create_info = &bridged_create_info;
-                bridge_extension_added = true;
             }
         }
+            bridged_extensions.push_back(name);
+            bridged_create_info.enabledExtensionNames = bridged_extensions.data();
+            bridged_create_info.enabledExtensionCount = static_cast<std::uint32_t>(bridged_extensions.size());
+            forwarded_create_info = &bridged_create_info;
+            return true;
+        };
+        if (asked_d3d11 && !asked_d3d12 && bridge_requested_by_ini) {
+            bridge_extension_added = add("XR_KHR_D3D12_enable");
         // DCS VR Control (0008): the runtime's visibility mask, for the
         // generated frames' final draw, when it lists the extension and the
         // ini leaves it on (`[ofxr] visibility_mask`).
         if (!asked_visibility_mask && visibility_mask_enabled) {
-            const bool runtime_has_mask = offered("XR_KHR_visibility_mask");
-            if (runtime_has_mask) {
-                if (forwarded_create_info == create_info) {
-                    bridged_extensions.assign(
-                        create_info->enabledExtensionNames,
-                        create_info->enabledExtensionNames +
-                            create_info->enabledExtensionCount);
-                    bridged_create_info = *create_info;
-                }
-                bridged_extensions.push_back("XR_KHR_visibility_mask");
-                bridged_create_info.enabledExtensionNames = bridged_extensions.data();
-                bridged_create_info.enabledExtensionCount =
-                    static_cast<std::uint32_t>(bridged_extensions.size());
-                forwarded_create_info = &bridged_create_info;
-                visibility_mask_added = true;
-            }
+            visibility_mask_added = add("XR_KHR_visibility_mask");
+        }
+        // "Clear edges" asks the runtime for its time. Switched on later, without this, it estimates it.
+        constexpr const char* kRuntimeClock = "XR_KHR_win32_convert_performance_counter_time";
+        if (xrfg::embedded::read_edge_lead(current_layer_directory() / L"ofxr_bridge.ini").mode != 0 &&
+            std::none_of(create_info->enabledExtensionNames, create_info->enabledExtensionNames + create_info->enabledExtensionCount,
+                [&](const char* name) { return name != nullptr && std::string_view(name) == kRuntimeClock; })) {
+            static_cast<void>(add(kRuntimeClock));
         }
     } catch (...) {
         forwarded_create_info = create_info;

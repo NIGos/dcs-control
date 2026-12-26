@@ -154,6 +154,7 @@ struct EdgeLeadKeys {
     bool operator==(const EdgeLeadKeys&) const = default;
 };
 [[nodiscard]] EdgeLeadKeys live_edge_lead() noexcept;
+[[nodiscard]] EdgeLeadKeys read_edge_lead(const std::filesystem::path& ini) noexcept; // from the file, now
 
 // DCS Control (0149): the FPS overlay's three ini values (xrfg::OverlayIniValues:
 // [overlay] position and panel_position, [ofxr] foveated_layers) as a live

@@ -324,6 +324,7 @@ void run_log(const char* dll) {
 void run_off(const char* dll) {
     App app(dll, "");
     require(app.layer.own(app.wait) && app.layer.own(app.begin) && app.layer.own(app.end), "enabled=0: the frame hooks are the layer's");
+    require(g_runtime.extensions == std::vector<std::string>{app.layer.extension}, "the option off: the instance is the application's own");
     const Runtime before = g_runtime;
     constexpr int kFrames = 200;
     for (int i = 0; i < kFrames; ++i) {

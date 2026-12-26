@@ -231,6 +231,7 @@ int live_free_cadence() noexcept { return g_live_free_cadence.load(std::memory_o
 namespace {
 std::atomic<EdgeLeadKeys> g_live_edge_lead{};
 static_assert(std::atomic<EdgeLeadKeys>::is_always_lock_free);
+}
 EdgeLeadKeys read_edge_lead(const std::filesystem::path& ini) noexcept {
     // GetPrivateProfileIntW's result is unsigned, and the light time may be negative.
     const auto number = [&](const wchar_t* key) { return static_cast<int>(GetPrivateProfileIntW(L"ofxr", key, 0, ini.c_str())); };
@@ -238,7 +239,6 @@ EdgeLeadKeys read_edge_lead(const std::filesystem::path& ini) noexcept {
     return {static_cast<std::uint8_t>(mode == 1 || mode == 2 ? mode : 0),
             static_cast<std::uint8_t>(std::clamp(number(L"edge_rim"), 0, 4)),
             static_cast<std::int16_t>(std::clamp(number(L"edge_lead_light_ms"), -30, 60))};
-}
 }
 EdgeLeadKeys live_edge_lead() noexcept { return g_live_edge_lead.load(std::memory_order_relaxed); }
 std::atomic<int> g_live_presenter_priority{-1}; // DCS Control (0262)

@@ -32,7 +32,7 @@ struct Next {
     std::atomic<PFN_xrLocateSpace> locate_space{};
     std::atomic<PFN_xrCreateReferenceSpace> create_space{};
     std::atomic<PFN_xrDestroySpace> destroy_space{};
-    std::atomic<CounterToTime> to_time{}; // only if DCS asked for the extension
+    std::atomic<CounterToTime> to_time{}; // only with its extension (the layer asks for it if the option is on at the start)
 } g_next;
 
 // Whether some session turns, calculates or still has answers to keep.
@@ -106,7 +106,6 @@ public:
     [[nodiscard]] bool waited(const embedded::EdgeLeadKeys& keys, const XrFrameState& frame) {
         {
             std::scoped_lock lock(mutex_);
-            period_ = frame.predictedDisplayPeriod;
             if (!(keys == keys_)) {
                 follow(keys, frame.predictedDisplayTime);
             }
@@ -254,14 +253,15 @@ private:
         const std::int64_t clock = clock_.load(std::memory_order_relaxed);
         return clock != 0 ? nanoseconds(ticks) + clock : 0;
     }
-    // Without the extension: a picture is handed over about one refresh before the display time the runtime gave for it. The
-    // difference of the two clocks is a constant, so a slow mean takes the jitter out.
+    // Without the extension: the hand-over of a picture counts as the display time the runtime named for it. That is a little early,
+    // never late: a time already past would make the runtime's answer for a later one look like a prediction. The difference of
+    // the two clocks is a constant, so a slow mean takes the jitter out.
     void follow_clock(const HandOver& picture) noexcept {
         if (g_next.to_time.load(std::memory_order_relaxed) != nullptr || picture.shown <= 0) {
             return;
         }
         std::scoped_lock lock(mutex_);
-        const std::int64_t now = picture.shown - period_ - nanoseconds(picture.at), was = clock_.load(std::memory_order_relaxed);
+        const std::int64_t now = picture.shown - nanoseconds(picture.at), was = clock_.load(std::memory_order_relaxed);
         clock_pictures_ = std::abs(now - was) > 100'000'000 ? 1 : std::min<std::int64_t>(clock_pictures_ + 1, 256);
         clock_.store(was + (now - was) / clock_pictures_, std::memory_order_relaxed);
     }
@@ -482,7 +482,6 @@ private:
     std::int8_t mode_before_{};
     XrTime followed_from_{};
     std::size_t off_frames_{};
-    XrDuration period_{};
     std::int64_t clock_pictures_{};
     std::array<Quat, 2> eyes_{};
     bool have_eyes_{};
