@@ -64,6 +64,8 @@ DcsVr.Tests.SettingsMatrixTests.Register(Test, Require, Skip, workspace, root);
 DcsVr.Tests.SharedHelperTests.Register(Test, Require, root);
 // The pre-flight video memory line on Home: thresholds, who is named, the restart note (VramCensusTests.cs).
 DcsVr.Tests.VramCensusTests.Register(Test, Require);
+// Installing and uninstalling right after a flight, while the CPU Boost helper still runs (InstallAfterFlightTests.cs).
+DcsVr.Tests.InstallAfterFlightTests.Register();
 // End DCS across the page: the echo read exactly, no rounded numbers in replies, real stand-in processes (EndDcsTests.cs).
 DcsVr.Tests.EndDcsTests.Register(Test, Require, Skip, root);
 // The project's signed notices and the DCS build line on Home (NoticesTests.cs).
