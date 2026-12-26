@@ -33,10 +33,15 @@ internal static partial class WebVerification
                 view.CoreWebView2.Navigate(ManualWindow.Address(page, ++request));
                 if (!await ready.Task.WaitAsync(TimeSpan.FromSeconds(20))) throw new IOException("The user manual did not open.");
                 view.CoreWebView2.NavigationCompleted -= Done;
-                // The viewer draws the page after the navigation has ended.
-                await Task.Delay(2500);
-                using var stream = new MemoryStream(); await view.CoreWebView2.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png, stream);
-                pictures.Add(stream.ToArray()); File.WriteAllBytes(output + $"-manual-{page}.png", stream.ToArray());
+                // The viewer draws the page after the navigation has ended: a picture of its own, the same twice.
+                byte[] shown = [];
+                for (var attempt = 0; attempt < 40; attempt++)
+                {
+                    await Task.Delay(250); using var stream = new MemoryStream(); await view.CoreWebView2.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png, stream);
+                    var before = shown; shown = stream.ToArray();
+                    if (shown.Length >= 20_000 && shown.AsSpan().SequenceEqual(before) && (pictures.Count == 0 || !shown.AsSpan().SequenceEqual(pictures[^1]))) break;
+                }
+                pictures.Add(shown); File.WriteAllBytes(output + $"-manual-{page}.png", shown);
             }
             if (pictures.Any(p => p.Length < 20_000) || pictures[0].AsSpan().SequenceEqual(pictures[1]) || pictures[1].AsSpan().SequenceEqual(pictures[2])) throw new IOException("The user manual shows no page, or the same one for two sections.");
             log("User manual: opens at the cover, 5.4 and 8.4.");
@@ -314,6 +319,10 @@ internal static partial class WebVerification
             for (var attempt = 0; attempt < 500 && await core.ExecuteScriptAsync("Boolean(window.uiReady)") != "true"; attempt++) await Task.Delay(20);
             if (await core.ExecuteScriptAsync("Boolean(window.uiReady)") != "true") throw new IOException("The web interface did not connect to the .NET bridge.");
             Log("UI connected");
+            if (Environment.GetEnvironmentVariable("DCSVR_SMOKE_INSTALLED") == "1")
+            {
+                await InstalledCheck(core, SoftwareOnly ? await Browser("browser-manual", separate) : env, source.Handle, output, Log); checkErrors(); return;
+            }
             var completed = new TaskCompletionSource<JsonElement>();
             core.WebMessageReceived += (_,e) => { using var doc = JsonDocument.Parse(e.WebMessageAsJson); if (doc.RootElement.TryGetProperty("smokeResult",out var result)) completed.TrySetResult(result.Clone()); };
             Log("Smoke injection: "+await core.ExecuteScriptAsync(File.ReadAllText(Path.Combine(AppContext.BaseDirectory,"ui/smoke.js"))));

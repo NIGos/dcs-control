@@ -27,6 +27,7 @@ PruneRuns(testsRoot, 3, DateTime.UtcNow.AddHours(-1));
 root = Path.Combine(testsRoot, Guid.NewGuid().ToString("N")); Directory.CreateDirectory(root);
 // Held until the process exits (rooted, never disposed or finalized): concurrent runs see this folder as in use.
 System.Runtime.InteropServices.GCHandle.Alloc(new FileStream(Path.Combine(root, RunLock), FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None));
+AtomicFile.ForceToDisk = false; // written as the app writes, without waiting for the disk (one test does: DeploymentTests, "Writes survive")
 Readiness.ActiveRouteProvider = () => new(null, "Test fixture: no running headset route.", TrackingKind.Unknown);
 PimaxFovea.SettingsPath = Path.Combine(root, "no-pimax-play/global.json"); // never the build machine's Pimax Play settings
 HeadsetRefresh.PimaxRuntimeFolder = Path.Combine(root, "no-pimax-runtime"); HeadsetRefresh.SteamVrSettings = Path.Combine(root, "no-steamvr.vrsettings");

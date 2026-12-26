@@ -386,6 +386,7 @@ Intro text | not a table.
     Check 'signed build: new known components stop it before the script tests, the last package stays' ((& $signedBuild @('-Sign')) -eq 'release-preflight known-components' -and (& $kept) -and $said.Contains('RELEASE BUILD: FAIL (KnownComponents.txt)') -and $said.Contains('Commit that file')) "$calls $said"
     [IO.File]::WriteAllText("$scratch/signed-known-components.exit", '1')
     Check 'signed build: files that do not compile stop it too, and it does not say "commit"' ((& $signedBuild @('-Sign')) -eq 'release-preflight known-components' -and (& $kept) -and $said.Contains('RELEASE BUILD: FAIL (KnownComponents.txt)') -and -not $said.Contains('Commit that file')) "$calls $said"
+    Check 'signed build: the lines it asks for are labelled with the version' ($calls[1] -match '^known-components .*-Label 9\.9\.9( |$)') "$calls"
     Remove-Item -LiteralPath "$scratch/signed-known-components.exit"; [IO.File]::WriteAllText("$scratch/signed-test-scripts.exit", '1')
     Check 'signed build: a failed script test stops it, the last package stays' ((& $signedBuild @('-Sign')) -eq 'release-preflight known-components test-scripts' -and (& $kept) -and $said.Contains('RELEASE BUILD: FAIL (script tests)')) "$calls $said"
     Remove-Item -LiteralPath "$scratch/signed-test-scripts.exit"
@@ -404,6 +405,27 @@ Intro text | not a table.
     Check 'known components: nothing new, nothing written' (-not @(Add-KnownComponents $knownList @(@{ Name = 'dcsqvcull/DcsQvCull.dll'; Hash = '1' * 64 }) '9.9.9').Count -and @(Get-Content -LiteralPath $knownList).Count -eq 1)
     $added = @(Add-KnownComponents $knownList @(@{ Name = 'dcsqvcull/DcsQvCull.dll'; Hash = '2' * 64 }, @{ Name = 'ofxr/x.dll'; Hash = '3' * 64 }, @{ Name = 'cheeky/dxgi.dll'; Hash = '4' * 64 }, @{ Name = 'cheeky-focus/dxgi.dll'; Hash = '4' * 64 }) '9.9.9')
     Check 'known components: a new hash is written once and returned; a component of another folder is not' (($added -join '|') -eq "$('2' * 64) dcsqvcull/DcsQvCull.dll (9.9.9)|$('4' * 64) cheeky/dxgi.dll (9.9.9)" -and ((Get-Content -LiteralPath $knownList)[1..2] -join '|') -eq ($added -join '|')) ($added -join '|')
+    # The same step on the packaged files, as build-release.ps1 has it: a file the early step does not name is written, and a
+    # signed build stops there, before the ZIP and the signatures. Its own lines, on a small package.
+    & {
+        $source = $release.Replace("`r`n", "`n")
+        $from = $source.IndexOf("`n# Again on the packaged files"); $to = $source.IndexOf("`n`$buildStep = 'ZIP, setup and signatures'"); $zip = $source.IndexOf('[IO.Compression.ZipFile]::CreateFromDirectory($releaseRoot'); $sign = $source.IndexOf("'sign-release.ps1') -Files")
+        Check 'known components, packaged files: the step comes before the ZIP and the signing' ($from -gt 0 -and $to -gt $from -and $zip -gt $to -and $sign -gt $zip) "$from $to $zip $sign"
+        $step = [scriptblock]::Create($source.Substring($from, $to - $from))
+        $payloadRoot = Join-Path $scratch 'packaged'; $knownList = Join-Path $scratch 'KnownPackaged.txt'
+        Write-File (Join-Path $payloadRoot 'components/dcsqvcull/DcsQvCull.dll.sha256') "$('5' * 64)`n"; Write-File (Join-Path $payloadRoot 'components/cheeky/dxgi.dll.sha256') "$('6' * 64)`n"
+        $labelLine = @($source -split "`n" | Where-Object { $_.StartsWith('$knownLabel = ') })
+        function Get-DeveloperLabel { 'dev 0123abc' }
+        function Invoke-Step([bool]$Sign) {
+            Write-File $knownList "$('5' * 64) dcsqvcull/DcsQvCull.dll (9.9.8)`n"
+            . ([scriptblock]::Create($labelLine[0].Replace('$PSScriptRoot', "'$(Join-Path $signed 'scripts')'")))
+            try { . $step 3>$null | Out-Null; '' } catch { $_.Exception.Message }
+        }
+        $said = Invoke-Step $true; $line = @(Get-Content -LiteralPath $knownList)
+        Check 'known components, packaged files: a signed build writes the new line with its version, then stops' ($said.Contains('1 new component hash(es) were added') -and $said.Contains('nothing was signed') -and $line.Count -eq 2 -and $line[1] -eq "$('6' * 64) cheeky/dxgi.dll (9.9.9)") "$said / $($line -join '|')"
+        $said = Invoke-Step $false; $line = @(Get-Content -LiteralPath $knownList)
+        Check 'known components, packaged files: any other build writes it as a developer build and goes on' ($said -eq '' -and $line.Count -eq 2 -and $line[1] -eq "$('6' * 64) cheeky/dxgi.dll (dev 0123abc)") "$said / $($line -join '|')"
+    }
     $testRelease = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'test-release.ps1') -Raw
     Check 'test-release: the DLSS 5 cases run with -Publish alone and are recorded' ($testRelease.Contains('if($neuralFile){@{id=$presetId;neural=$true}}') -and $testRelease.Contains("'DcsControl/runtimes/nvngx_dlssnr.dll'") -and $testRelease.Contains('-NeuralCases $result.neuralDeploymentCases'))
     $preflight = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'release-preflight.ps1') -Raw
@@ -423,9 +445,9 @@ Intro text | not a table.
     $coreSha = (Get-FileHash -LiteralPath (Join-Path $inner 'files/DcsVr.Core.dll')).Hash.ToLowerInvariant(); $payloadSha = (Get-FileHash -LiteralPath (Join-Path $inner 'files/components/dcsqvcull/DcsQvCullPayload.dll')).Hash.ToLowerInvariant()
     $sha = { param($n) (Get-FileHash -LiteralPath (Join-Path $folder $n) -Algorithm SHA256).Hash.ToLowerInvariant() }
     $buildRecord = Join-Path $folder "DcsControl-$version-build.json"
-    $writeBuilt = { [ordered]@{ version = $version; signedRelease = $true; zipSha256 = (& $sha "DcsControl-$version-win-x64.zip"); setupSha256 = (& $sha "DcsControl-$version-Setup.exe")
+    $writeBuilt = { [ordered]@{ version = $version; signedRelease = $true; interfaceNeural = $InterfaceNeural; zipSha256 = (& $sha "DcsControl-$version-win-x64.zip"); setupSha256 = (& $sha "DcsControl-$version-Setup.exe")
         waivers = @([ordered]@{ kind = 'dcs-skips'; reason = 'fixture build waiver'; detail = 'x'; stage = 'build'; by = 'test'; date = '2026-12-13 10:00:00 +01:00' }) } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $buildRecord -Encoding utf8 }
-    & $writeBuilt
+    $InterfaceNeural = $true; & $writeBuilt
     $commit = 'a' * 40
     $suite = Join-Path $scratch 'suite.json'; Write-File $suite '{"total":2,"passed":2,"failed":[],"requireAll":false,"skipped":[]}'
     $notes = Join-Path $scratch 'notes.md'; Write-File $notes "# $($version -replace '-', ' ')`n"
@@ -482,6 +504,12 @@ Intro text | not a table.
         $r = Invoke-Upload @('-CheckOnly', '-TestWaiver', 'fixture: no runtime', '-Tag', "v$version", '-GitHubFixture', $ghNoQueue)
         Check "release test: $($case.Name) passes with -TestWaiver, recorded" ($r.Exit -eq 0 -and $r.Output.Contains('WAIVED (the upload records it): release-test')) $r.Output
     }
+    Save-Tested $suite 2; $InterfaceNeural = $false; & $writeBuilt
+    $r = Invoke-Upload @('-CheckOnly')
+    Check 'release build: an interface check without a DLSS 5 file stops the upload' ($r.Exit -ne 0 -and $r.Output.Contains('the interface check did not deploy a DLSS 5 file')) $r.Output
+    $r = Invoke-Upload @('-CheckOnly', '-TestWaiver', 'fixture: no runtime', '-Tag', "v$version", '-GitHubFixture', $ghNoQueue)
+    Check 'release build: it passes with -TestWaiver, recorded' ($r.Exit -eq 0 -and $r.Output.Contains('WAIVED (the upload records it): release-test')) $r.Output
+    $InterfaceNeural = $true; & $writeBuilt
     Write-File $skipSuite '{"total":2,"passed":1,"failed":[],"requireAll":false,"skipped":[{"test":"Lua actual DCS parse and patch without writing","reason":"reads the real Saved Games options.lua (set DCSVR_TEST_REAL_OPTIONS=1)"}]}'
     Save-Tested $skipSuite 2
     $r = Invoke-Upload @('-CheckOnly')

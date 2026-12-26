@@ -9,9 +9,10 @@
 //   The headset gets the picture with the pose OFXR gave.
 //   With the option off OFXR gives what the runtime gave, to the byte, nobody writes into the block of the turns, and with the
 //   DLLs from before the option (the last three arguments) every pose, record and picture is the same to the byte.
+//   All of it again with a left eye that sees wider and has the larger picture (GitHub #78).
 //
 // Usage: edge_chain_test <pupil shift dll> <Quad Views dll> <OFXR dll> <folder> [<old pupil shift dll> <old Quad Views dll> <old OFXR dll>]
-//        edge_chain_test --run <folder> <off|on>    one flight, its frames to <folder>\frames.bin
+//        edge_chain_test --run <folder> <off|on>[-uneven]    one flight, its frames to <folder>\frames.bin
 // Exit code 2: Quad Views or OFXR is not built in this checkout, or from before the option (ctest: skipped).
 #define XR_USE_PLATFORM_WIN32
 #define XR_USE_GRAPHICS_API_D3D11
@@ -77,6 +78,7 @@ std::int64_t qpc_base = 0, qpc_frequency = 1;
 enum class Kind { world, head, eyes };
 std::map<XrSpace, Kind> spaces;
 std::uintptr_t next_handle = 100;
+bool uneven = false;  // the left eye wider than the right one, as a lens offset makes it
 ComPtr<ID3D11Device> device;
 ComPtr<ID3D11DeviceContext> context;
 std::map<XrSwapchain, ComPtr<ID3D11Texture2D>> images;
@@ -112,7 +114,7 @@ XrResult XRAPI_CALL locate_views(XrSession, const XrViewLocateInfo* info, XrView
     const Pose head = inverse(pose_of(base, info->displayTime)) * pose_of(Kind::head, info->displayTime);
     for (int eye = 0; eye < 2; ++eye) {
         store(head * in_head(eye), views[eye].pose);
-        views[eye].fov = eye ? XrFovf{-0.80f, 1.00f, 0.85f, -0.90f} : XrFovf{-1.00f, 0.80f, 0.85f, -0.90f};
+        views[eye].fov = eye ? XrFovf{-0.80f, 1.00f, 0.85f, -0.90f} : XrFovf{uneven ? -1.10f : -1.00f, 0.80f, 0.85f, -0.90f};
         if (base == Kind::world) now_flown.runtime[eye] = {views[eye].pose, views[eye].fov};
     }
     return XR_SUCCESS;
@@ -219,7 +221,7 @@ XrResult XRAPI_CALL runtime_proc(XrInstance, const char* name, PFN_xrVoidFunctio
     FN("xrEnumerateViewConfigurationViews", +[](XrInstance, XrSystemId, XrViewConfigurationType, uint32_t capacity, uint32_t* count, XrViewConfigurationView* views) -> XrResult {
         *count = 2;
         for (uint32_t i = 0; i < 2 && i < capacity; ++i) {
-            views[i].recommendedImageRectWidth = 300, views[i].recommendedImageRectHeight = 292;
+            views[i].recommendedImageRectWidth = uneven && !i ? 348 : 300, views[i].recommendedImageRectHeight = 292;
             views[i].maxImageRectWidth = views[i].maxImageRectHeight = 16384;
             views[i].recommendedSwapchainSampleCount = views[i].maxSwapchainSampleCount = 1;
         }
@@ -524,11 +526,14 @@ double turned_by(const XrQuaternionf& a, const XrQuaternionf& b) {
 void compare(const std::vector<Frame>& off, const std::vector<Frame>& on) {
     int turned = 0, places = 0, given = 0, back = 0, back_off = 0, lines_off = 0, filter_flags = 0, jumps = 0, other_flags = 0, gazes = 0, focuses = 0, boosted = 0, plain_edge = 0;
     double most = 0, by_entry = 0, stands = 0, filter = 0, focus = 0, gaze = 0, line = 0, distance = 0;
-    std::vector<double> widths, heights;
-    for (int i = 1; i < Flown; ++i) widths.push_back(wide(off[i].quad[2])), heights.push_back(high(off[i].quad[2]));
-    std::sort(widths.begin(), widths.end()), std::sort(heights.begin(), heights.end());
-    const double width = widths[widths.size() / 2], height = heights[heights.size() / 2];  // the focus neither cut nor made wider
-    const auto plain = [&](const Placed& v) { return std::fabs(wide(v) - width) < 2e-4 && std::fabs(high(v) - height) < 2e-4; };
+    double width[2]{}, height[2]{};  // of an eye's focus neither cut nor made wider
+    for (int eye = 0; eye < 2; ++eye) {
+        std::vector<double> widths, heights;
+        for (int i = 1; i < Flown; ++i) widths.push_back(wide(off[i].quad[2 + eye])), heights.push_back(high(off[i].quad[2 + eye]));
+        std::sort(widths.begin(), widths.end()), std::sort(heights.begin(), heights.end());
+        width[eye] = widths[widths.size() / 2], height[eye] = heights[heights.size() / 2];
+    }
+    const auto plain = [&](const Placed& v, int eye) { return std::fabs(wide(v) - width[eye]) < 2e-4 && std::fabs(high(v) - height[eye]) < 2e-4; };
     for (int i = 1; i < Flown; ++i) {
         const Frame &a = off[i], &b = on[i];
         turned += b.turned;
@@ -551,7 +556,7 @@ void compare(const std::vector<Frame>& off, const std::vector<Frame>& on) {
             back_off += std::memcmp(&a.shown[eye], &a.runtime[eye], sizeof(Placed)) != 0;
             plain_edge += wide(b.shown[eye]) <= wide(b.ofxr[eye]);
             filter = std::max(filter, Between({a.filter[eye][0], a.filter[eye][1], a.filter[eye][2]}, {b.filter[eye][0], b.filter[eye][1], b.filter[eye][2]}));
-            if (plain(a.quad[2 + eye]) && plain(b.quad[2 + eye])) ++focuses, focus = std::max(focus, Between(middle(a.quad[2 + eye]), middle(b.quad[2 + eye])));
+            if (plain(a.quad[2 + eye], eye) && plain(b.quad[2 + eye], eye)) ++focuses, focus = std::max(focus, Between(middle(a.quad[2 + eye]), middle(b.quad[2 + eye])));
         }
         for (int v = 0; v < 4; ++v) {
             stands = std::max(stands, size(apart(a.dcs[v].pose.position, b.dcs[v].pose.position)));
@@ -578,7 +583,10 @@ void compare(const std::vector<Frame>& off, const std::vector<Frame>& on) {
 
 int wmain(int argc, wchar_t** argv) {
     SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
-    if (argc == 4 && !wcscmp(argv[1], L"--run")) return fly(argv[2], !wcscmp(argv[3], L"on"));
+    if (argc == 4 && !wcscmp(argv[1], L"--run")) {
+        uneven = wcsstr(argv[3], L"-uneven") != nullptr;
+        return fly(argv[2], !wcsncmp(argv[3], L"on", 2));
+    }
     if (argc != 5 && argc != 8) {
         std::printf("usage: edge_chain_test <pupil shift dll> <Quad Views dll> <OFXR dll> <folder> [<the three from before the option>]\n");
         return 1;
@@ -590,6 +598,10 @@ int wmain(int argc, wchar_t** argv) {
     const fs::path folder = argv[4];
     const std::vector<Frame> off = flight(argv + 1, folder / "off", L"off");
     compare(off, flight(argv + 1, folder / "on", L"on"));
+    std::printf("a wider left eye\n");
+    const std::vector<Frame> wider = flight(argv + 1, folder / "off-uneven", L"off-uneven");
+    check(wide(wider[1].runtime[0]) > 1.1 * wide(wider[1].runtime[1]), "the left eye sees wider than the right one");
+    compare(wider, flight(argv + 1, folder / "on-uneven", L"on-uneven"));
     if (argc == 8) {
         const std::vector<Frame> before = flight(argv + 5, folder / "before", L"off");
         int other = 0, pictures = 0;

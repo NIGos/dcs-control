@@ -56,6 +56,10 @@ struct Options {
     DWORD waitPid = 0;
     std::wstring destination, startMenu, desktop, uninstallKey;
     std::wstring relaunchPath;  // the app that started the update (an unzipped copy may live elsewhere)
+    // Tests of the uninstaller without its window: a settings folder of their own (never the pilot's), and what the
+    // window's two boxes would say. Read only beside a scratch --uninstall-key.
+    std::wstring state;
+    bool restore = false, deleteSettings = false;
 };
 
 // What the worker reports to the window, and its result.
@@ -563,7 +567,8 @@ bool HoldsState(const std::wstring& folder) {
     FindClose(find);
     return holds;
 }
-std::vector<std::wstring> StateFolders() {
+std::vector<std::wstring> StateFolders(const Options& options) {
+    if (!options.state.empty()) return {options.state};
     const std::wstring local = KnownFolder(FOLDERID_LocalAppData);
     const std::wstring current = local + L"\\DcsControl", earlier = local + L"\\DcsVrControl";
     if (IsFolder(earlier) && !HoldsState(current)) return {earlier};
@@ -724,13 +729,14 @@ struct DcsChanges {
     // Back to stock DCS has something to do.
     bool Any() const { return applied > 0 || leftovers > 0 || damaged; }
 };
-DcsChanges AppliedFiles(const std::wstring& root) {
+std::wstring StateArgument(const Options& options) { return options.state.empty() ? std::wstring() : L" --state " + Quote(options.state); }
+DcsChanges AppliedFiles(const Options& options) {
     DcsChanges changes;
-    const std::wstring cli = root + L"\\files\\DcsVr.Cli.exe";
+    const std::wstring cli = options.destination + L"\\files\\DcsVr.Cli.exe";
     if (!Exists(cli)) return changes;
     const std::wstring output = TempFolder() + L"\\DcsControl-Uninstall-status-" + std::to_wstring(GetCurrentProcessId()) + L".json";
     DeleteFileW(output.c_str());
-    const int code = RunHidden(cli, Quote(cli) + L" status --leftovers", output);
+    const int code = RunHidden(cli, Quote(cli) + L" status --leftovers" + StateArgument(options), output);
     const std::wstring text = Decode(ReadBytes(output, 1 << 20));
     DeleteFileW(output.c_str());
     const size_t at = text.find(L"\"count\":");
@@ -757,7 +763,7 @@ void Uninstall(const Options& options, Progress& progress, bool restoreDcs, bool
     if (restoreDcs) {
         progress.Stage(L"Putting DCS back to stock...");
         const std::wstring cli = root + L"\\files\\DcsVr.Cli.exe";
-        if (RunHidden(cli, Quote(cli) + L" restore") != 0)
+        if (RunHidden(cli, Quote(cli) + L" restore" + StateArgument(options)) != 0)
             return fail(L"DCS could not be put back to stock, so nothing was uninstalled. Open DCS Control and press Back to stock DCS to see why.");
     }
     progress.Stage(L"Removing DCS Control...");
@@ -786,7 +792,7 @@ void Uninstall(const Options& options, Progress& progress, bool restoreDcs, bool
     std::wstring keptOriginals;
     if (deleteState) {
         progress.Stage(L"Deleting your profiles and settings...");
-        for (const std::wstring& folder : StateFolders()) {
+        for (const std::wstring& folder : StateFolders(options)) {
             // Back to stock can end with something not put back (a renamed or moved DCS folder, a damaged record): the
             // saved originals are then the only copies of the pilot's DCS files and settings, and they stay.
             const std::wstring originals = folder + L"\\originals";
@@ -1089,7 +1095,7 @@ void Finish() {
         Header(progress.ok ? L"DCS Control was removed" : L"DCS Control was not removed", progress.ok ? L"Thank you for flying with it." : L"Nothing more was changed.");
         if (progress.ok) {
             text = progress.gone;
-            const std::vector<std::wstring> state = StateFolders();
+            const std::vector<std::wstring> state = StateFolders(g_ui.options);
             if (!state.empty()) text += L"\n\nYour profiles, settings and DCS backups are kept in " + state.front() + L"; installing DCS Control again picks them up.";
             if (g_ui.dcs.Any() && !g_ui.restoring) text += L"\n\nDCS still has DCS Control's changes; installing DCS Control again and pressing Back to stock DCS undoes them.";
             if (!progress.note.empty()) text += L"\n\n" + progress.note;
@@ -1325,8 +1331,12 @@ Options Parse() {
         else if (arg == L"--desktop") options.desktop = FullPath(value());
         else if (arg == L"--uninstall-key") options.uninstallKey = value();
         else if (arg == L"--relaunch-path") options.relaunchPath = FullPath(value());
+        else if (arg == L"--state") options.state = FullPath(value());
+        else if (arg == L"--restore") options.restore = true;
+        else if (arg == L"--delete-settings") options.deleteSettings = true;
     }
     LocalFree(args);
+    if (options.uninstallKey.empty() || !options.quiet) options.state.clear();
     return options;
 }
 
@@ -1345,6 +1355,7 @@ int Relocate(const Options& options) {
     if (!options.startMenu.empty()) command += L" --start-menu " + Quote(options.startMenu);
     if (!options.desktop.empty()) command += L" --desktop " + Quote(options.desktop);
     if (!options.uninstallKey.empty()) command += L" --uninstall-key " + Quote(options.uninstallKey);
+    if (!options.state.empty()) command += StateArgument(options) + (options.restore ? L" --restore" : L"") + (options.deleteSettings ? L" --delete-settings" : L"");
     STARTUPINFOW startup{sizeof(startup)};
     PROCESS_INFORMATION process{};
     if (!CreateProcessW(copy.c_str(), command.data(), nullptr, nullptr, FALSE, 0, nullptr, folder.c_str(), &startup, &process)) {
@@ -1430,12 +1441,14 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     Options& chosen = g_ui.options;
     int result = 0;
     if (chosen.uninstall) {
-        g_ui.dcs = AppliedFiles(chosen.destination);
-        g_ui.state = StateFolders();
+        g_ui.dcs = AppliedFiles(chosen);
+        g_ui.state = StateFolders(chosen);
         if (chosen.quiet) {
             // Without a window DCS goes back to stock as the window's default does, but only for the pilot's own
             // installation (its real Settings > Apps entry): a test one with a scratch entry never touches the pilot's DCS.
-            Uninstall(chosen, g_ui.progress, chosen.uninstallKey.empty() && g_ui.dcs.Any(), false);
+            // With its own settings folder it does what it is told.
+            if (chosen.state.empty()) Uninstall(chosen, g_ui.progress, chosen.uninstallKey.empty() && g_ui.dcs.Any(), false);
+            else Uninstall(chosen, g_ui.progress, chosen.restore, chosen.deleteSettings);
             result = g_ui.progress.ok ? 0 : 1;
         } else {
             result = RunWindow(false);

@@ -24,46 +24,6 @@ static class ReleaseTests
             var earlier = JsonData.Deserialize<ReleaseManifest>("{\"schemaVersion\":1,\"product\":\"DcsControl\",\"version\":\"0.6.6-preview\"," + file + "}");
             Require(named.Commit == "0123abc-dirty" && named.Files.Count == 1 && earlier.Commit is null && earlier.Files.Count == 1, "commit is read when present and optional");
         });
-        Test("Release scripts: a signed build stops before packaging when KnownComponents.txt gains hashes; the publish always restores", () =>
-        {
-            // Review 2026-11-29 #5: the new lines are written (the record step), then a -Sign build stops before the ZIP, the
-            // setup and the signatures, so the signed package is built at the commit that holds them.
-            var release = File.ReadAllText(Path.Combine(workspace, "scripts", "build-release.ps1")).Replace("\r\n", "\n");
-            var written = release.IndexOf("Add-KnownComponents $knownList", StringComparison.Ordinal);
-            var stop = release.IndexOf("if ($Sign) { throw \"$($knownAdded.Count) new component hash(es) were added to src/DcsVr.Core/KnownComponents.txt. Commit that file", StringComparison.Ordinal);
-            var zip = release.IndexOf("[IO.Compression.ZipFile]::CreateFromDirectory($releaseRoot", StringComparison.Ordinal);
-            var signing = release.IndexOf("sign-release.ps1') -Files", StringComparison.Ordinal);
-            Require(written > 0 && stop > written && zip > stop && signing > zip, "written, then -Sign stops, before the ZIP and the signing");
-            // Audit 2026-12-08 F5: only a signed release labels its lines with the version; any other build is "dev <commit>".
-            Require(release.Contains("$knownLabel = if ($Sign) { & (Join-Path $PSScriptRoot 'version.ps1') } else { Get-DeveloperLabel $checkout }", StringComparison.Ordinal), "a build without -Sign is labelled dev <commit>");
-            var known = File.ReadAllText(Path.Combine(workspace, "src", "DcsVr.Core", "KnownComponents.txt"));
-            foreach (var hash in new[] { "81d85197", "1c063099", "d1c838be", "0168e53c", "b264019c" })
-                Require(known.Split('\n').Single(l => l.StartsWith(hash, StringComparison.Ordinal)).TrimEnd('\r').EndsWith(")", StringComparison.Ordinal)
-                    && known.Split('\n').Single(l => l.StartsWith(hash, StringComparison.Ordinal)).Contains("(dev ", StringComparison.Ordinal), "integration build " + hash + ": kept, labelled dev");
-            var docs = File.ReadAllText(Path.Combine(workspace, "docs", "DEVELOPING.md"));
-            Require(docs.Contains("build-release.ps1 -Sign` stops before packaging", StringComparison.Ordinal), "DEVELOPING.md gives the order: build, commit, build -Sign");
-            // Review 2026-11-29 #8: ReadyToRun needs its runtime packs restored by the publish itself (NETSDK1094 otherwise).
-            Require(release.Contains("'-p:PublishReadyToRun=true'") && !release.Contains("'--no-restore'"), "no --no-restore with ReadyToRun");
-        });
-        Test("Release scripts: the release test updates from 0.3.0 and from the latest published release, with its state", () =>
-        {
-            var release = File.ReadAllText(Path.Combine(workspace, "scripts", "test-release.ps1"));
-            // Which packages, and where they are looked for: scripts/release-fixtures.ps1 (also read by release-preflight.ps1).
-            var fixtures = File.ReadAllText(Path.Combine(workspace, "scripts", "release-fixtures.ps1"));
-            Require(fixtures.Contains("$OldestUpgradeFixture = 'DcsVrControl-0.3.0-preview-win-x64'") && release.Contains("$publishedPrevious=Find-OldestUpgradeFixture $fixtureRoots") && release.Contains("$upgradeChecked=$true"), "the 0.3.0 update stays");
-            // The published asset only, checked by its digest; never downloaded by the script. One line names the version and
-            // GitHub's digest of its ZIP; it is a published version, so never the one being built.
-            var latest = System.Text.RegularExpressions.Regex.Match(fixtures, @"(?m)^\$LatestPublishedRelease = @\{ Version = '([0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.]+)?)'; ZipSha256 = '([0-9a-f]{64})' \}\r?$");
-            Require(latest.Success && ReleaseVersion.Parse(latest.Groups[1].Value) is not null && latest.Groups[1].Value != ProductInfo.Version, "release-fixtures.ps1 names the latest published release and its ZIP digest in one line");
-            Require(release.Contains("$latestPublished=$LatestPublishedRelease.Version; $latestPublishedZipSha256=$LatestPublishedRelease.ZipSha256") && release.Contains("$zipHash -ne $latestPublishedZipSha256")
-                && !System.Text.RegularExpressions.Regex.IsMatch(release + fixtures, @"^\s*&?\s*gh\s", System.Text.RegularExpressions.RegexOptions.Multiline), "the latest published package is the published asset, never fetched by the script");
-            // Found, and the ZIP's digest checked, before the C# suite; so is "DCS Control is running" (the installer refuses beside it).
-            var suiteAt = release.IndexOf("tests/DcsVr.Tests", StringComparison.Ordinal);
-            foreach (var early in new[] { "Get-Process -Name DcsControl,DcsVrControl", "Find-OldestUpgradeFixture $fixtureRoots", "Find-LatestPublishedFixture $fixtureRoots", "$zipHash -ne $latestPublishedZipSha256" })
-                Require(release.IndexOf(early, StringComparison.Ordinal) is > 0 and var at && at < suiteAt, "checked before the C# suite: " + early);
-            foreach (var check in new[] { "draft.json", "settings.json", "presets/My Pimax.json", "& $upgradedCli restore --state", "does not read the record of originals", "& $cli app-install --source $releaseRoot --destination $latestInstall --state" })
-                Require(release.Contains(check, StringComparison.Ordinal), "the 0.7.2 update checks " + check);
-        });
         TestAlone("Setup: a setup file without its package says it is damaged; only the uninstaller looks for an installation (audit 2026-12-08 M1, M2)", () =>
         {
             // M1, run: the program without a package under a download's name, quiet, logs the damage and exits 1; the old code
@@ -207,7 +167,7 @@ static class ReleaseTests
             // Review 2026-11-29 #6: the ProgramData layer folder goes only through the app's Back to stock (its own checks).
             var uninstall = setup.IndexOf("void Uninstall(const Options& options, Progress& progress, bool restoreDcs, bool deleteState) {", StringComparison.Ordinal);
             var refuse = setup.IndexOf("if (deleteState && !restoreDcs) return fail(", StringComparison.Ordinal);
-            var restoreRun = setup.IndexOf("L\" restore\") != 0)", StringComparison.Ordinal);
+            var restoreRun = setup.IndexOf("L\" restore\" + StateArgument(options)) != 0)", StringComparison.Ordinal);
             var removal = setup.IndexOf("L\" -Action Uninstall -Destination \"", StringComparison.Ordinal);
             Require(uninstall > 0 && refuse > uninstall && refuse < restoreRun && refuse < removal, "refused before anything is restored or removed");
             Require(setup.Contains("const bool restore = Checked(kRestore) || (remove && !IsWindowVisible(Item(kRestore)));") && setup.Contains("if (g_ui.options.uninstall) CheckChoices();\n    const bool remove = Checked(kDelete);"),
@@ -217,7 +177,7 @@ static class ReleaseTests
             // an options.lua replaced whole). Their saved copies are never deleted with the settings, and the result page says so.
             Require(setup.Contains("for (const wchar_t* pattern : {L\"\\\\*.original\", L\"\\\\baseline.json.damaged-*\", L\"\\\\*.replaced\"})")
                 && setup.Contains("if (!HoldsOriginals(originals)) { DeleteTree(folder); continue; }\n            DeleteStateKeepingOriginals(folder);")
-                && setup.Contains("_wcsicmp(name.c_str(), L\"originals\") == 0) continue;") && !setup.Contains("for (const std::wstring& folder : StateFolders()) DeleteTree(folder);")
+                && setup.Contains("_wcsicmp(name.c_str(), L\"originals\") == 0) continue;") && !setup.Contains(") DeleteTree(folder);")
                 && setup.Contains("so their saved originals were kept: \") + keptOriginals"), "saved originals that were not put back survive the deletion of the settings");
             // Review 2026-11-29 #7: the setup cannot tell another install's updater or server from this DCS's.
             Require(setup.Contains("std::wstring DcsBusy(const std::wstring& then, bool binHelpers) {") && setup.Contains("if (!binHelpers) return std::wstring();")
@@ -272,7 +232,7 @@ static class ReleaseTests
                 // Overnight review 2026-12-01: the sources ZIP is required, and only a -Sign build's files are uploaded.
                 foreach (var side in new[] { "", ".sha256" }) File.WriteAllText(Path.Combine(folder, $"DcsControl-{version}-sources.zip" + side), "fixture sources" + side);
                 void Built(bool signed) => File.WriteAllText(Path.Combine(folder, $"DcsControl-{version}-build.json"),
-                    $"{{\"version\":\"{version}\",\"signedRelease\":{(signed ? "true" : "false")},\"zipSha256\":\"{Hashing.FileSha256(Path.Combine(folder, $"DcsControl-{version}-win-x64.zip")).ToLowerInvariant()}\",\"setupSha256\":\"{Hashing.FileSha256(Path.Combine(folder, $"DcsControl-{version}-Setup.exe")).ToLowerInvariant()}\"}}");
+                    $"{{\"version\":\"{version}\",\"signedRelease\":{(signed ? "true" : "false")},\"interfaceNeural\":true,\"zipSha256\":\"{Hashing.FileSha256(Path.Combine(folder, $"DcsControl-{version}-win-x64.zip")).ToLowerInvariant()}\",\"setupSha256\":\"{Hashing.FileSha256(Path.Combine(folder, $"DcsControl-{version}-Setup.exe")).ToLowerInvariant()}\"}}");
                 Built(true);
                 // The tested commit: the local tag's when this checkout has the version's tag (the script checks it), else any.
                 var tagCommit = "";

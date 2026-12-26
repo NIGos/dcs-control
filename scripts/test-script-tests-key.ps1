@@ -1,7 +1,8 @@
 #Requires -Version 7
 # Tests what test-scripts.ps1 -Cached remembers (scripts/script-tests-key.ps1): in a small git repository in TEMP with one
 # file in every folder this checkout has, the real runner and two tests of its own. A change in any folder makes the
-# tests run again, but for the few files no script test reads; a failure keeps the passes of the others.
+# tests run again, but for the few files no script test reads; a failure keeps the passes of the others. The flight tools'
+# tests run in a copy of what they read, and only a change in that runs them again.
 #   pwsh -NoProfile -File scripts\test-script-tests-key.ps1
 $ErrorActionPreference = 'Stop'
 $checkout = Split-Path -Parent $PSScriptRoot
@@ -62,6 +63,21 @@ try {
     Write-File 'scripts/test-a.ps1' "Add-Content -LiteralPath '$scratch/a.txt' -Value 'run'; 'SKIP one check'; 'test-a: 3 passed'; exit 0"
     Check 'one that skipped a part and tested the rest is' ((& $run @('-Cached')) -eq '9 10' -and (& $run @('-Cached')) -eq '9 10' -and $code -eq 0) "$($output[-1])"
     Check '-Only takes a Windows path too' ((& $run @('-Only', 'tools\etw\*')) -eq '9 11' -and $code -eq 0) "$($output[-1])"
+
+    # ---- The flight tools' tests -----------------------------------------------------------------------------------------
+    # It passes only where the rest of the checkout is not, and says where it ran.
+    Write-File 'tools/live/rig/test-c.ps1' "Add-Content -LiteralPath '$scratch/c.txt' -Value `$PSScriptRoot; `$top = Resolve-Path `"`$PSScriptRoot/../../..`"; exit `$(if ((Test-Path `"`$top/src`") -or (Test-Path `"`$top/docs`") -or -not (Test-Path `"`$top/scripts/quiet-lock.ps1`") -or -not (Test-Path `"`$top/tools/etw/one.txt`")) { 1 } else { 0 })"
+    $flown = { @(Get-Content -LiteralPath "$scratch/c.txt" -ErrorAction Ignore).Count }
+    [void](& $run @('-Cached'))
+    Check 'a flight tool''s test runs in a copy with the tools alone, and the copy goes' ($code -eq 0 -and (& $flown) -eq 1 -and -not (Test-Path -LiteralPath (Get-Content -LiteralPath "$scratch/c.txt"))) "$($output[-1])"
+    $others = & $run @('-Cached')
+    Write-File 'native/dcsqvcull/one.txt' 'two'; $after = & $run @('-Cached')
+    Check 'a change in the sources runs the others again, not that one' ((& $flown) -eq 1 -and $after -ne $others -and $code -eq 0) "$($output[-1])"
+    Write-File 'scripts/quiet-lock.ps1' ([IO.File]::ReadAllText((Join-Path $PSScriptRoot 'quiet-lock.ps1')) + "`n"); [void](& $run @('-Cached'))
+    Check 'a change in a script it starts does' ((& $flown) -eq 2 -and $code -eq 0) "$($output[-1])"
+    Write-File 'tools/live/rig/one.txt' 'two'; [void](& $run @('-Cached')); [void](& $run @('-Cached'))
+    Check 'and so does one in the tools, once' ((& $flown) -eq 3 -and $code -eq 0) "$($output[-1])"
+    Remove-Item -LiteralPath (Join-Path $repo 'tools/live/rig/test-c.ps1'); foreach ($one in 'native/dcsqvcull', 'tools/live/rig') { Write-File "$one/one.txt" 'one' }
 
     # ---- The key: a change in every folder -----------------------------------------------------------------------------------
     $tests = 'scripts/test-a.ps1', 'tools/etw/test_b.py'
