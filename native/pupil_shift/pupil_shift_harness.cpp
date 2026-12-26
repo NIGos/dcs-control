@@ -123,6 +123,33 @@ bool ran(const std::string& name) {
 // How long the harness waits for the layer's worker threads: 2 s; 20 s in the parts that share the machine with other
 // programs (that the worker answers within 2 s is judged in the clock part: io_restart, head_pose_yaw_realtime).
 ULONGLONG wait_limit_ms() { return part.n ? 20000 : 2000; }
+// The layer checks PupilShift.ini on its I/O worker when a frame asks (every 0.5 s of the display time): waits for that
+// check, so a changed ini is in effect on the same frame of every run (the next one), however busy the PC is.
+void wait_settings_check(HMODULE layer) {
+    using Pending = int (*)();
+    const auto pending = reinterpret_cast<Pending>(GetProcAddress(layer, "PupilShift_SettingsCheckPending"));
+    if (!pending) { fail("the layer exports PupilShift_SettingsCheckPending"); return; }
+    const ULONGLONG start = GetTickCount64();
+    while (pending() && GetTickCount64() - start < wait_limit_ms()) Sleep(0);
+}
+// The layer's log file now (shared for reading, as the app reads it).
+std::string read_log_file(const fs::path& file) {
+    std::ifstream log(file);
+    return std::string((std::istreambuf_iterator<char>(log)), std::istreambuf_iterator<char>());
+}
+// The last xrDestroyInstance's line: the worker is told to stop and not waited for (layers finding 4).
+constexpr const char* kIoStopLine = "io: worker told to stop; it writes what is queued as it ends\n";
+// The log of a layer whose only instance is gone, with all that was queued then: the worker writes it as it ends, the stop
+// line behind it (a call into the layer after that writes its own line).
+std::string final_log(const fs::path& file) {
+    const ULONGLONG start = GetTickCount64();
+    for (;;) {
+        std::string text = read_log_file(file);
+        if (text.find(kIoStopLine) != std::string::npos) return text;
+        if (GetTickCount64() - start > wait_limit_ms()) { fail("log: the worker's last line"); return text; }
+        Sleep(5);
+    }
+}
 struct Stopwatch {  // the scenario's wall time, for the balance of the parts
     std::string name;
     ULONGLONG start{GetTickCount64()};
@@ -1210,6 +1237,7 @@ Summary run(const fs::path& dll, const fs::path& out, const Options& o) {
         XrView views[4]{{XR_TYPE_VIEW}, {XR_TYPE_VIEW}, {XR_TYPE_VIEW}, {XR_TYPE_VIEW}};
         std::uint32_t count = 0;
         CHECK(layer.locate(reinterpret_cast<XrSession>(static_cast<std::uintptr_t>(1)), &info, &state, 4, &count, views) == XR_SUCCESS && count == 4, "locate", 0, 0, t);
+        if (o.on_frame) wait_settings_check(layer.module);  // the frames are faster than real time: the ini edit counts from a fixed frame
         const Status st = decode(layer.status());
         XrView again[4]{{XR_TYPE_VIEW}, {XR_TYPE_VIEW}, {XR_TYPE_VIEW}, {XR_TYPE_VIEW}};
         const bool twice = o.double_locate && i % 5 == 2;
@@ -1667,8 +1695,7 @@ Summary run(const fs::path& dll, const fs::path& out, const Options& o) {
     if (qv_module) FreeLibrary(qv_module);
 
     // The layer's own log: the depth line and, without the pupil correction, the reason in the stats line.
-    std::ifstream log(folder / "PupilShift.log");
-    const std::string text((std::istreambuf_iterator<char>(log)), std::istreambuf_iterator<char>());
+    const std::string text = final_log(folder / "PupilShift.log");
     CHECK(text.find("depth settings: enabled=") != std::string::npos, "log: depth settings line", 0, 0, -1);
     if (o.depth && !o.on_frame) CHECK(text.find("depth: ") != std::string::npos && text.find("IPD base") != std::string::npos, "log: depth line", 0, 0, -1);
     if (!o.pupil) CHECK(text.find("(pupil shift disabled)") != std::string::npos, "log: pupil shift disabled", 0, 0, -1);
@@ -2133,6 +2160,7 @@ PredSummary run_predictive(const fs::path& dll, const fs::path& out, const PredO
         XrView views[4]{{XR_TYPE_VIEW}, {XR_TYPE_VIEW}, {XR_TYPE_VIEW}, {XR_TYPE_VIEW}};
         std::uint32_t count = 0;
         CHECK(layer.locate(kSession, &info, &state, 4, &count, views) == XR_SUCCESS && count == 4, "locate", 0, 0, tl);
+        if (o.on_frame) wait_settings_check(layer.module);
         const Status st = decode(layer.status());
         const Eyes eyes = evaluate(script, static_cast<float>(tl));
         // The engine stand-in: this frame's GazeOut, published 2 frames later.
@@ -2211,8 +2239,7 @@ PredSummary run_predictive(const fs::path& dll, const fs::path& out, const PredO
     }
     engine_gaze.close(); engine_depth.close(); engine_grid_block.close();
     FreeLibrary(layer.module);
-    std::ifstream log(folder / "PupilShift.log");
-    const std::string text((std::istreambuf_iterator<char>(log)), std::istreambuf_iterator<char>());
+    const std::string text = final_log(folder / "PupilShift.log");
     sum.sampler_started = text.find("predict: gaze sampler started") != std::string::npos;
     // At xrDestroyInstance the sampler is told to stop and not joined (it may run under the loader lock).
     sum.sampler_stopped = text.find("predict: gaze sampler stopped") != std::string::npos || text.find("predict: gaze sampler told to stop") != std::string::npos;
@@ -2350,13 +2377,6 @@ void pose_stress(XrTime t, hp::Quat& q, hp::Vec3& p, hp::Vec3& w, hp::Vec3& v) {
 
 std::int64_t hp_qpc() { LARGE_INTEGER c{}; QueryPerformanceCounter(&c); return c.QuadPart; }
 
-// The layer's log file now (shared for reading, as the app reads it).
-std::string read_log_file(const fs::path& file) {
-    std::ifstream log(file);
-    return std::string((std::istreambuf_iterator<char>(log)), std::istreambuf_iterator<char>());
-}
-// The last xrDestroyInstance's line: the worker is told to stop and not waited for (layers finding 4).
-constexpr const char* kIoStopLine = "io: worker told to stop; it writes what is queued as it ends\n";
 // True once the log ends with <line> (and has it once since the last instance's creation), within wait_limit_ms: the worker
 // writes what is queued as it ends, a round (50 ms) after it is told to.
 bool io_log_ends_with(const fs::path& file, const char* line) {
@@ -2410,7 +2430,7 @@ std::string hp_finish(HpRun& r) {
     std::ifstream log(r.folder / "PupilShift.log");
     return std::string((std::istreambuf_iterator<char>(log)), std::istreambuf_iterator<char>());
 }
-XrResult hp_locate(const HpRun& r, XrTime t, std::array<XrView, 4>& views, std::uint32_t& n) {
+XrResult hp_locate(const HpRun& r, XrTime t, std::array<XrView, 4>& views, std::uint32_t& n, bool settle = true) {
     XrViewLocateInfo info{XR_TYPE_VIEW_LOCATE_INFO};
     info.viewConfigurationType = XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
     info.displayTime = t;
@@ -2418,13 +2438,7 @@ XrResult hp_locate(const HpRun& r, XrTime t, std::array<XrView, 4>& views, std::
     XrViewState state{XR_TYPE_VIEW_STATE};
     for (auto& v : views) v = {XR_TYPE_VIEW};
     const XrResult result = r.layer.locate(kSession, &info, &state, 4, &n, views.data());
-    // The layer checks PupilShift.ini on its I/O worker when a frame asks (every 0.5 s): wait for that check, so the
-    // frame that takes its result is the same on every run (the next one).
-    using Pending = int (*)();
-    if (const auto pending = reinterpret_cast<Pending>(GetProcAddress(r.layer.module, "PupilShift_SettingsCheckPending"))) {
-        const ULONGLONG start = GetTickCount64();
-        while (pending() && GetTickCount64() - start < wait_limit_ms()) Sleep(0);
-    }
+    if (settle) wait_settings_check(r.layer.module);
     return result;
 }
 // The block as a reader in the DCS process sees it, opened only if it exists (never created here).
@@ -2776,9 +2790,10 @@ void head_pose_scenarios(const fs::path& dll, const fs::path& out) {
         }
     }
 
-    // Stress: 10 s of xrLocateViews as fast as the layer takes them (a new display time every 1 ms of XrTime) against
-    // three readers; every accepted read is checked whole (truth of its display time, unit orientation). Not in the
-    // clock part: its traffic floors are some 20 times below what a run reaches, and other load only mixes the threads more.
+    // Stress: xrLocateViews as fast as the layer takes them (a new display time every 1 ms of XrTime) against three
+    // readers; every accepted read is checked whole (truth of its display time, unit orientation). It runs 10 s, and on a
+    // busy PC until the traffic is enough (60 s at most): other load only mixes the threads more, so not in the clock part.
+    // No frame waits for the ini's check: nobody edits it here, and the worker comes late beside the readers.
     if (mine("head_pose_stress")) {
         const Stopwatch watch{"head_pose_stress"};
         fake = Fake{};
@@ -2817,16 +2832,19 @@ void head_pose_scenarios(const fs::path& dll, const fs::path& out) {
                         }
                     }
                 });
-            const std::int64_t f = fake.qpc_frequency, end = hp_qpc() + 10 * f;
+            const std::int64_t f = fake.qpc_frequency, begin = hp_qpc();
             std::uint64_t frames = 1;
-            while (hp_qpc() < end) hp_locate(r, t0 + static_cast<XrTime>(++frames) * 1'000'000, views, n);
+            const auto enough = [&] { return frames > 10000 && accepted.load() > 10000 && used.load() > 1000; };
+            for (std::int64_t now = begin; now < begin + 10 * f || (!enough() && now < begin + 60 * f); now = hp_qpc())
+                hp_locate(r, t0 + static_cast<XrTime>(++frames) * 1'000'000, views, n, false);
+            const double seconds = static_cast<double>(hp_qpc() - begin) / static_cast<double>(f);
             stop = true;
             for (auto& t : readers) t.join();
-            std::printf("head_pose_stress: %llu display times in 10 s, %llu newest reads, %llu reads by display time, %llu torn, %llu out of order\n",
-                static_cast<unsigned long long>(frames), static_cast<unsigned long long>(accepted.load()), static_cast<unsigned long long>(used.load()),
+            std::printf("head_pose_stress: %llu display times in %.0f s, %llu newest reads, %llu reads by display time, %llu torn, %llu out of order\n",
+                static_cast<unsigned long long>(frames), seconds, static_cast<unsigned long long>(accepted.load()), static_cast<unsigned long long>(used.load()),
                 static_cast<unsigned long long>(torn.load()), static_cast<unsigned long long>(order.load()));
-            CHECK(frames > 10000 && accepted.load() > 10000 && used.load() > 1000, "stress: enough traffic", static_cast<double>(frames), static_cast<double>(accepted.load()), -1);
-            CHECK(torn.load() == 0, "stress: no torn read accepted in 10 s", static_cast<double>(torn.load()), 0, -1);
+            CHECK(enough(), "stress: enough traffic", static_cast<double>(frames), static_cast<double>(accepted.load()), -1);
+            CHECK(torn.load() == 0, "stress: no torn read accepted", static_cast<double>(torn.load()), 0, -1);
             CHECK(order.load() == 0, "stress: entries only go forward", static_cast<double>(order.load()), 0, -1);
             hp_finish(r);
         }
@@ -3356,8 +3374,7 @@ int main(int argc, char** argv) {
         if (!load_layer(copy, layer)) fail("DLSS preset: layer loads");
         else {
             CHECK(layer.destroy_instance(layer.instance) == XR_SUCCESS, "DLSS preset: xrDestroyInstance", 0, 0, -1);
-            std::ifstream log(folder / "PupilShift.log");
-            const std::string text((std::istreambuf_iterator<char>(log)), std::istreambuf_iterator<char>());
+            const std::string text = final_log(folder / "PupilShift.log");
             nv = GetModuleHandleW(L"nvapi64.dll");
             if (nv) {
                 CHECK(text.find("dlss preset: driver preset filter installed (IgnoreDriverPreset=1); DLSS gets no forced preset") != std::string::npos, "DLSS preset: log says installed", 0, 0, -1);

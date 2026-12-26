@@ -142,14 +142,17 @@ void Joint() {
   // the read-back with all of them on: every place left out is 0, and one that is not ends the lever
   start();
   const uint64_t read = c_places.load();
-  for (int f = 0; f < 200 && !g_dead.load(); ++f) look(f & 1), FrameV();
+  for (int f = 0; f < 200 && !g_dead.load(); ++f) {
+    look(f & 1), FrameV();
+    if (f == 100) gpttest::WaitGpuIdle(rig::g.dev, rig::g.ctx);
+  }
   Check(!g_dead.load() && c_places.load() > read && !c_lost.load(), "empty items together: the counts read back agree");
   if (g_dead.load() || c_places.load() <= read) printf("   read %llu lost %llu dead %d\n", LL(c_places.load() - read), LL(c_lost.load()), g_dead.load()), Dump();
   start();
   for (int i = 0; i < kAll; i += 2) g_ball[i].az = g_vBall[2].az + eiview::kPi;  // only the third class has something in this box
   delete g_list.exchange(JointList(71));
   for (auto& c : const_cast<eilist::List*>(g_list.load())->cells.c[1]) c += 1e6f;
-  for (int f = 0; f < 200 && !g_dead.load(); ++f) casc::Cam(g_vBall[2].az, 1000), Drawn(), FrameV(), Sleep(1);
+  for (int f = 0; f < 200 && !g_dead.load(); ++f) casc::Cam(g_vBall[2].az, 1000), Drawn(), FrameV(), gpttest::WaitGpuIdle(rig::g.dev, rig::g.ctx);
   Check(g_dead.load() && Say1("a count other than 0"), "empty items together: a third-class item left out by a cascade box that is wrong ends the lever for the session");
   if (!g_dead.load()) Dump();
   g_mid = {}, g_dead = false;

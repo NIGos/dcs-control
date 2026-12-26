@@ -4,7 +4,8 @@
 // noted. The application waits, begins and ends on one thread; waits for the next frame before it ends this one; or waits
 // on a second thread, as DCS does. In every case all frames must end, no call may take long, the runtime's rules must
 // hold, and the times Turbo makes up must be the runtime's own of that frame. Without Turbo every call goes to the runtime
-// from the application's own thread. Each case has a process and a time limit of its own.
+// from the application's own thread. Each case has a process and a time limit of its own. They run in real time and mostly
+// sleep; at high priority, so that a PC busy with other programs does not hold a call up.
 // Usage: qv_turbo_test <layer.dll> <empty folder>           every case
 //        qv_turbo_test <layer.dll> <folder> <case>          one of them
 #include "../quadviews-locate/pretend_runtime.h"
@@ -420,7 +421,7 @@ int wmain(int argc, wchar_t** argv) {
         start.dwFlags = STARTF_USESTDHANDLES;
         start.hStdOutput = start.hStdError = file;
         PROCESS_INFORMATION process{};
-        if (CreateProcessW(nullptr, command.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr, nullptr, &start, &process)) {
+        if (CreateProcessW(nullptr, command.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW | HIGH_PRIORITY_CLASS, nullptr, nullptr, &start, &process)) {
             CloseHandle(process.hThread);
             run.process = process.hProcess;
         }

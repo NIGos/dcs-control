@@ -15,6 +15,8 @@ LEVERS.md links each lever to its row.
 ignores: it holds the flight runs, readouts and audits and is not published. "Engine research notes" are the
 reports of the October engine research, kept in a local folder outside the repository. "Dev notes" means the developer's
 session notes, which are not in the repository either. Flight runs live in `artifacts/motion-study/fg-diag/runs/`.
+Readers and flight scripts are in `tools/live`; those of closed rows left it on 2026-12-25 and are in commit bf66fd50 (tag
+`archive/2026-12-25/live-closed`).
 
 ## Measurement rules
 

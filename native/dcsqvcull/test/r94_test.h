@@ -332,7 +332,7 @@ inline void TestWarp() {
   symtrcfg::Configure(1, 0x2, 0, 0, base);
   for (int f = 0; f < 3; ++f) runFrame();  // the request, the learn frame, the traced frame
   for (int f = 0; f < 40 && symtr::Busy(); ++f) {  // R107: until its copies are mapped (was 4 more frames)
-    if (f >= 4) Sleep(2);
+    if (f >= 4) gpttest::WaitGpuIdle(dev, c);
     runFrame();
   }
   symtr::WriteFiles();

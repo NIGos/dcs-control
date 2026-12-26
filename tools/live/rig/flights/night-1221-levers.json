@@ -4,7 +4,6 @@
   "levers": [
     { "name": "all", "scene": "heavy", "off": { "D3D/EmptyItemSkip": "0", "D3D/EmptyItemSkipView": "0", "D3D/PayloadLean": "0", "Water/SkipHiddenWater": "0" }, "on": { "D3D/EmptyItemSkip": "1", "D3D/EmptyItemSkipView": "1", "D3D/PayloadLean": "3", "Water/SkipHiddenWater": "3" }, "minutes": 6.5, "warmSec": 50, "start": {} },
     { "name": "itemsview", "scene": "heavy", "off": { "D3D/EmptyItemSkip": "1", "D3D/EmptyItemSkipView": "0" }, "on": { "D3D/EmptyItemSkip": "1", "D3D/EmptyItemSkipView": "1" }, "minutes": 8, "warmSec": 40, "start": { "D3D/CubeOverlap": "2" } },
-    { "name": "cascadenear", "scene": "ramp", "off": { "Shadows/CascadeCache": "0", "Shadows/CascadeCacheNear": "0" }, "on": { "Shadows/CascadeCache": "1", "Shadows/CascadeCacheNear": "1" }, "minutes": 6, "warmSec": 5, "start": {} },
     { "name": "ccull", "scene": "low", "off": { "D3D/ComputeCull": "0" }, "on": { "D3D/ComputeCull": "3" }, "minutes": 9.5, "warmSec": 15, "judge": "gbuffer", "start": { "D3D/ComputeCull": "3", "D3D/ComputeCullFloor": "0", "D3D/ComputeCullLogSec": "5", "D3D/CubeOverlap": "2", "D3D/SplitFilter": "1", "D3D/BillboardVbSpreadTiming": "1", "D3D/BillboardVbSpreadLogSec": "2" } }
   ]
 }

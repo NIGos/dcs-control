@@ -1,0 +1,2 @@
+{ "how": "2026-12-23: no lever. The control start after a freeze (PC-FREE-080 step 0): package-38db8dab, scene low, all EmptyItemSkip keys 0; two log intervals alternate so that the chain has blocks. Only the question: does DCS get past its first frames?",
+  "levers": [ { "name": "control", "scene": "low", "off": { "Log/StatsIntervalSec": "10" }, "on": { "Log/StatsIntervalSec": "11" }, "minutes": 1, "warmSec": 0, "start": { "D3D/EmptyItemSkip": "0", "D3D/EmptyItemSkipView": "0", "D3D/EmptyItemSkipFlight": "0" } } ] }

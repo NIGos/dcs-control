@@ -1,7 +1,7 @@
 #Requires -Version 7
 # The release preflight: every fact a release needs that can be checked in seconds, before the long steps. It reads
-# only (no build, GitHub by read-only gh / git ls-remote calls; before a signed build it also runs the script tests once
-# per commit, scripts/test-scripts.ps1, which waits for the quiet lane), runs every check instead of stopping
+# only (no build, GitHub by read-only gh / git ls-remote calls; before a signed build it also runs the script tests whose
+# inputs changed, scripts/test-scripts.ps1, which waits for the quiet lane), runs every check instead of stopping
 # at the first failure, prints one line per check (PASS / WARN / FAIL, with what to do) and exits 1 when any FAIL
 # exists, 0 otherwise.
 #   pwsh -NoProfile -File scripts\release-preflight.ps1                 # everything, before a release
@@ -15,6 +15,7 @@
 # -Developer: the build is not for publishing (build-release.ps1 without -Sign calls it so): what only a release to
 #   publish needs (clean tree, signing key, docs of this version, quiet PC) warns instead of failing.
 # -LocalOnly / -AllowDirty: as build-release.ps1's.
+# -NoScriptTests: without the script tests (build-release.ps1 -Sign runs them itself, after the known components).
 # -Checkout: another checkout to check (default: the one this script is in), for example the worktree that will sign.
 # -AcceptOfxrRetries "<why>": as build-release.ps1's (OFXR pacing retries in its stamp warn instead of failing).
 # -AcceptDcsSkips "<why>": as build-release.ps1's (the tests the OFXR and Quad Views stamps name as not run).
@@ -23,7 +24,7 @@
 # "Releases").
 param(
     [ValidateSet('Build', 'Test', 'Upload', 'All')][string]$Stage = 'All',
-    [string]$Tag, [switch]$Offline, [string]$FixtureRoot, [switch]$Developer, [switch]$LocalOnly, [switch]$AllowDirty, [string]$Checkout,
+    [string]$Tag, [switch]$Offline, [string]$FixtureRoot, [switch]$Developer, [switch]$LocalOnly, [switch]$AllowDirty, [switch]$NoScriptTests, [string]$Checkout,
     [string]$AcceptOfxrRetries, [string]$AcceptDcsSkips, [string]$AcceptOpenBlockers,
     [string]$KeyFile = (Join-Path $env:USERPROFILE '.dcs-control-signing\release-signing-key.pem')  # as scripts/sign-release.ps1
 )
@@ -49,7 +50,8 @@ function Read-Text([string]$Relative) { [IO.File]::ReadAllText((Join-Path $root 
 function Get-Sha256([string]$Path) { (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant() }
 function Test-Tool([string]$Name) { [bool](Get-Command $Name -CommandType Application -ErrorAction SilentlyContinue) }
 
-. (Join-Path $PSScriptRoot 'release-version.ps1')   # ConvertTo-ReleaseVersion, Compare-ReleaseVersion
+. (Join-Path $PSScriptRoot 'release-version.ps1')   # ConvertTo-ReleaseVersion, Compare-ReleaseVersion, Select-NotOlder
+. (Join-Path $PSScriptRoot 'source-commit.ps1')     # Read-SourceCommit, Get-OriginTagCommit, Get-MissingHrtfFiles
 . (Join-Path $PSScriptRoot 'release-fixtures.ps1')  # $LatestPublishedRelease, Find-*Fixture
 
 # ---- Version: Directory.Build.props is the source; these files carry it by hand -------------------------------------
@@ -108,9 +110,21 @@ Check 'leversdoc' {
     if ($code -eq 0) { Pass "tools/check_levers_doc.py passed$(if (@($output | Where-Object { $_ -match '\bWARN\b' }).Count) { ' (with warnings: run it to read them)' })" }
     else { FailRelease "tools/check_levers_doc.py failed (exit $code)$(if ($fails.Count) { ": $(($fails | Select-Object -First 4) -join ' | ')$(if ($fails.Count -gt 4) { " | ... ($($fails.Count) FAIL lines)" })" }): fix the docs, run py -3 -I tools/check_levers_doc.py" }
 }
+# Every check that needs no build, over the whole tree (scripts/check.ps1). The commit hook sees only staged files, and a
+# fast-forward, a cherry-pick or a clone without the hook nothing. What the ratchet says is about the code, not about the
+# package: it warns.
+Check 'checks' {
+    $output = @(& pwsh -NoProfile -File (Join-Path $checkoutScripts 'check.ps1') 2>&1 | ForEach-Object { "$_" })
+    $code = $LASTEXITCODE
+    $failed = @($output | Where-Object { $_ -match '^FAILED (.+) \([\d.,]+ s\)$' } | ForEach-Object { $_ -replace '^FAILED (.+) \([\d.,]+ s\)$', '$1' })
+    $say = "scripts/check.ps1 failed$(if ($failed.Count) { " ($($failed -join ', '))" }): run pwsh -NoProfile -File scripts\check.ps1, it says how to go on"
+    if ($code -eq 0) { Pass 'scripts/check.ps1 passed (personal data, syntax, links, ini keys, contracts, ratchet)' }
+    elseif ("$failed" -eq 'ratchet') { Warn $say }
+    else { FailRelease $say }
+}
 # The script and tool tests no build runs (release gates, flight matrix, flight readers, the rig): a release reads its
-# verdicts through them. They run once per commit (scripts/test-scripts.ps1 -Cached), a few minutes.
-if ($forBuild -and -not $Developer) {
+# verdicts through them. One that passed with what it reads as it is now is left out (scripts/test-scripts.ps1 -Cached).
+if ($forBuild -and -not $Developer -and -not $NoScriptTests) {
     Check 'scripttests' {
         $output = @(& pwsh -NoProfile -File (Join-Path $checkoutScripts 'test-scripts.ps1') -Cached 2>&1 | ForEach-Object { "$_" })
         if ($LASTEXITCODE -eq 0) { Pass "$($output | Select-Object -Last 1)" }
@@ -131,14 +145,19 @@ Check 'queue' {
     elseif ($Stage -eq 'Upload') { FailRelease "the Retest queue has open release blockers: $(& $list $refused). Close them (docs/MEASUREMENTS.md) or upload with -AcceptOpenBlockers `"$(($refused | ForEach-Object Id) -join ', ')`"" }
     else { Warn "the Retest queue has open release blockers (the upload refuses them): $(& $list $refused)" }
 }
+# The rig's scripts are worked on outside git (artifacts\): what was changed there and not brought into tools/live has no history.
+Check 'livetools' {
+    $output = @(& pwsh -NoProfile -File (Join-Path $root 'tools/live/sync-from-artifacts.ps1') -Check 2>&1 | ForEach-Object { "$_" })
+    if ($LASTEXITCODE -eq 0) { Pass "$($output | Select-Object -Last 1)" }
+    else { Warn "$($output | Select-Object -Last 1): run pwsh -NoProfile -File tools\live\sync-from-artifacts.ps1 -Check, it names them" }
+}
 
 # ---- Tree and signing key ---------------------------------------------------------------------------------------------
 $head = ''
 Check 'tree' {
-    $script:head = "$(& git -C $root rev-parse HEAD 2>$null)".Trim()
-    if ($head -notmatch '^[0-9a-f]{40,64}$') { FailRelease 'this folder is not a git checkout: a release to publish is built from a commit'; return }
-    $changes = @(& git -C $root status --porcelain)
-    if ($LASTEXITCODE -ne 0) { Fail 'git status failed'; return }
+    $source = Read-SourceCommit $root
+    $script:head = $source.Head; $changes = $source.Changes
+    if (-not $head) { FailRelease 'this folder is not a git checkout: a release to publish is built from a commit'; return }
     if (-not $changes.Count) { Pass "clean tree at $($head.Substring(0, 8))" }
     elseif ($AllowDirty) { Warn "$($changes.Count) uncommitted or untracked path(s), accepted by -AllowDirty (the manifest will say -dirty)" }
     else { FailRelease "$($changes.Count) uncommitted or untracked path(s) ($(($changes | Select-Object -First 3 | ForEach-Object { $_.Trim() }) -join '; ')$(if ($changes.Count -gt 3) { '; ...' })): commit them or move them out" }
@@ -172,7 +191,7 @@ if ($forBuild) {
         if (-not (Test-Tool 'py')) { FailRelease 'the Python launcher (py) is missing: the sources ZIP (scripts/package-sources.py) needs it' }
     }
     Check 'hrtf' {
-        $missing = @('sadie2_ku100.dcshrtf', 'SADIE_II_LICENSE.txt', 'NOTICE') | Where-Object { -not (Test-Path -LiteralPath (Join-Path $root "native/binaural/data/$_")) }
+        $missing = @(Get-MissingHrtfFiles $root)
         if (-not $missing) { Pass 'generic HRTF set and its licence present' }
         elseif ($LocalOnly) { Warn "native/binaural/data lacks $($missing -join ', '): this local package has no 3D audio set" }
         else { Fail "native/binaural/data lacks $($missing -join ', '): run scripts/fetch-hrtf.ps1" }
@@ -208,10 +227,11 @@ if ($forBuild) {
     Check 'pins' {
         # The loader is no longer the archive's dxgi.dll but the one built here (GitHub #80), pinned by the Cheeky build
         # stamp (the 'stamps' check): only the archive the host and runtime come from is pinned here.
-        $archive = Join-Path $root '.cache/packages/CheekyFoveatedDLSS-0.5.4-Standalone-release.zip'
+        . (Join-Path $checkoutScripts 'release-gates.ps1')  # $CheekyArchive
+        $archive = Join-Path $root $CheekyArchive.Path
         $bad = 0
         if (-not (Test-Path -LiteralPath $archive)) { $bad++; Fail '.cache/packages lacks the pinned Cheeky archive (scripts/fetch-integrations.ps1)' }
-        elseif ((Get-Sha256 $archive) -ne 'd119a8edaacf0924fa748f6b7a2d13486baa39313e965a3eed6e385234f5116c') { $bad++; Fail 'the Cheeky archive in .cache/packages is not the pinned one (digest mismatch)' }
+        elseif ((Get-Sha256 $archive) -ne $CheekyArchive.Sha256) { $bad++; Fail 'the Cheeky archive in .cache/packages is not the pinned one (digest mismatch)' }
         $pureHdf = ([xml](Read-Text 'src/DcsVr.Core/DcsVr.Core.csproj')).SelectSingleNode("//PackageReference[@Include='PureHDF']").Version
         if ($pureHdf -ne '[2.2.0]') { $bad++; Fail "DcsVr.Core.csproj references PureHDF $pureHdf; the licence texts shipped are those of 2.2.0" }
         if (-not $bad) { Pass 'Cheeky archive and the PureHDF version are the pinned ones' }
@@ -312,49 +332,26 @@ if ($forBuild) {
 # ---- KnownComponents: will the signed build stop to record new lines? -------------------------------------------------
 if ($forBuild) {
     Check 'known' {
-        # The nine files build-release.ps1 records ($recordedComponents there: cheeky/, cheeky-focus/, dcsqvcull/), hashed
-        # where they are now. The engine DLLs are rebuilt by the release: what is in artifacts/native tells the result
-        # only when it was built from the sources as they are (compared by file time here, so "may be stale" is a guess).
-        $known = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
-        $knownText = Read-Text 'src/DcsVr.Core/KnownComponents.txt'
-        foreach ($line in $knownText -split "`n") { $token = ($line -split ' ', 2)[0].Trim(); if ($token -match '^[0-9a-fA-F]{64}$') { [void]$known.Add($token) } }
-        $new = @(); $unknown = @(); $stale = @(); $count = 0
-        $sha = [Security.Cryptography.SHA256]::Create()
-        $archive = Join-Path $root '.cache/packages/CheekyFoveatedDLSS-0.5.4-Standalone-release.zip'
-        $entries = 'dxgi.dll', 'CheekyFoveatedDLSS/CheekyFoveatedDLSSHost.dll'
-        if (Test-Path -LiteralPath $archive) {
-            Add-Type -AssemblyName System.IO.Compression.FileSystem
-            $zip = [IO.Compression.ZipFile]::OpenRead($archive)
-            try {
-                foreach ($name in $entries) {
-                    $entry = $zip.Entries | Where-Object { $_.FullName.Replace('\', '/') -eq $name } | Select-Object -First 1
-                    if (-not $entry) { $unknown += "cheeky/$name"; continue }
-                    $stream = $entry.Open(); try { $hash = [Convert]::ToHexString($sha.ComputeHash($stream)) } finally { $stream.Dispose() }
-                    $count++; if (-not $known.Contains($hash)) { $new += "cheeky/$name" }
-                }
-            } finally { $zip.Dispose() }
-        } else { $unknown += $entries | ForEach-Object { "cheeky/$_" } }
-        # Sources newer than a built engine file: the release will build another one.
+        # The files scripts/known-components.ps1 records, hashed where they are now. The engine DLLs are compiled again by the
+        # release: what is in artifacts/native tells the result only when it was built from the sources as they are
+        # (compared by file time here, so "may be stale" is a guess).
+        . (Join-Path $checkoutScripts 'release-gates.ps1')
+        $components = @(Get-RecordedComponents $root)
+        $list = Join-Path $root 'src/DcsVr.Core/KnownComponents.txt'; $knownText = [IO.File]::ReadAllText($list)
+        $new = @(Get-NewKnownComponents $list $components '' | ForEach-Object { ($_ -split ' ')[1] })
+        $unknown = @($components | Where-Object { -not $_.Hash } | ForEach-Object Name)
         $newestSource = { param([string[]]$Folders) (@($Folders | ForEach-Object { Join-Path $root $_ } | Where-Object { Test-Path -LiteralPath $_ } | ForEach-Object { Get-ChildItem -LiteralPath $_ -Recurse -File }) | Measure-Object -Property LastWriteTimeUtc -Maximum).Maximum }
-        . (Join-Path $checkoutScripts 'release-gates.ps1')  # $RecordedComponentFiles
-        $files = @($RecordedComponentFiles | ForEach-Object { @{ Name = $_.Name; Path = $_.Path; Sources = $(if ($_.Sources) { & $newestSource $_.Sources }) } })
-        foreach ($file in $files) {
-            $path = Join-Path $root $file.Path
-            if (-not (Test-Path -LiteralPath $path)) { $unknown += $file.Name; continue }
-            $count++
-            if (-not $known.Contains((Get-Sha256 $path))) { $new += $file.Name }
-            elseif ($file.Sources -and (Get-Item -LiteralPath $path).LastWriteTimeUtc -lt $file.Sources) { $stale += $file.Name }
-        }
+        $stale = @($components | Where-Object { $_.Hash -and $_.Sources -and $_.Name -notin $new -and (Get-Item -LiteralPath $_.Path).LastWriteTimeUtc -lt (& $newestSource $_.Sources) } | ForEach-Object Name)
         # A version bump always gives a new dcs_cpu_opt.dll (the crate carries the version).
         $versionLine = $knownText -match "(?m)^[0-9a-fA-F]{64} dcsqvcull/dcs_cpu_opt\.dll \($([regex]::Escape($version))\)"
         if (-not $versionLine -and 'dcsqvcull/dcs_cpu_opt.dll' -notin $new) { $new += "dcsqvcull/dcs_cpu_opt.dll (no line of $version yet: a new version always gives a new one)" }
-        $advice = 'the -Sign build compiles the engine, writes the line(s) and stops before the tests: commit src/DcsVr.Core/KnownComponents.txt, then build with -Sign again (docs/DEVELOPING.md, "Releases")'
+        $advice = 'scripts/known-components.ps1 compiles the engine and writes the line(s): commit src/DcsVr.Core/KnownComponents.txt before the tests and the -Sign build (docs/DEVELOPING.md, "Releases")'
         if ($new.Count) { Warn "KnownComponents.txt will gain $($new.Count) line(s): $($new -join ', '). $advice" }
         if ($unknown.Count -or $stale.Count) {
             $which = @($unknown | ForEach-Object { "$_ not built here" }) + @($stale | ForEach-Object { "$_ older than its sources" })
-            Warn "cannot tell for $($which.Count) of 10 recorded component(s) ($(($which | Select-Object -First 3) -join ', ')$(if ($which.Count -gt 3) { ', ...' })): if the build gives new bytes, $advice"
+            Warn "cannot tell for $($which.Count) of $($components.Count) recorded component(s) ($(($which | Select-Object -First 3) -join ', ')$(if ($which.Count -gt 3) { ', ...' })): if the build gives new bytes, $advice"
         }
-        if (-not $new.Count -and -not $unknown.Count -and -not $stale.Count) { Pass "all $count recorded components are in KnownComponents.txt as built here: no new line expected" }
+        if (-not $new.Count -and -not $unknown.Count -and -not $stale.Count) { Pass "all $($components.Count) recorded components are in KnownComponents.txt as built here: no new line expected" }
     }
 }
 
@@ -391,10 +388,7 @@ if ($forUpload) {
         elseif ($local) { Pass "the local tag $Tag is at this commit" }
         else { Pass "no local tag $Tag yet: tag the tested commit before the upload" }
         if ($Offline) { Warn "origin's tag $Tag not checked (-Offline)"; return }
-        $lines = @(& git -C $root ls-remote origin "refs/tags/$Tag" "refs/tags/$Tag^{}" 2>$null)
-        if ($LASTEXITCODE -ne 0) { Warn "origin's tag $Tag could not be read (git ls-remote failed)"; return }
-        $refs = @{}; foreach ($line in $lines) { $sha, $ref = "$line" -split '\s+', 2; if ($ref) { $refs[$ref.Trim()] = $sha.Trim() } }
-        $remote = if ($refs.Contains("refs/tags/$Tag^{}")) { $refs["refs/tags/$Tag^{}"] } elseif ($refs.Contains("refs/tags/$Tag")) { $refs["refs/tags/$Tag"] } else { '' }
+        $remote = try { Get-OriginTagCommit $root $Tag } catch { Warn $_.Exception.Message; return }
         if ($remote -and $remote -ne $head) { Fail "the tag $Tag on origin points at $($remote.Substring(0, 8)), not at this commit: this version is already tagged there" }
         elseif ($remote) { Pass "the tag $Tag on origin is at this commit" }
         else { Pass "no tag $Tag on origin yet" }
@@ -404,7 +398,7 @@ if (($forUpload -or $forTest) -and $Offline) {
     Check 'github' {
         Warn 'GitHub not checked (-Offline): the draft release, the published versions and the latest published ZIP digest'
         if ($forUpload) {
-            $notOlder = @(& git -C $root tag --list 'v*' | ForEach-Object { "$_".Trim() } | Where-Object { $_ -ne $Tag -and (ConvertTo-ReleaseVersion $_) -and (Compare-ReleaseVersion $version ($_ -replace '^v', '')) -le 0 })
+            $notOlder = @(Select-NotOlder $version $Tag @(& git -C $root tag --list 'v*'))
             if ($notOlder.Count) { Fail "$version is not newer than the tag(s) $($notOlder -join ', ') of this checkout: raise the version in Directory.Build.props" }
         }
     }
@@ -420,8 +414,8 @@ if (($forUpload -or $forTest) -and $Offline) {
         $releases = @($listed | ConvertFrom-Json)
         $published = @($releases | Where-Object { -not $_.isDraft -and (ConvertTo-ReleaseVersion $_.tagName) })
         if ($forUpload) {
-            $notOlder = @($published | Where-Object { $_.tagName -ne $Tag -and (Compare-ReleaseVersion $version ($_.tagName -replace '^v', '')) -le 0 })
-            if ($notOlder.Count) { Fail "$version is not newer than the published $(($notOlder | ForEach-Object { $_.tagName }) -join ', '): raise the version in Directory.Build.props" }
+            $notOlder = @(Select-NotOlder $version $Tag @($published.tagName))
+            if ($notOlder.Count) { Fail "$version is not newer than the published $($notOlder -join ', '): raise the version in Directory.Build.props" }
             else { Pass "$version is newer than every other published release on $repo" }
             $mine = @($releases | Where-Object { $_.tagName -eq $Tag }) | Select-Object -First 1
             # A draft has no tag on GitHub until it is published: gh lists it under the tag name it was created with.

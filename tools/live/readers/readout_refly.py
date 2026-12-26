@@ -64,7 +64,7 @@ PRE-REGISTERED (written 2026-12-09 before any of these starts flew; not to be ch
   40 s ABBA, post 0 / post 1), heavy_germany_f4.miz, FG off, DLSS 5 on (neuralRendering true: the worker exists only with
   DLSS 5), freeVram / lowerMonitor false, cheekyIni DcsTransportWorker 0 at the start; a1fg (REPORT) only with -WithA1fg
   (a1fg absent: its section is simply not printed, as before). Checked against the r12/integ 99d8c97d sources
-  (patches\cheeky\dcs_transport_worker.inc, dcs_live_reload.hpp) and the cand-r12e Cheeky log of round 20261213-1432:
+  (patches/cheeky/dcs_transport_worker.inc, dcs_live_reload.hpp) and the cand-r12e Cheeky log of round 20261213-1432:
   CK_WORKER_RX, WAIT_RX, the "live reload: applied" confirmation (DcsTransportWorker is a live key), cheeky_lines'
   WORKER_FAIL_RX / NR_LATCH_RX and the mission name all still match; nothing forced a change. Facts of the r12 regime, read
   as such (no rule): (1) the r12 app writes DcsTransportWorker=1 whenever DLSS 5 is on; the rig's cheekyIni edits the

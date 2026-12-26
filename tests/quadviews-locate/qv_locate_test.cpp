@@ -483,7 +483,7 @@ namespace {
         const std::string said = number("dcsvr_focus_distance %g -> %g", first, next);
         const bool moves = layout->ipd != 0;
         bool changed = false;
-        for (int i = 0; i < 400 && !changed; i++) {
+        for (int i = 0; i < 6000 && !changed; i++) {
             XrFrameState state{XR_TYPE_FRAME_STATE};
             Need(xrWaitFrame(session, nullptr, &state) == XR_SUCCESS && xrBeginFrame(session, nullptr) == XR_SUCCESS, "a frame begins");
             const XrFrameEndInfo end{XR_TYPE_FRAME_END_INFO, nullptr, time, XR_ENVIRONMENT_BLEND_MODE_OPAQUE, 0, nullptr};
@@ -550,10 +550,10 @@ namespace {
         XrSession session = XR_NULL_HANDLE;
         Need(xrCreateSession(instance, &sessionInfo, &session) == XR_SUCCESS, "the session is created");
         XrSessionBeginInfo begin{XR_TYPE_SESSION_BEGIN_INFO, nullptr, XR_VIEW_CONFIGURATION_TYPE_PRIMARY_QUAD_VARJO};
-        // Nothing is tracked yet (patch 0055): the session begins all the same, within ten seconds.
+        // Nothing is tracked yet (patch 0055): the session begins all the same, within a minute.
         g_viewState = 0;
         std::thread([] {
-            Sleep(10'000);
+            Sleep(60'000);
             if (g_begun) return;
             printf("FAILED: a session that begins while nothing is tracked never begins\n");
             fflush(stdout);

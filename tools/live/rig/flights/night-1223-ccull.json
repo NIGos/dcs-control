@@ -1,0 +1,27 @@
+{
+ "how": "2026-12-23, written before the flight. rule net: the user's rule, readout_levers.py; defaults shipped: what a user of 0.8 has, fly-r12-levers.ps1. The compute cull as it ships: ComputeCull 2, the module's own floor, against 0, in the F-16C at 450 m under clouds, where the GPU is the limit (98 %, 64 to 68 fps on 2026-12-22). The frame interval decides: it is what the pilot gets, all own costs in it; the G-buffer's GPU time stands beside it. It engages when the watchdog early_ccull.py finds draws replaced; it stops the start otherwise, and that is the finding. FOCUS 1.5 (added 2026-12-23 behind round 20261223-0137, which sat at the headset limit of 90 fps, 11.1 ms): Quad Views renders the focus views with focus_multiplier 1.5 instead of the user 1.2 (2440 instead of 1952 wide, 56 % more pixels) in the whole start, so in both arms alike; expected 13 to 15 ms from the GPU map 20261222-0506. The periphery and every engine key stay as users have them. early_limit.py ends a start within 3 % of the headset interval (INVALID). The cull acts in the periphery views, whose size is unchanged.",
+ "rule": "net",
+ "focus": "1.5",
+ "defaults": "shipped",
+ "levers": [
+  {
+   "name": "ccull",
+   "scene": "glass",
+   "off": {
+    "D3D/ComputeCull": "0"
+   },
+   "on": {
+    "D3D/ComputeCull": "2"
+   },
+   "minutes": 12,
+   "warmSec": 15,
+   "judge": "interval",
+   "start": {
+    "D3D/ComputeCull": "2",
+    "D3D/ComputeCullLogSec": "2",
+    "D3D/BillboardVbSpreadTiming": "1",
+    "D3D/BillboardVbSpreadLogSec": "2"
+   }
+  }
+ ]
+}

@@ -21,13 +21,6 @@ static class Update080Tests
     public static void Register(Action<string, Action> test, Action<bool, string> require, Action<string> skip, string root, string workspace)
     {
         string Fresh(string name) { var path = Path.Combine(root, "update-080", name); if (Directory.Exists(path)) Directory.Delete(path, true); return Directory.CreateDirectory(path).FullName; }
-        // Another program (an antivirus scan) opens the file and lets go after a moment.
-        static Task Hold(string path, int milliseconds)
-        {
-            var held = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
-            return Task.Run(async () => { await Task.Delay(milliseconds); held.Dispose(); });
-        }
-
         test("Installer script: a DCS that has exited and is only still listed does not stop an update; one that runs does", () =>
         {
             var powershell = Path.Combine(Environment.SystemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe");
@@ -66,7 +59,9 @@ static class Update080Tests
             store.Apply(Plan(Remove(readOnly)));
             require(!File.Exists(readOnly), "the read-only file is gone");
             var held = Path.Combine(folder, "old-held.dll"); File.WriteAllText(held, "old"); var remove = Remove(held);
-            var letGo = Hold(held, 400); store.Apply(Plan(remove)); letGo.Wait();
+            // Another program (an antivirus scan) has the file open and lets go once the update has found it held.
+            var scan = new FileStream(held, FileMode.Open, FileAccess.Read, FileShare.Read);
+            require(Meanwhile.AtFirst(Meanwhile.Held, scan.Dispose, () => store.Apply(Plan(remove))), "it was held at the first try");
             require(!File.Exists(held), "the held file is gone");
             // A file the update added goes when the update is undone.
             var added = Path.Combine(folder, "new.dll"); var journal = store.Apply(Plan(new(added, null, "new"u8.ToArray(), "test")));

@@ -16,8 +16,8 @@ $Files = @(   # in use <- .next, base = sha256 of the in-use file when the .next
   # base of the runner and of go-fgdiag: the ones in use on 2026-12-16 (before the menu start). The note below is of 2026-12-07:
   # base: the runner in use at 2026-12-07 19:30 (with the 09:48 GPU-total VRAM guard); its .next = that file + vram-tools
   # (fgMode, guard on DCS budget - usage, vramsnap). The .next before (07:09, no guard) is run-scenario-fgdiag.next.ps1.bak-vram.
-  @{ use = "$A\motion-study\fg-diag\tools\run-scenario-fgdiag.ps1"; next = "$A\motion-study\fg-diag\tools\run-scenario-fgdiag.next.ps1"; base = 'f5acb067f41e707afe091d74493fed2787fc611b40bc519aa733731fe1d05183' }
-  @{ use = "$A\motion-study\fg-diag\go-fgdiag.ps1"; next = "$A\motion-study\fg-diag\go-fgdiag.next.ps1"; base = '5e719174fe100e06a3556e2b93f281ed1eb35495e11d9869caefeddd3dde64d1' }   # 2026-12-16. Before:  # live-prep 2026-12-07: dd1b43 was the copy before the 04:46 swap; eea564 = the in-use copy since (= .next.bak-f7, its base)
+  @{ use = "$A\motion-study\fg-diag\tools\run-scenario-fgdiag.ps1"; next = "$A\motion-study\fg-diag\tools\run-scenario-fgdiag.next.ps1"; base = '60591b1c765ec26fa8ba231667879fb9fde0940247f5e74a8113dfd4d0489254' }
+  @{ use = "$A\motion-study\fg-diag\go-fgdiag.ps1"; next = "$A\motion-study\fg-diag\go-fgdiag.next.ps1"; base = '296a624e54b3d0757f1f15b8e7ac84a9436d05250799c8d91e878fcdb00f7ad7' }   # 2026-12-16. Before:  # live-prep 2026-12-07: dd1b43 was the copy before the 04:46 swap; eea564 = the in-use copy since (= .next.bak-f7, its base)
   @{ use = "$A\validation-08\orbit\rig_orbit.lua"; next = "$A\validation-08\orbit\rig_orbit.next.lua"; base = 'ad7923e20036e0a444e7b8a25e530855bbc76445bc8bf88461f35cd3bafaa826' }
 )
 function Sha([string]$p) { (Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash.ToLowerInvariant() }

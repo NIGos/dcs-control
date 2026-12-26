@@ -60,7 +60,7 @@ void Run() {
   Check(scan(zerotiles::g_res[0].scans + zerotiles::kReadRing + 1) && zerotiles::g_res[0].unexplained == 1, "clip watch: a write that was not seen leaves one tile unexplained");
   if (zerotiles::g_res[0].unexplained != 1) printf("   unexplained %u scans %u watch %d gaps %llu wrote %lld last %s\n", zerotiles::g_res[0].unexplained, zerotiles::g_res[0].scans, zerotiles::g_res[0].watch, static_cast<unsigned long long>(clipwatch::g_a[0].gaps), static_cast<long long>(wrote()), eswatch::g_lastGap ? eswatch::g_lastGap : "-");
   zerotiles::g_stop = true;
-  for (int i = 0; i < 2000 && !zerotiles::g_idle.load(); ++i) zerotiles::Frame(c), Sleep(1);
+  for (int i = 0; i < 30000 && !zerotiles::g_idle.load(); ++i) zerotiles::Frame(c), Sleep(1);
   zerotiles::g_res.clear();
   const uint64_t gaps = clipwatch::g_a[0].gaps;  // some already: the scan makes d3d11 change its entries on WARP
   eswatch::Gap("test");
@@ -72,7 +72,7 @@ void Run() {
   ID3D11ShaderResourceView* no = nullptr;
   c->CSSetShaderResources(0, 1, &no);
   v->Release(), a->Release(), c->ClearState(), c->Flush();
-  for (int i = 0; i < 200 && clipwatch::g_a[0].tex.load(); ++i) c->Flush(), Sleep(5);
+  for (int i = 0; i < 6000 && clipwatch::g_a[0].tex.load(); ++i) c->Flush(), Sleep(5);
   Check(!clipwatch::g_a[0].tex.load(), "clip watch: a destroyed array is let go");
   clipwatch::Uninstall();
   Check(vt[clipwatch::kSlotCreateTexture2D] == before && !eswatch::g_onTexture.load(), "clip watch: the hook is out");

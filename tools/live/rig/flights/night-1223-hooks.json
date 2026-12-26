@@ -1,0 +1,24 @@
+{
+ "how": "2026-12-23, written before the flight. rule net: the user's rule, readout_levers.py; defaults shipped: what a user of 0.8 has, fly-r12-levers.ps1. The set H1 + H2 + H9, all on against all off (HookLean 1 / 0): the locked instructions in our upload, setter, mask, table and pass boundary hooks, and one repeated check. One verdict for the set. Heavy scene, F-4E, parked: the CPU is the limit. 5 cycles = 10 pairs of 20 s blocks (it was 18): pairs of the loop scatter by sd 0.22 ms (round 20261223-0352), so 10 pairs prove a gain above 0.13 ms (one-sided 95 %); 0.18 to 0.30 expected. A gain at the lower end may stay OPEN, then with the pairs that would settle it. PayloadLean 3 and EmptyItemSkip 1 on both sides (what a user of 0.8 has): without them part of the set has nothing to do.",
+ "rule": "net",
+ "defaults": "shipped",
+ "levers": [
+  {
+   "name": "hooklean",
+   "scene": "heavy",
+   "off": {
+    "D3D/HookLean": "0"
+   },
+   "on": {
+    "D3D/HookLean": "1"
+   },
+   "minutes": 6.7,
+   "warmSec": 0,
+   "start": {
+    "D3D/ComputeCull": "0",
+    "D3D/PayloadLean": "3",
+    "D3D/EmptyItemSkip": "1"
+   }
+  }
+ ]
+}

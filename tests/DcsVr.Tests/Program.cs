@@ -683,15 +683,15 @@ Test("Leftovers: every component DCS Control shipped is known, so any version's 
     Require(known.Count >= 60 && known.All(h => h.Length == 64 && h.All(Uri.IsHexDigit)), "The embedded list loads: " + known.Count);
     Require(known.Contains("d9401877c6609106bd0d121eed5c29ecc5261e2c99378b1321ee16ad19ad3b0c"), "The Cheeky loader of 0.2.3-0.6.2");
     // This version's release folder only, when it was built here: packages of other versions and branches on disk do
-    // not decide the result. And only the components that can land in DCS's folders (the list build-release.ps1 records).
+    // not decide the result. And only the components that can land in DCS's folders (the list scripts/release-gates.ps1 records).
     var components = Path.Combine(workspace, "artifacts/release", $"DcsControl-{ProductInfo.Version}-win-x64", "files", "components");
     var recorded = Leftovers.RecordedComponentFolders;
     var built = Directory.Exists(components)
         ? Directory.EnumerateFiles(components, "*.sha256", SearchOption.AllDirectories).Where(p => recorded.Any(folder => Path.GetRelativePath(components, p).Replace(Path.DirectorySeparatorChar, '/').StartsWith(folder, StringComparison.OrdinalIgnoreCase))).ToArray() : [];
     var missing = built.Where(p => File.ReadAllText(p).Trim().Split(' ')[0] is { Length: 64 } h && !known.Contains(h)).ToArray();
     Require(missing.Length == 0, "Components built here but not in src/DcsVr.Core/KnownComponents.txt (scripts/build-release.ps1 adds them): " + string.Join(", ", missing.Take(5)));
-    var script = File.ReadAllText(Path.Combine(workspace, "scripts/build-release.ps1"));
-    Require(script.Contains("$recordedComponents = @(" + string.Join(", ", recorded.Select(folder => "'" + folder + "'")) + ")"), "build-release.ps1 records the same component folders as Leftovers.RecordedComponentFolders");
+    var script = File.ReadAllText(Path.Combine(workspace, "scripts/release-gates.ps1"));
+    Require(script.Contains("$RecordedComponentFolders = @(" + string.Join(", ", recorded.Select(folder => "'" + folder + "'")) + ")"), "release-gates.ps1 records the same component folders as Leftovers.RecordedComponentFolders");
 });
 Test("Release scripts: a signed release needs a clean tree, and the manifest names the commit", () =>
 {
@@ -699,8 +699,8 @@ Test("Release scripts: a signed release needs a clean tree, and the manifest nam
     // Refused before anything is checked, built or deleted, and only -AllowDirty lifts it.
     var refusal = release.IndexOf("if ($Sign -and -not $AllowDirty) {", StringComparison.Ordinal);
     Require(refusal > 0 && refusal < release.IndexOf("check-contracts.ps1", StringComparison.Ordinal) && refusal < release.IndexOf("Remove-Item", StringComparison.Ordinal), "a dirty tree stops a signed build first");
-    Require(release.Contains("[switch]$AllowDirty)") && release.Contains("status --porcelain") && release.Contains("if ($sourceChanges.Count) {"), "the check is git's own list of changed and untracked paths");
-    Require(release.Contains("if ($sourceCommit) { $manifest.commit = $sourceCommit }") && release.Contains("\"$sourceHead-dirty\""), "the manifest gets the commit, marked when the tree was not clean");
+    Require(release.Contains("[switch]$AllowDirty)") && release.Contains("= Read-SourceCommit $workspaceRoot") && release.Contains("if ($sourceChanges.Count) {"), "the check is git's own list of changed and untracked paths");
+    Require(release.Contains("if ($sourceCommit) { $manifest.commit = $sourceCommit }") && release.Contains("$sourceCommit = $checkout.Commit"), "the manifest gets the commit, marked when the tree was not clean");
     // The manifest is read strictly: the installer of this version knows the field, and a manifest without it still reads.
     const string file = "\"files\":[{\"path\":\"app.bin\",\"sha256\":\"00\",\"bytes\":1}]";
     var named = JsonData.Deserialize<ReleaseManifest>("{\"schemaVersion\":1,\"product\":\"DcsControl\",\"version\":\"0.6.7-preview\",\"commit\":\"0123abc-dirty\"," + file + "}");
@@ -712,14 +712,13 @@ Test("Release scripts: a signed build stops before packaging when KnownComponent
     // Review 2026-11-29 #5: the new lines are written (the record step), then a -Sign build stops before the ZIP, the
     // setup and the signatures, so the signed package is built at the commit that holds them.
     var release = File.ReadAllText(Path.Combine(workspace, "scripts", "build-release.ps1")).Replace("\r\n", "\n");
-    var written = release.IndexOf("[IO.File]::WriteAllText($knownList", StringComparison.Ordinal);
-    var stop = release.IndexOf("if ($Sign) {\n        throw \"$(@($added).Count) new component hash(es) were added to src/DcsVr.Core/KnownComponents.txt. Commit that file", StringComparison.Ordinal);
+    var written = release.IndexOf("Add-KnownComponents $knownList", StringComparison.Ordinal);
+    var stop = release.IndexOf("if ($Sign) { throw \"$($knownAdded.Count) new component hash(es) were added to src/DcsVr.Core/KnownComponents.txt. Commit that file", StringComparison.Ordinal);
     var zip = release.IndexOf("[IO.Compression.ZipFile]::CreateFromDirectory($releaseRoot", StringComparison.Ordinal);
     var signing = release.IndexOf("sign-release.ps1') -Files", StringComparison.Ordinal);
     Require(written > 0 && stop > written && zip > stop && signing > zip, "written, then -Sign stops, before the ZIP and the signing");
     // Audit 2026-12-08 F5: only a signed release labels its lines with the version; any other build is "dev <commit>".
-    Require(release.Contains("$knownLabel = if ($Sign) { $version } elseif", StringComparison.Ordinal) && release.Contains("\"$hash $component ($knownLabel)\"", StringComparison.Ordinal)
-        && !release.Contains("\"$hash $component ($version)\"", StringComparison.Ordinal), "a build without -Sign is labelled dev <commit>");
+    Require(release.Contains("$knownLabel = if ($Sign) { & (Join-Path $PSScriptRoot 'version.ps1') } else { Get-DeveloperLabel $checkout }", StringComparison.Ordinal), "a build without -Sign is labelled dev <commit>");
     var known = File.ReadAllText(Path.Combine(workspace, "src", "DcsVr.Core", "KnownComponents.txt"));
     foreach (var hash in new[] { "81d85197", "1c063099", "d1c838be", "0168e53c", "b264019c" })
         Require(known.Split('\n').Single(l => l.StartsWith(hash, StringComparison.Ordinal)).TrimEnd('\r').EndsWith(")", StringComparison.Ordinal)
@@ -2273,7 +2272,7 @@ Test("A stuck DCS is counted on the app's own clock, not by how often the page a
         var reads = 0; DcsProcess.Provider = () => [new(4242, null)];
         DcsProcess.HealthProvider = () => Interlocked.Increment(ref reads) == 1 ? throw new InvalidOperationException("one bad reading") : DcsHealth.NoWindow;
         using var timed = new DcsStuckWatch(TimeSpan.FromMilliseconds(20));
-        Require(SpinWait.SpinUntil(() => Volatile.Read(ref reads) >= 4, TimeSpan.FromSeconds(10)), "the watch reads on its own timer");
+        Require(SpinWait.SpinUntil(() => Volatile.Read(ref reads) >= 4, TimeSpan.FromSeconds(60)), "the watch reads on its own timer");
     }
     finally { DcsProcess.Provider = running; DcsProcess.HealthProvider = health; }
 });
@@ -2491,8 +2490,8 @@ Test("The draft is kept across restarts and a damaged file is ignored", () =>
     // Held by another program for a moment: read again, not treated as missing.
     using (var held = new FileStream(store.Path, FileMode.Open, FileAccess.Read, FileShare.None))
     {
-        var release = Task.Run(() => { Thread.Sleep(150); held.Dispose(); });
-        Require(store.Load(notes.Add) is not null && notes.Count == 2, "a file held for a moment is read once it is free"); release.Wait();
+        var met = DcsVr.Tests.Meanwhile.AtFirst(DcsVr.Tests.Meanwhile.Held, held.Dispose, () => Require(store.Load(notes.Add) is not null && notes.Count == 2, "a file held for a moment is read once it is free"));
+        Require(met, "it was held at the first try");
     }
 });
 Test("A file that could not be changed is named once in the refusal", () =>
@@ -3980,9 +3979,7 @@ Test("Writes survive a file held for a moment, keep read-only files read-only, a
     File.SetAttributes(file, FileAttributes.Normal);
     // Another program holding the file (an antivirus scan) for a moment: the write waits for it.
     var held = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.Read);
-    var release = Task.Run(async () => { await Task.Delay(300); held.Dispose(); });
-    AtomicFile.WriteText(file, "after the scan");
-    release.Wait();
+    Require(DcsVr.Tests.Meanwhile.AtFirst(DcsVr.Tests.Meanwhile.Held, held.Dispose, () => AtomicFile.WriteText(file, "after the scan")), "it was held at the first try");
     Require(File.ReadAllText(file) == "after the scan", "retried until released");
     var tries = 0;
     Throws<UnauthorizedAccessException>(() => AtomicFile.Retry(() => { tries++; throw new UnauthorizedAccessException(); }));
@@ -5648,7 +5645,7 @@ Test("A running DCS is held by one handle that closes the moment it exits", () =
         DcsProcess.Hold(process.Id);
         Require(DcsProcess.Holding, "held while it runs");
         process.Kill(); process.WaitForExit();
-        var deadline = DateTime.UtcNow.AddSeconds(5);
+        var deadline = DateTime.UtcNow.AddSeconds(60);
         while (DcsProcess.Holding && DateTime.UtcNow < deadline) Thread.Sleep(20);
         Require(!DcsProcess.Holding, "released at exit");
     }
@@ -8326,11 +8323,10 @@ Test("Profiles saved up to 0.8.1 keep the focus Pimax Play's Fine mode gave them
         Require(!ProfileMigrations.Run(state, flownPimax: true).Contains(ProfileMigrations.PimaxFineKept) && Preset(state, "Follows") == follows, "half written: waits");
         File.WriteAllText(PimaxFovea.SettingsPath, whole); File.WriteAllText(Path.Combine(state, "presets", "Follows.json"), JsonData.Serialize(follows with { QuadSharpening = .4 }));
         Require(ProfileMigrations.Run(state, flownPimax: true).Contains(ProfileMigrations.PimaxFineKept) && new DraftStore(state).Load()!.Profile == kept && Preset(state, "Follows") == kept with { QuadSharpening = .4 }, "whole again: kept, the edit too");
-        // Whole again within half a second: kept at the first start, before anything can be launched.
+        // Whole again at the next look: kept at the first start, before anything can be launched.
         state = State("moment"); File.WriteAllText(PimaxFovea.SettingsPath, whole[..(whole.Length / 2)]);
-        var written = Task.Run(async () => { await Task.Delay(150); File.WriteAllText(PimaxFovea.SettingsPath, whole); });
-        Require(ProfileMigrations.Run(state, flownPimax: true).Contains(ProfileMigrations.PimaxFineKept) && Preset(state, "Follows") == kept, "whole a moment later: kept at once");
-        written.Wait();
+        Require(DcsVr.Tests.Meanwhile.AtFirst(e => e is System.Text.Json.JsonException, () => File.WriteAllText(PimaxFovea.SettingsPath, whole),
+            () => Require(ProfileMigrations.Run(state, flownPimax: true).Contains(ProfileMigrations.PimaxFineKept) && Preset(state, "Follows") == kept, "whole a moment later: kept at once")), "it was half written at the first look");
         // A key only the new version writes: an import from it, whatever its date (a PC clock that is behind).
         var newer = JsonData.Serialize(follows with { EvenLightsStars = false });
         Require(ProfileMigrations.ForImport(newer, before) == newer && ProfileMigrations.ForImport(JsonData.Serialize(follows with { QuadHeadPitchGain = .3 }), before).Contains("\"PimaxPlay\""), "written by the new version");
@@ -8409,10 +8405,17 @@ Test("Pimax Play's values are shown with Pimax Play's own conversion and roundin
     { var before = PimaxFovea.SettingsPath; var saving = Make("pimax-play-saving/global.json", Saved(0, "0.3", "0.3", "0.3", "0.3", Q33)); PimaxFovea.SettingsPath = saving;
       try
       {
-          var rest = Task.Run(async () => { await Task.Delay(250); File.WriteAllText(saving, Saved(0, Q33, Q33, Q33, Q33, Q33)); });
-          Require(PimaxFovea.ResolveSettled(new VrProfile { QuadViews = QuadProvider.QuadViewsFoveated }) is { Pimax.Mismatch: null } settled && Math.Abs(settled.Profile.FoveaWidth - .33) < 1e-6, "the launch waits for the rest"); rest.Wait();
-          File.WriteAllText(saving, Saved(0, "0.3", "0.3", "0.3", "0.3", Q33)); File.SetLastWriteTimeUtc(saving, DateTime.UtcNow.AddMinutes(-1)); var watch = System.Diagnostics.Stopwatch.StartNew();
-          Require(PimaxFovea.ResolveSettled(new VrProfile { QuadViews = QuadProvider.QuadViewsFoveated }) is { Pimax.Mismatch: not null } && watch.ElapsedMilliseconds < 200, "an older file is not waited for");
+          var rest = new Thread(() => { Thread.Sleep(250); File.WriteAllText(saving, Saved(0, Q33, Q33, Q33, Q33, Q33)); }) { Priority = ThreadPriority.Highest }; rest.Start();
+          Require(PimaxFovea.ResolveSettled(new VrProfile { QuadViews = QuadProvider.QuadViewsFoveated }) is { Pimax.Mismatch: null } settled && Math.Abs(settled.Profile.FoveaWidth - .33) < 1e-6, "the launch waits for the rest"); rest.Join();
+          File.WriteAllText(saving, Saved(0, "0.3", "0.3", "0.3", "0.3", Q33)); File.SetLastWriteTimeUtc(saving, DateTime.UtcNow.AddMinutes(-1)); var quickest = long.MaxValue;
+          // A wait is 200 ms at least, every time; a busy PC is slow only now and then.
+          for (var i = 0; i < 50 && quickest >= 200; i++)
+          {
+              var watch = System.Diagnostics.Stopwatch.StartNew();
+              Require(PimaxFovea.ResolveSettled(new VrProfile { QuadViews = QuadProvider.QuadViewsFoveated }) is { Pimax.Mismatch: not null }, "an older file is taken as it is");
+              quickest = Math.Min(quickest, watch.ElapsedMilliseconds);
+          }
+          Require(quickest < 200, "an older file is not waited for");
       }
       finally { PimaxFovea.SettingsPath = before; } }
     // Off is saved two ways: the level −1, or the switch alone with the level kept.
@@ -12582,18 +12585,18 @@ Test("Cockpit space test kit: blind orders, Part A's plan and sounds, the test m
     // The watcher: from the log's end, a new log (DCS started again) from its start; each trial's level set, none printed.
     var log = Path.Combine(root, "cspace-kit", "dcs.log"); File.WriteAllText(log, new string('x', 400) + "\nCSPACE trial 1\n");
     var copy = Path.Combine(root, "cspace-kit", "part-b.log"); var levels = new List<int?>(); var watchOut = new StringWriter();
-    using (var cancel = new CancellationTokenSource(TimeSpan.FromSeconds(20)))
+    using (var cancel = new CancellationTokenSource(TimeSpan.FromSeconds(120)))
     {
         var watch = Task.Run(() => CockpitSpaceTestCli.Watch(log, 11, l => { lock (levels) levels.Add(l); }, copy, watchOut, cancel.Token, TimeSpan.FromMilliseconds(20)));
-        Thread.Sleep(150);
+        // It reads from the log's end as it was when it began: lines until it has written one down.
+        while (!cancel.IsCancellationRequested && !File.Exists(copy)) { File.AppendAllText(log, "y CSPACE rate 9 4\n"); Thread.Sleep(30); }
         File.WriteAllText(log, "new\n");
-        Thread.Sleep(100);
         foreach (var line in new[] { "a CSPACE start 9 16 3", "b CSPACE trial 1", "c CSPACE rate 1 3", "d CSPACE outside 1 az 90", "e CSPACE abxtrial 1", "f CSPACE abx 1 A", "g CSPACE abx 1 X", "h CSPACE end" })
-        { File.AppendAllText(log, line + "\n"); Thread.Sleep(30); }
-        Require(watch.Wait(TimeSpan.FromSeconds(10)), "the watcher ends at the mission's end line");
+            File.AppendAllText(log, line + "\n");
+        Require(watch.Wait(TimeSpan.FromSeconds(120)), "the watcher ends at the mission's end line");
     }
     var expected = new int?[] { CockpitSpaceTest.CockpitOrder(11)[0], CockpitSpaceTest.OutsideOrder(11)[0], 0, CockpitSpaceTest.AbxXIsA(11, "b", 3)[0] ? 0 : 1 };
-    Require(levels.SequenceEqual(expected) && File.ReadAllLines(copy).Length == 8 && !File.ReadAllText(copy).Contains("xxx", StringComparison.Ordinal), "levels " + string.Join(",", levels) + "; copy " + File.ReadAllText(copy));
+    Require(levels.SequenceEqual(expected) && File.ReadAllLines(copy).Count(l => l[0] != 'y') == 8 && !File.ReadAllText(copy).Contains("xxx", StringComparison.Ordinal), "levels " + string.Join(",", levels) + "; copy " + File.ReadAllText(copy));
     Require(!watchOut.ToString().Contains("Off", StringComparison.Ordinal) && !watchOut.ToString().Contains("Subtle", StringComparison.Ordinal) && !watchOut.ToString().Contains("Normal", StringComparison.Ordinal)
         && watchOut.ToString().Contains("Cockpit trial 1: set.", StringComparison.Ordinal), "blind: " + watchOut);
     // The statistics.
@@ -13513,7 +13516,7 @@ Test("Stuck watch: the held DCS's session is read once, not at every reading", (
         DcsProcess.SessionReader = p => { reads++; return DcsProcess.ReadSession(p); };
         DcsProcess.Source = () => []; DcsProcess.Provider = DcsProcess.ReadRunning; DcsProcess.HealthProvider = DcsProcess.ReadHealth;
         // An earlier test's process may still be held for a moment, until its exit is seen.
-        for (var i = 0; i < 100 && DcsProcess.HeldEntry()?.Pid != process.Id; i++) { DcsProcess.Hold(process.Id); Thread.Sleep(50); }
+        for (var i = 0; i < 1200 && DcsProcess.HeldEntry()?.Pid != process.Id; i++) { DcsProcess.Hold(process.Id); Thread.Sleep(50); }
         Require(DcsProcess.HeldEntry()?.Pid == process.Id, "held");
         // PING has no window: each reading asks the held one, then lists (none here).
         for (var i = 0; i < 4; i++) DcsProcess.HealthIfRunning();

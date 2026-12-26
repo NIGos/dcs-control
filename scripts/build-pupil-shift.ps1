@@ -4,8 +4,9 @@
 # gaze traces; CSV and SVG traces in artifacts/native/pupil-shift/harness_out).
 # -OpenXrInclude: the OpenXR headers when external/cheeky is not checked out next to this script (a separate worktree).
 # -FunctionalOnly -RunId <id>, then -RunId <id>: the same work in two calls (build-release.ps1 runs the first beside its
-# other builds): the first builds and runs the functional tests; the second leaves out the functional tests only when the
-# first passed under the same id with the same inputs, else it runs everything.
+# other builds): the first builds and runs the functional tests, the second the timing tests. In every call the functional
+# tests are left out when they passed with the same inputs (scripts/test-cache.ps1, functional-passed.stamp; with
+# DCSC_FORCE_TESTS=1 only when they did under the same -RunId).
 param([string]$OpenXrInclude, [switch]$FunctionalOnly, [string]$RunId)
 $ErrorActionPreference = 'Stop'
 if ($FunctionalOnly -and -not $RunId) { throw '-FunctionalOnly needs -RunId: the second call names the same one.' }
@@ -31,25 +32,24 @@ $testSources = @((Join-Path $workspaceRoot 'native/pupil_shift'))  # its CMakeLi
 # The layer chain test (GitHub #43) runs against the Quad Views DLL this checkout built: a new one runs the tests again.
 $quadViewsDll = Join-Path $workspaceRoot 'external/quadviews/bin/x64/Release/XR_APILAYER_MBUCCHIA_quad_views_foveated.dll'
 if (Test-Path -LiteralPath $quadViewsDll) { $testSources += $quadViewsDll }
-$testFingerprint = Get-NativeTestFingerprint $build $testSources -NoDcs
+$testFingerprint = Get-NativeTestFingerprint $build $testSources -NoDcs -Machine
 if (-not (Test-NativeTestsCurrent $build $testFingerprint)) {
+    Clear-NativeTestsPassed $build
     # Two runs: the functional tests beside other builds (a shared quiet-lock hold; the harness's scripted scenarios are
     # pupil_shift_harness_p<k>, side by side), then the timing ones (label alone: pupil_shift, head_pose,
     # pupil_shift_harness with the scenarios the wall clock judges) with the machine to themselves (msvc.cmd's gate takes the exclusive
     # lock). While the pilot uses the PC the timing run is left out: the build passes unrecorded, as OFXR's pacing phase.
-    $functionalStamp = Join-Path $build 'functional-passed.stamp'
-    $functionalRun = "$RunId $testFingerprint"
-    if ($RunId -and -not $FunctionalOnly -and (Test-Path -LiteralPath $functionalStamp) -and (Get-Content -LiteralPath $functionalStamp -Raw).Trim() -eq $functionalRun) {
-        # Its test-skips.txt is the first call's too; the timing run adds to it.
-        Write-Host "Pupil shift functional tests passed in this run's first call ($RunId): the timing tests follow."
+    if ($functionalPassed = Get-FunctionalTestsPassed $build $testFingerprint $RunId) {
+        Write-Host 'Pupil shift functional tests passed with these inputs already: only the timing tests are left.'
+        Save-TestSkips $build $functionalPassed.Skips  # that run's; the timing run adds to it
     } else {
-        Remove-Item -LiteralPath $functionalStamp -Force -ErrorAction SilentlyContinue
+        Clear-FunctionalTestsPassed $build
         & $wrapper ctest --test-dir $build --output-on-failure --no-tests=error -LE alone --parallel ([Math]::Min(8, (Get-BuildJobs))) | Tee-Object -Variable functionalOutput
         if ($LASTEXITCODE -ne 0) { throw 'Pupil shift tests failed.' }
         # layer_chain_old_dlls is registered only when CMake is given the old pair of DLLs, which no script has.
         $oldChain = if (-not (Select-String -LiteralPath (Join-Path $build 'CTestTestfile.cmake') -SimpleMatch 'layer_chain_old_dlls' -Quiet)) { 'SKIP layer_chain_old_dlls: no pair of DLLs from before PR #46 given' }
         Save-TestSkips $build (@($functionalOutput) + $oldChain)
-        if ($RunId) { Set-Content -LiteralPath $functionalStamp -Value $functionalRun -Encoding ascii }
+        Save-FunctionalTestsPassed $build $testFingerprint $RunId '' @(Get-Content -LiteralPath (Join-Path $build 'test-skips.txt'))
     }
     if ($FunctionalOnly) { Write-Host "Pupil shift functional tests passed ($RunId); the timing tests are the second call's."; return }
     $timingSkip = Get-TimingSkipReason

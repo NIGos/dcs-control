@@ -16,7 +16,7 @@ try {
     . (Join-Path $PSScriptRoot 'release-gates.ps1')
 
     # ---- Every gate script still parses ------------------------------------------------------------------------------
-    foreach ($name in 'build-release.ps1', 'upload-release.ps1', 'release-preflight.ps1', 'build-stamp.ps1', 'build-ofxr-djules75.ps1', 'build-dcsqvcull.ps1', 'release-gates.ps1', 'test-cache.ps1', 'build-binaural.ps1', 'build-pupil-shift.ps1', 'build-dcs-cpu-opt.ps1', 'build-quadviews.ps1', 'test-release.ps1', 'test-scripts.ps1') {
+    foreach ($name in 'build-release.ps1', 'upload-release.ps1', 'release-preflight.ps1', 'build-stamp.ps1', 'build-ofxr-djules75.ps1', 'build-dcsqvcull.ps1', 'release-gates.ps1', 'test-cache.ps1', 'build-binaural.ps1', 'build-pupil-shift.ps1', 'build-dcs-cpu-opt.ps1', 'build-quadviews.ps1', 'test-release.ps1', 'test-scripts.ps1', 'known-components.ps1', 'native-builds.ps1', 'source-commit.ps1', 'script-tests-key.ps1') {
         $errors = $null; [void][Management.Automation.Language.Parser]::ParseFile((Join-Path $PSScriptRoot $name), [ref]$null, [ref]$errors)
         Check "$name parses" (-not $errors.Count) ($errors | Select-Object -First 1 | Out-String)
     }
@@ -312,24 +312,55 @@ Intro text | not a table.
     Check 'build-release: retries refused with -Sign unless -AcceptOfxrRetries, which is recorded' ($release.Contains("New-ReleaseWaiver 'ofxr-retries' `$AcceptOfxrRetries") -and $release.Contains('elseif ($Sign) { throw "$retryWhy'))
     Check 'build-release: skips refused with -Sign unless -AcceptDcsSkips, which is recorded' ($release.Contains("New-ReleaseWaiver 'dcs-skips' `$AcceptDcsSkips") -and $release.Contains('elseif ($Sign) { throw "$skipWhy'))
     Check 'build-release: the waivers go into the build record' ($release.Contains('waivers = @($releaseWaivers)'))
-    $gateAt = $release.IndexOf('Get-NativeSkipProblems'); $waitAt = $release.LastIndexOf('Wait-NativeBuilds $nativeBuilds'); $zipAt = $release.IndexOf('[IO.Compression.ZipFile]::CreateFromDirectory')
-    Check 'build-release: the skip gate runs after every native build and before packaging' ($gateAt -gt $waitAt -and $gateAt -lt $zipAt)
-    # New component hashes are known before the long tests: compile only, compare, then the full native builds.
-    $compileAt = $release.IndexOf("'build-dcsqvcull.ps1' @{ BuildOnly = `$true }"); $knownAt = $release.IndexOf('Add-KnownComponents @(foreach ($file in $RecordedComponentFiles)'); $testsAt = $release.IndexOf("(Start-NativeBuild 'dcsqvcull-functional' 'build-dcsqvcull.ps1'")
-    Check 'build-release: -Sign reads the component hashes before the native tests' ($compileAt -gt 0 -and $knownAt -gt $compileAt -and $testsAt -gt $knownAt) "$compileAt $knownAt $testsAt"
-    $releaseAst = [Management.Automation.Language.Parser]::ParseInput($release, [ref]$null, [ref]$null)
-    . ([scriptblock]::Create(($releaseAst.FindAll({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Add-KnownComponents' }, $true) | Select-Object -First 1).Extent.Text))
-    $recordedComponents = @('dcsqvcull/'); $knownList = Join-Path $scratch 'KnownComponents.txt'; $knownLabel = '9.9.9'
+    $gateAt = $release.IndexOf('Get-NativeSkipProblems'); $waitAt = $release.LastIndexOf('Complete-NativeSuites $nativeBuilds'); $zipAt = $release.IndexOf('[IO.Compression.ZipFile]::CreateFromDirectory')
+    Check 'build-release: the skip gate runs after every native build and before packaging' ($waitAt -gt 0 -and $gateAt -gt $waitAt -and $gateAt -lt $zipAt)
+    # The start of a signed build, run in a small checkout with stand-ins for the steps: the known components, the script
+    # tests, and only then the last package is deleted and the builds start (the steps themselves: test-known-components.ps1,
+    # test-native-suites.ps1). The launcher's stand-in ends it there.
+    $signed = Join-Path $scratch 'signed'; $noted = Join-Path $scratch 'signed.txt'
+    foreach ($name in 'build-release.ps1', 'source-commit.ps1', 'release-gates.ps1', 'native-builds.ps1', 'release-version.ps1', 'version.ps1') { Write-File (Join-Path $signed "scripts/$name") ([IO.File]::ReadAllText((Join-Path $PSScriptRoot $name))) }
+    foreach ($name in 'release-preflight', 'known-components', 'test-scripts', 'build-dcsqvcull', 'build-dcs-cpu-opt', 'build-pupil-shift', 'build-launcher', 'check-contracts') {
+        Write-File (Join-Path $signed "scripts/$name.ps1") "for (`$i = 0; `$i -lt 50; `$i++) { try { [IO.File]::AppendAllText('$noted', `"$name `$args kind=`$(`$env:DCSC_BUILD_KIND) force=`$(`$env:DCSC_FORCE_TESTS)``n`"); break } catch { Start-Sleep -Milliseconds 20 } }`n`$told = '$scratch/signed-$name.exit'; if (Test-Path -LiteralPath `$told) { exit [int](Get-Content -LiteralPath `$told) }`n$(if ($name -eq 'build-launcher') { "while (@(Get-Content -LiteralPath '$noted' | Where-Object { `$_ -match '^build-(dcs|pupil)' }).Count -lt 3) { Start-Sleep -Milliseconds 100 }; throw 'the test ends here'" } else { '$global:LASTEXITCODE = 0' })"
+    }
+    Write-File (Join-Path $signed 'Directory.Build.props') '<Project><PropertyGroup><VersionPrefix>9.9.9</VersionPrefix></PropertyGroup></Project>'
+    Write-File (Join-Path $signed '.gitignore') "artifacts/`n"
+    foreach ($name in 'sadie2_ku100.dcshrtf', 'SADIE_II_LICENSE.txt', 'NOTICE') { Write-File (Join-Path $signed "native/binaural/data/$name") 'x' }
+    & git init -q $signed; & git -C $signed config core.autocrlf false; & git -C $signed add -A; & git -C $signed -c user.name=test -c user.email=test@localhost commit -q -m x
+    $lastPackage = Join-Path $signed 'artifacts/release/DcsControl-9.9.9-win-x64/old.txt'
+    $signedBuild = { param([string[]]$Arguments)
+        Remove-Item -LiteralPath $noted -Force -ErrorAction SilentlyContinue; Write-File $lastPackage 'x'
+        $home0 = $env:USERPROFILE; $skip0 = $env:DCSC_SKIP_TIMING_TESTS; $env:USERPROFILE = $scratch; Remove-Item env:DCSC_SKIP_TIMING_TESTS -ErrorAction SilentlyContinue  # reads no DCS settings of this PC
+        try { $script:said = @(& pwsh -NoProfile -File (Join-Path $signed 'scripts/build-release.ps1') @Arguments 2>&1 | ForEach-Object { "$_" }) -join "`n" } finally { $env:USERPROFILE = $home0; if ($skip0) { $env:DCSC_SKIP_TIMING_TESTS = $skip0 } }
+        $script:calls = @(Get-Content -LiteralPath $noted); ($calls | ForEach-Object { ($_ -split ' ')[0] }) -join ' '
+    }
+    $kept = { Test-Path -LiteralPath $lastPackage }
+    [IO.File]::WriteAllText("$scratch/signed-known-components.exit", '3')
+    Check 'signed build: new known components stop it before the script tests, the last package stays' ((& $signedBuild @('-Sign')) -eq 'release-preflight known-components' -and (& $kept) -and $said.Contains('RELEASE BUILD: FAIL (KnownComponents.txt)') -and $said.Contains('Commit that file')) "$calls $said"
+    [IO.File]::WriteAllText("$scratch/signed-known-components.exit", '1')
+    Check 'signed build: files that do not compile stop it too, and it does not say "commit"' ((& $signedBuild @('-Sign')) -eq 'release-preflight known-components' -and (& $kept) -and $said.Contains('RELEASE BUILD: FAIL (KnownComponents.txt)') -and -not $said.Contains('Commit that file')) "$calls $said"
+    Remove-Item -LiteralPath "$scratch/signed-known-components.exit"; [IO.File]::WriteAllText("$scratch/signed-test-scripts.exit", '1')
+    Check 'signed build: a failed script test stops it, the last package stays' ((& $signedBuild @('-Sign')) -eq 'release-preflight known-components test-scripts' -and (& $kept) -and $said.Contains('RELEASE BUILD: FAIL (script tests)')) "$calls $said"
+    Remove-Item -LiteralPath "$scratch/signed-test-scripts.exit"
+    $order = & $signedBuild @('-Sign'); $native = @($calls | Where-Object { $_ -match '^build-(dcs|pupil)' })
+    Check 'signed build: then the old package goes and the three builds start' ($order.StartsWith('release-preflight known-components test-scripts check-contracts ') -and $native.Count -eq 3 -and -not (& $kept) -and $said.Contains('the test ends here')) "$calls $said"
+    Check 'signed build: they know it is a release and are not forced' (-not @($native | Where-Object { $_ -notmatch 'kind=release force=$' }).Count) ($native -join ' | ')
+    [void](& $signedBuild @('-Sign', '-ForceTests'))
+    Check 'signed build: -ForceTests forces them' (-not @($calls | Where-Object { $_ -match '^build-(dcs|pupil)' -and $_ -notmatch 'kind=release force=1$' }).Count) ($calls -join ' | ')
+    $order = & $signedBuild @('-LocalOnly')
+    Check 'local-only build: neither step, and its builds know it' ($order -notmatch 'known-components|test-scripts' -and @($calls | Where-Object { $_ -match '^build-(dcs|pupil).* kind=local-only force=$' }).Count -eq 3) ($calls -join ' | ')
+    $order = @(foreach ($call in 'Start-NativeSuites $nativeRun', '& $dotnet publish', 'Complete-NativeSuites $nativeBuilds') { $release.IndexOf($call) })
+    Check 'build-release: the app is published beside the first builds, before the timing tests' ($order[0] -gt 0 -and $order[1] -gt $order[0] -and $order[2] -gt $order[1]) ($order -join ' ')
+    # On the packaged files it writes what is new and returns it.
+    $knownList = Join-Path $scratch 'KnownComponents.txt'
     Write-File $knownList ("$('1' * 64) dcsqvcull/DcsQvCull.dll (9.9.8)`n")
-    $Sign = $true
-    Check 'known components: nothing new, nothing written, no stop' (-not (Throws { Add-KnownComponents @(@{ Name = 'dcsqvcull/DcsQvCull.dll'; Hash = '1' * 64 }) }) -and @(Get-Content -LiteralPath $knownList).Count -eq 1)
-    Check 'known components: a new hash is written and stops a signed build' ((Throws { Add-KnownComponents @(@{ Name = 'dcsqvcull/DcsQvCull.dll'; Hash = '2' * 64 }, @{ Name = 'ofxr/x.dll'; Hash = '3' * 64 }) } 'Commit that file') -and (Get-Content -LiteralPath $knownList)[-1] -eq "$('2' * 64) dcsqvcull/DcsQvCull.dll (9.9.9)")
-    $Sign = $false
-    Check 'known components: another build records it and goes on' (-not (Throws { Add-KnownComponents @(@{ Name = 'dcsqvcull/DcsQvCull.dll'; Hash = '4' * 64 }) }) -and @(Get-Content -LiteralPath $knownList).Count -eq 3)
+    Check 'known components: nothing new, nothing written' (-not @(Add-KnownComponents $knownList @(@{ Name = 'dcsqvcull/DcsQvCull.dll'; Hash = '1' * 64 }) '9.9.9').Count -and @(Get-Content -LiteralPath $knownList).Count -eq 1)
+    $added = @(Add-KnownComponents $knownList @(@{ Name = 'dcsqvcull/DcsQvCull.dll'; Hash = '2' * 64 }, @{ Name = 'ofxr/x.dll'; Hash = '3' * 64 }, @{ Name = 'cheeky/dxgi.dll'; Hash = '4' * 64 }, @{ Name = 'cheeky-focus/dxgi.dll'; Hash = '4' * 64 }) '9.9.9')
+    Check 'known components: a new hash is written once and returned; a component of another folder is not' (($added -join '|') -eq "$('2' * 64) dcsqvcull/DcsQvCull.dll (9.9.9)|$('4' * 64) cheeky/dxgi.dll (9.9.9)" -and ((Get-Content -LiteralPath $knownList)[1..2] -join '|') -eq ($added -join '|')) ($added -join '|')
     $testRelease = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'test-release.ps1') -Raw
     Check 'test-release: the DLSS 5 cases run with -Publish alone and are recorded' ($testRelease.Contains('if($neuralFile){@{id=$presetId;neural=$true}}') -and $testRelease.Contains("'DcsControl/runtimes/nvngx_dlssnr.dll'") -and $testRelease.Contains('-NeuralCases $result.neuralDeploymentCases'))
     $preflight = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'release-preflight.ps1') -Raw
-    Check 'preflight: a signed build runs the script tests' ($preflight.Contains("if (`$forBuild -and -not `$Developer) {") -and $preflight.Contains("'test-scripts.ps1') -Cached"))
+    Check 'preflight: it runs the script tests, but for a developer build and for build-release.ps1, which runs them itself' ($preflight.Contains("if (`$forBuild -and -not `$Developer -and -not `$NoScriptTests) {") -and $preflight.Contains("'test-scripts.ps1') -Cached") -and
+        [regex]::Matches($release, '-NoScriptTests').Count -eq 1)
 
     # ---- upload-release.ps1: the Retest queue and the waiver record, on a fixture release -----------------------------
     $version = & (Join-Path $PSScriptRoot 'version.ps1')

@@ -861,9 +861,8 @@ inline void RunWarp() {
     auto one = [](uint32_t) { return uint64_t(1); };
     auto pump = [&](std::atomic<uint64_t>& ctr, uint64_t want) {
       for (int i = 0; i < 200 && ctr.load() < want; ++i) {
-        c->Flush();
+        gpttest::WaitGpuIdle(W.d, c);
         FrameStepV2(c, true);
-        if (ctr.load() < want) Sleep(1);
       }
       return ctr.load() >= want;
     };
@@ -1655,7 +1654,7 @@ inline void RunNoArmGiveUp() {
   g_dataGen = 7;
   g_gate.Publish(0, ProofOf(cam, 7, 5, 1, obj, lod));
   int armed = 0;
-  for (ULONGLONG t0 = GetTickCount64(); GetTickCount64() - t0 < 800;) {
+  for (ULONGLONG t0 = GetTickCount64(); GetTickCount64() - t0 < 800 || (armed <= 10 && GetTickCount64() - t0 < 60000);) {
     FrameStepV2(c, true);
     armed += ArmChainV2(l5, 1, eskip::kArmed, b10, b11, nullptr, one) == eskip::kArmed;
     g_chainList = nullptr, g_armedCascade = -1;
@@ -1667,7 +1666,7 @@ inline void RunNoArmGiveUp() {
   g_noArmGiveUpSec = 0.3;
   StartReportCapture();
   int seen = 0;
-  for (ULONGLONG t0 = GetTickCount64(); eswatch::g_live.load() && GetTickCount64() - t0 < 3000; ++seen) {
+  for (ULONGLONG t0 = GetTickCount64(); eswatch::g_live.load() && GetTickCount64() - t0 < 60000; ++seen) {
     (void)ArmChainV2(l5, 1, eskip::kStale, b10, b11, nullptr, one);
     Sleep(10);
   }

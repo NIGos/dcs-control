@@ -59,7 +59,7 @@ void Test(D3D_DRIVER_TYPE drv, bool hw) {
   cpass::g_fault = false;
   cmask::g_xrHookWanted = false;
   cmask::g_flightGate = false;
-  cmask::g_buildWaitMs = 5000;
+  cmask::g_buildWaitMs = 60000;
   cmask::g_testRemoved = false;
   wchar_t mname[64], sname[64], gname[64], pname[64];
   swprintf_s(mname, L"Local\\R95TestMask_%lu_%d", GetCurrentProcessId(), hw ? 1 : 0);

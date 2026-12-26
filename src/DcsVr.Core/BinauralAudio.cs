@@ -21,14 +21,11 @@ public static partial class Binaural
     public const string HrtfExtension = ".dcshrtf";
     /// <summary>The generic set embedded in the module (SADIE II, Neumann KU100 dummy head).</summary>
     public const string DefaultHrtf = "default";
-    public const string DefaultHrtfTitle = "Generic (KU100)";
     /// <summary>PupilShift.ini: the layer publishes the head pose for late head tracking only with Publish=1.</summary>
     public const string PoseSection = "HeadPose", PoseKey = "Publish";
 
     // The [Audio] keys' ranges, as binaural_config.h kKeys has them.
     public const double HeadCircumferenceMin = 48, HeadCircumferenceMax = 66, HeadCircumferenceDefault = 57;
-    /// <summary>The Head size presets (head circumference in cm), as in docs/BINAURAL_AUDIO.md section 1.</summary>
-    public const double HeadSmall = 54, HeadMedium = 57, HeadLarge = 60;
     public const int MaxObjectsMin = 8, MaxObjectsMax = 64, MaxObjectsDefault = 48;
     public const double LevelTrimMin = -12, LevelTrimMax = 6;
     public const int CpuBudgetMin = 5, CpuBudgetMax = 50, CpuBudgetDefault = 25;

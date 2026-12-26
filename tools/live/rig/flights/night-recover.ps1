@@ -33,7 +33,7 @@ $s.crashes = [int]$s.crashes + 1; Save-State   # first of all: whatever happens 
 try {
   $boot = $(if ($Facts) { [datetime]$Facts.boot } else { (Get-CimInstance Win32_OperatingSystem).LastBootUpTime })
   if (-not $TestRoot) { for ($i = 0; $i -lt 60 -and -not (Get-Process explorer -ErrorAction SilentlyContinue); $i++) { Start-Sleep 5 }; Start-Sleep 20 }
-  $ev = @(); try { $ev = @(Get-BadEvents ([datetime]$s.at) $(if ($TestRoot) { Join-Path $TestRoot 'events.txt' } else { '' }) | Where-Object { $_ }) } catch { Say "the event log cannot be read: $($_.Exception.Message)" }
+  $ev = @(); try { $ev = @(Read-PcEvents ([datetime]$s.at) $(if ($TestRoot) { Join-Path $TestRoot 'events.txt' } else { '' }) | Where-Object { $_ }) } catch { Say "the event log cannot be read: $($_.Exception.Message)" }
   $crash = @($ev | Where-Object { $_ -match 'blue screen|restart without a shutdown' })
   # the last sign of life before the restart: the night's files, the cut round, the last event before the boot
   $rd = Get-ChildItem -LiteralPath $Runs -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -notmatch '-dry$' -and $_.CreationTime -ge [datetime]$s.begin } | Sort-Object CreationTime | Select-Object -Last 1

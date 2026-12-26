@@ -3,24 +3,23 @@
 # manifest commit bc02bccf (r12/integ); rules (readout_reopen.py, amendments A1 / A2) unchanged. Original header:
 # fly-r10-reopen.ps1 (2026-12-10): the reopened weak closures that fly on trial-r10 AS IT IS (no rebuild), from
 # audit-2026-12-10\reopen\PLAN.md. Criteria pre-registered in readout_reopen.py's docstring (written before any flight).
-#   -Item sfilt   W3 split filter net saving + the R3 SRV span and R15 F3 join tail counters (suite tail). 2 starts:
+#   -Item sfilt   W3 split filter net saving + the R3 SRV span counter (suite tail). 2 starts:
 #                 sfv  VERDICT  heavy_germany_f4, FG off, DLSS 5 off; [D3D] SplitFilter live 0/1, A/A + 24 x 40 s = 12 pairs,
-#                               then the key back to 1 and one suite run (SrvSpanCount, JoinTailCount; no engine A/B)
+#                               then the key back to 1 and one suite run (SrvSpanCount; no engine A/B)
 #                 sffg REPORT   F-4E ramp F1, the pilot FG regime, 8 x 40 s, headroom only
-#   -Item mtlock  cpu.md b.1 step L1 under FG (REPORT, can only RAISE the biased-lock item). 1 start: lkfg, F-4E ramp F1, pilot
-#                 FG regime, [D3D] SubmitThread=1 (start only) SubmitThreadPause=1 MtLockBench=1, 120 s.
+# 2026-12-25: the item mtlock (the submission thread's lock probe) and the join tail counter left the engine and this flight; as flown they are in the tag archive/2026-12-25/live-closed.
 # Standalone like fly-r10-verify.ps1: the scenario is written here (template.json), the payload goes to live\engine-reopen\payload\
 # (not in -PreflightOnly), the developer ini is live\engine-reopen\DcsQvCull.ini; the rig's round is fg-diag\runs\<stamp>.
-#   pwsh -NoProfile -File fly-r10-reopen.ps1 -Item sfilt|mtlock [-Trial <package>] [-Repo <checkout>] [-Ref <FG-off mtlock arm>]
+#   pwsh -NoProfile -File fly-r10-reopen.ps1 [-Item sfilt] [-Trial <package>] [-Repo <checkout>]
 #        [-PreflightOnly] [-DryRun] [-Force]
 # LANE: refuses (pre-flight FAIL) while artifacts\.lane\quiet.lock or pilot-busy.flag exists or DCS / DCS Control runs; the
 # python checks are skipped while any of them holds (READ/EDIT only then). Never touches the lock.
 # Exit 0 ok (read-out written), 2 pre-flight FAIL, 3 the rig made no round, other = the rig's code.
-param([Parameter(Mandatory)][ValidateSet('sfilt', 'mtlock')][string]$Item,
+param([ValidateSet('sfilt')][string]$Item = 'sfilt',
   [string]$Trial = 'E:\Storage\Code Projects\DCSControl\artifacts\fable-audit-2026-12-07\trial-r12',
   [string]$Repo = 'E:\Storage\Code Projects\DCSControl\.claude\worktrees\r12-integ',
   [string]$HeavyMission = 'E:\Storage\Code Projects\DCSControl\artifacts\gpu-review\live\missions\heavy_germany_f4.miz',
-  [string]$Ref = '', [switch]$PreflightOnly, [switch]$DryRun, [switch]$Force)
+  [switch]$PreflightOnly, [switch]$DryRun, [switch]$Force)
 $ErrorActionPreference = 'Stop'
 $Live = $PSScriptRoot
 $Main = 'E:\Storage\Code Projects\DCSControl'
@@ -104,38 +103,27 @@ $ProfCpu = @{ frameGen = 'Off'; neuralRendering = $false }
 $ProfFg = @{ frameGen = 'Nvidia'; frameGenFactor = 0; frameGenAdaptiveCadence = $true; neuralRendering = $true }
 $pre = [ordered]@{ General = [ordered]@{ Beeps = '0' }; Log = [ordered]@{ PerfIntervalSec = '2'; VramIntervalSec = '10' }; Suite = [ordered]@{ HoldPose = '1' }; D3D = [ordered]@{ SmallExactLogSec = '2' } }
 
-if ($Item -eq 'sfilt') {
-  $K = [pscustomobject]@{ section = 'D3D'; key = 'SplitFilter'; off = '0'; on = '1' }
-  foreach ($kv in ([ordered]@{ SrvSpanCount = '1'; JoinTailCount = '1'; BenchEngine = '0'; GpuPassTiming = '0'; FrameStartGap = '0' }).GetEnumerator()) { $pre.Suite[$kv.Key] = $kv.Value }
-  # Amendment A2 (2026-12-10, after the INVALID re-fly 20261210-1502, CPU share 0.47 with the A/A at 1): the start keys are
-  # block5\cum_heavy.json's (heavy_germany_f4, FG / DLSS 5 off, CPU share 1.00 of 78 s in 20261210-1426); mission, camera,
-  # profile and the recorder load were already the same. The difference was the [D3D] billboard / trees / submit keys
-  # below (sfv flew without them) and the [RtMeasure] lines. The gate rule is unchanged.
-  foreach ($kv in ([ordered]@{ BillboardPack = '272'; BillboardPinAtCreation = '1'; BillboardPrefilterCache = '1'; BillboardVbSpread = '256'
-        BillboardVbSpreadLogSec = '5'; BillboardVbSpreadTiming = '0'; SubmitThread = '0'; TreesByLimit = '0'; TreesByLimitDwellSec = '60'
-        TreesByLimitGpuMs = '2.0'; TreesByLimitMarginMs = '1.0'; TreesByLimitPinnedGpuMs = '1.0'; TreesByLimitPinnedMarginMs = '0.5'
-        TreesByLimitPinnedRtMs = '0.5'; TreesByLimitRenderPct = '85'; TreesByLimitRtMs = '1.0'; TreesByLimitSec = '10' }).GetEnumerator()) { $pre.D3D[$kv.Key] = $kv.Value }
-  $pre['RtMeasure'] = [ordered]@{ EmptySkip2 = '0'; LogSec = '5' }
-  $st = @(Abba $K 24 -AaOn) + @(KeyStep $K $K.on) + @(Step 'wait' @{ seconds = 5 })
-  $st += Step 'mark' @{ label = 'tail suite' }; $st += Step 'suite' @{}; $st += Step 'waitsuite' @{ seconds = 180 }
-  $st += Step 'wait' @{ seconds = 5 }; $st += Step 'mark' @{ label = 'end' }
-  $a1 = Arm 'sfv' '@@HEAVY_MISSION@@' $ProfCpu; Set-Schedule $a1 $st 40
-  $a2 = Arm 'sffg' $Ramp $ProfFg; Set-Schedule $a2 (@(Abba $K 8 -AaOn) + @(KeyStep $K $K.on) + @(Step 'mark' @{ label = 'end' }))
-  $arms = @($a1, $a2)
-  $measures = 'reopen sfilt (W3): [D3D] SplitFilter live 0 / 1. sfv VERDICT: heavy_germany_f4, FG off, DLSS 5 off, A/A 2 x 45 s + 24 x 40 s = 12 ABBA pairs, frame interval, CPU share >= 0.60; GO / PASS = the shipped filter stands; KILL = the filter is slower (default 0 candidate, confirm with sffg). Then the key back to 1 and one suite run: R3 SRV span share (open >= 0.30, closed < 0.10) and R15 F3 join tail (open >= 0.20 ms/frame, closed < 0.10). sffg REPORT: pilot FG on the ramp, 8 x 40 s, headroom only. Criteria: readout_reopen.py docstring.'
-  $cannot = 'Scenes other than the heavy mission and the ramp; the per-op split (SplitFilterOps) of the filter; GPU time.'
-  $side = @('2 DCS starts (sfv heavy, sffg ramp)', '[D3D] SplitFilter rewritten live in the developer ini (0 / 1), back to 1 at the end', 'sfv: one test-suite run (SRV span and join tail counters, 5 s each; no engine A/B)', 'sfv: DLSS 5 off, frame generation off')
-  $reqStrings = @('SplitFilter', 'SrvSpanCount', 'JoinTailCount', 'split filter: DCS context')
-} else {
-  $pre.D3D['SubmitThread'] = '1'; $pre.D3D['SubmitThreadPause'] = '1'; $pre.D3D['MtLockBench'] = '1'
-  $st = @(Lead) + @(Step 'mark' @{ label = 'lock fg' }) + @(Step 'wait' @{ seconds = 40 }) + @(Watchdog) + @(Step 'wait' @{ seconds = 80 }) + @(Step 'mark' @{ label = 'end' })
-  $a1 = Arm 'lkfg' $Ramp $ProfFg; Set-Schedule $a1 $st
-  $arms = @($a1)
-  $measures = 'reopen mtlock (cpu.md b.1 L1 under FG): [D3D] SubmitThread=1, SubmitThreadPause=1 (window never opens), MtLockBench=1, pilot FG regime on the F-4E ramp F1, 120 s. REPORT: RAISE when the FG cold pair median >= the FG-off reference + 3 ns or the slowest single pair median >= 1000 ns; else NO CHANGE (cannot close). Criteria: readout_reopen.py docstring.'
-  $cannot = 'Lock contention inside the frame (the probe runs at the frame boundary); the biased lock''s own cost; the split filter (refused while the submit proxy wraps the context).'
-  $side = @('1 DCS start (ramp)', '[D3D] SubmitThread=1 at the start (the submission proxy installed, window paused)', 'pilot FG regime (DLSS 5 on)')
-  $reqStrings = @('MtLockBench', 'SubmitThreadPause', 'mtlock probe')
-}
+$K = [pscustomobject]@{ section = 'D3D'; key = 'SplitFilter'; off = '0'; on = '1' }
+foreach ($kv in ([ordered]@{ SrvSpanCount = '1'; BenchEngine = '0'; GpuPassTiming = '0'; FrameStartGap = '0' }).GetEnumerator()) { $pre.Suite[$kv.Key] = $kv.Value }
+# Amendment A2 (2026-12-10, after the INVALID re-fly 20261210-1502, CPU share 0.47 with the A/A at 1): the start keys are
+# block5\cum_heavy.json's (heavy_germany_f4, FG / DLSS 5 off, CPU share 1.00 of 78 s in 20261210-1426); mission, camera,
+# profile and the recorder load were already the same. The difference was the [D3D] billboard / trees / submit keys
+# below (sfv flew without them) and the [RtMeasure] lines. The gate rule is unchanged.
+foreach ($kv in ([ordered]@{ BillboardPack = '272'; BillboardPinAtCreation = '1'; BillboardPrefilterCache = '1'; BillboardVbSpread = '256'
+      BillboardVbSpreadLogSec = '5'; BillboardVbSpreadTiming = '0'; TreesByLimit = '0'; TreesByLimitDwellSec = '60'
+      TreesByLimitGpuMs = '2.0'; TreesByLimitMarginMs = '1.0'; TreesByLimitPinnedGpuMs = '1.0'; TreesByLimitPinnedMarginMs = '0.5'
+      TreesByLimitPinnedRtMs = '0.5'; TreesByLimitRenderPct = '85'; TreesByLimitRtMs = '1.0'; TreesByLimitSec = '10' }).GetEnumerator()) { $pre.D3D[$kv.Key] = $kv.Value }
+$pre['RtMeasure'] = [ordered]@{ EmptySkip2 = '0'; LogSec = '5' }
+$st = @(Abba $K 24 -AaOn) + @(KeyStep $K $K.on) + @(Step 'wait' @{ seconds = 5 })
+$st += Step 'mark' @{ label = 'tail suite' }; $st += Step 'suite' @{}; $st += Step 'waitsuite' @{ seconds = 180 }
+$st += Step 'wait' @{ seconds = 5 }; $st += Step 'mark' @{ label = 'end' }
+$a1 = Arm 'sfv' '@@HEAVY_MISSION@@' $ProfCpu; Set-Schedule $a1 $st 40
+$a2 = Arm 'sffg' $Ramp $ProfFg; Set-Schedule $a2 (@(Abba $K 8 -AaOn) + @(KeyStep $K $K.on) + @(Step 'mark' @{ label = 'end' }))
+$arms = @($a1, $a2)
+$measures = 'reopen sfilt (W3): [D3D] SplitFilter live 0 / 1. sfv VERDICT: heavy_germany_f4, FG off, DLSS 5 off, A/A 2 x 45 s + 24 x 40 s = 12 ABBA pairs, frame interval, CPU share >= 0.60; GO / PASS = the shipped filter stands; KILL = the filter is slower (default 0 candidate, confirm with sffg). Then the key back to 1 and one suite run: R3 SRV span share (open >= 0.30, closed < 0.10). sffg REPORT: pilot FG on the ramp, 8 x 40 s, headroom only. Criteria: readout_reopen.py docstring.'
+$cannot = 'Scenes other than the heavy mission and the ramp; the per-op split (SplitFilterOps) of the filter; GPU time.'
+$side = @('2 DCS starts (sfv heavy, sffg ramp)', '[D3D] SplitFilter rewritten live in the developer ini (0 / 1), back to 1 at the end', 'sfv: one test-suite run (SRV span counter, 5 s; no engine A/B)', 'sfv: DLSS 5 off, frame generation off')
+$reqStrings = @('SplitFilter', 'SrvSpanCount', 'split filter: DCS context')
 $s = Get-Content -LiteralPath (Join-Path $Live 'template.json') -Raw | ConvertFrom-Json
 $s.name = $Item; $s.mission = $arms[0].mission; $s.measures = $measures; $s.cannotJudge = $cannot
 foreach ($n in 'frameGen', 'neuralRendering') { $s.profileOverrides.PSObject.Properties.Remove($n) }
@@ -169,13 +157,13 @@ if (Test-Path -LiteralPath $man) { $m = Get-Content -LiteralPath $man -Raw | Con
 $payloadSrc = Join-Path $comp 'dcsqvcull\DcsQvCullPayload.dll'
 $payOk = Test-Path -LiteralPath $payloadSrc -PathType Leaf
 Row 'trial payload' $(if ($payOk) { 'OK' } else { 'FAIL' }) $(if ($payOk) { "$payloadSrc (sha $((Sha $payloadSrc).Substring(0, 12)))" } else { "missing: $payloadSrc" })
-if ($payOk) { $bytes = [IO.File]::ReadAllBytes($payloadSrc); foreach ($r in $reqStrings) { Row "payload string '$r'" $(if (Has-String $bytes $r) { 'OK' } else { 'WARN' }) 'format strings may be split; the early check decides' } }
+if ($payOk) { $bytes = [IO.File]::ReadAllBytes($payloadSrc); foreach ($r in $reqStrings) { $has = Has-String $bytes $r; Row "payload string '$r'" $(if ($has) { 'OK' } else { 'FAIL' }) $(if (-not $has) { 'missing: this package does not have the lever or the counter' }) } }
 $tools = [ordered]@{ 'rig go-fgdiag.ps1' = Join-Path $FgDiag 'go-fgdiag.ps1'; 'rig runner' = Join-Path $FgDiag 'tools\run-scenario-fgdiag.ps1'
   'live\readout_reopen.py' = Join-Path $Live 'readout_reopen.py'; 'live\readout_refly.py' = Join-Path $Live 'readout_refly.py'
   'live\early.py' = Join-Path $Live 'early.py'; 'live\exitrule.py' = Join-Path $Live 'exitrule.py'; "mission $(Split-Path $Ramp -Leaf)" = $Ramp }
-if ($Item -eq 'sfilt') { $tools["heavy mission $(Split-Path $HeavyMission -Leaf)"] = $HeavyMission; $tools['trial DcsVr.Core.dll (suite step)'] = Join-Path $Trial 'files\DcsVr.Core.dll' }
+$tools["heavy mission $(Split-Path $HeavyMission -Leaf)"] = $HeavyMission; $tools['trial DcsVr.Core.dll (suite step)'] = Join-Path $Trial 'files\DcsVr.Core.dll'
 foreach ($k in $tools.Keys) { Row $k $(if (Test-Path -LiteralPath $tools[$k]) { 'OK' } else { 'FAIL' }) $tools[$k] }
-$need = @("'watchdog'", "'mark'", "'orbit'", "'engineini'", 'function Keep-DcsFront') + $(if ($Item -eq 'sfilt') { @("'suite'", "'waitsuite'") })
+$need = @("'watchdog'", "'mark'", "'orbit'", "'engineini'", 'function Keep-DcsFront', "'suite'", "'waitsuite'")
 foreach ($n in $need) { Row "rig runner has $n" $(if (Select-String -LiteralPath $tools['rig runner'] -SimpleMatch $n -Quiet) { 'OK' } else { 'FAIL' }) '' }
 if ($quiet) { Row 'reader imports / unit tests' 'INFO' 'skipped: lane busy (quiet.lock, pilot flag or DCS): no python now' }
 else {
@@ -227,9 +215,7 @@ if (-not $round) { Write-Host "the rig made no round folder for $pl (exit $rc)";
 Copy-Item -LiteralPath (Join-Path $Out 'preflight.md') -Destination $round.FullName -Force
 if ($DryRun) { Write-Host 'dry run: no read-out'; exit $rc }
 try { (Get-Process -Id $PID).PriorityClass = 'BelowNormal' } catch { }
-$ra = @('-3', '-I', (Join-Path $Live 'readout_reopen.py'), '--run', $round.FullName, '--item', $Item, '--repo', $Repo)
-if ($Item -eq 'sfilt') { $ra += @('--heavy-mission', (Split-Path $HeavyMission -Leaf)) }
-if ($Ref) { $ra += @('--ref', $Ref) }
+$ra = @('-3', '-I', (Join-Path $Live 'readout_reopen.py'), '--run', $round.FullName, '--item', $Item, '--repo', $Repo, '--heavy-mission', (Split-Path $HeavyMission -Leaf))
 & py @ra
 $rr = $LASTEXITCODE
 $vj = Join-Path $round.FullName "readout-reopen-$Item.json"

@@ -4,8 +4,7 @@
 #   captures). Each has a time limit; one that fails or hangs is named and never stops the queue. Then eifflight, levers-heavy (night-1221-levers.json, one start per scene),
 #   ah64hud (GitHub #64), ccull-lever and levers-low (the compute cull: exactness, then time; both only behind bench's ratio and cullhw), nightgains (the water lever's counts,
 #   TerrainHold census, CPU trace), fgpace (OFXR pacing, then stutters): the core. Behind it levers-ramp, gpumap (the F-16C glass cockpit), fgoffset (with the blocks of
-#   presenter_priority), sixcores (the recorders with DCS held to six cores), fgring (OFXR private_ring_textures; the start at 0 is fgoffset's), and sps (single-pass stereo:
-#   a bench, answer only). The whole plan is printed first, with the core's end and the line at which -StopAt cuts.
+#   presenter_priority), sixcores (the recorders with DCS held to six cores), fgring (OFXR private_ring_textures; the start at 0 is fgoffset's). The whole plan is printed first, with the core's end and the line at which -StopAt cuts.
 #   2026-12-22, before any flight: rebuilt against the noise measured on 12-16 (0.30-0.36 ms sd per 20 s pair, so 6 pairs see 0.26 ms, 16 see 0.13). Out: the observer's own
 #   two flights (ccull-lever measures its price too), the stereo lever, leansmall and lateruns_low (less than their pairs could see).
 # It does not start, and says why, while DCS, DCS Control, Unreal, a game, Tobii GameHub or a TeamViewer session runs, the pilot's flag is there, the screen is locked or a driver
@@ -49,7 +48,6 @@ $PacingMin = 20; $RingBoth = 20   # fgpace's first question alone; fgring with i
 $Parts = [ordered]@{
   dynsrv = @{ file = ''; item = ''; min = 3; limit = 8; more = @() }
   cube = @{ file = ''; item = ''; min = 4; limit = 10; more = @() }
-  sps = @{ file = ''; item = ''; min = 12; limit = 15; more = @() }
   cullhw = @{ file = ''; item = ''; min = 3; limit = 10; more = @() }
   w10 = @{ file = ''; item = ''; min = 1; limit = 5; more = @() }
   flowin = @{ file = ''; item = ''; min = 4; limit = 5; more = @() }
@@ -73,7 +71,7 @@ foreach ($s in 'heavy', 'ramp', 'low') {
   $Parts["levers-$s"] = @{ file = 'fly-r12-levers.ps1'; item = "levers-$s"; min = [Math]::Round(($sec + 380) / 60, 1); more = @('-Scene', $s, '-List', $List) }
 }
 # by value: what decides a lever, a bug or a bench-gated flight first; behind fgpace what can wait
-$q = [ordered]@{}; foreach ($p in 'dynsrv', 'cube', 'bench', 'cullhw', 'w10', 'flowin', 'eifflight', 'levers-heavy', 'ah64hud', 'ccull-lever', 'levers-low', 'nightgains', 'fgpace', 'levers-ramp', 'gpumap', 'fgoffset', 'sixcores', 'fgring', 'sps') { if ($Parts.Contains($p)) { $q[$p] = $Parts[$p] } }
+$q = [ordered]@{}; foreach ($p in 'dynsrv', 'cube', 'bench', 'cullhw', 'w10', 'flowin', 'eifflight', 'levers-heavy', 'ah64hud', 'ccull-lever', 'levers-low', 'nightgains', 'fgpace', 'levers-ramp', 'gpumap', 'fgoffset', 'sixcores', 'fgring') { if ($Parts.Contains($p)) { $q[$p] = $Parts[$p] } }
 $Parts = $q
 $want = @($Parts.Keys); if ($Only) { $want = @($Only -split ',' | ForEach-Object Trim | Where-Object { $_ }) }
 $bad = @($want | Where-Object { $_ -notin $Parts.Keys }); if ($bad.Count) { Say "not started: no part $($bad -join ', ') (there are $($Parts.Keys -join ', '))"; exit 3 }
@@ -189,16 +187,6 @@ function Invoke-Tool([string]$Name, [string]$Exe, [string[]]$A, [double]$Limit, 
   $o = @(foreach ($x in 'out', 'err') { Get-Content -LiteralPath "$f.$x" -ErrorAction SilentlyContinue }); [IO.File]::AppendAllLines("$f.log", [string[]]$o); Remove-Item -LiteralPath "$f.out", "$f.err" -Force -ErrorAction SilentlyContinue
   @{ lines = $o; code = $c; late = $late; log = "$f.log"; bad = $(if ($late) { "ENDED after its limit of $([Math]::Round($Limit, 1)) min" } elseif ($c) { "exit ${c}: $($o | Where-Object { $_ } | Select-Object -Last 1)" } else { '' }) }
 }
-# sps_bench's tables -> does any arm that decides come within two thirds of its line in both low scenes (README.md)? Only then do the ramp scenes decide anything.
-function Test-SpsRamp([string[]]$Lines) {
-  $line = @{ 'lr/X' = 0.30; 'lr/X0' = 0.30; 'lr/CX' = 0.15; 'lr/CX0' = 0.15; 'pf/X' = 0.15; 'pf/Xp' = 0.15 }; $got = @{}; $at = ''
-  foreach ($l in $Lines) {
-    if ($l -match '^== (\w+), pair (\w+)') { $at = "$($Matches[2])/"; continue }
-    if ($at -and $l -match '^(\w+)\s+[\d.]+\s+[\d.]+\s+([+-][\d.]+) \[') { $k = $at + $Matches[1]; if ($line[$k]) { $got[$k] = @($got[$k]) + @([double]::Parse($Matches[2], [Globalization.CultureInfo]::InvariantCulture)) | Where-Object { $null -ne $_ } } }
-  }
-  if (@($got.Keys | Where-Object { $_ -like 'lr/X' -or $_ -like 'pf/X' }).Count -lt 2) { return $true }   # a table is missing: nothing is left out on a guess
-  [bool]@($got.Keys | Where-Object { @($got[$_]).Count -lt 2 -or ($got[$_] | Measure-Object -Minimum).Minimum -ge 2 * $line[$_] / 3 }).Count
-}
 # OFXR 0260 (NVIDIA) and 0261 (FidelityFX) on real frames of flights that are over: turns and a still head, OH-58D by night, three aircraft by day.
 $FlowExe = Join-Path $Repo 'artifacts\native\ofxr-djules75\xrfg_flow_input_tests.exe'; $FlowRuns = Join-Path $Art 'motion-study\fg-diag\runs'
 $FlowCap = [ordered]@{
@@ -222,8 +210,8 @@ function Get-FlowVerdict([string]$Key, $Night, $Day) {
 }
 function Invoke-Bench([string]$P, $Row) {
   $inv = [Globalization.CultureInfo]::InvariantCulture; $limit = $Parts[$P].limit; $pw = (Get-Process -Id $PID).Path; $head = @('-NoProfile', '-NonInteractive', '-File')
-  $s = Join-Path $Repo @{ dynsrv = 'tools\bench\dynsrv\run.ps1'; cube = 'native\dcsqvcull\tools\cockpit_cube_bench\run.ps1'; sps = 'native\dcsqvcull\tools\sps_bench\run.ps1'; bench = 'native\dcsqvcull\tools\compute_cull_bench\run-observer-perf.ps1'; cullhw = ''; w10 = ''; flowin = 'tools\bench\fg_flow_input.py' }[$P]
-  $need = @(switch ($P) { 'cube' { Join-Path $Art 'cockpit-cube-bench\cockpit_cube_bench.exe' } 'sps' { foreach ($x in 'sps_bench.exe', 'low_f2.sps', 'low_f1.sps', 'ramp_f2.sps', 'ramp_f1.sps') { Join-Path $Art "sps-bench\$x" } } { $_ -in 'bench', 'cullhw', 'w10' } { $TestExe } 'flowin' { $FlowExe; foreach ($x in $FlowCap.Values) { $x } } })
+  $s = Join-Path $Repo @{ dynsrv = 'tools\bench\dynsrv\run.ps1'; cube = 'native\dcsqvcull\tools\cockpit_cube_bench\run.ps1'; bench = 'native\dcsqvcull\tools\compute_cull_bench\run-observer-perf.ps1'; cullhw = ''; w10 = ''; flowin = 'tools\bench\fg_flow_input.py' }[$P]
+  $need = @(switch ($P) { 'cube' { Join-Path $Art 'cockpit-cube-bench\cockpit_cube_bench.exe' } { $_ -in 'bench', 'cullhw', 'w10' } { $TestExe } 'flowin' { $FlowExe; foreach ($x in $FlowCap.Values) { $x } } })
   $no = @(@($(if ($P -notin 'cullhw', 'w10') { $s })) + $need | Where-Object { $_ -and -not (Test-Path -LiteralPath $_) })
   if ($P -eq 'cube' -and -not $DcsDir) { $no += 'the DCS folder (draft.json names none)' }
   if ($no.Count) { $Row.text = "NOT RUN: $($no -join ', ') is not there"; if ($P -eq 'cullhw') { $script:hw = 'the image test on this GPU could not run' }; return }
@@ -240,13 +228,6 @@ function Invoke-Bench([string]$P, $Row) {
     'cube' {   # -Seconds 120, not 420: the verdict is the median of tens of thousands of interleaved triples, the byte check in front of it is a count of its own
       $r = Invoke-Tool $P $pw ($head + @($s, '-Gpu', '-Seconds', '120', '-WaitSec', '60', '-Dcs', $DcsDir, '-Out', (Join-Path $Art 'cockpit-cube-bench'))) $limit; $x = @($r.lines | Where-Object { $_ -match '^RESULT' })
       if ($r.late -or $r.code -notin 0, 1, 3 -or -not $x.Count) { $Row.text = "NO DATA ($(if ($r.bad) { $r.bad } else { 'no RESULT' }))" } else { $Row.done = $true; $Row.text = $x -join '; ' }
-    }
-    'sps' {
-      $t = Get-Date; $a = $head + @($s, '-Dir', (Join-Path $Art 'sps-bench'), '-WaitSec', '60', '-Scenes')
-      $r = Invoke-Tool $P $pw ($a + 'low_f2,low_f1') $limit; if (-not $r.bad -and -not @($r.lines -match '^X\s+[\d.]').Count) { $r.bad = 'no table'; $r.code = -1 }; $ramp = 'the ramp scenes left out: no arm comes near its line in both low scenes, so they decide nothing'
-      if (-not $r.bad -and (Test-SpsRamp $r.lines)) { $r2 = Invoke-Tool "$P-ramp" $pw ($a + 'ramp_f2,ramp_f1') ([Math]::Max(1, $limit - ((Get-Date) - $t).TotalMinutes)); $ramp = $(if ($r2.bad) { "the ramp scenes: $($r2.bad)" } else { 'the ramp scenes too' }); if ($r2.bad) { $r.bad = "ramp: $($r2.bad)"; $r.code = $r2.code; $r.late = $r2.late } }
-      # 10: an arm's picture differs, 9: too many disjoint clocks: no crash
-      $Row.done = -not $r.bad; $Row.text = "$(if ($r.bad) { "NOT SOUND: $($r.bad)" } else { "ran, no crash, no lost device; read against its README.md" }); $ramp; tables in $($r.log)"
     }
     'bench' {
       $r = Invoke-Tool $P $pw ($head + @($s, '-Exe', $TestExe, '-Log', (Join-Path $Live "night-1221-$stamp-bench-exe.log"), '-WaitSec', '60')) $limit; $q = $(if ($r.bad) { $null } else { Get-CcullRatio $r.lines })

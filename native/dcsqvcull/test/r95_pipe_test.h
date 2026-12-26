@@ -536,7 +536,7 @@ bool ReadAtlas(Pipe& p, const csy::Header& h, int slot, Atl& a) {
             SUCCEEDED(d5->OpenSharedFence(reinterpret_cast<HANDLE>(h.fenceHandle), __uuidof(ID3D11Fence), reinterpret_cast<void**>(&f)));
   if (ok) {
     p.r.c->Flush();
-    for (int i = 0; i < 400 && f->GetCompletedValue() < h.slot[slot].seq; ++i) Sleep(5);
+    for (int i = 0; i < 6000 && f->GetCompletedValue() < h.slot[slot].seq; ++i) Sleep(5);
     ok = f->GetCompletedValue() >= h.slot[slot].seq;
   }
   if (ok) {

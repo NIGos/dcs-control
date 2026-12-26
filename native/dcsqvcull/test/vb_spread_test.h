@@ -597,8 +597,7 @@ void WarpPathTests() {
   }
   // the read-back check of the copies (stride 72's entry is the live one; the reset dropped the others)
   for (int i = 0; i < 50 && g_verifyPending.load(); ++i) {
-    r.w.c->Flush();
-    Sleep(2);
+    gpttest::WaitGpuIdle(r.w.d, r.w.c);
     FrameStep(r.w.c, r.w.d, 2000 + i);
   }
   Check(g_verifyOk.load() > ok0 && g_verifyFail.load() == 0 && g_verifyPending.load() == 0, "vbsp: read-back check of the copy: OK");
@@ -647,12 +646,10 @@ void WarpPathTests() {
     const uint64_t f0 = c_gpuFrames.load(), d0 = c_drawN.load(), g0 = c_gbN.load();
     for (int i = 0; i < 12; ++i) {
       Frame(r, pass, 5000 + i, r.vb, &back);
-      r.w.c->Flush();
-      Sleep(2);
+      gpttest::WaitGpuIdle(r.w.d, r.w.c);
     }
     for (int i = 0; i < 40 && c_gpuFrames.load() < f0 + 4; ++i) {
-      r.w.c->Flush();
-      Sleep(2);
+      gpttest::WaitGpuIdle(r.w.d, r.w.c);
       FrameStep(r.w.c, r.w.d, 6000 + i);
     }
     if (c_gpuFrames.load() == f0 && c_gpuDisjoint.load() > 0)
@@ -755,8 +752,7 @@ void WarpPathTests() {
           "vbsp: flat shadow pass: reference counts after the draw (DCS's VB +1 for the cached copy only)");
     // the copy's read-back check passes for the flat pass's VB too
     for (int i = 0; i < 50 && g_verifyPending.load(); ++i) {
-      r.w.c->Flush();
-      Sleep(2);
+      gpttest::WaitGpuIdle(r.w.d, r.w.c);
       FrameStep(r.w.c, r.w.d, 7180 + i);
     }
     Check(g_verifyFail.load() == 0 && g_verifyPending.load() == 0, "vbsp: flat shadow pass: read-back check of the copy OK");
@@ -783,12 +779,10 @@ void WarpPathTests() {
     for (int i = 0; i < 12; ++i) {
       timed = Frame(r, fp, 7300 + i, r.vb, &back);
       allBack = allBack && back, allStock = allStock && timed == stock;
-      r.w.c->Flush();
-      Sleep(2);
+      gpttest::WaitGpuIdle(r.w.d, r.w.c);
     }
     for (int i = 0; i < 40 && c_gpuFrames.load() < gf0 + 4; ++i) {
-      r.w.c->Flush();
-      Sleep(2);
+      gpttest::WaitGpuIdle(r.w.d, r.w.c);
       FrameStep(r.w.c, r.w.d, 7400 + i);
     }
     Check(allStock && c_flatStock.load() == fst1 + 12 && c_flatSpread.load() == fsp1 && allBack,

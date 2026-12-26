@@ -434,8 +434,7 @@ void Warp() {
     dispatchVia(stock, 700);
     for (int k = 0; k < 4; ++k) {
       BetweenPasses(ctx);
-      ctx->Flush();
-      Sleep(1);
+      gpttest::WaitGpuIdle(dev, ctx);
     }
     configure(1, 1, 0, 1);
   }
@@ -516,10 +515,9 @@ void Warp() {
     dispatchVia(stock, 900);
     for (int i = 0; i < 400 && g_verifyOk.load() == ok0 && g_verifyFail.load() == f0 && c_verifySkipped.load() == sk0;
          ++i) {
-      ctx->Flush();
+      gpttest::WaitGpuIdle(dev, ctx);
       RenderPoll(ctx, dev);
       asubg::WorkerLog();
-      Sleep(1);
     }
     sprintf_s(what, "asub grid verify (%s): the dispatch re-run stock on the pre-dispatch copies, compared as sets: ok %llu "
               "fail %llu skipped %llu", on ? "live grid" : "stock control",
@@ -552,9 +550,8 @@ void Warp() {
     CloseFrameSlot(ctx);
     const uint64_t gf0 = c_gpuFrames.load();
     for (int i = 0; i < 400 && c_gpuFrames.load() == gf0; ++i) {
-      ctx->Flush();
+      gpttest::WaitGpuIdle(dev, ctx);
       RenderPoll(ctx, dev);
-      Sleep(1);
     }
     for (int i = 0; i < 50; ++i) {
       ctx->Flush();

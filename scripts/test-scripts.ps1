@@ -1,18 +1,21 @@
 #Requires -Version 7
 # Runs every script test of the repository that no build runs, each in its own pwsh / Python process, a few at a time:
 # every test-* / test_* file (.ps1, .py) git knows, wherever it lies, except those in $excluded, each with its reason. So
-# a new test is run from the day it is added. A signed build runs them once per commit (the preflight); a build without
-# -Sign never does.
+# a new test is run from the day it is added. A signed build and the preflight by hand run them with -Cached; a build
+# without -Sign never does.
 # No DCS, no GPU. It takes a shared hold of the quiet lane (scripts/quiet-lock.ps1): it waits while a flight or a timing
 # run holds the machine.
-#   pwsh -NoProfile -File scripts\test-scripts.ps1 [-Cached] [-Only <wildcard>]
-# -Cached: nothing runs when all of them passed at this commit and the tree is clean (release-preflight.ps1 calls it so).
+#   pwsh -NoProfile -File scripts\test-scripts.ps1 [-Cached] [-Only <wildcard>] [-List]
+# -Cached: a test that passed with every file it may read as it is now is left out (scripts/script-tests-key.ps1 says
+# which files). The pass of each test is recorded, so after one failure the others do not run again.
+# -List: only the names of the tests it runs.
 # Exit 0 when every test passed, 1 when one failed (its output is printed).
-param([switch]$Cached, [string]$Only)
+param([switch]$Cached, [string]$Only, [switch]$List)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 . (Join-Path $PSScriptRoot 'python.ps1')
 . (Join-Path $PSScriptRoot 'quiet-lock.ps1')
+. (Join-Path $PSScriptRoot 'script-tests-key.ps1')
 # Not run here. The ones that cannot pass in a clean checkout today are each one to repair, then delete here.
 $moved = 'reads its flight specs next to the readers; git has them under tools/live/rig/blocks, or not at all'
 $live = 'needs the live folder with its templates or rounds (artifacts, outside git)'
@@ -30,10 +33,9 @@ $excluded = [ordered]@{
     'tools/vram/test_vramhog.ps1' = 'needs vramhog.exe and the GPU'
     'tools/live/rig/test-background.ps1' = 'mutes a program in Windows'' sound mixer and opens a second desktop: by hand'
     'tools/live/rig/flights/test-night-1215.ps1' = 'plays whole nights in real time, a quarter of an hour: by hand after a change to its script'
-    'tools/live/rig/flights/test-night-1221.ps1' = 'its queue needs the night-lib.ps1 the rig flies with; git''s is older: tools\live\sync-from-artifacts.ps1 brings it, then delete this line'
     'tools/live/rig/flights/archive/test_preflight_cum2.ps1' = 'archived with its flight'
 }
-foreach ($name in 'a2v2', 'gen_cheekyini', 'readout_block3', 'readout_block4', 'readout_block5', 'readout_factorial', 'readout_water', 'stacks_xb') { $excluded["tools/live/readers/test_$name.py"] = $moved }
+foreach ($name in 'readout_block3', 'readout_block4', 'readout_block5', 'readout_factorial', 'stacks_xb') { $excluded["tools/live/readers/test_$name.py"] = $moved }
 foreach ($name in 'test-d3d12core', 'flights/test-emptyitems', 'flights/test-emptyskip', 'flights/test-scope', 'flights/test-smoke', 'flights/test-watchdog-action') { $excluded["tools/live/rig/$name.ps1"] = $live }
 $arguments = @{
     'tools/live/rig/flights/test-clickfly-passthrough.ps1' = @('-GoFgdiag', (Join-Path $root 'tools/live/rig/go-fgdiag.ps1'))
@@ -41,18 +43,22 @@ $arguments = @{
 }
 $tests = @(& git -C $root ls-files --cached --others --exclude-standard | Where-Object { $_ -match '(^|/)test[-_][^/]*\.(py|ps1)$' -and (Test-Path -LiteralPath (Join-Path $root $_)) } | Sort-Object -Unique)
 if (-not $tests.Count) { Write-Host 'FAILED: git names no test here'; exit 1 }
-foreach ($name in @($excluded.Keys) + @($arguments.Keys)) { if ($name -notin $tests) { Write-Host "FAILED: $name is named in this script, but is not there"; exit 1 } }
+$gone = @(@($excluded.Keys) + @($arguments.Keys) | Where-Object { $_ -notin $tests })
+if ($gone.Count) { Write-Host "FAILED: named in this script, but not there: $($gone -join ', ')"; exit 1 }
+$all = @($tests | Where-Object { -not $excluded.Contains($_) })
+if ($List) { $all; exit 0 }
 foreach ($name in $excluded.Keys) { Write-Host "not run: $name ($($excluded[$name]))" }
 $tests = @($tests | Where-Object { -not $excluded.Contains($_) -and (-not $Only -or $_ -like $Only) })
 if (-not $tests.Count) { Write-Host "FAILED: no test matches '$Only'"; exit 1 }
 
-$record = Join-Path $root 'artifacts/script-tests-passed.txt'
-function Get-CleanCommit { if (@(& git -C $root status --porcelain).Count) { '' } else { "$(& git -C $root rev-parse HEAD 2>$null)".Trim() } }
-$commit = Get-CleanCommit
-if ($Cached -and $commit -and -not $Only -and (Test-Path -LiteralPath $record) -and (Get-Content -LiteralPath $record -Raw).Trim() -eq $commit) {
-    Write-Host "script tests: all passed at this commit already ($($commit.Substring(0, 8)))"; exit 0
-}
 $python = @(Get-PythonCommand)
+$programs = "PowerShell $($PSVersionTable.PSVersion), $(& $python[0] @($python | Select-Object -Skip 1) --version)"
+$record = Join-Path $root 'artifacts/script-tests-passed.json'
+$key = Get-ScriptTestKey $root $all $programs  # before the run: an edit made during it records nothing
+$passed = Read-ScriptTestPasses $record $key
+$known = @(if ($Cached) { $tests | Where-Object { $passed.ContainsKey($_) } })
+if ($known.Count -eq $tests.Count) { Write-Host "script tests: all $($tests.Count) passed already with these files ($("$(@($known | ForEach-Object { $passed[$_] } | Sort-Object)[-1])"))"; exit 0 }
+if ($known.Count) { Write-Host "passed already with these files: $($known.Count) of $($tests.Count)"; $tests = @($tests | Where-Object { $_ -notin $known }) }
 $held = Enter-QuietShared 'script tests'
 [Diagnostics.Process]::GetCurrentProcess().PriorityClass = 'BelowNormal'  # the tests' processes inherit it
 # test-quiet-lock.ps1 starts processes and times their turns: alone first, the rest side by side.
@@ -74,10 +80,9 @@ foreach ($one in $failed) { Write-Host "==== $($one.Name) (exit $($one.Exit))"; 
 $skips = @($results | ForEach-Object { $name = $_.Name; $_.Output | Where-Object { $_ -cmatch '^\s*SKIP\b' } | ForEach-Object { "$name`: $($_.Trim())" } })
 if ($skips.Count) { Write-Host "skipped checks:`n  $($skips -join "`n  ")" }
 $ok = -not $failed.Count -and $results.Count -eq $tests.Count
-Write-Host ("script tests: {0} of {1} passed, {2} not run{3}" -f ($results.Count - $failed.Count), $tests.Count, $excluded.Count, $(if (-not $ok) { "; failed: $($failed.Name -join ', ')" }))
-if (-not $ok) { exit 1 }
-if ($commit -and -not $Only -and $commit -eq (Get-CleanCommit)) {
-    New-Item -ItemType Directory -Path (Split-Path -Parent $record) -Force | Out-Null
-    Set-Content -LiteralPath $record -Value $commit -Encoding ascii
-}
-exit 0
+if ((Get-ScriptTestKey $root $all $programs) -ceq $key) {
+    foreach ($one in $results) { if ($one.Exit -eq 0) { $passed[$one.Name] = Get-Date -Format 'yyyy-MM-dd HH:mm' } else { $passed.Remove($one.Name) } }
+    Save-ScriptTestPasses $record $key $passed
+} else { Write-Host 'Files changed while the tests ran: nothing is recorded.' }
+Write-Host ("script tests: {0} of {1} passed{2}, {3} not run{4}" -f ($results.Count - $failed.Count), $tests.Count, $(if ($known.Count) { " ($($known.Count) more had passed already)" }), $excluded.Count, $(if (-not $ok) { "; failed: $($failed.Name -join ', ')" }))
+exit $(if ($ok) { 0 } else { 1 })

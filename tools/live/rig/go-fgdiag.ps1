@@ -84,6 +84,21 @@ for ($k = 1; $k -le 50 -and -not $Root; $k++) {
 }
 if (-not $Root) { throw "no free round folder runs\$stamp[-2..-50]" }
 $Script:Log = Join-Path $Root 'steps-agent.log'
+# 2026-12-16: driver, power limit, default limit and maximum clocks at the round's start, between its items and at its end, in <round>\gpu.json (candidate.ps1, Get-GpuNote, reads
+# it). nvidia-smi is asked, never told. Written through at once: a blue screen keeps the start. A card that does not answer is written down as such and stops nothing.
+$GpuAt = [Collections.Generic.List[object]]::new()
+function Save-Gpu([string]$When) {
+  $p = [ordered]@{ when = $When; at = (Get-Date).ToString('s') }
+  try {
+    $smi = $(if ($env:DCSC_TEST_SMI) { $env:DCSC_TEST_SMI } else { Join-Path $env:WINDIR 'System32\nvidia-smi.exe' })
+    $v = @(([string](& $smi --query-gpu=driver_version,power.limit,power.default_limit,clocks.max.graphics,clocks.max.memory --format=csv,noheader,nounits 2>$null | Select-Object -First 1)) -split ',' | ForEach-Object Trim)
+    if ($v.Count -ne 5 -or $v[1] -notmatch '^[\d.]+$') { throw "nvidia-smi said '$($v -join ', ')'" }
+    $p.driver = $v[0]; $p.powerLimitW = $v[1]; $p.defaultLimitW = $v[2]; $p.maxGraphicsMhz = $v[3]; $p.maxMemoryMhz = $v[4]
+    N "GPU, ${When}: driver $($v[0]), power limit $($v[1]) W (default $($v[2]) W), maximum clocks $($v[3]) / $($v[4]) MHz"
+  } catch { $p.error = [string]$_.Exception.Message; N "GPU, ${When}: not known ($($p.error))" }
+  $GpuAt.Add([pscustomobject]$p)
+  try { $b = [Text.Encoding]::UTF8.GetBytes((ConvertTo-Json @($GpuAt))); $fs = [IO.FileStream]::new((Join-Path $Root 'gpu.json'), 'Create', 'Write', 'Read', 4096, [IO.FileOptions]::WriteThrough); try { $fs.Write($b, 0, $b.Length); $fs.Flush($true) } finally { $fs.Dispose() } } catch { N "gpu.json not written: $_" }
+}
 function N($s) { $l = "{0:HH:mm:ss} {1}" -f (Get-Date), $s; Add-Content $Script:Log $l; $l }
 function Ensure-Steam([string]$Root) {
   $d = Get-Content (Join-Path $Root 'rig-state\draft.json') -Raw -ErrorAction SilentlyContinue | ConvertFrom-Json
@@ -188,6 +203,7 @@ $lockText = Get-Content -LiteralPath $Lock -Raw
 N "quiet: no build or test (waited $([int]((Get-Date) - $t0).TotalSeconds) s); quiet.lock $(if ($Nested) { 'is the caller''s' } else { 'taken for the round' }): $($lockText.Trim())"
 $free = (Get-PSDrive -Name 'E').Free / 1GB
 $results = @(); $stoppedBusy = $false
+Save-Gpu 'start'
 try {
   if ($free -lt 30) { throw ("only {0:N0} GB free on E:" -f $free) }
   & (Join-Path $T 'backup.ps1') -RunRoot $Root
@@ -207,6 +223,7 @@ try {
   for ($i = 0; $i -lt $items.Count; $i++) {
     $it = $items[$i]; $tag = "item $($i + 1)/$($items.Count)"
     if ($i -gt 0) {
+      Save-Gpu "before item $($i + 1)"
       # between flights: DCS gone, a pause after its close (J 5 #5), then prep again as the awake check. prep.ps1 sets the
       # saver key to 0 (already 0: finish has not run) and restarts the headset only when the display is not awake.
       $tc = Get-Date; while ((Get-Process DCS -ErrorAction SilentlyContinue) -and ((Get-Date) - $tc).TotalSeconds -lt 120) { Start-Sleep 3 }
@@ -240,8 +257,15 @@ try {
     & pwsh @(Runner-Args $it (Join-Path $Root 'rig') (Join-Path $Root 'rig-state')) *> $out
     $rc = $LASTEXITCODE
     $crash = @(Get-ChildItem -LiteralPath $SavedLogs -Filter 'dcs.*.crash' -File -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTime -gt $since })
-    $results += [pscustomobject]@{ item = $i + 1; scenario = $it.scenario; arms = $it.arms; exit = $rc; crash = $(if ($crash.Count) { $crash[0].Name }) }
+    # 2026-12-23: DCS removes its .crash file once it is in dcs.log-<stamp>.zip; the runner reads the crash from dcs.log (run.json crashAt)
+    $dead = @(Get-ChildItem -Path (Join-Path $Root 'rig\*\run.json') -File -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTime -gt $since } | ForEach-Object { try { (Get-Content -LiteralPath $_.FullName -Raw | ConvertFrom-Json).crashAt } catch { } } | Where-Object { $_ })[0]
+    if ($dead) {
+      $z = Join-Path $SavedLogs "dcs.log-$($dead.stamp).zip"
+      try { Copy-Item -LiteralPath $z -Destination $Root -Force -ErrorAction Stop; N "$tag`: the crash's $(Split-Path $z -Leaf) is in the round folder" } catch { N "$tag`: the crash's zip was not copied: $_" }
+    }
+    $results += [pscustomobject]@{ item = $i + 1; scenario = $it.scenario; arms = $it.arms; exit = $rc; crash = $(if ($dead) { "$($dead.module)+$($dead.offset)" } elseif ($crash.Count) { $crash[0].Name }) }
     N "$tag runner exit $rc$(if ($crash.Count) { "; DCS CRASH file $($crash[0].Name)" }) ($out)"
+    if ($dead) { throw "CRASH: $($dead.module)+$($dead.offset), $($dead.what), in $tag`: the round stops" }
     if ($crash.Count) { throw "$tag`: DCS crashed: the round stops" }
     if ($rc -ne 0 -and -not $Keep) { throw "$tag failed (runner exit $rc): the round stops (-KeepGoing to go on)" }
   }
@@ -257,6 +281,7 @@ finally {
     if (-not $p.WaitForExit(90000)) { N 'DCS did not close in 90 s: ended'; try { $p | Stop-Process -Force -Confirm:$false; [void]$p.WaitForExit(15000) } catch { } }
     Start-Sleep 8
   }
+  Save-Gpu 'end'
   & pwsh -NoProfile -File (Join-Path $T 'finish.ps1') -RunRoot $Root -RestoreCli $RestoreCli; $fc = $LASTEXITCODE
   N "items: $(($results | ForEach-Object { "$($_.item) exit $($_.exit)" }) -join ', '); not flown: $($items.Count - $results.Count)$(if ($stoppedBusy) { ' (stopped: pilot busy)' })"
   if ($fc -ne 0) {
