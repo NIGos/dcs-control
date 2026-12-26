@@ -1507,7 +1507,9 @@ window.runWebSmoke = async function(userGuide) {
         const held = ui.state.dcsStuck === 'NoWindow' && ui.state.dcsStuckIds?.length === 1 && ui.state.dcsRunning && home()?.textContent === 'End DCS? Click again';
         ui.setBusy(false); ui.navigate('support');
         check('End DCS confirmed while another command runs keeps the offer and its question',held && shown(end) && end.textContent === 'End DCS? Click again' && bar().startsWith('DCS has no window|') && (await ui.request('dcsStatus',{})).dcsRunning); }
+      ui.flight = {running:true};
       await command(() => end.click());
+      check('End DCS reads the last flight again',await until(() => ui.flight && !ui.flight.running,400));
       check('The second click in the top bar ends DCS and the top bar is free again',!ui.state.dcsRunning && end.hidden && !dot.classList.contains('stuck') && !bar().startsWith('DCS ') && !(await ui.request('dcsStatus',{})).dcsRunning);
       await poll({simulate:true, stuck:'NoWindow'}); const again = bar().startsWith('DCS has no window|') && shown(end);
       await poll({stuck:null}); const healthy = bar() === 'DCS is running|Changes apply at the next launch.' && end.hidden && dot.className === 'status-dot';

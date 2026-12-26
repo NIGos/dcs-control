@@ -106,6 +106,9 @@ function takeDcsSettings(values) {
   if (!values || !state?.inventory || JSON.stringify(values) === JSON.stringify(state.inventory.dcsSettings)) return;
   state.inventory.dcsSettings = values; renderFeatures(); updateControls(); sendChangedSoon(true);
 }
+/** DCS started or closed since the last answer, a poll's or a command's (End DCS, Launch DCS): nothing of the flight before
+ *  stays, and the last flight and the notices are read again. */
+function dcsSwitched() { liveOn = true; liveBase = null; liveWaits = new Set(); liveStatus = ''; loadFlight(state.dcsRunning ? 0 : 3000); loadNotices(); }
 // DCS can start or close outside the app: Launch and Restore lock while it runs.
 async function pollDcs() {
   if (!state || busy || document.hidden) return;
@@ -120,13 +123,13 @@ async function pollDcs() {
     // The DCS processes the warning is about: End DCS sends them back and ends only those (review 07).
     if (state) state.dcsStuckIds = dcsStuck ? dcsStuckIds || [] : null;
     if (state && dcsRunning !== Boolean(state.dcsRunning)) {
-    state.dcsRunning = dcsRunning; liveOn = true; liveBase = null; liveWaits = new Set(); liveStatus = '';
+    state.dcsRunning = dcsRunning; dcsSwitched();
     // DCS starting or closing makes an older error stale, and the scan's DCS row and "DCS is closed" check too.
     $('statusDot').classList.remove('error'); statusByMode = true;
     if (state.inventory) state.inventory.dcsRunning = dcsRunning;
     if (state.readiness?.checks) state.readiness.checks = state.readiness.checks.filter(c => c.id !== 'closed');
     followFlight(); updateControls(); renderPage();
-    sendChangedSoon(true); renderOriginals(); updateWorkflow(); renderDashboard(); renderInventory(); renderChecks(); loadFlight(dcsRunning ? 0 : 3000); loadNotices(); } } catch { }
+    sendChangedSoon(true); renderOriginals(); updateWorkflow(); renderDashboard(); renderInventory(); renderChecks(); } } catch { }
 }
 setInterval(pollDcs, 4000);
 // Back from the taskbar: what happened to DCS meanwhile is shown at once, not at the next turn of the timer. The Engine,
