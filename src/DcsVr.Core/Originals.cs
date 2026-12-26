@@ -664,7 +664,7 @@ public sealed class OriginalsStore(string directory, Func<IEnumerable<string>>? 
         // pilot installed by hand, so they are backed up and come back. DCS Control's own unrecorded copies of those are
         // removed before an apply (ControlService.SyncApplied sweeps Leftovers first).
         if (settings is null && (file.OwnedLocation || !Leftovers.UpstreamHashes.Contains(hash)
-            && (hash == file.Source.Sha256 || own.Contains(hash) || file.OwnHashes?.Contains(hash) == true)))
+            && (hash == file.Source.Sha256 || own.Contains(hash))))
             return new() { Path = full, Root = root, Leftover = true };
         var backup = NextBackupName(baseline);
         AtomicFile.Write(System.IO.Path.Combine(Directory, backup), bytes);
@@ -1073,7 +1073,7 @@ public sealed class OriginalsStore(string directory, Func<IEnumerable<string>>? 
         // After an interrupted apply the record is cleared; what that apply's predecessor installed is kept for this.
         if (AllInstalledHashes(baseline) is not { } installed) return null;
         var now = Hashing.FileSha256(full);
-        if (now == file.Source.Sha256 || file.OwnHashes?.Contains(now) == true) return null;
+        if (now == file.Source.Sha256) return null;
         return ReplacedAfterInstall(installed, full, now, original.OriginalSha256, own) ? now : null;
     }
 

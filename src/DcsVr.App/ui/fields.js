@@ -18,6 +18,14 @@ function parseJoy(value) {
 }
 /** A key or a joystick button is set (NeuralHotkeys.Bound). */
 const keyBound = (value, fallback) => Boolean(parseJoy(value ?? fallback) || parseKey(value ?? fallback)?.[0]);
+/** AltGr is held, held being the e.code of the keys down: Windows sends Right Alt with a Left Ctrl of its own, and the browser
+ *  says Ctrl and Alt with a key that types nothing, only AltGraph with one that does. */
+const altGrHeld = (e, held) => (e.getModifierState('AltGraph') || (e.ctrlKey && e.altKey && held.has('AltRight'))) && !held.has('ControlRight') && !held.has('AltLeft');
+/** The modifiers of a recorded key. AltGr counts as Alt, as for every part that reads the keys (dcsvr_keys.h). */
+function heldModifiers(e, held) {
+  const graph = e.getModifierState('AltGraph'), ctrl = (e.ctrlKey || graph) && !altGrHeld(e, held);
+  return (ctrl ? 1 : 0) | (e.altKey || graph ? 2 : 0) | (e.shiftKey ? 4 : 0);
+}
 // </uses-rules>
 const keyName = vk => vk >= 0x70 && vk <= 0x87 ? 'F'+(vk-0x6F) : (vk >= 48 && vk <= 57) || (vk >= 65 && vk <= 90) ? String.fromCharCode(vk) : vk >= 96 && vk <= 105 ? 'Num '+(vk-96) : KEY_NAMES[vk] || 'Key '+vk;
 const modifierNames = mods => [mods & 1 ? 'Ctrl' : null, mods & 2 ? 'Alt' : null, mods & 4 ? 'Shift' : null].filter(Boolean);
@@ -65,7 +73,9 @@ function showHotkey(f, message, kind) {
   // Default shows only while the key differs from its default (an earlier version's spelling of the same key does not).
   if (reset) { reset.hidden = (!k && !joy) || (k && keyCode(k) === keyCode(fallback)) || f.input.classList.contains('capturing'); reset.disabled = f.input.disabled; reset.title = 'Back to '+keyLabel(fallback); }
   if (!message && isDcsDefault(k)) { message = `DCS also uses ${keyLabel(k)} by default.`; kind = 'warn'; }
+  // Shift with Ctrl or Alt works whatever window is in front, a simpler key or a joystick button only while DCS is (dcsvr_keys.h).
   if (!message && joy) message = `Device ${hex4(joy[0])}:${hex4(joy[1])}. Works while DCS is in front.`;
+  if (!message && k?.[0] && k[1] <= 4) message = 'Works while DCS is in front.';
   note.textContent = message || ''; note.className = 'hotkey-note' + (kind ? ' '+kind : '');
 }
 /** Click, then press the combination: Esc cancels, Backspace clears (Off). Keys used by Windows, keys without a
@@ -73,6 +83,7 @@ function showHotkey(f, message, kind) {
 function captureHotkey(f) {
   const button = f.input, info = HOTKEYS[f.path];
   let joyTimer = null, joyHeld = null;
+  const held = new Set(); // the keys down since capture began, by e.code: they tell AltGr from Ctrl+Alt
   const stop = message => { button.classList.remove('capturing'); button.removeAttribute('aria-pressed'); window.removeEventListener('keydown',onKey,true); window.removeEventListener('keyup',onUp,true); clearTimeout(joyTimer); joyTimer = null; showHotkey(f,message,message ? 'error' : null); };
   const prompt = mods => { button.innerHTML = `<kbd>${escape(mods ? modifierNames(mods).join('+')+'+…' : info.joystick ? 'Press keys or a button…' : 'Press keys…')}</kbd>`; };
   /** A joystick button pressed since capture began (GitHub #71): the buttons held at the start are ignored until released. */
@@ -100,10 +111,11 @@ function captureHotkey(f) {
       joyTimer = setTimeout(pollJoysticks, 100);
     }).catch(() => { if (button.classList.contains('capturing')) joyTimer = setTimeout(pollJoysticks, 1000); });
   }
-  function onUp(e) { e.preventDefault(); e.stopPropagation(); prompt((e.ctrlKey ? 1 : 0) | (e.altKey ? 2 : 0) | (e.shiftKey ? 4 : 0)); }
+  function onUp(e) { e.preventDefault(); e.stopPropagation(); held.delete(e.code); prompt(heldModifiers(e,held)); }
   function onKey(e) {
     e.preventDefault(); e.stopPropagation();
-    const mods = (e.ctrlKey ? 1 : 0) | (e.altKey ? 2 : 0) | (e.shiftKey ? 4 : 0), vk = e.keyCode;
+    held.add(e.code);
+    const mods = heldModifiers(e,held), vk = e.keyCode;
     if ([16,17,18].includes(vk)) { prompt(mods); return; }
     // The native parsers read virtual keys 1-254 with Ctrl, Alt and Shift only: the Windows key, IME and media keys
     // (no key code, 229 or 255) cannot be recorded.
@@ -115,8 +127,12 @@ function captureHotkey(f) {
     if ((vk === 8 || vk === 46) && !mods) next = [0,0];
     const problem = keyProblem(next);
     if (problem) { showHotkey(f,problem,'error'); prompt(0); return; }
-    const taken = info.others.find(o => HOTKEYS[o].used(profile) && (k => k && keyCode(k) === keyCode(next))(parseKey(profile[o] ?? HOTKEYS[o].fallback)));
-    if (next[0] && taken) { showHotkey(f,`${keyLabel(next)} is already the ${HOTKEYS[taken].name} key.`,'error'); prompt(0); return; }
+    // AltGr also works a key saved with Ctrl+Alt, so it cannot be recorded beside one.
+    const alike = altGrHeld(e,held) ? [next,[vk,mods | 1]] : [next];
+    for (const one of next[0] ? alike : []) {
+      const taken = info.others.find(o => HOTKEYS[o].used(profile) && (k => k && keyCode(k) === keyCode(one))(parseKey(profile[o] ?? HOTKEYS[o].fallback)));
+      if (taken) { showHotkey(f,`${keyLabel(one)} is already the ${HOTKEYS[taken].name} key.`,'error'); prompt(0); return; }
+    }
     if (next[0] && engineReserved(next)) { showHotkey(f,`${keyLabel(next)} is reserved by Engine Optimizations.`,'error'); prompt(0); return; }
     const current = parseKey(button.value);
     stop();
@@ -135,7 +151,7 @@ function captureHotkey(f) {
     if (button.classList.contains('capturing')) { stop(); return; }
     button.classList.add('capturing'); button.setAttribute('aria-pressed','true'); prompt(0); $('default-'+f.path).hidden = true;
     $('keynote-'+f.path).textContent = 'Esc cancels · Backspace clears'; $('keynote-'+f.path).className = 'hotkey-note';
-    window.addEventListener('keydown',onKey,true); window.addEventListener('keyup',onUp,true);
+    held.clear(); window.addEventListener('keydown',onKey,true); window.addEventListener('keyup',onUp,true);
     if (info.joystick) { joyHeld = null; pollJoysticks(); }
   });
   button.addEventListener('blur',() => { if (button.classList.contains('capturing')) stop(); });
@@ -143,9 +159,10 @@ function captureHotkey(f) {
 // <uses-rules>
 /** quad: the bundled Quad Views (VrProfile.UsesBundledQuadViews); a blank layer folder is no folder. */
 /** The DLSS 5 file holds two models: version 310.9 does, 310.8 has one. A file the profile names itself has no version here. */
-const neuralModels = p => Boolean(p.neuralRuntimePath) || /^310[.,]9[.,]/.test(state?.savedRuntime?.version ?? '');
-/** The faster model runs: chosen, in a file that has it (version 310.8 has Original alone). */
-const usesFasterModel = p => neuralModels(p) && p.neuralModel !== 'Original';
+const savedModels = () => /^310[.,]9[.,]/.test(state?.savedRuntime?.version ?? '');
+const neuralModels = p => Boolean(p.neuralRuntimePath) || savedModels();
+/** The faster model is known to run: chosen, in a saved file of version 310.9. A file the profile names itself may be 310.8. */
+const usesFasterModel = p => !p.neuralRuntimePath && savedModels() && p.neuralModel !== 'Original';
 const nr = p => p.neuralRendering, flow = p => p.frameGen === 'Nvidia', quad = p => p.quadViews === 'QuadViewsFoveated' && !String(p.quadViewsLayerDirectory ?? '').trim();
 // Mirrors VrProfile.UsesSymbologyLayer. The file-only override affects only the helmet-only export.
 const helmetSymbolsAvailable = p => !p.desktop && p.frameGen !== 'Off' && (p.frameGenHudSymbology || !p.frameGenHelmetSymbologyOff);

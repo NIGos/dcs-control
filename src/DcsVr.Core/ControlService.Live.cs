@@ -122,6 +122,10 @@ public sealed partial class ControlService
             // (DCS started by an earlier app version) refuses 272 whole and would pack nothing; it gets 16 (REVIEW_R10 #7).
             if (!selfWritten && name.Equals(LiveSettings.EngineFile, StringComparison.OrdinalIgnoreCase) && !LiveSettings.FlatPackInstalled(journal))
                 content = IniFile.Encode(LiveSettings.EngineIniForPayload(IniFile.Decode(content), false), content);
+            // [DLSS] DcsPixelDensity is the density DCS started with: one changed in DCS's options since is its next start's.
+            if (!selfWritten && name.Equals(LiveSettings.EngineFile, StringComparison.OrdinalIgnoreCase)
+                && IniFile.Parse(IniFile.Decode(bytes)) is var launched && launched.Keys.Any(k => k.StartsWith("DLSS.", StringComparison.OrdinalIgnoreCase)))
+                content = IniFile.Encode(ConfigurationWriters.WithDcsPixelDensity(IniFile.Decode(content), launched.GetValueOrDefault(ConfigurationWriters.DcsPixelDensityKey)), content);
             // [D3D] ComputeCull=2 counts only from DCS's start (LiveSettings.IsLiveKey): written now as 0, so it does not hold
             // back the file (State filter turned on again would bring it along); the setting waits for the next launch.
             if (!selfWritten && name.Equals(LiveSettings.EngineFile, StringComparison.OrdinalIgnoreCase) && IniFile.Parse(IniFile.Decode(content)).TryGetValue("D3D.ComputeCull", out var cull)

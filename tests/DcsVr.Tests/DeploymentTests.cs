@@ -186,7 +186,7 @@ static class DeploymentTests
         Test("Another program's dxgi.dll in DCS's bin is reported before Launch sets it aside; ours never is", () =>
         {
             var distribution = Path.Combine(root, "dxgi/distribution");
-            Make("dxgi/distribution/components/cheeky/dxgi.dll", "our loader");
+            Make("dxgi/distribution/components/cheeky-focus/dxgi.dll", "our loader");
             var service = new ControlService(distribution, Path.Combine(root, "dxgi/state"));
             var exe = Make("dxgi/game/bin/DCS.exe", "fixture");
             var inventory = new InventorySnapshot { DcsExecutable = exe };

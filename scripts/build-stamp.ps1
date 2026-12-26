@@ -27,7 +27,7 @@ $BuildStampOutputs = @{
         'artifacts/native/cheeky/bin/Release/CheekyFoveatedDLSS/CheekyFoveatedDLSSRuntime.dll',
         # The DLSS 5 loader DCS loads as bin\dxgi.dll: DCS Control's build of Cheeky's (GitHub #80, native/cheeky/source/bootstrap/dxgi_proxy.cpp).
         'artifacts/native/cheeky/bin/Release/standalone-loader/dxgi.dll',
-        # The pinned release's runtime with one shader corrected, for the profiles without Quad Views (scripts/cheeky-stereo-runtime.py).
+        # The pinned release's runtime with one shader corrected: the tests compare with it (scripts/cheeky-stereo-runtime.py).
         'artifacts/native/cheeky/bin/Release/stereo/CheekyFoveatedDLSSRuntime.dll')
     dcsqvcull = @('artifacts/native/dcsqvcull/DcsQvCull.dll', 'artifacts/native/dcsqvcull/DcsQvCullPayload.dll')
 }

@@ -34,12 +34,7 @@ foreach (`$file in '$($build.Files -join "', '")') { `$path = Join-Path '$ws' `$
     $cheeky = 'artifacts/native/cheeky/bin/Release'
     Write-File "$cheeky/standalone-loader/dxgi.dll" 'our loader'; Write-File "$cheeky/CheekyFoveatedDLSS/CheekyFoveatedDLSSHost.dll" 'our host'; Write-File "$cheeky/CheekyFoveatedDLSS/CheekyFoveatedDLSSRuntime.dll" 'our runtime'
     Write-File "$cheeky/stereo/CheekyFoveatedDLSSRuntime.dll" 'stereo runtime'; Write-File "$cheeky/CheekyOpenXRLayer.dll" 'layer'
-    # The pinned archive has a loader of its own, which no package carries.
-    Add-Type -AssemblyName System.IO.Compression
     . (Join-Path $ws 'scripts/release-gates.ps1')
-    New-Item -ItemType Directory -Path (Split-Path -Parent (Join-Path $ws $CheekyArchive.Path)) -Force | Out-Null
-    $zip = [IO.Compression.ZipFile]::Open((Join-Path $ws $CheekyArchive.Path), 'Create')
-    try { foreach ($one in @{ Name = 'dxgi.dll'; Text = 'their loader' }, @{ Name = $CheekyArchive.Host; Text = 'their host' }) { $writer = [IO.StreamWriter]::new($zip.CreateEntry($one.Name).Open()); $writer.Write($one.Text); $writer.Dispose() } } finally { $zip.Dispose() }
     . (Join-Path $ws 'scripts/build-stamp.ps1')
     function Get-BuildStampDrift { }  # no checkout here
     Start-BuildStamp 'cheeky'; Save-BuildStamp 'cheeky' 3>$null 6>$null
@@ -51,10 +46,9 @@ foreach (`$file in '$($build.Files -join "', '")') { `$path = Join-Path '$ws' `$
 
     # ---- The step ---------------------------------------------------------------------------------------------------------
     $code = & $step; $now = & $lines
-    Check 'new files: exit 3, one line for each' ($code -eq 3 -and $now.Count -eq 2 + 9) "$code, $($now.Count) lines`n$output"
-    Check 'a line has the hash, the component and the version' ($now -contains "$(Get-Text256 'our loader') cheeky/dxgi.dll (9.9.9-preview)") ($now -join "`n")
-    Check 'the loader both routes share has one line' (@($now | Where-Object { $_ -match '/dxgi\.dll' }).Count -eq 1)
-    Check 'the pinned archive gives its Host, not its loader' ($now -contains "$(Get-Text256 'their host') cheeky/$($CheekyArchive.Host) (9.9.9-preview)" -and "$now" -notmatch (Get-Text256 'their loader'))
+    Check 'new files: exit 3, one line for each' ($code -eq 3 -and $now.Count -eq 2 + 7) "$code, $($now.Count) lines`n$output"
+    Check 'a line has the hash, the component and the version' ($now -contains "$(Get-Text256 'our loader') cheeky-focus/dxgi.dll (9.9.9-preview)") ($now -join "`n")
+    Check 'the runtime made for the tests is not recorded' ("$now" -notmatch (Get-Text256 'stereo runtime')) ($now -join "`n")
     Check 'both builds only compile' ((Get-Content -LiteralPath "$told/build-dcsqvcull.txt") -eq 'BuildOnly=True' -and (Get-Content -LiteralPath "$told/build-dcs-cpu-opt.txt") -eq 'BuildOnly=True')
     $code = & $step
     Check 'again before the commit: still exit 3, no line twice' ($code -eq 3 -and (& $lines).Count -eq $now.Count) "$code $output"
@@ -73,9 +67,9 @@ foreach (`$file in '$($build.Files -join "', '")') { `$path = Join-Path '$ws' `$
     [IO.File]::WriteAllText("$told/build-dcsqvcull.fail", ''); [IO.File]::WriteAllText("$told/build-dcs-cpu-opt.fail", '')
     Check 'neither compiles: exit 1, both named, nothing written' ((& $step) -eq 1 -and $output.Contains('dcsqvcull-compile: it does not compile.') -and $output.Contains('dcs-cpu-opt-compile: it does not compile.') -and (& $clean)) $output
     Remove-Item -Path "$told/*.fail"
-    Move-Item -LiteralPath (Join-Path $ws $CheekyArchive.Path) -Destination "$scratch/archive.zip"
-    Check 'no pinned archive: exit 1' ((& $step) -eq 1 -and $output.Contains("Not built or fetched here: cheeky/$($CheekyArchive.Host)") -and (& $clean)) $output
-    Move-Item -LiteralPath "$scratch/archive.zip" -Destination (Join-Path $ws $CheekyArchive.Path)
+    Remove-Item -LiteralPath (Join-Path $ws 'native/dcsqvcull/lua/DcsQvCull.lua')
+    Check 'a file that is not there: exit 1, named' ((& $step) -eq 1 -and $output.Contains('Not built here: dcsqvcull/DcsQvCull.lua')) $output
+    & git -C $ws checkout -q -- native
     Remove-Item -LiteralPath (Join-Path $ws 'native/binaural/data/NOTICE')
     Check 'no HRTF set: exit 1' ((& $step) -eq 1 -and $output.Contains('native/binaural/data lacks NOTICE')) $output
     & git -C $ws checkout -q -- native
@@ -88,14 +82,14 @@ foreach (`$file in '$($build.Files -join "', '")') { `$path = Join-Path '$ws' `$
     $preflight = { @(& pwsh -NoProfile -File (Join-Path $PSScriptRoot 'release-preflight.ps1') -Checkout $ws -Stage Build -Offline -Developer 2>&1 | ForEach-Object { "$_" -replace '\e\[[0-9;]*m', '' } | Where-Object { $_ -match '^\w+\s+known\s' }) -join "`n" }
     [IO.File]::WriteAllText("$told/engine.txt", ' 1'); [void](& $step)
     $says = & $preflight
-    Check 'preflight: every file is listed; the archive''s own loader is not asked for' ($says -match '^PASS\s+known\s+all 10 recorded components') $says
+    Check 'preflight: every file is listed' ($says -match '^PASS\s+known\s+all 7 recorded components') $says
     [IO.File]::WriteAllText("$told/engine.txt", ' 3'); [void](& $step @('-AllowDirty')); & git -C $ws checkout -q -- $list
     $says = & $preflight
     Check 'preflight: it names the lines the step will write' ($says -match '^WARN\s+known\s+KnownComponents\.txt will gain 3 line\(s\): dcsqvcull/DcsQvCull\.dll, dcsqvcull/DcsQvCullPayload\.dll, dcsqvcull/dcs_cpu_opt\.dll\.' -and $says.Contains('scripts/known-components.ps1')) $says
     Write-File "$cheeky/standalone-loader/dxgi.dll" 'a new loader'
-    Check 'preflight: a loader both routes share is one new line' ((& $preflight) -match 'will gain 4 line\(s\): cheeky/dxgi\.dll, dcsqvcull/') (& $preflight)
+    Check 'preflight: a new loader is a new line' ((& $preflight) -match 'will gain 4 line\(s\): cheeky-focus/dxgi\.dll, dcsqvcull/') (& $preflight)
     Remove-Item -LiteralPath (Join-Path $ws "$cheeky/standalone-loader/dxgi.dll")
-    Check 'preflight: a file that is not built is named' ((& $preflight) -match 'cannot tell for \d of 10 recorded component\(s\) \(cheeky/dxgi\.dll not built here') (& $preflight)
+    Check 'preflight: a file that is not built is named' ((& $preflight) -match 'cannot tell for \d of 7 recorded component\(s\) \(cheeky-focus/dxgi\.dll not built here') (& $preflight)
 
     # ---- The facts of a checkout --------------------------------------------------------------------------------------------
     . (Join-Path $PSScriptRoot 'source-commit.ps1')

@@ -3,12 +3,10 @@ namespace DcsVr.Core;
 public sealed record LuaValueChange(string Path, string? PreviousRaw, string InstalledRaw);
 /// <param name="IniValues">Owned keys of a configuration file that its component rewrites at runtime (adding defaults,
 /// reformatting numbers). Launch checks compare these values instead of the file hash.</param>
-/// <param name="OwnHashes">Other bytes of DCS Control's own for this path (the other Cheeky loader variant, for
-/// example): an existing file with them is a leftover of ours, not another program's file.</param>
 /// <param name="OwnedLocation">The path lies in DCS Control's own folder: whatever is there is ours.</param>
 /// <param name="Source">What the entry installs: bytes made by the plan, or a component file read only when it is written
 /// (<see cref="FileContent"/>).</param>
-public sealed record FileMutation(string Path, string? ExpectedSha256, FileContent Source, string Purpose, IReadOnlyList<LuaValueChange>? LuaChanges = null, bool Delete = false, IReadOnlyDictionary<string, string>? IniValues = null, IReadOnlyList<string>? RuntimeLogs = null, string? Root = null, IReadOnlyCollection<string>? OwnHashes = null, bool OwnedLocation = false)
+public sealed record FileMutation(string Path, string? ExpectedSha256, FileContent Source, string Purpose, IReadOnlyList<LuaValueChange>? LuaChanges = null, bool Delete = false, IReadOnlyDictionary<string, string>? IniValues = null, IReadOnlyList<string>? RuntimeLogs = null, string? Root = null, bool OwnedLocation = false)
 {
     /// <summary>The bytes to install. For a copied file they are read now and must still be the planned ones
     /// (<see cref="FileContent.Read"/>); use <see cref="FileContent.Sha256"/> and <see cref="FileContent.Length"/> when the

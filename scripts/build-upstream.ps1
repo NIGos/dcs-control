@@ -24,10 +24,10 @@ if ($LASTEXITCODE -ne 0) { throw 'Native CMake configuration failed.' }
 & $nativeWrapper cmake --build $nativeBuild --parallel (Get-BuildJobs)
 if ($LASTEXITCODE -ne 0) { throw 'Native build failed.' }
 if ($Component -eq 'cheeky') {
-    # The runtime of the profiles without Quad Views: the pinned release's own, one shader corrected. In the build folder,
-    # so its test (DcsStereoRuntimeTests) and the tests' fingerprint see it.
+    # The runtime the tests compare the build with (DcsStereoParity, DcsStereoRuntimeTests): the pinned release's own, one
+    # shader corrected. In the build folder, so they and their fingerprint see it.
     Invoke-Python (Join-Path $PSScriptRoot 'cheeky-stereo-runtime.py')
-    if ($LASTEXITCODE -ne 0) { throw 'The runtime of the profiles without Quad Views was not made.' }
+    if ($LASTEXITCODE -ne 0) { throw 'The runtime of the release, which the tests compare with, was not made.' }
 }
 $testOptions = @('--test-dir',$nativeBuild,'--no-tests=error','--output-on-failure','--parallel','2')
 # These upstream tests show windows and exercise input capture. The user has

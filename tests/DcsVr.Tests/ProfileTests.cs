@@ -197,7 +197,7 @@ static class ProfileTests
             }
             foreach (var p in profiles)
             {
-                Add("Cheeky", ConfigurationWriters.Cheeky(p)); Add("DcsQvCull", ConfigurationWriters.DcsQvCull(p, "C:/cache", emulatedListsMatter: true)); // every key, as on an AMD PC
+                Add("Cheeky", ConfigurationWriters.Cheeky(p)); Add("DcsQvCull", ConfigurationWriters.DcsQvCull(p, "C:/cache", emulatedListsMatter: true, dcsPixelDensity: 0.9)); // every key, as on an AMD PC
                 Add("Ofxr", ConfigurationWriters.Ofxr(p, "C:/bin")); Add("PupilShift", ConfigurationWriters.PupilShift(p, 64)); Add("QuadViews", ConfigurationWriters.QuadViews(p));
             }
             var listPath = Path.Combine(workspace, "scripts/written-keys.txt");

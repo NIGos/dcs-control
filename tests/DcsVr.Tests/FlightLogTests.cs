@@ -227,7 +227,7 @@ static class FlightLogTests
                 "19:37:24.334 [T26404] Cheeky 0.5.4 Standalone initializing; runtime remains resident until game exit",
                 "19:41:40.836 [T31660] DLSS-NR feature creation failed error=-1160773628"],
                 ["18:02:11.000 Initializing standalone host", "18:05:00.000 DLSS-NR hotkey toggled enabled=no", "18:06:00.000 DLSS-NR hotkey toggled enabled=yes", "18:07:00.000 DLSS-NR hotkey toggled enabled=no",
-                 "19:37:24.332 Initializing standalone host", "19:37:25.729 Host ready; waiting for game graphics. F8 opens settings."]);
+                 "19:37:24.332 Initializing standalone host", "19:37:25.729 Host ready; waiting for game graphics."]);
             Require(sessions is { State: "failed", Version: null, Toggles: 0, OnAtExit: null }, "The earlier session's runtime start and toggles are not this flight's");
             var earlier = LastFlight.ParseCheeky(["18:02:11.100 [T1200] Cheeky 0.5.3 Standalone initializing; runtime remains resident until game exit", "18:02:12.000 [T1200] DLSS-NR feature creation failed error=-1",
                 "19:37:24.334 [T26404] Cheeky 0.5.3 Standalone initializing; runtime remains resident until game exit", "19:41:40.836 [T31660] DLSS-NR 310.8 feature-18 runtime initialized"],
