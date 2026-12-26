@@ -131,7 +131,7 @@ More answers: [Troubleshooting and FAQ](docs/USER_GUIDE.md#troubleshooting-and-f
 
 ## What's new
 
-**New in 0.8.2:** city lights, stars and sun glare look the same across the whole Quad Views picture, DLSS 5 has a faster model, and SteamVR headsets and Meta Quest (Link) get the VR features. Frame generation can use up to about 2 GB less video memory, Engine Optimizations far less on AMD graphics cards, and the manual opens inside the app.
+**New in 0.8.2:** city lights, stars and sun glare look the same across the whole Quad Views picture, DLSS 5 keeps bright colors right, and SteamVR headsets and Meta Quest (Link) get the VR features. Frame generation can use up to about 2 GB less video memory, Engine Optimizations far less on AMD graphics cards, and the manual opens inside the app.
 
 **0.8.1** put the video tour on the Help page.
 

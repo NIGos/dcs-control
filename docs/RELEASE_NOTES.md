@@ -1,25 +1,25 @@
 # 0.8.2 preview
 
-City lights, stars and sun glare fixed with Quad Views, a faster DLSS 5, and the VR features on more headsets.
+City lights, stars and sun glare fixed with Quad Views, better DLSS 5 colors, and the VR features on more headsets.
 
 ## New
 
 - **Light fixes:** city lights, stars and sun glare look the same inside and outside the Quad Views focus area. This fixes a
-  DCS bug: outside the focus area, city lights were too bright, stars were too large and sun glare was cut off. On by default,
-  under Color and vision, also with Pimax's own Quad Views.
+  DCS bug: outside the focus area, city lights were too bright and stars too large, and sun glare was cut off at its edge. On by
+  default, under Color and vision. With Pimax's own Quad Views, stars come much closer in size but do not match fully.
 - **Compare** shows city lights and stars with the fix off and on, in one picture with a slider.
 - **SteamVR headset:** Quad Views, frame generation and DLSS 5 for the Bigscreen Beyond, Valve Index, HTC Vive,
   PlayStation VR2 and other SteamVR headsets. **Experimental.**
 - **Meta Quest (Link):** the same for a Quest or Rift with the Link cable or Air Link. **Experimental.**
-- **DLSS 5 model:** with version 310.9 of the DLSS 5 file, the new default **Faster** takes about 40 to 45% less GPU time.
-  **Original** is the model of version 310.8.
+- **DLSS 5 model:** with version 310.9 of the DLSS 5 file you can now choose **Original**, the model of version 310.8.
+  **Faster**, the default, is the model 310.9 already used and takes about 40 to 45% less GPU time than Original.
 - **Low-memory frame generation:** up to about 2 GB less video memory for a little more GPU time, with the same picture. Off by
   default, under Flight helpers.
 - **Unload the menu hangar:** removes DCS's VR menu hangar while you fly and brings it back after the mission. No DCS file is
   changed. Off by default, under Flight helpers.
 - **Fast head-turn compensation:** fewer black edges when you turn your head quickly. Under Picture, off by default.
-- **Move focus with head angle:** the fixed focus area shifts as you turn or tilt your head. For Meta Quest and SteamVR
-  headsets, off by default, under Quad Views, Advanced (GitHub #84).
+- **Move focus with head angle:** the fixed focus area shifts as you turn or tilt your head. For a Quest 3, a
+  Quest with Link and SteamVR headsets, off by default, under Quad Views, Advanced (GitHub #84).
 - **From Pimax Play** also takes over the position of your focus area: Vertical Offset, and Fine (Detail) sliders that differ
   from side to side.
 - **Digitally signed setup:** Windows shows who made it instead of an unknown publisher.
@@ -37,8 +37,8 @@ City lights, stars and sun glare fixed with Quad Views, a faster DLSS 5, and the
 
 **Frame generation:**
 
-- With Pimax native Quad Views, generated frames had wrong cockpit edges in the right eye's focus area, and helmet symbols
-  and Sharp HUD in the wrong place.
+- With Pimax native Quad Views, generated frames had wrong cockpit edges in the right eye's focus area, helmet symbols and
+  Sharp HUD in the wrong place, and a second, see-through copy of the crew menu (George in the AH-64D) that followed your eyes.
 - After a hitch, the world could stay slightly ahead of or behind your head for up to 30 seconds, mostly on **Auto** with
   a Pimax.
 - With **Helmet symbols** on **Best**, symbols were doubled away from the middle of very large focus images, mostly with
@@ -46,14 +46,12 @@ City lights, stars and sun glare fixed with Quad Views, a faster DLSS 5, and the
 - The black rim of the AH-64D's monocle broke into blocks when you turned your head.
 - Changing a setting in flight turned off some picture improvements until DCS was restarted.
 - Changing **Motion resolution** or **Motion in both directions** in flight could freeze the picture.
-- The picture paused for a second whenever a kneeboard or another overlay opened.
+- Frame generation paused for a second whenever a kneeboard or another overlay opened.
 - The **Smoothness buffer** switched itself off while a kneeboard or panel was open.
-- 3× could stay off for the rest of the flight after one failed start.
 - Fixed 2× and 3× could lose their rhythm after a missed frame on SteamVR and Virtual Desktop.
 - Foveated frame generation at a fixed 2× could leave out many generated frames while the graphics card was at its limit.
-- On SteamVR, frame generation missed SteamVR's own timing when SteamVR's folder or your Windows user name has letters such
-  as ü.
-- With passthrough on, kneeboards and other panels stood still while frames were generated.
+- On SteamVR, frame generation missed SteamVR's own timing when SteamVR's folder has letters such as ü, or your Windows user
+  name has letters such as Ł or Cyrillic ones.
 - Foveated frame generation drew the right eye too soft when its image is larger than the left one.
 - Changing a setting could show one black frame, the headset panel could show an old picture, and the smooth mouse cursor
   came back late after a pause.
@@ -102,7 +100,7 @@ City lights, stars and sun glare fixed with Quad Views, a faster DLSS 5, and the
   less (GitHub #92).
 - Foveated Super Resolution without DLSS 5 kept some of its video memory after each mission until DCS was closed.
 - Foveated frame generation could use more video memory for the rest of the flight after one late image.
-- When the headset software gave no more image buffers, frame generation kept the video memory it had already taken.
+- When the headset software gave no more image buffers, frame generation could keep the video memory it had already taken.
 
 **App:**
 

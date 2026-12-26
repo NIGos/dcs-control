@@ -875,7 +875,7 @@ public sealed record VrProfile
     public bool EngineShadowCache { get; init; }
     /// <summary>Ignored since 0.7: Three views ([Views] ThreeViews, the right periphery reused from the left eye) was parked
     /// after the headset test on 2026-11-21 (too many artefacts). Kept only so profiles saved with it still load; the app
-    /// never writes the key (a developer can still set it by hand in DcsQvCull.ini).</summary>
+    /// never writes the key, and the engine module no longer reads it.</summary>
     public bool EngineThreeViews { get; init; }
     /// <summary>[Water] SkipHiddenWater=3 (since 0.7, no-submit; the UI's experimental tag was removed in r12): DCS's water passes are not submitted for a view
     /// that earlier frames found dry (probed one frame in four). Not exact for a few frames when water comes into view.

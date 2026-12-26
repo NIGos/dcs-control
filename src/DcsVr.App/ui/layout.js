@@ -234,10 +234,12 @@ function putBack(props, base) {
   props.forEach(p => { if (p === 'dcs' || p === 'options') return; if (base[p] === undefined) delete next[p]; else next[p] = clone(base[p]); });
   takeSettings(next, `${listNames(props)} put back.`, () => { undoSteps.pop(); shownProfile = null; takeSettings(before); });
 }
+/** The properties that together say which headset: one line, and put back together. */
+const ROUTE_PROPS = ['desktop','runtime','questPro','steamVrHeadset','metaLink'];
 /** What a property of the profile is called: {key, name, group, text(profile)}; null for values that only follow others. */
 function describeProp(prop) {
   if (['id','name','schemaVersion','quadFocusAdapter','savedAt','updatedAt'].includes(prop)) return null;
-  if (prop === 'desktop' || prop === 'runtime') return {key:'route', name:'Headset', group:null, props:['desktop','runtime'], text:p => routeName(p)};
+  if (ROUTE_PROPS.includes(prop)) return {key:'route', name:'Headset', group:null, props:ROUTE_PROPS, text:p => routeName(p)};
   if (prop === 'layersOffForDcs') return {key:prop, name:'VR add-ons off for DCS', group:'addons', props:[prop], text:p => String((p.layersOffForDcs ?? []).length)};
   if (/^flightDisplay/.test(prop)) return {key:'flightDisplayMode', name:nameOf('flightDisplayMode'), group:'helpers', props:['flightDisplayWidth','flightDisplayHeight','flightDisplayRefresh'], text:displayModeLabel};
   const list = fields.filter(f => f.prop === prop), f = list.find(x => !hiddenOnPage(x)) ?? list[0];
