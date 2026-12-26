@@ -153,8 +153,8 @@ $keyDll['dcsqvcull\DcsQvCullPayload.dll']['stereonr'] = @('EdgeRepairLowLightLev
 $keyRow = $(if ($DryRun -or $PreflightOnly) { 'WARN' } else { 'FAIL' })
 $names = @($items | ForEach-Object { $_.name })
 # rig audit 2026-12-08 M8: the Cheeky DLLs the item's profile actually deploys, as the app picks them (ControlService.cs:
-# components\cheeky-focus when UsesQuadFocus = (foveatedDlss or neuralRendering) and quadViews QuadViewsFoveated and
-# quadFocusAdapter, else components\cheeky; none when Cheeky is off). Profile = the pilot's draft (the rig flies the
+# components\cheeky-focus for every profile with Cheeky; up to 0.8.1 components\cheeky without the bundled Quad Views and
+# quadFocusAdapter; none when Cheeky is off). Profile = the pilot's draft (the rig flies the
 # backup of it) + the item's scenario and arm profileOverrides. -> @{ variant; files; why }
 function Get-CheekyFiles([string]$ItemName) {
   $draft = Get-Content -LiteralPath (Join-Path $env:LOCALAPPDATA 'DcsControl\draft.json') -Raw -ErrorAction SilentlyContinue | ConvertFrom-Json
@@ -165,7 +165,7 @@ function Get-CheekyFiles([string]$ItemName) {
     $p = $draft.profile | ConvertTo-Json -Depth 8 | ConvertFrom-Json
     foreach ($set in @($(if ($sc) { $sc.profileOverrides }), $(if ($arm) { $arm.profileOverrides }))) { if ($set) { foreach ($q in $set.PSObject.Properties) { $p | Add-Member -NotePropertyName $q.Name -NotePropertyValue $q.Value -Force } } }
     $uses = [bool]$p.foveatedDlss -or [bool]$p.neuralRendering
-    if (-not $uses) { 'none' } elseif ([string]$p.quadViews -eq 'QuadViewsFoveated' -and [bool]$p.quadFocusAdapter) { 'cheeky-focus' } else { 'cheeky' }
+    if (-not $uses) { 'none' } elseif (-not (Test-Path -LiteralPath (Join-Path $comp 'cheeky')) -or ([string]$p.quadViews -eq 'QuadViewsFoveated' -and [bool]$p.quadFocusAdapter)) { 'cheeky-focus' } else { 'cheeky' }
   }) | Sort-Object -Unique
   $v = @($vars | Where-Object { $_ -ne 'none' })
   if (-not $v.Count) { return @{ variant = $null; files = @(); why = 'Cheeky is off in the profile' } }

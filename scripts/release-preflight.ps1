@@ -225,8 +225,8 @@ if ($forBuild) {
         if (-not $stale) { Pass 'Quad Views, OFXR and Cheeky were built from the sources here; their stamps name the DLLs there now; OFXR pacing retries: none, or accepted above' }
     }
     Check 'pins' {
-        # The loader is no longer the archive's dxgi.dll but the one built here (GitHub #80), pinned by the Cheeky build
-        # stamp (the 'stamps' check): only the archive the host and runtime come from is pinned here.
+        # Cheeky is built here (the 'stamps' check): its release archive gives the licence texts, and the tests of that build
+        # compare with its runtime.
         . (Join-Path $checkoutScripts 'release-gates.ps1')  # $CheekyArchive
         $archive = Join-Path $root $CheekyArchive.Path
         $bad = 0
@@ -243,7 +243,6 @@ if ($forBuild) {
         $inputs = @(
             'artifacts/native/cheeky/bin/Release/CheekyFoveatedDLSS/CheekyFoveatedDLSSHost.dll', 'artifacts/native/cheeky/bin/Release/CheekyFoveatedDLSS/CheekyFoveatedDLSSRuntime.dll',
             'artifacts/native/cheeky/bin/Release/CheekyOpenXRLayer.dll', 'artifacts/native/cheeky/bin/Release/standalone-loader/dxgi.dll',
-            'artifacts/native/cheeky/bin/Release/stereo/CheekyFoveatedDLSSRuntime.dll',
             'artifacts/native/ofxr-djules75/XR_APILAYER_XRFrameBridge_diagnostic.dll',
             'external/quadviews/bin/x64/Release/XR_APILAYER_MBUCCHIA_quad_views_foveated.dll', 'external/quadviews/bin/x64/Release/openxr-api-layer.json', 'external/quadviews/bin/x64/Release/settings.cfg',
             'native/dcs-cpu-opt/THIRD_PARTY_NOTICES.txt', 'LICENSE', 'distribution-policy.json',

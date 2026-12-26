@@ -1,10 +1,11 @@
-"""Make the Cheeky runtime of the profiles without Quad Views (components/cheeky): Cheeky 0.5.4's own release file with
-one shader corrected, the DLSS 5 decode (colours above paper white keep their hue).
+"""Make the runtime Cheeky's tests compare DCS Control's build with (DcsStereoParity, DcsStereoRuntimeTests): Cheeky 0.5.4's
+own release file with one shader corrected, the DLSS 5 decode (colours above paper white keep their hue). No package has it:
+up to 0.8.1 the profiles without Quad Views ran the release's file.
 
-Those profiles run upstream's code as it was flown; everything but the bytes of that one shader stays as released. The
-shader is the pinned source's DecodeMain with DCS Control's UpgradeToneMap, the one the Quad Views build uses, taken from
-native/cheeky/source. It is compiled as upstream compiles it (fxc, cs_5_1, /O3) and padded to the old one's size with a
-private-data part, so no offset in the file moves.
+Everything but the bytes of that one shader stays as released. The shader is the pinned source's DecodeMain with DCS
+Control's UpgradeToneMap, the one the Quad Views build uses, taken from native/cheeky/source. It is compiled as upstream
+compiles it (fxc, cs_5_1, /O3) and padded to the old one's size with a private-data part, so no offset in the file
+moves.
 
 The Vulkan copies of the shader in the file stay as they are: DCS is Direct3D 11.
 

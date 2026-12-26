@@ -331,7 +331,7 @@ int run_dcs_stereo_parity(const std::filesystem::path& bin) {
     const std::array runtimes{bin / "CheekyFoveatedDLSS/CheekyFoveatedDLSSRuntime.dll", bin / "stereo/CheekyFoveatedDLSSRuntime.dll"};
     for (unsigned i = 0; i < 2U; ++i) {
         require(std::filesystem::exists(runtimes[i]), i == 0U ? "DCS Control's runtime is there"
-            : "The runtime of the profiles without Quad Views is there (scripts/cheeky-stereo-runtime.py)");
+            : "The release's runtime is there (scripts/cheeky-stereo-runtime.py)");
         const auto file = directory / (i == 0U ? L"dcs-control.txt" : L"release.txt");
         SetEnvironmentVariableW(L"DCSC_TEST_RUNTIME", runtimes[i].c_str());
         SetEnvironmentVariableW(L"DCSC_TEST_RECORD", file.c_str());

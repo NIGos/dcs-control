@@ -99,30 +99,19 @@ function Get-SuiteSkipProblems($Suite, [object[]]$Allow) {
 # Quad Views, pupil shift and CheekyOpenXRLayer.dll are installed only under DCS Control's own profile folder, where
 # nothing consults this list. Their earlier lines stay in the file (harmless).
 $RecordedComponentFolders = @('cheeky/', 'cheeky-focus/', 'dcsqvcull/')
-# Their files that are built here, all but the pinned Cheeky archive's Host: name in the list, path in the checkout,
-# sources that make it. Both Cheeky routes ship the loader built here.
+# Up to 0.8.1 cheeky/ held Cheeky's release files, for Foveated Super Resolution alone.
+# Their files, all built here: name in the list, path in the checkout, sources that make it.
 $RecordedComponentFiles = @(
-    @{ Name = 'cheeky/dxgi.dll'; Path = 'artifacts/native/cheeky/bin/Release/standalone-loader/dxgi.dll' }
     @{ Name = 'cheeky-focus/dxgi.dll'; Path = 'artifacts/native/cheeky/bin/Release/standalone-loader/dxgi.dll' }
     @{ Name = 'cheeky-focus/CheekyFoveatedDLSS/CheekyFoveatedDLSSHost.dll'; Path = 'artifacts/native/cheeky/bin/Release/CheekyFoveatedDLSS/CheekyFoveatedDLSSHost.dll' }
     @{ Name = 'cheeky-focus/CheekyFoveatedDLSS/CheekyFoveatedDLSSRuntime.dll'; Path = 'artifacts/native/cheeky/bin/Release/CheekyFoveatedDLSS/CheekyFoveatedDLSSRuntime.dll' }
-    @{ Name = 'cheeky/CheekyFoveatedDLSS/CheekyFoveatedDLSSRuntime.dll'; Path = 'artifacts/native/cheeky/bin/Release/stereo/CheekyFoveatedDLSSRuntime.dll' }
     @{ Name = 'dcsqvcull/DcsQvCull.lua'; Path = 'native/dcsqvcull/lua/DcsQvCull.lua' }
     @{ Name = 'dcsqvcull/DcsQvCull.dll'; Path = 'artifacts/native/dcsqvcull/DcsQvCull.dll'; Sources = @('native/dcsqvcull/src/loader.cpp', 'native/dcsqvcull/CMakeLists.txt') }
     @{ Name = 'dcsqvcull/DcsQvCullPayload.dll'; Path = 'artifacts/native/dcsqvcull/DcsQvCullPayload.dll'; Sources = @('native/dcsqvcull/src', 'native/dcsqvcull/CMakeLists.txt', 'native/binaural/src', 'native/binaural/include', 'native/binaural/data') }
     @{ Name = 'dcsqvcull/dcs_cpu_opt.dll'; Path = 'artifacts/native/dcs-cpu-opt/x86_64-pc-windows-msvc/release/dcs_cpu_opt.dll'; Sources = @('native/dcs-cpu-opt/src', 'native/dcs-cpu-opt/Cargo.toml', 'native/dcs-cpu-opt/Cargo.lock') })
-# The Cheeky archive the stereo routes' Host comes from (scripts/fetch-integrations.ps1 fetches it).
-$CheekyArchive = @{ Path = '.cache/packages/CheekyFoveatedDLSS-0.5.4-Standalone-release.zip'; Sha256 = 'd119a8edaacf0924fa748f6b7a2d13486baa39313e965a3eed6e385234f5116c'; Host = 'CheekyFoveatedDLSS/CheekyFoveatedDLSSHost.dll' }
-# Reads one file of a ZIP: & $Read <its stream>, and returns what that gives; nothing when the ZIP has no such file.
-function Read-ZipEntry([string]$Zip, [string]$Name, [scriptblock]$Read) {
-    Add-Type -AssemblyName System.IO.Compression.FileSystem
-    $archive = [IO.Compression.ZipFile]::OpenRead($Zip)
-    try {
-        $entry = $archive.Entries | Where-Object { $_.FullName.Replace('\', '/') -eq $Name } | Select-Object -First 1
-        if (-not $entry) { return }
-        $stream = $entry.Open(); try { & $Read $stream } finally { $stream.Dispose() }
-    } finally { $archive.Dispose() }
-}
+# Cheeky's release archive (scripts/fetch-integrations.ps1 fetches it): its licence texts are in the package, and its runtime is
+# what Cheeky's tests compare the build with (scripts/cheeky-stereo-runtime.py).
+$CheekyArchive = @{ Path = '.cache/packages/CheekyFoveatedDLSS-0.5.4-Standalone-release.zip'; Sha256 = 'd119a8edaacf0924fa748f6b7a2d13486baa39313e965a3eed6e385234f5116c' }
 # The recorded components of a checkout as { Name; Path; Sources; Hash }: Hash is empty where the file is not there.
 function Get-RecordedComponents([string]$Root) {
     foreach ($file in $RecordedComponentFiles) {
@@ -130,9 +119,6 @@ function Get-RecordedComponents([string]$Root) {
         [pscustomobject]@{ Name = $file.Name; Path = $path; Sources = $file.Sources
             Hash = $(if (Test-Path -LiteralPath $path) { (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant() } else { '' }) }
     }
-    $zip = Join-Path $Root $CheekyArchive.Path
-    [pscustomobject]@{ Name = "cheeky/$($CheekyArchive.Host)"; Path = $zip; Sources = $null
-        Hash = "$(if (Test-Path -LiteralPath $zip) { Read-ZipEntry $zip $CheekyArchive.Host { param($stream) (Get-FileHash -InputStream $stream -Algorithm SHA256).Hash.ToLowerInvariant() } })" }
 }
 # The lines $List lacks for these components ({ Name; Hash }), "<sha256> <component> (<label>)": each hash once, and
 # only those of $RecordedComponentFolders.
