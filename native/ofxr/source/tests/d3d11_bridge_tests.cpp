@@ -1080,6 +1080,7 @@ int main() {
     test_skipped_release_is_no_read(devices); // DCS Control (0236)
     test_outstanding_read_survives_skip(devices); // DCS Control (0236)
     test_two_external_reads(devices); // DCS Control (0278)
+    test_ended_read_queues_no_wait(devices);
     test_gpu_timing(devices);
     test_destroyed_busy_keeps_objects(devices); // DCS Control (0234)
     if (g_failures != 0) {
