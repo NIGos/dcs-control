@@ -25148,6 +25148,8 @@ XrResult layer_end_frame_impl(
         submitted_end_info ? submitted_end_info->layerCount : 0);
     const auto first_end_started = std::chrono::steady_clock::now();
     XrResult result = XR_SUCCESS;
+    // The frame goes to the runtime on the private swapchains (see below).
+    const bool rewritten = prepared.kind == PreparedGenerationKind::prime || pair_ready;
     // DCS Control (0032): what this frame queued for the presenter.
     std::uint32_t cadence_queued = 0;
     if (use_continuous_presenter) {
@@ -25229,6 +25231,8 @@ XrResult layer_end_frame_impl(
             // DCS VR Control (0006): a layer of the frame's other than its
             // projections may name a swapchain whose copy was deferred.
             catch_up_bridged_copies(state, &presenter_current_frame->info, false);
+            // Before it is queued: from then on the presenter rewrites it.
+            update_bridged_copy_deferral(state, &presenter_current_frame->info);
             result = enqueue_presenter_pair(
                 state,
                 presenter_first_frame,
@@ -25288,6 +25292,9 @@ XrResult layer_end_frame_impl(
             }
         } else if (presenter_first_frame) {
             catch_up_bridged_copies(state, &presenter_first_frame->info, false); // 0006
+            if (rewritten) {
+                update_bridged_copy_deferral(state, &presenter_first_frame->info);
+            }
             auto request = enqueue_presenter_submission(
                 state,
                 presenter_first_frame,
@@ -25429,21 +25436,12 @@ XrResult layer_end_frame_impl(
     // the private swapchains, or it did not; the next releases copy into the
     // runtime's images accordingly. A frame that ends up passed through
     // instead catches them up before it goes down (catch_up_bridged_copies).
-    {
-        const bool rewritten = prepared.kind == PreparedGenerationKind::prime ||
-            pair_ready;
-        const XrFrameEndInfo* output = nullptr;
-        if (rewritten) {
-            if (use_continuous_presenter) {
-                output = presenter_current_frame
-                    ? &presenter_current_frame->info
-                    : presenter_first_frame ? &presenter_first_frame->info
-                                            : nullptr;
-            } else {
-                output = pair_ready ? &current_generated.info
-                                    : submitted_end_info;
-            }
-        }
+    // A frame queued for the presenter was asked before that.
+    if (!use_continuous_presenter || !rewritten || !presenter_first_frame) {
+        const XrFrameEndInfo* const output = use_continuous_presenter || !rewritten
+            ? nullptr
+            : pair_ready ? &current_generated.info
+                         : submitted_end_info;
         update_bridged_copy_deferral(
             state, output != end_info ? output : nullptr);
     }
