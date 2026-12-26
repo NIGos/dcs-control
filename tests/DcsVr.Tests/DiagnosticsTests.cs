@@ -248,6 +248,17 @@ static class DiagnosticsTests
             // The diagnostic report (WriteReport) uses the same redactor.
             Require(Diagnostics.Redactor("pilot", @"C:\Users\pilot", "RIG-01")("folder " + layers) == "folder " + layers.Replace(sid, "<sid>"), "report redactor");
         });
+        Test("Diagnostic package: the in-flight switches come from the layer log of the last start, also when it is PupilShift.<pid>.log", () =>
+        {
+            var older = Make("diag-pid/managed/profiles/p1/pupilshift/PupilShift.log", "16:31:00.000 hotkey: correction OFF\n"); File.SetLastWriteTimeUtc(older, DateTime.UtcNow.AddMinutes(-30));
+            Make("diag-pid/managed/profiles/p1/pupilshift/PupilShift.4242.log", "17:02:00.000 hotkey: correction ON\n");
+            var zip = Path.Combine(root, "diag-pid/package.zip");
+            Diagnostics.CreatePackage(new(Path.Combine(root, "diag-pid/state"), Path.Combine(root, "diag-pid/managed/profiles/p1"), null, null, RuntimeKind.Pimax, Path.Combine(root, "diag-pid/local"), Path.Combine(root, "diag-pid/roaming")), "{}", zip);
+            using var archive = System.IO.Compression.ZipFile.OpenRead(zip);
+            using var reader = new StreamReader(archive.GetEntry("summary.txt")!.Open()); var summary = reader.ReadToEnd();
+            Require(summary.Contains("[PupilShift.4242.log] 17:02:00.000 hotkey: correction ON") && !summary.Contains("16:31:00.000"), summary);
+            Require(archive.Entries.Count(e => e.FullName == "dcs-control/applied-profile/pupilshift/PupilShift.4242.log") == 1, "once in the package");
+        });
         Test("The diagnostic package keeps the key logs whatever the size of the others: each kind has its share, and only the newest 2 OFXR flight logs go in", () =>
         {
             var options = Make("diag-budget/Saved Games/DCS/Config/options.lua", "options = { }");

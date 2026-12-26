@@ -256,12 +256,12 @@ public static partial class Diagnostics
             var roaming = sources.RoamingAppData ?? Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
             var savedGamesRoot = sources.OptionsPath is { } o ? Path.GetDirectoryName(Path.GetDirectoryName(Path.GetFullPath(o))) : null;
             var quadViewsLog = Path.Combine(local, "Quad-Views-Foveated", "Quad-Views-Foveated.log");
-            var pupilLog = sources.ManagedProfile is null ? null : Path.Combine(sources.ManagedProfile, PupilShiftStatus.FolderName, PupilShiftStatus.LogName);
+            var pupilLog = sources.ManagedProfile is null ? null : PupilShiftStatus.LogFile(Path.Combine(sources.ManagedProfile, PupilShiftStatus.FolderName));
             Text("summary.txt", "DCS Control", Summary(headset, ToggleLines(
             [
                 ("DcsQvCull.prev.log", savedGamesRoot is null ? null : Path.Combine(savedGamesRoot, "Scripts", "DcsQvCull", "DcsQvCull.prev.log")),
                 ("DcsQvCull.log", savedGamesRoot is null ? null : Path.Combine(savedGamesRoot, "Scripts", "DcsQvCull", "DcsQvCull.log")),
-                ("PupilShift.log", pupilLog),
+                (pupilLog is null ? PupilShiftStatus.LogName : Path.GetFileName(pupilLog), pupilLog),
                 ("Quad-Views-Foveated.log", quadViewsLog),
             ]), ranTable, ofxrSession));
 
@@ -275,7 +275,7 @@ public static partial class Diagnostics
                 File_("dcs/Scripts/DcsQvCull/DcsQvCull.log", Path.Combine(savedGamesRoot, "Scripts", "DcsQvCull", "DcsQvCull.log"), kind: "key");
             }
             if (sources.StateRoot is { } keyState) File_("dcs-control/app.log", Path.Combine(keyState, "app.log"), kind: "key");
-            File_("dcs-control/applied-profile/" + PupilShiftStatus.FolderName + "/" + PupilShiftStatus.LogName, pupilLog, kind: "key");
+            File_("dcs-control/applied-profile/" + PupilShiftStatus.FolderName + "/" + (pupilLog is null ? PupilShiftStatus.LogName : Path.GetFileName(pupilLog)), pupilLog, kind: "key");
             File_("quad-views/Quad-Views-Foveated.log", quadViewsLog, kind: "key");
             if (savedGamesRoot is not null) File_("dcs/" + Path.Combine(cpuOpt, ConfigurationWriters.CpuOptLog).Replace('\\', '/'), Path.Combine(savedGamesRoot, cpuOpt, ConfigurationWriters.CpuOptLog), kind: "key");
 
