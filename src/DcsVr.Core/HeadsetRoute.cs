@@ -51,7 +51,8 @@ public static class HeadsetRoute
     public static VrProfile WithQuest3Focus(VrProfile profile) => profile with
     {
         FoveaSource = FoveaSource.Profile, Gaze = GazeMode.Fixed,
-        FoveaWidth = 0.55, FoveaHeight = 0.75, PeripheralScale = 0.40, QuadFocusScale = 1.0, QuadEdgeBlend = 0.2
+        FoveaWidth = 0.55, FoveaHeight = 0.75, PeripheralScale = 0.40, QuadFocusScale = 1.0, QuadEdgeBlend = 0.2,
+        QuadVerticalOffset = 0, QuadHorizontalOffset = 0
     };
 
     /// <summary>
@@ -62,7 +63,8 @@ public static class HeadsetRoute
     public static VrProfile WithQuestProFocus(VrProfile profile) => profile with
     {
         QuestPro = true, FoveaSource = FoveaSource.Profile, Gaze = GazeMode.EyeTracked,
-        FoveaWidth = 0.50, FoveaHeight = 0.50, PeripheralScale = 0.40, QuadFocusScale = 1.0, QuadEdgeBlend = 0.2
+        FoveaWidth = 0.50, FoveaHeight = 0.50, PeripheralScale = 0.40, QuadFocusScale = 1.0, QuadEdgeBlend = 0.2,
+        QuadVerticalOffset = 0, QuadHorizontalOffset = 0
     };
 
     /// <summary>

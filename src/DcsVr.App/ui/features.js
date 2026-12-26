@@ -67,13 +67,13 @@ const HEADSETS = [['Pimax','Pimax headset','Connected through Pimax Play'],['Sbo
 const routeName = p => HEADSETS.find(h => h[0] === (p.desktop ? 'Desktop' : headsetOf(p)))?.[1] ?? 'Pimax headset';
 // <uses-rules>
 /** Quest 3 starting focus values, the same as C# HeadsetRoute.WithQuest3Focus (fixed focus 0.55 × 0.75, periphery 0.40). */
-const QUEST3_FOCUS = {foveaSource:'Profile', gaze:'Fixed', foveaWidth:.55, foveaHeight:.75, peripheralScale:.4, quadFocusScale:1, quadEdgeBlend:.2};
+const QUEST3_FOCUS = {foveaSource:'Profile', gaze:'Fixed', foveaWidth:.55, foveaHeight:.75, peripheralScale:.4, quadFocusScale:1, quadEdgeBlend:.2, quadVerticalOffset:0, quadHorizontalOffset:0};
 /** Quest 3 refresh rates in Virtual Desktop, the only ones the VD route accepts (C# ProfileValidation.Quest3RefreshHz); its slider snaps to them. */
 const QUEST3_REFRESH = [72, 80, 90, 120];
 /** The Quest 3 rate nearest to hz (144 becomes 120). */
 const questRefresh = (hz, rates = QUEST3_REFRESH) => rates.reduce((best, r) => Math.abs(r - hz) < Math.abs(best - hz) ? r : best);
 /** The same for a Quest Pro (C# HeadsetRoute.WithQuestProFocus, ProfileValidation.QuestProRefreshHz): the focus follows the eyes, 90 Hz at most. */
-const QUESTPRO_FOCUS = {foveaSource:'Profile', gaze:'EyeTracked', foveaWidth:.5, foveaHeight:.5, peripheralScale:.4, quadFocusScale:1, quadEdgeBlend:.2};
+const QUESTPRO_FOCUS = {foveaSource:'Profile', gaze:'EyeTracked', foveaWidth:.5, foveaHeight:.5, peripheralScale:.4, quadFocusScale:1, quadEdgeBlend:.2, quadVerticalOffset:0, quadHorizontalOffset:0};
 const QUESTPRO_REFRESH = [72, 80, 90];
 const questRates = p => p.questPro ? QUESTPRO_REFRESH : QUEST3_REFRESH;
 /** The starting focus values of each route without Pimax Play (C# HeadsetRoute.WithQuest3Focus, WithQuestProFocus, WithMetaLinkFocus, WithSteamVrHeadsetFocus). */

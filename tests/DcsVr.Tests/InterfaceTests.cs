@@ -282,8 +282,10 @@ static class InterfaceTests
             var constants = json.RootElement.GetProperty("constants");
             var kinds = constants.GetProperty("kinds").EnumerateArray().Select(x => x.GetString()).ToArray();
             if (!kinds.SequenceEqual(["function", "function", "function", "function", "function", "object", "object"])) mismatches.Add("the Node-tested rules are not all in <uses-rules> regions: " + string.Join(",", kinds));
-            var quest = JsonData.ProfileNode(HeadsetRoute.WithQuest3Focus(new VrProfile()));
-            var uiFocus = constants.GetProperty("quest3Focus").EnumerateObject().ToArray(); Require(uiFocus.Length == 7, "QUEST3_FOCUS keys: " + uiFocus.Length);
+            // From a focus moved by hand: the position is one of the values a headset starts with.
+            var moved = new VrProfile { QuadVerticalOffset = -.25, QuadHorizontalOffset = -.3 };
+            var quest = JsonData.ProfileNode(HeadsetRoute.WithQuest3Focus(moved));
+            var uiFocus = constants.GetProperty("quest3Focus").EnumerateObject().ToArray(); Require(uiFocus.Length == 9, "QUEST3_FOCUS keys: " + uiFocus.Length);
             foreach (var item in uiFocus)
             {
                 var csValue = quest[item.Name]; var uiValue = item.Value;
@@ -291,12 +293,12 @@ static class InterfaceTests
                 if (!same) mismatches.Add($"QUEST3_FOCUS.{item.Name}: UI={item.Value.GetRawText()} C#={csValue}");
             }
             // Every field HeadsetRoute.WithQuest3Focus changes is in the page's object (the object may not miss one).
-            var csChanged = new[] { "foveaSource", "gaze", "foveaWidth", "foveaHeight", "peripheralScale", "quadFocusScale", "quadEdgeBlend" };
-            var csDefault = JsonData.ProfileNode(new VrProfile());
+            var csChanged = new[] { "foveaSource", "gaze", "foveaWidth", "foveaHeight", "peripheralScale", "quadFocusScale", "quadEdgeBlend", "quadVerticalOffset", "quadHorizontalOffset" };
+            var csDefault = JsonData.ProfileNode(moved);
             foreach (var key in csChanged.Where(k => quest[k]?.ToJsonString() != csDefault[k]?.ToJsonString()))
                 if (!constants.GetProperty("quest3Focus").TryGetProperty(key, out _)) mismatches.Add($"QUEST3_FOCUS lacks {key}, which WithQuest3Focus sets");
             var uiRates = constants.GetProperty("quest3Refresh").EnumerateArray().Select(x => x.GetDouble()).ToArray();
-            var pro = JsonData.ProfileNode(HeadsetRoute.WithQuestProFocus(new VrProfile()));
+            var pro = JsonData.ProfileNode(HeadsetRoute.WithQuestProFocus(moved));
             foreach (var item in constants.GetProperty("questProFocus").EnumerateObject())
                 if (!(item.Value.ValueKind == System.Text.Json.JsonValueKind.String ? item.Value.GetString() == pro[item.Name]?.ToString() : pro[item.Name] is { } n && Math.Abs(item.Value.GetDouble() - (double)n) < 1e-9)) mismatches.Add($"QUESTPRO_FOCUS.{item.Name}: UI={item.Value.GetRawText()} C#={pro[item.Name]}");
             // Link and a SteamVR headset start from the values C# gives them (HeadsetRoute.WithMetaLinkFocus, WithSteamVrHeadsetFocus).
@@ -305,7 +307,7 @@ static class InterfaceTests
                 var given = JsonData.ProfileNode(first);
                 foreach (var item in constants.GetProperty("routeFocus").GetProperty(id).EnumerateObject())
                     if (!(item.Value.ValueKind == System.Text.Json.JsonValueKind.String ? item.Value.GetString() == given[item.Name]?.ToString() : given[item.Name] is { } n && Math.Abs(item.Value.GetDouble() - (double)n) < 1e-9)) mismatches.Add($"ROUTE_FOCUS.{id}.{item.Name}: UI={item.Value.GetRawText()} C#={given[item.Name]}");
-                if (constants.GetProperty("routeFocus").GetProperty(id).EnumerateObject().Count() != 7) mismatches.Add("ROUTE_FOCUS." + id + " misses a value");
+                if (constants.GetProperty("routeFocus").GetProperty(id).EnumerateObject().Count() != 9) mismatches.Add("ROUTE_FOCUS." + id + " misses a value");
             }
             if (!constants.GetProperty("questProRefresh").EnumerateArray().Select(x => x.GetDouble()).SequenceEqual(ProfileValidation.QuestProRefreshHz)) mismatches.Add("QUESTPRO_REFRESH differs from ProfileValidation.QuestProRefreshHz");
             if (!uiRates.SequenceEqual(ProfileValidation.Quest3RefreshHz)) mismatches.Add($"QUEST3_REFRESH: UI={string.Join(",", uiRates)} C#={string.Join(",", ProfileValidation.Quest3RefreshHz)}");
