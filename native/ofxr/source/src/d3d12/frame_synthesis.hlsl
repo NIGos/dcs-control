@@ -3221,6 +3221,59 @@ uint head_between(float2 from, float2 to) {
     return state;
 }
 
+// Geometry fixed to the head, at `at` in the current frame's tangents: the pixel that shows it in the previous frame.
+float2 head_older_pixel(float2 at) {
+    float4 back = PreviousMappings[ViewIndex].TargetToSourceRotation;
+    return head_pixel(rotate_by_quaternion(float4(-back.xyz, back.w), rotate_by_quaternion(GameMotionRect, head_ray(at))));
+}
+
+// The glass inside the monocle's rim is darker towards the rim: a shade fixed to the head, over a scene that is not. The
+// frame that shows the scene at a pixel has it under another part of the glass than this image does. How much light the
+// glass leaves at `at` (a place in the current frame's tangents), against the place a head's turn further in: the two
+// frames show one piece of the scene through both. `older`: the frame that shows it at `at` is the previous one.
+// 0 where the rim is between the two places, or on the other one.
+float head_shade(float2 at, bool older) {
+    float2 pixel = at, other = at;
+    [branch] if (older) {
+        pixel = head_older_pixel(at);
+        other = pixel;
+    } else {
+        other = head_pixel(rotate_by_quaternion(float4(-GameMotionRect.xyz, GameMotionRect.w),
+            rotate_by_quaternion(PreviousMappings[ViewIndex].TargetToSourceRotation, head_ray(at))));
+    }
+    float result = 0.0;
+    [branch] if (head_state(at) != 2u && head_state(other) == 0u && head_between(at, other) == 0u) {
+        static const float2 taps[5] = {
+            float2(0.0, 0.0), float2(2.0, 0.0), float2(-2.0, 0.0), float2(0.0, 2.0), float2(0.0, -2.0)};
+        float here = 0.0, there = 0.0;
+        [unroll] for (uint tap = 0; tap < 5; ++tap) {
+            CameraSample current = sample_current_target(pixel + taps[tap], Slice, ViewIndex);
+            CameraSample before = sample_previous_target(pixel + taps[tap], Slice, ViewIndex);
+            if (current.valid >= 0.5 && before.valid >= 0.5) {
+                here += dot(older ? before.color.rgb : current.color.rgb, 1.0);
+                there += dot(older ? current.color.rgb : before.color.rgb, 1.0);
+            }
+        }
+        result = there > 1.0e-3 ? (here + 1.0e-3) / (there + 1.0e-3) : 0.0;
+    }
+    return result;
+}
+
+// The shade at `at` by both ways round (x: the previous frame there, y: the current one): near the rim one of them looks
+// through the rim.
+float2 head_shades(float2 at) {
+    return float2(head_shade(at, true), head_shade(at, false));
+}
+
+// What takes the shade `had` to the shade `wanted`; 1 where they are not known the same way round. Known both ways: the
+// one held against more light, whose other place is further from the rim.
+float head_shade_gain(float2 wanted, float2 had) {
+    bool first = wanted.x > 0.0 && had.x > 0.0;
+    bool second = wanted.y > 0.0 && had.y > 0.0;
+    float2 gain = clamp(wanted / max(had, 1.0e-3), 0.25, 4.0);
+    return first && (!second || wanted.x + had.x <= wanted.y + had.y) ? gain.x : (second ? gain.y : 1.0);
+}
+
 float4 HeadMeshPS(FullscreenVertex input) : SV_Target {
     float2 pixel = float2(uint2(input.position.xy));
     float3 ray = head_ray(pixel);
@@ -3236,6 +3289,14 @@ float4 HeadMeshPS(FullscreenVertex input) : SV_Target {
     uint passed_current = head_between(drawn, pixel);
     uint passed_older = head_between(drawn, previous);
     uint here = max(max(head_state(pixel), max(head_state(drawn), head_state(previous))), max(passed_current, passed_older));
+    // And as far again beyond them, and a cell around: the composition mixes the glass's shade of both frames there.
+    [branch] if (here == 0u) {
+        float2 span = previous - pixel;
+        float cell = float(4u << ((SynthesisFlags >> 6) & 3u));
+        here = max(head_between(pixel, pixel - span), head_between(previous, previous + span));
+        here = max(here, max(max(head_state(pixel + float2(cell, 0.0)), head_state(pixel - float2(cell, 0.0))),
+            max(head_state(pixel + float2(0.0, cell)), head_state(pixel - float2(0.0, cell)))));
+    }
     if (!usable || here == 0u) {
         discard;
     }
@@ -3248,6 +3309,9 @@ float4 HeadMeshPS(FullscreenVertex input) : SV_Target {
         CameraSample older = sample_previous_target(pixel, Slice, ViewIndex);
         float free_current = 1.0 - head_cover(pixel);
         float free_older = older.valid >= 0.5 ? 1.0 - head_cover(previous) : 0.0;
+        float2 shade = head_shades(drawn);
+        current.color.rgb *= head_shade_gain(shade, head_shades(pixel));
+        older.color.rgb *= head_shade_gain(shade, head_shades(previous));
         // Free in both: their mix where they agree, the nearer frame alone
         // where they do not (what moves by itself: never doubled).
         float agree = saturate(2.0 - head_error(current.color, older.color) * 16.0);

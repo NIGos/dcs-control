@@ -202,7 +202,7 @@ costs one load.
 
 ## Open
 
-The turned views have flown; the last form, with the head left alone, has not.
+The turned views have flown, and the last form, with the head left alone, too (round `20261226-2216`).
 
 - What NVIDIA's optical flow makes of the larger steps between two frames. The offline test has known motion.
 - When the panel really lights up after the hand-over (0 to 24 ms). Decides how good the forecast is, not whether it is

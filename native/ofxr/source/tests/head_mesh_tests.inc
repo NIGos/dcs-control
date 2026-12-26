@@ -25,6 +25,7 @@ struct HeadMeshCase {
     float ahead{};             // "Fast head-turn compensation": the last frame's views turned this far ahead of the head,
     float ahead_before{};      // and the frames before it: the ring stands beside the middle of the view by it
     float glass{1.0F};         // what the glass inside the ring leaves of the light behind it
+    float shade{};             // and how much more it takes right at the ring, less and less to nothing 0.12 inside it
 };
 
 struct HeadMeshRun {
@@ -32,7 +33,7 @@ struct HeadMeshRun {
     std::vector<std::uint8_t> current;
     std::array<float, 2> display_degrees{}; // of the last pair's outputs
     float current_degrees{};
-    float ahead{}, glass{1.0F};
+    float ahead{}, glass{1.0F}, shade{};
     std::uint64_t head_pixels{}, beyond_pixels{}, views{};
 };
 
@@ -77,9 +78,16 @@ bool head_glass(float tx, float ty) {
     return std::sqrt((tx - 0.03F) * (tx - 0.03F) + ty * ty * 1.2F) < 0.30F;
 }
 
+// What the glass leaves there: darker towards the ring, as the AH-64D's.
+float head_light(float tx, float ty, float glass, float shade) {
+    if (!head_glass(tx, ty)) return 1.0F;
+    const float inside = std::clamp((0.265F - std::sqrt((tx - 0.03F) * (tx - 0.03F) + ty * ty * 1.2F)) / 0.12F, 0.0F, 1.0F);
+    return glass * (1.0F - shade * (1.0F - inside) * (1.0F - inside));
+}
+
 // One eye image pair (both eyes alike): the scene from a head at `degrees`,
 // with the ring where a head at `ring_degrees` has it.
-std::vector<std::uint8_t> head_image(float degrees, float ring_degrees, bool ring, float glass = 1.0F) {
+std::vector<std::uint8_t> head_image(float degrees, float ring_degrees, bool ring, float glass = 1.0F, float shade = 0.0F) {
     std::vector<std::uint8_t> image(static_cast<std::size_t>(kHeadWidth) * kHeadHeight * 4U, 255);
     const float c = std::cos(head_rad(degrees)), s = std::sin(head_rad(degrees));
     const float turn = head_rad(degrees - ring_degrees);
@@ -92,7 +100,7 @@ std::vector<std::uint8_t> head_image(float degrees, float ring_degrees, bool rin
             const auto scene = head_scene(c * tx - s, ty, -s * tx - c);
             const float hx = rc * tx - rs, hz = -rs * tx - rc;
             const float cover = ring && hz < 0.0F ? head_ring(hx / -hz, ty / -hz) : 0.0F;
-            const float light = glass < 1.0F && hz < 0.0F && head_glass(hx / -hz, ty / -hz) ? glass : 1.0F;
+            const float light = glass < 1.0F && hz < 0.0F ? head_light(hx / -hz, ty / -hz, glass, shade) : 1.0F;
             for (std::size_t i = 0; i < 3; ++i) {
                 const float value = scene[i] * light * (1.0F - cover) + (kHeadRingValue + 0.01F * i) * cover;
                 image[(static_cast<std::size_t>(y) * kHeadWidth + x) * 4U + i] =
@@ -204,7 +212,7 @@ HeadMeshRun head_run(Gpu& gpu, const HeadMeshCase& test,
         const float head = test.step_degrees * (n - test.pairs);
         const float degrees = head + ahead;
         const UINT source = static_cast<UINT>(n) % 2U;
-        hud_upload(gpu, sources[source].Get(), head_image(degrees, head, test.ring, test.glass), kHeadWidth * 4U,
+        hud_upload(gpu, sources[source].Get(), head_image(degrees, head, test.ring, test.glass, test.shade), kHeadWidth * 4U,
             D3D12_RESOURCE_STATE_RENDER_TARGET);
         xrfg::D3D12HistoryCaptureTicket ticket{};
         xrfg::D3D12FrameSynthesisTicket output{};
@@ -241,6 +249,7 @@ HeadMeshRun head_run(Gpu& gpu, const HeadMeshCase& test,
         run.current_degrees = degrees;
         run.ahead = ahead;
         run.glass = test.glass;
+        run.shade = test.shade;
         require_hresult(synth.submit_pair(ticket, views, views, 0, 0, &output, std::nullopt, {}, false, at[0],
                             test.triple ? std::optional<xrfg::D3D12ExtraSynthetic>(xrfg::D3D12ExtraSynthetic{1, at[1]})
                                         : std::nullopt),
@@ -263,8 +272,8 @@ HeadMeshRun head_run(Gpu& gpu, const HeadMeshCase& test,
 // current frame's pose, so its scene is that frame's; the ring stands where a
 // head at the display pose has it. Not the strip the previous frame misses.
 HeadMeshError head_error(const HeadMeshRun& run, std::size_t which, float step_degrees) {
-    const auto truth = head_image(run.current_degrees, run.display_degrees[which], true, run.glass);
-    const auto bare = head_image(run.current_degrees, run.display_degrees[which], false, run.glass);
+    const auto truth = head_image(run.current_degrees, run.display_degrees[which], true, run.glass, run.shade);
+    const auto bare = head_image(run.current_degrees, run.display_degrees[which], false, run.glass, run.shade);
     const UINT margin = 8U + static_cast<UINT>(head_rad(std::abs(step_degrees)) * kHeadWidth / (2.0F * kHeadTanX) * 1.6F);
     HeadMeshError error;
     std::size_t ring = 0, torn = 0, ghosts = 0, beside = 0;
@@ -307,6 +316,9 @@ void head_dump(const HeadMeshRun& run, std::size_t which, const char* name) {
     if (getenv_s(&length, folder, "XRFG_TEST_HEAD_MESH_DUMP") != 0 || length == 0) return;
     std::ofstream file(std::filesystem::path(folder) / (std::string(name) + ".rgba"), std::ios::binary);
     file.write(reinterpret_cast<const char*>(run.synthetic[which].data()), kHeadWidth * kHeadHeight * 4);
+    const auto truth = head_image(run.current_degrees, run.display_degrees[which], true, run.glass, run.shade);
+    std::ofstream expected(std::filesystem::path(folder) / (std::string(name) + " truth.rgba"), std::ios::binary);
+    expected.write(reinterpret_cast<const char*>(truth.data()), kHeadWidth * kHeadHeight * 4);
 }
 
 void test_head_mesh_with(Gpu& gpu, xrfg::D3D12OpticalFlowBackend backend, const char* name) {
@@ -351,14 +363,17 @@ void test_head_mesh_with(Gpu& gpu, xrfg::D3D12OpticalFlowBackend backend, const 
     struct Turned {
         float step, ahead, before;
         const char* name;
+        float shade{};
     };
     for (const Turned& turned : {Turned{3.0F, 0.0F, 0.0F, "glass"}, Turned{3.0F, 4.0F, 2.5F, "turned ahead"},
-             Turned{3.0F, 1.0F, 4.0F, "turned ahead less"}, Turned{-3.0F, -5.0F, -2.0F, "turned ahead, other way"}}) {
+             Turned{3.0F, 1.0F, 4.0F, "turned ahead less"}, Turned{-3.0F, -5.0F, -2.0F, "turned ahead, other way"},
+             Turned{3.0F, 0.0F, 0.0F, "shaded glass", 0.65F}, Turned{-3.0F, -4.0F, -2.5F, "shaded glass, ahead", 0.65F}}) {
         HeadMeshCase glass;
         glass.step_degrees = turned.step;
         glass.ahead = turned.ahead;
         glass.ahead_before = turned.before;
         glass.glass = 0.75F;
+        glass.shade = turned.shade;
         glass.quality = 0U;
         const float span = turned.step + turned.ahead - turned.before;
         const auto without = head_error(head_run(gpu, glass, backend), 0, span);
@@ -370,6 +385,8 @@ void test_head_mesh_with(Gpu& gpu, xrfg::D3D12OpticalFlowBackend backend, const 
         std::cout << "head mesh: without the key torn " << without.torn << ", ghosts " << without.ghosts << ", beside " << without.beside << '\n';
         require(e.torn < 0.5 && e.ghosts < 0.5, "head mesh: behind glass or turned ahead the ring is torn or doubled");
         require(e.beside < without.beside, "head mesh: the scene beside the ring got worse");
+        // The one frame that shows the scene there, under another part of the glass: 0.84 and 0.98 codes, blocks at the ring.
+        require(turned.shade == 0.0F || e.beside < 0.7, "head mesh: the glass's shade is not the one at its place in this image");
     }
     // Without display poses: where the current frame has it, as its symbols.
     HeadMeshCase unposed;

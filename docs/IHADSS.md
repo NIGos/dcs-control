@@ -114,6 +114,12 @@ blocks came back there in fast turns. The pass now takes the scene behind the ri
 on the same side of the rim. With Fast head-turn compensation it also knows how each frame's views were turned. Tested with
 known motion, glass and turned views on the GPU: 0.4 % of the pixels torn at most, 0.1 % doubled.
 
+**Its shade.** The glass gets darker towards the rim. That shade turns with the head, the scene behind it does not, so the
+real frame that shows the scene had it under another part of the glass: small steps, a cell each, stayed beside the rim in
+fast turns (round `20261226-2216`, with Fast head-turn compensation on and off). The two real frames show one piece of the
+scene through two places of the glass; their ratio gives the shade, and the pass takes each pixel to the shade of its own
+place. Tested with a glass like it: the mean error beside the rim 0.84 and 0.98 codes before, 0.55 and 0.59 after.
+
 Left as it is: head-fixed geometry further away than the limit (flight log, `cockpit_mask` result=28, b counts cockpit pixels up to twice the limit).
 
 The limit is a depth, not a speed: how far the head turns between two real frames does not decide what is marked. Tested
