@@ -102,10 +102,8 @@ $manifest | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $previ
 $upgradeChecked=$true
 & $cli app-install --source $previousRelease --destination $installRoot
 if($LASTEXITCODE -ne 0){throw 'Previous release installation fixture failed.'}
-foreach($attempt in 1..2){
-    & $cli app-install --source $releaseRoot --destination $installRoot
-    if($LASTEXITCODE -ne 0){throw 'Application install/update fixture failed.'}
-}
+& $cli app-install --source $releaseRoot --destination $installRoot
+if($LASTEXITCODE -ne 0){throw 'Application install/update fixture failed.'}
 if(Test-Path -LiteralPath (Join-Path $installRoot 'files/packages/CustomHeadset-1.3.0-Pimax-UI.zip')){throw 'Upgrade retained the obsolete bundled Sboys archive.'}
 # The upgrade from the latest published release ($latestPublished: the one line in scripts/release-fixtures.ps1, changed
 # after each release is published), with the state it leaves: a profile applied by its own CLI (its record of originals,
@@ -206,15 +204,13 @@ $installedCli=Join-Path $installRoot 'files/DcsVr.Cli.exe'
 if($LASTEXITCODE -ne 0){throw 'Installed self-contained CLI failed.'}
 $start=[Diagnostics.ProcessStartInfo]::new((Join-Path $installRoot 'DcsControl.exe'))
 $start.UseShellExecute=$false; $start.CreateNoWindow=$true
-$start.ArgumentList.Add('--web-smoke');$start.ArgumentList.Add((Join-Path $fixtureRoot 'gui'))
-if ($neuralFile) { $start.Environment['DCSVR_TEST_NEURAL_PATH'] = $neuralFile }
+# The installed app: its pages, pictures and manual, without a window. The whole check ran on this package when
+# build-release.ps1 made it (its interface-checks.json); the installer's copies are the package's files by their hashes.
+$start.ArgumentList.Add('--web-smoke');$start.ArgumentList.Add((Join-Path $fixtureRoot 'gui')); $start.Environment['DCSVR_SMOKE_INSTALLED']='1'
 $gui=[Diagnostics.Process]::Start($start)
 if(-not $gui.WaitForExit(120000)){$gui.Kill($true);throw 'Offscreen GUI smoke timed out.'}
 if($gui.ExitCode -ne 0){throw 'Installed GUI offscreen smoke failed.'}
 $gui.Dispose()
-# Every view the verification listed must exist (the list says how many).
-$guiRenders=@(Get-Content -LiteralPath (Join-Path $fixtureRoot 'gui-renders.json') -Raw | ConvertFrom-Json)
-if($guiRenders.Count -eq 0 -or @($guiRenders | Where-Object { -not (Test-Path -LiteralPath $_.path) -and -not (Test-Path -LiteralPath (Join-Path $fixtureRoot (Split-Path -Leaf $_.path))) }).Count){throw 'Missing offscreen GUI view.'}
 $guiChecks=Get-Content -LiteralPath (Join-Path $fixtureRoot 'gui-checks.json') -Raw | ConvertFrom-Json
 if(-not $guiChecks.passed -or $guiChecks.count -le 0){throw 'Installed WebView2 control and bridge verification failed.'}
 # Exercise the actual packaged service against isolated game/runtime fixtures.
@@ -319,22 +315,22 @@ if($LASTEXITCODE -ne 0){throw 'Application uninstall fixture failed.'}
 if((Test-Path -LiteralPath (Join-Path $installRoot 'DcsControl.exe')) -or (Test-Path -LiteralPath (Join-Path $installRoot 'files/DcsControl.exe'))){throw 'Owned application executable was not removed.'}
 if([IO.File]::ReadAllText($notes) -ne 'Retain this unowned file.'){throw 'User file was changed.'}
 # The setup as a pilot's double-click or the app's updater runs it (--quiet: no window), into this fixture with scratch
-# Start menu and desktop folders and a scratch Apps & features key, twice (the second run updates in place), then
+# Start menu and desktop folders and a scratch Apps & features key, over the latest published release, then
 # uninstalled the way Apps & features does it. The pilot's own installation, shortcuts and registry entry are never touched.
 $setupExe=Join-Path $workspaceRoot "artifacts/release/DcsControl-$version-Setup.exe"
 $setupRoot=Join-Path $fixtureRoot 'setup-install'; $setupMenu=Join-Path $fixtureRoot 'setup-start-menu'; $setupDesktop=Join-Path $fixtureRoot 'setup-desktop'
 $setupKeyRoot='HKCU:\Software\DcsControl-ReleaseTest'; $setupKey="$setupKeyRoot\Uninstall\DcsControl"
 $setupTemps=@(Get-ChildItem -LiteralPath ([IO.Path]::GetTempPath()) -Directory -Filter 'DcsControl-Setup-*' -ErrorAction SilentlyContinue).Count
 try{
-    foreach($attempt in 1..2){
-        $setupStart=[Diagnostics.ProcessStartInfo]::new($setupExe); $setupStart.UseShellExecute=$false
-        foreach($argument in @('--quiet','--no-launch','--skip-prerequisites','--destination',$setupRoot,'--start-menu',$setupMenu,'--desktop',$setupDesktop,'--uninstall-key',$setupKey)){$setupStart.ArgumentList.Add($argument)}
-        if($attempt -eq 2){$setupStart.ArgumentList.Add('--update')}
-        $setupProcess=[Diagnostics.Process]::Start($setupStart)
-        if(-not $setupProcess.WaitForExit(600000)){$setupProcess.Kill($true);throw 'Setup timed out.'}
-        if($setupProcess.ExitCode -ne 0){throw "Setup failed ($($setupProcess.ExitCode)): $(Get-Content -LiteralPath (Join-Path ([IO.Path]::GetTempPath()) 'DcsControl-Setup.log') -Raw)"}
-        $setupProcess.Dispose()
-    }
+    # That release is installed by its own installer, as its setup does; the setup then updates it as the app's updater asks.
+    & "$env:SystemRoot/System32/WindowsPowerShell/v1.0/powershell.exe" -NoProfile -ExecutionPolicy Bypass -File (Join-Path $latestRelease 'files/scripts/installer.ps1') -Action Install -Destination $setupRoot -DesktopShortcut -StartMenuFolder $setupMenu -DesktopFolder $setupDesktop -UninstallKey $setupKey
+    if($LASTEXITCODE -ne 0 -or (Get-Content -LiteralPath (Join-Path $setupRoot 'installation.json') -Raw | ConvertFrom-Json).version -ne $latestPublished){throw "The installer of $latestPublished did not install it for the setup's update."}
+    $setupStart=[Diagnostics.ProcessStartInfo]::new($setupExe); $setupStart.UseShellExecute=$false
+    foreach($argument in @('--update','--quiet','--no-launch','--skip-prerequisites','--destination',$setupRoot,'--start-menu',$setupMenu,'--desktop',$setupDesktop,'--uninstall-key',$setupKey)){$setupStart.ArgumentList.Add($argument)}
+    $setupProcess=[Diagnostics.Process]::Start($setupStart)
+    if(-not $setupProcess.WaitForExit(600000)){$setupProcess.Kill($true);throw 'Setup timed out.'}
+    if($setupProcess.ExitCode -ne 0){throw "Setup failed ($($setupProcess.ExitCode)): $(Get-Content -LiteralPath (Join-Path ([IO.Path]::GetTempPath()) 'DcsControl-Setup.log') -Raw)"}
+    $setupProcess.Dispose()
     $setupFull=[IO.Path]::GetFullPath($setupRoot).TrimEnd('\')
     $ledger=Get-Content -LiteralPath (Join-Path $setupRoot 'installation.json') -Raw | ConvertFrom-Json
     if($ledger.version -ne $version -or -not (Test-Path -LiteralPath (Join-Path $setupRoot 'files/DcsControl.exe'))){throw 'The setup did not install this release.'}

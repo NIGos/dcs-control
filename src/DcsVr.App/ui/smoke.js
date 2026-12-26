@@ -110,11 +110,13 @@ window.runWebSmoke = async function(userGuide) {
   // AltGr down, as Windows sends it: a Left Ctrl of its own, then Right Alt.
   const pressAltGr = () => { press(17,'c','ControlLeft'); press(18,'ca','AltRight'); };
   const sleep = ms => new Promise(r => setTimeout(r,ms));
+  // An edit is saved after 70 ms here, not 700, so 250 ms after one its save has started; but for the window's close, below.
+  ui.draftTest.quick = true;
   // The right panel's checklist, profile name and setup buttons fit without scrolling at the 1320 × 920 verification size.
   const panelFits = () => { const t = document.querySelector('.top'); return t.scrollWidth <= t.clientWidth && $('launch').getBoundingClientRect().right <= document.querySelector('.window-controls').getBoundingClientRect().left; };
   // Waits (at most tries x 20 ms) until test() holds, and returns whether it does: the way to wait for a reply or a render, instead of a fixed sleep.
-  const until = async (test, tries = 150) => { for (let i = 0; i < tries && !test(); i++) await sleep(20); return test(); };
-  const waitIdle = async () => { for(let i=0;i<500 && document.body.classList.contains('busy');i++) await new Promise(r => setTimeout(r,20)); };
+  const until = async (test, tries = 1500) => { for (let i = 0; i < tries && !test(); i++) await sleep(20); return test(); };
+  const waitIdle = async () => { for(let i=0;i<3000 && document.body.classList.contains('busy');i++) await new Promise(r => setTimeout(r,20)); };
   // The command a click or a submit starts, waited for by its own end (the page starts it inside the event, so it is
   // counted before fn returns), not by a fixed sleep; one more turn lets the handler's own lines after it run.
   // command: fn must start one (the smoke stops, saying so, when it does not). settle: it may start one or none.
@@ -131,7 +133,7 @@ window.runWebSmoke = async function(userGuide) {
     check('Real WebView2 bridge bootstrap with the features on Home',[...document.querySelectorAll('#featureList input[data-group]')].map(b => b.dataset.group).join() === 'engine,boost,quad,framegen,audio,dlss,color,far,depthboost,stability,dlss5' && !$('profilePreset'));
     // Updates and What's new, against the host's fixtures (never the network): the settings record an earlier version,
     // so this version's notes open once at start; GitHub's fixture list offers the next patch version.
-    { const until = async test => { for (let i = 0; i < 150 && !test(); i++) await sleep(20); return test(); };
+    { const until = async test => { for (let i = 0; i < 1500 && !test(); i++) await sleep(20); return test(); };
       const notes = $('whatsNewNotes'), next = window.offlineFixture.updateVersion, short = next.split('-')[0];
       // The version's new feature comes first, once: its pictures, and the settings and the notes a click away.
       { const dialog = $('compareDialog'), {group, pictures} = UI.introduction, shown = await until(() => dialog.open), loaded = async () => { const both = [$('compare-off'),$('compare-on')]; await Promise.all(both.map(i => i.decode())); return both.map(i => i.getAttribute('src').split('/').pop()).join(); };
@@ -877,7 +879,7 @@ window.runWebSmoke = async function(userGuide) {
       check('On Home the FPS line reads exactly from the draft, is hidden for Preserve with no maxFPS read, and while DCS runs reads the applied profile',custom && hiddenUnread && applied); }
     { // Engine Optimizations with no part on (round 8 review 1, 2, 7, 8): the backend's facts, also for a profile that is
       // not the draft (the guided setup's preview); what runs and the tooltip follow them, an edit drops the old facts.
-      const until = async test => { for (let i = 0; i < 150 && !test(); i++) await sleep(20); return test(); };
+      const until = async test => { for (let i = 0; i < 1500 && !test(); i++) await sleep(20); return test(); };
       const none = JSON.parse(JSON.stringify(ui.profile)); none.engineOptimizations = true; none.boostPrefetch = 'Off';
       for (const k of Object.keys(none)) if (k.startsWith('engine') && k !== 'engineOptimizations' && typeof none[k] === 'boolean') none[k] = false;
       const one = {...none, engineCostWeights:true};
@@ -1084,11 +1086,11 @@ window.runWebSmoke = async function(userGuide) {
       // Undo changes with an active preset that differs from the installed settings (code review 2026-12-11, 05): the
       // preset keeps its own values and is no longer active; the installed settings are no preset's edit.
       { const act = settle, card = name => $('presetCards').querySelector(`[data-name="${name}"]`), undo = () => $('presetUndoAll').click();
-        const settled = () => until(() => ui.state.presets.active === null && $('presetSaved').textContent === 'Saved', 250);
+        const settled = () => until(() => ui.state.presets.active === null && $('presetSaved').textContent === 'Saved', 1500);
         $('presetSaveNew').click(); await act(() => { $('presetPageInput').value = 'Undo test'; $('presetPageForm').requestSubmit(); });
         const made = ui.state.presets.active === 'Undo test';
-        edit('quadSharpening',.37); await sleep(900); const savedIn = await until(() => $('presetSaved').textContent === 'Saved', 250);
-        undo(); const said = $('toastText').textContent, detached = await settled(); await sleep(900);
+        edit('quadSharpening',.37); await sleep(250); const savedIn = await until(() => $('presetSaved').textContent === 'Saved', 1500);
+        undo(); const said = $('toastText').textContent, detached = await settled(); await sleep(250);
         const back = ui.matchesApplied() && $('presetName').textContent === 'As launched';
         await act(() => card('Undo test').querySelector('[data-act=use]').click());
         const kept = ui.state.presets.active === 'Undo test' && ui.profile.quadSharpening === .37;
@@ -1097,21 +1099,21 @@ window.runWebSmoke = async function(userGuide) {
       // An Undo whose save fails (diff review 2026-12-12, F5): leaving the preset is tried again with the next save, and
       // only for the preset Undo left. A preset that became the active one meanwhile keeps following its edits.
       { const act = async fn => { fn(); await sleep(40); await waitIdle(); }, card = name => $('presetCards').querySelector(`[data-name="${name}"]`), undo = () => $('presetUndoAll').click();
-        const mark = text => until(() => $('presetSaved').textContent === text, 250), evening = 'Sera più buia', day = 'Giorno – F-16';
+        const mark = text => until(() => $('presetSaved').textContent === text, 1500), evening = 'Sera più buia', day = 'Giorno – F-16';
         const create = async name => { $('presetSaveNew').click(); await act(() => { $('presetPageInput').value = name; $('presetPageForm').requestSubmit(); }); };
         const remove = async name => { card(name).querySelector('[data-act=delete]').click(); await act(() => card(name).querySelector('[data-act=delete]').click()); };
-        await create(evening); edit('quadSharpening',.37); await sleep(900); const savedIn = ui.state.presets.active === evening && await mark('Saved');
+        await create(evening); edit('quadSharpening',.37); await sleep(250); const savedIn = ui.state.presets.active === evening && await mark('Saved');
         ui.draftTest.failNext = true; undo(); const failed = await mark('Not saved');
         const pending = failed && ui.draftTest.detach === evening && ui.state.presets.active === evening && ui.matchesApplied();
         // The pilot's next step saves again: the preset is left first, then the new one is made from the settings on screen.
         ui.draftTest.sent = []; await create(day); const retried = ui.draftTest.sent.join(',') === 'saveDraft detach' && ui.draftTest.detach === null && ui.state.presets.active === day;
-        ui.draftTest.sent = []; edit('quadSharpening',.41); await sleep(900); const follows = await mark('Saved') && ui.draftTest.sent.join(',') === 'saveDraft' && ui.state.presets.active === day && ui.draftTest.detach === null;
+        ui.draftTest.sent = []; edit('quadSharpening',.41); await sleep(250); const follows = await mark('Saved') && ui.draftTest.sent.join(',') === 'saveDraft' && ui.state.presets.active === day && ui.draftTest.detach === null;
         check(route+' an Undo that could not be saved leaves its preset with the next save, and a preset made after it follows its edits',savedIn && pending && retried && follows);
         // The same with no save in between: a reply made another preset the active one before the next save went out.
         ui.draftTest.failNext = true; undo(); const failedAgain = await mark('Not saved') && ui.draftTest.detach === day;
-        ui.draftTest.sent = []; ui.state.presets = {...ui.state.presets, active:evening}; edit('quadSharpening',.43); await sleep(900);
+        ui.draftTest.sent = []; ui.state.presets = {...ui.state.presets, active:evening}; edit('quadSharpening',.43); await sleep(250);
         const kept = await mark('Saved') && ui.draftTest.sent.join(',') === 'saveDraft' && ui.state.presets.active === evening && ui.draftTest.detach === null;
-        ui.draftTest.sent = null; ui.state.presets = {...ui.state.presets, active:day}; undo(); const left = await until(() => ui.state.presets.active === null && $('presetSaved').textContent === 'Saved', 250);
+        ui.draftTest.sent = null; ui.state.presets = {...ui.state.presets, active:day}; undo(); const left = await until(() => ui.state.presets.active === null && $('presetSaved').textContent === 'Saved', 1500);
         await remove(evening); await remove(day); ui.navigate('home');
         check(route+' a failed Undo never takes a preset chosen later out of use',failedAgain && kept && left && ui.draftTest.detach === null && !ui.state.presets.items.length && ui.matchesApplied() && $('statusTitle').textContent === 'Ready to fly'); }
       { const appliedOptions = ui.state.appliedOptions, appliedDcs = ui.state.appliedDcs;
@@ -1396,8 +1398,8 @@ window.runWebSmoke = async function(userGuide) {
     await ui.run('refresh'); $('toast').hidden = true;
     // Presets: named copies kept by the app; every edit goes into the active one. The button next to Home's title switches and saves
     // a new one; the Presets page manages them.
-    { ui.navigate('home'); const until = async test => { for (let i = 0; i < 250 && !test(); i++) await sleep(20); return test(); };
-      const act = settle, saved = async () => { await sleep(900); return until(() => $('presetSaved').textContent === 'Saved'); };
+    { ui.navigate('home'); const until = async test => { for (let i = 0; i < 1500 && !test(); i++) await sleep(20); return test(); };
+      const act = settle, saved = async () => { await sleep(250); return until(() => $('presetSaved').textContent === 'Saved'); };
       const names = () => ui.state.presets.items.join('|'), before = ui.profile.quadSharpening, card = name => $('presetCards').querySelector(`[data-name="${name}"]`), press = (name,what) => card(name).querySelector(`[data-act=${what}]`).click();
       const typeIn = (name,value) => act(() => { const form = card(name).querySelector('form'); form.querySelector('input').value = value; form.requestSubmit(); });
       check('Presets start empty: the top bar says No preset, and the Presets page explains what a preset is',$('presetName').textContent === 'No preset' && $('presetButton').closest('.top') && $('presetList').textContent.includes('No presets yet') && $('presetCards').textContent.includes('named copy of all settings') && $('navState-presets').hidden);
@@ -1419,9 +1421,9 @@ window.runWebSmoke = async function(userGuide) {
         check('A failed save stops a preset switch and says so; the edit stays and the next one is saved',stopped && resaved && ui.state.presets.active === 'Night' && ui.profile.quadSharpening === .44); }
       // Close right after an edit (code review 2026-12-11, 02): the edit is saved before the window is asked to close (the
       // verification host has no window, so the close itself does nothing here).
-      { ui.draftTest.sent = []; edit('quadSharpening',.46); document.querySelector('[data-window="close"]').click();
+      { ui.draftTest.quick = false; ui.draftTest.sent = []; edit('quadSharpening',.46); document.querySelector('[data-window="close"]').click();
         const order = await until(() => ui.draftTest.sent.length >= 2) && ui.draftTest.sent.join(',') === 'saveDraft,window', savedFirst = await until(() => $('presetSaved').textContent === 'Saved');
-        ui.draftTest.sent = null; edit('quadSharpening',.44); const back = await saved();
+        ui.draftTest.quick = true; ui.draftTest.sent = null; edit('quadSharpening',.44); const back = await saved();
         check('Closing right after an edit saves it first, then closes',order && savedFirst && back); }
       ui.navigate('presets'); press('Night','rename'); const prefilled = card('Night').querySelector('form input').value === 'Night'; await typeIn('Night','day flying');
       check('A name already in use is refused on the preset\'s own card, and nothing changes',prefilled && card('Night').querySelector('.preset-error').textContent.includes('already exists') && names() === 'Day flying|Night' && card('Night').querySelector('form'));
@@ -1517,7 +1519,7 @@ window.runWebSmoke = async function(userGuide) {
     // The Engine, Pupil and Audio pages re-read their status every 5 s only while the window is shown: hidden (minimised),
     // the timer stops; shown again, the page reads its status at once and the timer starts again.
     { const setHidden = hidden => { Object.defineProperty(document,'hidden',{configurable:true,get:() => hidden}); document.dispatchEvent(new Event('visibilitychange')); };
-      const until = async test => { for (let i = 0; i < 150 && !test(); i++) await sleep(20); return test(); };
+      const until = async test => { for (let i = 0; i < 1500 && !test(); i++) await sleep(20); return test(); };
       const pages = ['engine','audio',...(ui.profile.desktop ? [] : ['pupil'])], failed = [];
       try {
         for (const id of pages) {

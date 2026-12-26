@@ -285,6 +285,8 @@ next to a page's title opens. `UI.manual` in `catalog.js` names the section of e
   `artifacts/release/build-status.json` (`result` is `RUNNING`, `PASS` or `FAIL`, with the step and the message). A
   native build that fails is printed at once, the others go on, and the release fails with all failures in one message;
   while they run, a line every 30 s shows where each one is.
+- The interface check of `build-release.ps1` is the whole one. The release test opens every page and the manual in the
+  installed copy, whose files are the package's by their hashes, and lets the setup update the latest published release.
 - The release test updates from 0.3.0 and from the latest published release. Both packages are fixtures, never
   downloaded by a script: `scripts/release-fixtures.ps1` names them and looks in `DCSC_RELEASE_FIXTURES`, in this
   checkout's `artifacts/release`, then in the main checkout's, so a worktree needs no copy of its own.

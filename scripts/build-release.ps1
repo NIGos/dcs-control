@@ -386,6 +386,15 @@ $demoRoot = Join-Path ([IO.Path]::GetPathRoot($workspaceRoot)) 'DcsVrDemo'
 if (Test-Path -LiteralPath $demoRoot) { Remove-Item -LiteralPath $demoRoot -Recurse -Force }
 New-Item -ItemType Directory -Path $demoRoot -Force | Out-Null
 $renderStart.Environment['DCSVR_SMOKE_DEMO_ROOT'] = $demoRoot
+# With the DLSS 5 file DCS Control saved on this PC, copied into the demo folder, the check also deploys it on both routes
+# (test-release.ps1 checks the installed copy of this package only shortly).
+$savedNeural = Join-Path $env:LOCALAPPDATA 'DcsControl/runtimes/nvngx_dlssnr.dll'
+if (Test-Path -LiteralPath $savedNeural -PathType Leaf) {
+    $demoNeural = Join-Path $demoRoot 'Downloads/nvngx_dlssnr.dll'
+    New-Item -ItemType Directory -Path (Split-Path -Parent $demoNeural) -Force | Out-Null
+    Copy-Item -LiteralPath $savedNeural -Destination $demoNeural
+    $renderStart.Environment['DCSVR_TEST_NEURAL_PATH'] = $demoNeural
+} else { Write-Warning 'The interface check runs without a DLSS 5 file (none saved on this PC).' }
 $renderStart.ArgumentList.Add('--web-smoke'); $renderStart.ArgumentList.Add((Join-Path $renderRoot 'interface'))
 # The demo folder at the drive root goes in every case; a failed render keeps its folder (interface-checks.json says why).
 try {

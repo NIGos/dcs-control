@@ -75,7 +75,7 @@ function sendChangedSoon(keep = false) {
       // A command sent since (Import, Reset, Detect…) replied with newer checks: this reply is for an older draft.
       if (mine === changedGeneration) applyChanged(r);
     }).catch(showError).finally(() => changedInFlight--);
-  }, 250);
+  }, soon(250));
 }
 function applyChanged(r) {
   if (!state || !r || !r.issues) return;
@@ -92,16 +92,18 @@ function saveDraftSoon() {
     if (!profile || invalid.size) return;
     const d = draft(), json = JSON.stringify(d); if (json === savedDraftJson && !draftDetach) return;
     sendDraft(d, json).catch(() => {});
-  }, 700);
+  }, soon(700));
 }
 // draftSaving: the last save on its way (the backend answers them in order), so a flush waits for it. draftDetach: Undo
 // changes went back to the installed settings, which are no preset's edit: the next save leaves the active preset first.
 // It holds the name of the preset to leave and stays after a failed save, so the next save tries again; once that preset
 // is no longer the active one it is dropped, so a preset made active later keeps following its edits.
 // draftTest: the web smoke's hooks (failNext: the next save is refused; sent: the order of saves and window requests, a
-// save that leaves the active preset marked; detach: the preset a pending Undo still has to leave).
+// save that leaves the active preset marked; detach: the preset a pending Undo still has to leave; quick: a tenth of the wait
+// after an edit).
 let draftSaving = null, draftDetach = null;
-const draftTest = {failNext:false, sent:null, get detach() { return draftDetach; }};
+const draftTest = {failNext:false, sent:null, quick:false, get detach() { return draftDetach; }};
+const soon = ms => draftTest.quick ? ms / 10 : ms;
 function sendDraft(d, json) {
   savedDraftJson = json; presetSavedMark('Saving…');
   if (draftDetach && state?.presets?.active !== draftDetach) draftDetach = null;
