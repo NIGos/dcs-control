@@ -77,7 +77,7 @@ size	native/ofxr/source/tests/d3d12_history_tests.cpp	7642	whole upstream file w
 size	native/ofxr/source/tests/foveated_quality.inc	1616	whole upstream file with our changes, or its tests: kept in one piece so that a new upstream version merges (docs/DEVELOPING.md, the three patched layers)
 size	native/ofxr/source/tests/hud_symbology_tests.inc	3691	whole upstream file with our changes, or its tests: kept in one piece so that a new upstream version merges (docs/DEVELOPING.md, the three patched layers)
 size	native/ofxr/source/tests/latency_control_tests.cpp	6210	whole upstream file with our changes, or its tests: kept in one piece so that a new upstream version merges (docs/DEVELOPING.md, the three patched layers)
-size	native/ofxr/source/tests/layer_call_chain.cpp	10469	whole upstream file with our changes, or its tests: kept in one piece so that a new upstream version merges (docs/DEVELOPING.md, the three patched layers)
+size	native/ofxr/source/tests/layer_call_chain.cpp	10681	upstream's file stays whole; 212 lines of new cases and fake runtime answers for the pacing mends of 2026-12-26 sit inside its functions
 size	native/ofxr/source/tests/nvidia_fast_patterns.inc	2542	whole upstream file with our changes, or its tests: kept in one piece so that a new upstream version merges (docs/DEVELOPING.md, the three patched layers)
 size	native/ofxr/source/tests/vertical_fov_tests.cpp	2424	whole upstream file with our changes, or its tests: kept in one piece so that a new upstream version merges (docs/DEVELOPING.md, the three patched layers)
 size	native/pupil_shift/pupil_shift_harness.cpp	3385
