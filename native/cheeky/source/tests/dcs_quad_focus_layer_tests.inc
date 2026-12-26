@@ -57,10 +57,18 @@ void dcs_quad_focus_policy_unit_test() {
     require(decide(1, 1040, 1028, s, &l, 901, true).size == DcsQuadSizeProof::eye_identity_required, "Eye-dependent size proof accepted");
     require(decide(1, 1040, 1028, s, &l, 901).allowed, "Valid census rejected after edge cases");
     // Snapshot readiness reports exactly what is missing.
-    auto unfocused = s; unfocused.status_flags &= ~CHEEKY_GAZE_STATUS_SESSION_FOCUSED;
-    d = decide(1, 1040, 1028, unfocused, &l, 902);
-    require(d.reason == DcsQuadFocusReason::snapshot_not_ready && d.missing_flags == CHEEKY_GAZE_STATUS_SESSION_FOCUSED &&
-        (d.snapshot_problems & dcs_snapshot_missing_flags), "Missing focus flag not reported");
+    auto unmapped = s; unmapped.status_flags &= ~CHEEKY_GAZE_STATUS_MAPPING_READY;
+    d = decide(1, 1040, 1028, unmapped, &l, 902);
+    require(d.reason == DcsQuadFocusReason::snapshot_not_ready && d.missing_flags == CHEEKY_GAZE_STATUS_MAPPING_READY &&
+        (d.snapshot_problems & dcs_snapshot_missing_flags), "Missing mapping flag not reported");
+    // LC-2: an open headset menu takes the focus, the session stays visible and DCS goes on drawing: still proven.
+    for (const auto focus : {0U, CHEEKY_GAZE_STATUS_SESSION_FOCUSED}) {
+        auto session = s; session.status_flags = (s.status_flags & ~CHEEKY_GAZE_STATUS_SESSION_FOCUSED) | focus;
+        require(decide(1, 1040, 1028, session, &l, 902).allowed, "A headset menu ends the focus proof");
+        // A session without frames publishes nothing: stale, whatever the flag says.
+        session.publication_qpc = 700;
+        require(!decide(1, 1040, 1028, session, &l, 902).allowed, "A session without frames keeps the focus proof");
+    }
     auto late = s; late.publication_qpc = 700;
     require(decide(1, 1040, 1028, late, &l, 902).snapshot_problems == dcs_snapshot_stale, "Stale snapshot not reported");
     require(dcs_quad_focus_decide(1, false, s, 1001, 1000, 1, 0, 0, 1040, 1028, no_copy, &l, census, 902, false).reason ==
@@ -315,8 +323,8 @@ void dcs_quad_focus_layer_test() {
                 quad_layout.array_index[3] == snapshot.views[1].array_index, "Quad layout disagrees with focus snapshot");
             // Real layer output feeds the gate decision: only the census and
             // focus extent decide, and an eye-dependent mode is refused.
-            auto ready = snapshot;
-            ready.status_flags |= CHEEKY_GAZE_STATUS_SESSION_FOCUSED;
+            auto ready = snapshot; // the fixture's session never got the focus, as with a headset menu open (LC-2)
+            require(!(ready.status_flags & CHEEKY_GAZE_STATUS_SESSION_FOCUSED), "The fixture's session has the focus");
             if (!ready.predicted_display_time) ready.predicted_display_time = 1000000; // Fixture has no xrWaitFrame.
             const std::uint64_t now = (std::max)(ready.publication_qpc, quad_layout.publication_qpc) + 1;
             DcsQuadHandleCensus census;

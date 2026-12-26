@@ -4,7 +4,8 @@
 // two records line by line: every parameter each private DLSS and DLSS 5 evaluation gets, how many features are created
 // and evaluated, and a hash of the game's output, for both eyes. The settings are those DCS Control writes for these
 // profiles (ConfigurationWriters.Cheeky), with NrGameExposure and the brightness match off: with them off nothing may
-// differ, DLSS 5 on or off. DCS Control's runtime then runs the same frames with NrGameExposure on: DLSS still gets the
+// differ, DLSS 5 on or off, except one Reset: a focus that jumps no longer restarts the periphery's history (CT-2). DCS
+// Control's runtime then runs the same frames with NrGameExposure on: DLSS still gets the
 // same, and only the picture the DLSS 5 model sees changes.
 bool dcs_stereo_record{}, dcs_stereo_parity{};
 
@@ -254,12 +255,13 @@ void record_dcs_stereo(CheekyRuntimeCommandFn command, CheekyRuntimeSnapshotFn g
                 const auto run = [&](std::vector<std::string>& lines, std::vector<std::vector<std::uint8_t>>& pictures) {
                     published = true; session = 1U; gaze_u = gaze_v = 0.5F;
                     for (unsigned i = 0; i < 16U; ++i) {
-                        // The game's reset; the gaze moves; no projection for two frames, then a new OpenXR session.
+                        // The game's reset; the gaze moves; no projection for two frames, then a new OpenXR session; a jump.
                         parameters.Set("Reset", i == 0U ? 1 : 0);
                         if (i == 4U) { gaze_u = 0.3F; gaze_v = 0.4F; }
                         if (i == 7U) gaze_u = 0.33F;
                         if (i == 10U) published = false;
                         if (i == 12U) { published = true; session = 2U; }
+                        if (i == 14U) gaze_u = 0.65F;
                         for (unsigned eye = 0; eye < 2U; ++eye) {
                             auto picture = draw_eye(eye, i);
                             std::ostringstream line;
@@ -348,16 +350,24 @@ int run_dcs_stereo_parity(const std::filesystem::path& bin) {
         for (std::string text; std::getline(in, text);) records[i].push_back(text);
         require(records[i].size() > 100U, "The stereo record has its frames");
     }
-    unsigned different{}, frames{};
+    unsigned different{}, frames{}, periphery_kept{};
     std::string frame;
     for (std::size_t i = 0; i < (std::max)(records[0].size(), records[1].size()); ++i) {
         const std::string ours = i < records[0].size() ? records[0][i] : "(no line)", theirs = i < records[1].size() ? records[1][i] : "(no line)";
         if (theirs.find(": output ") != std::string::npos) { frame = theirs; ++frames; }
         if (ours == theirs) continue;
+        // CT-2: at a reset of the focus' own (never at the game's, frame 0) the periphery's evaluation, and nothing else, has
+        // Reset 0.
+        if (const auto reset = theirs.find(" Reset=1 "); reset != std::string::npos &&
+            frame.find(", frame 0 ") == std::string::npos && theirs.find(" DLSS.Hint.Render.Preset.DLAA=5 ") != std::string::npos &&
+            ours == std::string(theirs).replace(reset, 9U, " Reset=0 ")) { ++periphery_kept; continue; }
         if (++different <= 12U) printf("%s\n  DCS Control: %s\n  release:     %s\n", frame.c_str(), ours.c_str(), theirs.c_str());
     }
-    printf("%u frames, %zu lines compared, %u different\n", frames, records[1].size(), different);
+    printf("%u frames, %zu lines compared, %u different, periphery kept at %u resets of the focus\n", frames, records[1].size(), different, periphery_kept);
     require(different == 0U, "Without Quad Views DCS Control's runtime gives DLSS, DLSS 5 and the picture exactly what the release's gave");
+    // The three foveated profiles on the transport, with and without auto exposure, both eyes: at the new session, and with eye
+    // tracking at the jump.
+    require(periphery_kept == 36U, "A focus that jumps leaves the periphery's history alone");
     puts("PASS: DCS stereo parity: DCS Control's runtime and the release's, the same pictures and the same DLSS calls");
     return 0;
 }

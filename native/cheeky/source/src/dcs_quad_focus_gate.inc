@@ -17,7 +17,7 @@ bool dcs_quad_load_layout(DcsQuadLayoutV1& layout) noexcept {
 void dcs_quad_flag_names(std::uint32_t bits, char* out, std::size_t size) noexcept {
     struct Name { std::uint32_t bit; const char* text; };
     constexpr Name names[]{{dcs_quad_focus_status, "dcs-quad-session"},
-        {CHEEKY_GAZE_STATUS_LAYER_ACTIVE, "layer-active"}, {CHEEKY_GAZE_STATUS_SESSION_FOCUSED, "session-focused"},
+        {CHEEKY_GAZE_STATUS_LAYER_ACTIVE, "layer-active"},
         {CHEEKY_GAZE_STATUS_MAPPING_READY, "mapping-ready"}, {CHEEKY_GAZE_STATUS_AMBIGUOUS_RESOURCE, "ambiguous-resource"},
         {CHEEKY_GAZE_STATUS_UNSUPPORTED_VIEW_CONFIG, "unsupported-view-config"}};
     out[0] = 0;

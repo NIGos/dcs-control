@@ -18,6 +18,7 @@
 #include "gaze_math.hpp"
 #include "eye_calibration.hpp"
 #include "projection_selection.hpp"
+#include "../src/dcs_menu_env.hpp"
 #include "../src/dcs_quad_focus_policy.hpp"
 #include "../shared/openxr_menu_bridge.hpp"
 #include "menu_geometry.hpp"
@@ -1755,7 +1756,8 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrCreateApiLayerInstance(
     for (std::uint32_t i{}; i < info->enabledExtensionCount; ++i)
         cylinder_enabled |= std::strcmp(info->enabledExtensionNames[i], XR_KHR_COMPOSITION_LAYER_CYLINDER_EXTENSION_NAME) == 0;
     const auto cylinder_availability = cylinder_enabled ? ExtensionAvailability::present :
-        (dcs_quad_focus_enabled() ? ExtensionAvailability::absent : extension_availability(next_gipa, XR_KHR_COMPOSITION_LAYER_CYLINDER_EXTENSION_NAME));
+        (dcs_quad_focus_enabled() || !cheeky::dcsvr::dcs_cheeky_menu() ? ExtensionAvailability::absent
+            : extension_availability(next_gipa, XR_KHR_COMPOSITION_LAYER_CYLINDER_EXTENSION_NAME)); // DCS Control: the menu's only
     bool inject_cylinder = !cylinder_enabled && cylinder_availability != ExtensionAvailability::absent;
     if (cylinder_enabled) log_startup("probe extension=%s availability=application_requested\n", XR_KHR_COMPOSITION_LAYER_CYLINDER_EXTENSION_NAME);
     if (cylinder_availability == ExtensionAvailability::unknown) {
@@ -1813,7 +1815,9 @@ extern "C" XRAPI_ATTR XrResult XRAPI_CALL cheeky_xrCreateApiLayerInstance(
         }
     }
     static_cast<void>(create_gaze_action(state));
-    static_cast<void>(create_menu_actions(state));
+    // DCS Control: without its action set the menu has no controller pointer; the headset still shows a menu the host
+    // opens (Foveated Super Resolution alone ships upstream's host).
+    if (cheeky::dcsvr::dcs_cheeky_menu()) static_cast<void>(create_menu_actions(state));
 
     {
         std::lock_guard lock(state_mutex);

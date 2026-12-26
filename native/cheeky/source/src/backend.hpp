@@ -96,6 +96,9 @@ void d3d11_set_composite_base(
     const NgxHandle* game_handle
 ) noexcept;
 
+// DCS Control: gives back the private feature of an idle view; the game's own is untouched.
+void dcs_release_d3d11_private_feature(const NgxHandle* game_handle) noexcept;
+
 [[nodiscard]] D3D12Evaluation* prepare_d3d12(
     ID3D12GraphicsCommandList* command_list,
     const NgxParameters* parameters,
