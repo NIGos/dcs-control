@@ -18,6 +18,9 @@ std::atomic<bool> g_symPublishAlways{false};
 // 60-90 deg/s head turns, live 2026-12-04); OFXR's consumer (0049) puts class 2 back where it was. Read live by the
 // render thread (symbology.h Record / DecideWindow); a change resets what the views learnt.
 std::atomic<bool> g_symHelmetOnly{false};
+// [Perception] SymbologyHelmetFixed (default 1): helmet symbols that stand still on the aircraft or the world go out as class
+// 1, so that frame generation keeps them there (helmet_fixed.h).
+std::atomic<bool> g_symHelmetFixed{true};
 std::atomic<int> g_symVramNote{0};  // R97: the export turned on (1) / off (2): the render thread logs DXGI's usage
 std::wstring g_sBlockName = csy::block_name;  // + DCSVR_PERCEPTION_SHM_SUFFIX (Configure)
 bool SymWanted() { return g_on.load(std::memory_order_relaxed) && g_symOn.load(std::memory_order_relaxed); }

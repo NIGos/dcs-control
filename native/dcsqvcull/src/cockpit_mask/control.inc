@@ -104,7 +104,8 @@ void ConfigureMotion(bool on, bool cls = true, int dump = 0, bool focus = false,
 // reader heartbeat (OFXR 0053's OFF arm reads the windows with hud_symbology=0); read live by the render thread.
 // #64: helmetOnly = [Perception] SymbologyHelmetOnly (g_symHelmetOnly); a change while the export runs makes every view
 // learn afresh (its HUD field belongs to the other mode).
-void ConfigureSymbology(bool on, bool alpha = true, bool publishAlways = false, bool helmetOnly = false) {
+void ConfigureSymbology(bool on, bool alpha = true, bool publishAlways = false, bool helmetOnly = false,
+                        bool helmetFixed = true) {
   if (on != g_symOn.load()) g_symVramNote = on ? 1 : 2;  // R97 (Dev): logged by the render thread (its device)
   if (helmetOnly != g_symHelmetOnly.load()) {
     if (on)
@@ -120,6 +121,7 @@ void ConfigureSymbology(bool on, bool alpha = true, bool publishAlways = false, 
                       : "follows its reader's heartbeat again");
   g_symPublishAlways = publishAlways;
   g_symAlpha = alpha;
+  g_symHelmetFixed = helmetFixed;
   g_symOn = on;
   cpass::g_symWant = on && g_on.load();
 }

@@ -8,6 +8,7 @@
 // cockpit_mask.h BeginFrame (the frame's first capture): this frame's view records start empty.
 void FrameBegin() {
   g_frameFlags = g_helmetFlags.load();
+  EndFixed();
   for (FrameView& f : g_fv) f = FrameView{};
   g_watch = -1;
   g_tsOps = 0;
@@ -538,6 +539,27 @@ void DimEnd(int v) {
   VeilCb(g_l[v], fv, 0);
   RunSym(g_b.cs[14], g_b.veilCb, g_l[v].srv, g_r.sPreSrv, g_r.sAccUav, nullptr, nullptr, (fv.ww + 7) / 8, (fv.wh + 7) / 8, true);
 }
+// The open helmet run's class to the shader (atl.w bit 4).
+void FixedConstants(int v, bool on) {
+  uint32_t* const p = g_b.cbLast[v];
+  if (!g_b.cbValid[v] || ((p[7] & 16u) != 0) == on) return;
+  p[7] ^= 16u;
+  g_s.ctx->UpdateSubresource(g_b.cb[v], 0, nullptr, p, 0, 0);
+}
+// A helmet record: noted, and whether its symbol stands still. True: another run begins with it.
+bool FixedRecord(int v, int t) {
+  if (!ckipd::ocpu::g_symWantPlace) return false;
+  FrameView& fv = g_fv[v];
+  const uint64_t k = VeilKey();
+  g_fixed[v].Note(k, ckipd::ocpu::g_symPlace);
+  ckipd::ocpu::g_symPlace.ok = false;
+  const bool fixed = g_fixed[v].Turning() && g_fixed[v].Fixed(k);
+  if (fv.cur == t && (fixed == fv.fixed || fv.turns >= kFixedTurns)) return false;
+  if (fv.cur == t) ++fv.turns;
+  const bool next = fv.cur == t;
+  fv.fixedNext = fixed;
+  return next;
+}
 inline bool AccRun(const FrameView& fv, int t) { return fv.win && (t == 1 ? !fv.helFirst : !fv.hudOnly); }
 // Staggered diagnostic strips only. Grow only, never wait on a
 // readback. The four unused words of the existing stats ring carry counts.
@@ -594,6 +616,7 @@ void RunEnd(int v, int t) {
   int op;
   if (t == 2) VeilEnd(v);
   if (AccRun(fv, t)) {
+    if (t == 2) FixedConstants(v, fv.fixed), g_fixedRuns += fv.fixed;
     TsBegin(op, kGAcc);
     RunSym(g_b.cs[(t == 2 ? 2 : 0) + (fv.accInit ? 1 : 0)], g_b.cb[v], L.srv, g_r.sPreSrv, g_r.sAccUav, g_b.statUav,
            g_r.scuav[g_f.slot], (fv.ww + 7) / 8, (fv.wh + 7) / 8, true);
@@ -719,6 +742,7 @@ void RunEndLate(int v, int t) {
   int op;
   VeilEnd(v);
   if (fv.late) {
+    FixedConstants(v, fv.fixed), g_fixedRuns += fv.fixed;
     TsBegin(op, kGFinal);
     RunSym(g_b.cs[fv.written ? 11 : 10], g_b.cb[v], L.lateSrv, g_lp.srv, g_r.suav[g_f.slot], g_b.statUav,
            g_r.scuav[g_f.slot], (fv.ww + 7) / 8, (fv.wh + 7) / 8, true);
@@ -741,6 +765,7 @@ void RecordLate(int v, int c9) {
   bool next = false;
   int t = c9 == 2 ? 2 : 0;
   if (t && (g_veil.n || g_veil.search) && VeilRecord(v, next)) t = kVeil;
+  if (t == 2 && FixedRecord(v, t)) next = true;
   if ((t == fv.cur && !next) || fv.lateBad || !Ready()) return;
   CpuScope cpu(kCRec);
   if (fv.cur) {
@@ -752,6 +777,7 @@ void RecordLate(int v, int c9) {
     CheckLate(v);
     if (fv.lateBad) return;
     fv.elem = fv.next;
+    fv.fixed = t == 2 && fv.fixedNext;
     RunStartLate(v, t);
   }
   fv.cur = t;
@@ -780,6 +806,7 @@ void Record(int v, int c9) {
   int t = c9 == 2 ? 2 : (c9 == 1 && !g_symHelmetOnly.load(std::memory_order_relaxed)) ? 1 : 0;
   bool next = false;  // another element of the same type while searching: a run of its own
   if (t == 2 && (g_veil.n || g_veil.search) && VeilRecord(v, next)) t = kVeil;
+  if (t == 2 && FixedRecord(v, t)) next = true;
   if (!fv.armed || (fv.tgtChecked && (fv.tgtBad || (t == fv.cur && !next)))) return;  // most records: the same run (no QPC)
   if (!Ready()) return;
   CpuScope cpu(kCRec);
@@ -788,6 +815,7 @@ void Record(int v, int c9) {
   if (t == fv.cur && !next) return;
   if (fv.cur) RunEnd(v, fv.cur);
   fv.elem = fv.next;
+  fv.fixed = t == 2 && fv.fixedNext;
   if (t) RunStart(v, t);
   fv.cur = t;
 }

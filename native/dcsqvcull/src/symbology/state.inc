@@ -96,6 +96,9 @@ struct FrameView {
   bool ran = false;        // its helmet runs were judged as a whole
   uint64_t next = 0;       // searching: the record's element when it is one to judge in this frame, else 0
   uint64_t elem = 0;       // the open helmet run's
+  bool fixed = false;      // the open helmet run's symbols stand still on the aircraft or the world (helmet_fixed.h)
+  bool fixedNext = false;  // the record's
+  int turns = 0;           // helmet runs begun because that changed
 };
 // The elements that tint the scene (render thread). Helmet runs that tint two rows of a periphery view's 32 x 32 tiles
 // or more, over 20 columns (70 of about 110 degrees: no helmet display is that wide), start a search: the helmet's
@@ -211,7 +214,23 @@ inline bool VeilTinted(uint32_t tiles, uint32_t cols, uint32_t least, uint32_t s
   return static_cast<uint32_t>(hi - lo + 1) >= span;
 }
 FrameView g_fv[kViews];
+// The helmet symbols that stand still, by view, and the runs of them taken.
+helfix::View g_fixed[kViews];
+constexpr int kFixedTurns = 8;  // runs a view's frame may begin for them (AH-64D: its diamond is one block, 2)
+std::atomic<uint64_t> g_fixedRuns{0}, g_fixedFrames{0};
+std::atomic<int> g_fixedNow{0};  // the most a view had at once, in the last frame with one
 uint64_t g_frameN = 0;     // frames begun with the symbology (render thread)
+// The frame's records are all in: learnt from, and whether the next frame's are read.
+void EndFixed() {
+  int most = 0;
+  for (helfix::View& f : g_fixed) {
+    f.End(g_frameN);
+    most = std::max(most, f.Known());
+  }
+  if (most) g_fixedNow = most, g_fixedFrames++;
+  ckipd::ocpu::g_symWantPlace = g_symHelmetFixed.load(std::memory_order_relaxed);
+  ckipd::ocpu::g_symPlace.ok = false;
+}
 int64_t g_lastDt = 0;      // the last committed paired displayTime
 Pose g_lastPose[kViews];   // the last committed submitted pose per view
 uint32_t g_lastResetGen = 0;
@@ -380,6 +399,7 @@ void ReleaseTargets() {
 // Everything learnt dropped (a mission event, the install). R97: the alpha flag's latch stays (it lasts the
 // generation); its qualifying run restarts.
 void ResetLearn() {
+  for (helfix::View& f : g_fixed) f = {};
   g_veil = SceneVeil{};
   g_helmetViews.store(0);
   g_learnResets.fetch_add(1, std::memory_order_release);

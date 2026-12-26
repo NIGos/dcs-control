@@ -98,6 +98,7 @@ Model	ShadowPlanWaitUs	tuning of ShadowPlanAsync (R90 H1), default ships
 Model	ShadowRecorderNest	opt-in measurement variant of the shadow recorder (perf audit A6 b), default 0
 Model	SmallGpuBundle	opt-in measurement variant of the shadow recorder (perf audit A6), default 0
 Night	*	opt-in research (R37 night tone), default 0 = nothing installed; no app option
+Perception	SymbologyHelmetFixed	part of the helmet symbols layer, default 1 ships (docs/IHADSS.md)
 Perception	CockpitIpdDormant	tuning of CockpitTrueIpd (R128), default 1 ships
 Perception	CockpitTrueIpdFrameDump	developer dump (dev ini)
 Perception	CockpitTrueIpdFrameDumpViews	developer dump (dev ini)

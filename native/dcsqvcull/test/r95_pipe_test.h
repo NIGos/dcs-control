@@ -7,6 +7,8 @@
 // See r95_test.h for the list of checks.
 #pragma once
 
+#include <functional>
+
 namespace r95pipe {
 
 using namespace r95test;
@@ -278,6 +280,7 @@ struct Pipe {
   double veilPart = 1;
   uint64_t veilId = 0x7900;  // its element
   int helElems = 0;       // the helmet display draws this many more elements, each its own (an AH-64D: up to 176)
+  std::function<helfix::Place(uint64_t)> place;  // where each of them stands (by its number); then nothing is drawn after them
   bool lateVeil = false;  // the overlay in the OverlayLDRPass, after the late helmet
   int sceneShift = 0;     // the scene moved right by this many pixels in every view (wrapped)
   int video = 0;          // a helmet display with a picture in it: 1 an opaque one, 2 light added to the scene
@@ -432,6 +435,7 @@ FrameOut Frame(Pipe& p, int64_t displayTime) {
     auto Elem = [&](uint64_t id, const cmask::sym::Box& b, const float* col) {
       const uint64_t keep[2] = {ckipd::ocpu::g_symObj[0], ckipd::ocpu::g_symObj[1]};
       ckipd::ocpu::g_symObj[0] = id, ckipd::ocpu::g_symObj[1] = id + 8;
+      if (p.place) ckipd::ocpu::g_symPlace = p.place((id - 0x100000) / 64);
       cmask::sym::Record(v, 2);
       DrawRect(r, v, b, 1, col, r.bHud);
       memcpy(ckipd::ocpu::g_symObj, keep, sizeof(keep));
@@ -452,7 +456,7 @@ FrameOut Frame(Pipe& p, int64_t displayTime) {
       cmask::sym::Record(v, 2);
       cmask::sym::Record(v, 2);
       if (p.helmetOn && p.video) DrawRect(r, v, HelBox(v), 1, helCol, p.video == 1 ? r.bHud : r.bMfd);
-      if (p.helmetOn) DrawRect(r, v, HelBox(v), 2, helCol, r.bHud);
+      if (p.helmetOn && !p.place) DrawRect(r, v, HelBox(v), 2, helCol, r.bHud);
     }
     if (p.veil == 1 || p.veil == 4) Veil();
     if (!p.preDlss) cmask::sym::ReplayEnd(v);

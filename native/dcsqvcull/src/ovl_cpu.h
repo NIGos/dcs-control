@@ -833,6 +833,9 @@ void (*g_symReplayEnd)(int view) = nullptr;
 // The element of the HELMET record being reported (its two object pointers, the record's +0 / +8, as RecId): which
 // element draws an overlay (symbology.h, SceneVeil). Render thread; not touched for the other types.
 uint64_t g_symObj[2] = {};
+// Its place (helmet_fixed.h), read while g_symWantPlace.
+helfix::Place g_symPlace;
+bool g_symWantPlace = false;
 std::atomic<uint64_t> g_symFaults{0};
 // R115: the export's fault latch (symbology.h's sym::g_fault refers to it): set by the SEH handlers below, cleared at
 // the export's next install (sym::NoteInstall). While set, sym::Ready() is false: no view bit, no record, no E.
@@ -1367,6 +1370,24 @@ inline bool TraceThread() {
          GetCurrentThreadId() == ptiming::g_topTid.load(std::memory_order_relaxed);
 }
 
+// Where a helmet record stands: its matrix, a pointer at RenderObject +0x70 or, without one, the 64 bytes at +8 (read so by
+// GraphicsVista's MVP builders, whose code the lever verifies), and the view's camera from DCS's own VP.
+constexpr uint32_t kRoWorld = 0x70, kRoOwnWorld = 0x8;
+bool SymPlace(const uint8_t* ro, helfix::Place& p) {
+  const uint8_t* world = nullptr;
+  if (!allocslab::ReadBytes(ro + kRoWorld, &world, sizeof(world)) ||
+      !allocslab::ReadBytes(world ? world : ro + kRoOwnWorld, p.world, sizeof(p.world)))
+    return false;
+  if (std::fabs(p.world[15] - 1.0f) > 1e-4f) return false;
+  for (float x : p.world)
+    if (!std::isfinite(x)) return false;
+  uint8_t vp[64];
+  const Replay& rp = t_rp;
+  if (rp.open) memcpy(vp, rp.saved, sizeof(vp));  // (the bytes there now may be the true eye's)
+  else if (const uint8_t* ctx = g_curCtx ? *g_curCtx : nullptr; !ctx || !allocslab::ReadBytes(ctx + kCtxVP, vp, sizeof(vp))) return false;
+  return Centre(LoadCtxVp(vp, true), p.eye);
+}
+
 // R95: the record's indicator type (RenderObject +0x78 = record + 0x40; -1 unreadable) to the symbology export, before
 // anything of this file runs for the record (its upload observer is not armed for our copy / dispatch calls yet).
 void SymRecordSeh(int view, const uint8_t* ro) {
@@ -1375,6 +1396,7 @@ void SymRecordSeh(int view, const uint8_t* ro) {
     const uint8_t* recp = *reinterpret_cast<const uint8_t* const*>(ro + kRoRec);
     if (recp) c9 = recp[-static_cast<ptrdiff_t>(kRecFromRo) + kRecC9];
     if (c9 == 2) memcpy(g_symObj, recp - kRecFromRo, sizeof(g_symObj));
+    if (c9 == 2 && g_symWantPlace) g_symPlace.ok = SymPlace(ro, g_symPlace);
     g_symRec(view, c9);
   } __except (EXCEPTION_EXECUTE_HANDLER) {
     g_symFaults++;

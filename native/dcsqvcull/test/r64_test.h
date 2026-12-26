@@ -513,6 +513,7 @@ inline void TestWhole() {
 
 inline void Run() {
   TestWhole();
+  helfixtest::Run();
   printf("-- #64 helmet symbology with frame generation --\n");
   TestClipWindow();
   TestDecide();

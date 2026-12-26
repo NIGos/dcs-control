@@ -31,6 +31,7 @@ namespace {
 #include "r59_helmet_cache_test.h"  // R59: helmet material verdicts (reuse, mission reset, no spill)
 #include "r95_test.h"       // R95: the symbology emission export (contract, pure parts, ovl_cpu record point)
 #include "r95_tone_test.h"  // R95: the tone map's second evaluation on WARP (every colour mode and effect)
+#include "helmet_fixed_test.h"  // which helmet symbols stand still on the aircraft
 #include "r95_pipe_test.h"  // R95: the whole path, the lifecycle (WARP; QV_R95_HW=1: also the GPU)
 #include "r95_hw_test.h"    // R95: the GPU cost bench (QV_R95_HW=1) and r95test::Run
 #include "r99_test.h"       // R99: the pose hook by displayTime; the symbology replay stage's cost

@@ -489,6 +489,52 @@ void VisorTest(Pipe& p, int64_t& dt) {
     Check(k ? known == (p.veil == 4 ? 2 : 1) && !windows(0) : known == 0, what);
   }
   p.veil = 0, p.veilPart = 1;
+  // 9b. Helmet symbols that stand still on the aircraft (helmet_fixed.h) go out as class 1, the others as 2, the light the same.
+  sy::g_testVeil = 0;
+  p.helElems = 60;
+  std::vector<float> light[3];
+  for (int k = 0; k < 3; ++k) {  // the first only settles the windows after the case before
+    const int on = k == 2;
+    start(false, false, 0);
+    cmask::g_symHelmetFixed = on != 0;
+    double turn = 0;
+    p.place = [&](uint64_t id) {
+      const auto axes = helfixtest::Look(turn, 0);
+      const auto nose = helfixtest::Seen(axes, {1, 0, 0});
+      return id >= 20 && id < 40 ? helfixtest::At(axes, nose[0], nose[1]) : helfixtest::At(axes, 0.01 * int(id % 9), 0.01 * int(id % 7));
+    };
+    const uint64_t runs = sy::g_fixedRuns.load();
+    for (int f = 0; f < 40; ++f) turn = 0.3 * std::sin(f * 0.15), Frame(p, dt++);
+    const SymRec s = ReadSym(p);
+    const int sl = s.ok ? csy::find_slot(s.h, dt - 1) : -1;
+    Atl a;
+    int as[3] = {}, elsewhere = 0;
+    if (sl >= 0 && ReadAtlas(p, s.h, sl, a))
+      for (int v = 1; v < 4; v += 2) {
+        const csy::EmissionView& m = s.h.slot[sl].view[v];
+        const cmask::sym::Box hb = HelBox(v);
+        for (uint32_t j = 0; j < m.winH; ++j)
+          for (uint32_t i = 0; i < m.winW; ++i) {
+            const size_t t = size_t(m.y + j) * a.W + m.x + i;
+            for (int c = 0; c < 3; ++c) light[k].push_back(a.E[t * 4 + c]);
+            const int c = a.cls[t], w = std::max(1, hb.x1 - hb.x0 - 1);
+            if (!c) continue;
+            const int n = (int(m.winY + j) - hb.y0) * w + int(m.winX + i) - hb.x0;
+            if (n < 0 || n >= 60 || c > 2) elsewhere++;
+            else as[(n >= 20 && n < 40) != (c == 1) ? 0 : c]++;
+          }
+      }
+    sprintf_s(what, "helmet symbols that stand still, the key %d: %d texels as class 1, %d as class 2, %d as the wrong one, %d elsewhere; %llu runs",
+              on, as[1], as[2], as[0], elsewhere, static_cast<unsigned long long>(sy::g_fixedRuns.load() - runs));
+    Check(!elsewhere && (on ? as[1] > 0 && as[2] > 0 && !as[0] && sy::g_fixedRuns.load() > runs : !as[1] && sy::g_fixedRuns.load() == runs), what);
+  }
+  double most = light[1].size() == light[2].size() && !light[1].empty() ? 0 : 1e9;
+  for (size_t i = 0; i < light[1].size() && most < 1e9; ++i) most = std::max(most, std::fabs(double(light[1][i]) - light[2][i]));
+  sprintf_s(what, "helmet symbols that stand still: the light with the key %.6f apart from without, of %zu values", most, light[1].size());
+  Check(most <= 1.0 / 1024, what);
+  cmask::g_symHelmetFixed = true;
+  p.place = nullptr;
+  p.helElems = 0;
   // 10. After the tone map (OverlayLDRPass): the overlay left in the image, the late helmet's symbols still taken.
   p.lateHelmet = p.lateScene = true;
   start(true, false, 0);

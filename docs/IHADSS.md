@@ -67,9 +67,30 @@ The rate is the head's of the last frame, so a turn that speeds up or reverses l
 real head motion, with an assumed 20 ms from handoff to the display: at 20-60°/s a median 0.29° of the first synthetic's
 0.71° step and 0.16° of the second's 0.36°. Below 20°/s the median rest is 0.19° and 0.10°, and around reversals the step can add more than it takes away.
 
-**2× is unchanged.** 0242 leaves about nine tenths of its 11.1 ms step on this runtime: 0.15° at 15°/s, 0.6° at 60°/s.
-`[ofxr] hud_helmet_head_turn_2x=1` (0274, absent = 0, not written by the app) takes the measured turn there too: median
-0.20° of 0.36° left at 20-60°/s in the same replay. It waits for the pilot's eye ([Q84](MEASUREMENTS.md#q84)).
+**2×.** 0242 leaves about nine tenths of its 11.1 ms step on this runtime: 0.15° at 15°/s, 0.6° at 60°/s. The measured turn
+is taken there too (`[ofxr] hud_helmet_head_turn_2x`, 1 if absent, not written by the app), from 15°/s of head speed on and
+whole at 40: below that a turn's own change is as large as the step. Replayed on the pilot's recorded head path: the median step
+at 60-300°/s 0.95° before, 0.14 to 0.17° with it; at 20-60°/s 0.45° and 0.17 to 0.21°.
+
+## Symbols that stand still on the aircraft
+
+Not every helmet symbol goes with the head. The AH-64D's dashed diamond shows where the nose points, a fighter's target box
+where the target is: DCS moves them across the display as the head turns. Frame generation held them to the head like the
+rest, so in every generated image they went along with it and came back in the next real one.
+
+**How the engine tells them** ([`helmet_fixed.h`](../native/dcsqvcull/src/helmet_fixed.h)). DCS gives each symbol a matrix of
+its own. The engine reads it with the view's camera, finds the axes of the display (those most symbols share) and compares each
+symbol's place in them with the last frame's, while the head turns. One that goes back by the whole turn stands still. After
+three such frames it is written as class 1, like the HUD's symbols, and OFXR keeps it with the world. One that moves by a part of
+the turn (a heading tape) stays the head's. In the recordings of 2026-12-18 (AH-64D, twelve pieces of 30 frames) these are the
+diamond's 24 dashes and nothing else, and in one of them 4 elements more for its last 3 frames.
+
+`[Perception] SymbologyHelmetFixed=0` turns it off, live. DcsQvCull.log, in the symbology cost line: `helmet symbols that stand
+still`. The symbols keep their light either way; only their class changes.
+
+**What is DCS's own.** In real frames the diamond moves 1.2 % further than the head turned (1.687° for 1.666° in the
+recordings, the same in every one of its dashes). It drifts a little against the world in a head turn without frame
+generation too. The engine leaves it as DCS draws it.
 
 ## The monocle rim (0282)
 
@@ -88,8 +109,12 @@ eye. The AH-64D's helmet model reaches 156 mm ahead of its origin, 81 mm behind 
 alone at the place its symbols take (the same turn, 0230/0242/0274), and behind it whichever real frame shows the scene
 there. The pass starts a frame or two after such geometry is first counted and is not drawn at all without it.
 
-Left as it is: the tint of the glass (a transparent draw, in no depth) at the rim's inner edge, and head-fixed geometry
-further away than the limit (flight log, `cockpit_mask` result=28, b counts cockpit pixels up to twice the limit).
+**The glass.** Its tint is a transparent draw, in no depth, so at the rim's inner edge the two real frames disagreed and the
+blocks came back there in fast turns. The pass now takes the scene behind the rim, pixel by pixel, from the real frame that has it
+on the same side of the rim. With Fast head-turn compensation it also knows how each frame's views were turned. Tested with
+known motion, glass and turned views on the GPU: 0.4 % of the pixels torn at most, 0.1 % doubled.
+
+Left as it is: head-fixed geometry further away than the limit (flight log, `cockpit_mask` result=28, b counts cockpit pixels up to twice the limit).
 
 The limit is a depth, not a speed: how far the head turns between two real frames does not decide what is marked. Tested
 with 0.8 to 6 degrees a real frame (75 deg/s is 1.7 at 45 fps, 2.5 at 30).

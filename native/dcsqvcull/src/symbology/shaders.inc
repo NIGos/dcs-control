@@ -9,7 +9,7 @@ const char kCsHlsl[] = R"(
 cbuffer P : register(b0) {
   uint4 win;  // the window in DCS's HDR target: x, y, w, h
   uint4 atl;  // the class atlas origin of the window x, y; the view; bits 0-3: the window's left / top / right /
-              // bottom edge lies inside the view
+              // bottom edge lies inside the view; bit 4: this helmet run's symbols stand still (helmet_fixed.h): class 1
   uint4 box;  // the view's box in the target: x, y, w, h
   uint4 scn;  // tiles x, y, sampled strip first row and height
   float4 fov; // R97: the view's FOV tangents (left, right, up, down) and its rotation (view -> tracking, rows) for
@@ -46,6 +46,11 @@ float3 DecB(float3 u) {  // the linear light of a UNORM8 texel's bytes
 // The nearest fp16 value (the atlas's format), so the store is exact: D3D lets the conversion truncate, which moved a
 // dark pixel under a bright symbol by one code.
 float3 Near16(float3 x) { return asfloat((asuint(x) + 0x1000u) & 0xffffe000u); }
+#endif
+#if TYPE == 2
+#define KIND ((atl.w & 16u) ? 1u : 2u)
+#else
+#define KIND uint(TYPE)
 #endif
 groupshared uint gs[8];
 void Bound(uint x0, uint y0, uint x1, uint y1) {
@@ -103,11 +108,11 @@ void main(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex) {
     float4 d = ch ? h - a : float4(0, 0, 0, 0);
 #if INIT
     acc[id.xy] = d;
-    cls[atl.xy + id.xy] = ch ? TYPE : 0u;
+    cls[atl.xy + id.xy] = ch ? KIND : 0u;
 #else
     if (ch) {
       acc[id.xy] = acc[id.xy] + d;
-      cls[atl.xy + id.xy] = TYPE;
+      cls[atl.xy + id.xy] = KIND;
     }
 #endif
     if (ch) {
@@ -150,11 +155,11 @@ void main(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex) {
     bool ch = any(h != a);
 #if INIT
     em[atl.xy + id.xy] = float4(ch ? Near16(DecB(h) - DecB(a)) : float3(0, 0, 0), 0);
-    cls[atl.xy + id.xy] = ch ? TYPE : 0u;
+    cls[atl.xy + id.xy] = ch ? KIND : 0u;
 #else
     if (ch) {
       em[atl.xy + id.xy] = float4(Near16(em[atl.xy + id.xy].rgb + (DecB(h) - DecB(a))), 0);
-      cls[atl.xy + id.xy] = TYPE;
+      cls[atl.xy + id.xy] = KIND;
     }
 #endif
     if (ch) {

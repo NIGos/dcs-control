@@ -270,7 +270,8 @@ std::string StatsText(std::string* extra = nullptr) {
             "capacity %llu view-frames, helmet kept over the HUD %llu view-frames, %s (#64); helmet drawn after the tone "
             "map: runs %llu (%llu with records after), view-frames %llu, target not taken %llu; views published empty beside their "
             "other eye's %llu; scene overlays (#79): searches %llu, found %llu, runs left in the image %llu, over symbols %llu, taken back %llu; cut-window centre by view (REVIEW_R3 #1) %s; "
-            "focus views drawn with a FOV DCS did not locate %llu",
+            "focus views drawn with a FOV DCS did not locate %llu; helmet symbols that stand still: %d in the last of %llu "
+            "frames, runs of them %llu",
             g[kGCopy], g[kGAcc], g[kGScan], g[kGFinal], g[kGTone], gOps + g[kGTone], c[kCWin], c[kCRec], c[kCTone],
             c[kCCommit], c[kCEnd], u(g_cbWrites), u(g_hudOnlyViews), u(g_alphaVotes[2]), u(g_alphaVotes[1]),
             u(g_alphaVotes[0]), g_alphaHold.flips, g_alphaHold.latched ? ", latched off for this generation" : "",
@@ -278,7 +279,7 @@ std::string StatsText(std::string* extra = nullptr) {
             g_fault.load() ? ", latched off until the next install" : "", u(g_helClipViews), u(g_helFirstViews),
             g_symHelmetOnly.load() ? "helmet symbols only" : "HUD and helmet symbols", u(g_lateRuns), u(g_lateAfter), u(g_lateViews),
             u(g_lateBad), u(g_viewsEmpty), u(g_veilSearches), u(g_veilFound), u(g_veilRuns), u(g_veilDims), u(g_veilWrong), CentresText().c_str(),
-            u(g_fovMoved));
+            u(g_fovMoved), g_fixedNow.load(), u(g_fixedFrames), u(g_fixedRuns));
   if (extra) *extra = x;
   return b;
 }

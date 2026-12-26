@@ -18,6 +18,8 @@
 #include <winternl.h>   // NTSTATUS for d3dkmthk.h
 #include <d3dkmthk.h>   // D3DKMTQueryStatistics: GPU engine busy for the perf line and the governor (perf_mon.h)
 
+#include <algorithm>
+#include <array>
 #include <atomic>
 #include <bitset>
 #include <charconv>
@@ -77,6 +79,7 @@ namespace {
 #include "contract_shm.h"  // frame contract v1: the shared block (contract_frame.h writes it)
 #include "dcsvr_motion.h"  // R70: its motion-vector companion (R68 Stage 2; cockpit_mask.h writes it)
 #include "dcsvr_symbology.h"  // R95: its symbology emission companion (R89; cockpit_mask.h's symbology.h writes it)
+#include "helmet_fixed.h"  // which helmet symbols stand still on the aircraft (pure; ovl_cpu.h reads their places, symbology.h asks)
 #include "dcsvr_pupil_fov.h"  // R95: the pupil shift layer's FOV pairs (Dev's header, verbatim; the focus layout)
 #include "dcsvr_keys.h"  // the rule of the in-flight keys, the same text in every native part
 #include "dcsvr_perception_shm.h"  // Perception layer's shared blocks (verbatim copy of perception_shm.h; cockpit_ipd.h reads BoostOut)

@@ -477,6 +477,7 @@ struct Config {
   bool symbologyExport = false;     // [Perception] SymbologyExport (R95): HUD / helmet emission companion (needs the mask)
   bool symbologyAlpha = true;       // [Perception] SymbologyAlpha (R95): its coverage alpha (default 1)
   bool symbologyPublishAlways = false;  // [Dev] SymbologyPublishAlways (R97): without the symbology reader's heartbeat
+  bool symbologyHelmetFixed = true;  // [Perception] SymbologyHelmetFixed: helmet symbols of the aircraft stay with it (FG)
   bool symbologyHelmetOnly = false;  // [Perception] SymbologyHelmetOnly (#64): only the helmet's symbols (FG, no Sharp HUD)
   // [Perception] CockpitTrueIpd* (cockpit_ipd.h, R31 option 3): cockpit passes at the true eye distance while
   // Depth boost renders the world at the boosted one. CockpitTrueIpd defaults off (the app's ini turns it on);
@@ -913,6 +914,7 @@ Config PerceptionOnlyConfig(const Config& c) {
   p.symbologyExport = c.symbologyExport;
   p.symbologyAlpha = c.symbologyAlpha;
   p.symbologyPublishAlways = c.symbologyPublishAlways;
+  p.symbologyHelmetFixed = c.symbologyHelmetFixed;
   p.symbologyHelmetOnly = c.symbologyHelmetOnly;  // #64
   p.lampLight = c.lampLight;  // [Views], worker.inc TickViewFixes
   p.sunGlare = c.sunGlare;
