@@ -1312,6 +1312,7 @@ void RunSharedBuffers(bool hw) {
     bool ok = a.Start(s.dev, pc);
     n.faultAfterJob = true;
     StartReportCapture();
+    g_reportThread = GetThreadId(a.At(0).thread);  // the worker's own line
     ok = run(a, 0, 0, 480, ref480) && ok;
     ok = WaitFor([&] { return n.afterJob > 0; }) && ok;
     ok = settle(a, 0) && ok;
