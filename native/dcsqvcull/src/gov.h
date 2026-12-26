@@ -165,7 +165,8 @@ struct Cap {
   bool operator==(const Cap& o) const { return hz == o.hz && div == o.div; }
 };
 
-constexpr int kCapRates[] = {90, 72, 80, 120, 144};  // the order breaks ties (30 = 90/3 before 120/4)
+// The order breaks ties (30 = 90/3 before 120/4). 60 Hz is left out: 60 fps is 120/2 far more often.
+constexpr int kCapRates[] = {90, 72, 80, 120, 144, 75};
 
 int g_headsetHz = 0;  // the headset's refresh rate the app measured at launch (perf_mon.h ReadHeadsetHz; 0: unknown)
 

@@ -117,6 +117,14 @@ public sealed record PrefetchResult(double AverageCallsPerSecond, double PeakCal
 public sealed record FrameCap(double? Fps, double? RefreshHz, int CappedReports, int Reports, int? Divider = null)
 {
     public double Share => Reports == 0 ? 0 : (double)CappedReports / Reports;
+    /// <summary>The same hold judged against the headset's known rate: the module names the most common one that fits (60 as
+    /// 120 / 2 on a headset at 60 Hz). Unchanged without a rate, or when the held rate is no fraction of it.</summary>
+    public FrameCap On(double? headsetHz)
+    {
+        if (headsetHz is not > 0 || Fps is not > 0) return this;
+        var times = headsetHz.Value / Fps.Value; var whole = (int)Math.Round(times);
+        return whole is >= 1 and <= 8 && Math.Abs(times - whole) <= .02 * whole ? this with { RefreshHz = Math.Round(headsetHz.Value), Divider = whole } : this;
+    }
 }
 
 /// <summary>Whether the engine optimizations really ran in the flight, from the module's DcsQvCull.log: its features

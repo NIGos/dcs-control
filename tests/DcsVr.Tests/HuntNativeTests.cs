@@ -12,6 +12,14 @@ static class HuntNativeTests
             var p = new VrProfile { FrameGen = FrameGeneration.Nvidia, NvidiaFlowScale = 100 };
             Require(ConfigurationWriters.Ofxr(p).Contains("\nnvidia_input_scale=100") && ConfigurationWriters.Ofxr(p with { FrameGen = FrameGeneration.FidelityFx }).Contains("\nnvidia_input_scale=50"));
         });
+        Test("A held frame rate is judged at the headset's own rate when it is known", () =>
+        {
+            static FrameCap Named(double fps, double hz, int divider) => new(fps, hz, 50, 60, divider);
+            Require(Named(60, 120, 2).On(60) is { RefreshHz: 60, Divider: 1 }, "60 of 60: the full rate, no hold");
+            Require(Named(72, 72, 1).On(144) is { RefreshHz: 144, Divider: 2, Fps: 72, CappedReports: 50, Reports: 60 }, "72 of 144: held");
+            Require(Named(60, 120, 2).On(120) == Named(60, 120, 2) && Named(36, 72, 2).On(null) == Named(36, 72, 2) && Named(36, 72, 2).On(90) == Named(36, 72, 2), "the same rate, an unknown one, one that does not fit");
+            Require(new FrameCap(null, null, 1, 1).On(90) == new FrameCap(null, null, 1, 1), "no rate named");
+        });
         Test("Time in Native counts in Last flight, and a flight all in Native is no mismatch", () =>
         {
             static string Key(int ms, int now, int before) => $"seq=1 ms={ms}.500 tid=1 phase=I op=adaptive_switch result=228 dur_us=0 a={now} b={before} c=1";

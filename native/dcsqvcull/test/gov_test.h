@@ -1353,14 +1353,15 @@ void CapTests() {
   };
   const Want exact[] = {{1000.0 / 30, 90, 3}, {1000.0 / 45, 90, 2}, {1000.0 / 72, 72, 1}, {1000.0 / 90, 90, 1},
                         {1000.0 / 40, 80, 2},  {1000.0 / 120, 120, 1}, {1000.0 / 144, 144, 1}, {1000.0 / 36, 72, 2},
-                        {1000.0 / 60, 120, 2}};
+                        {1000.0 / 60, 120, 2}, {1000.0 / 75, 75, 1}, {1000.0 / 37.5, 75, 2}, {1000.0 / 25, 75, 3},
+                        {1000.0 / 24, 72, 3}};
   bool ok = true;
   for (const Want& w : exact) {
     const Cap c = DetectCap(Steady(w.ms, 300));
     ok &= c.hz == w.hz && c.div == w.div && std::fabs(c.fps - static_cast<double>(w.hz) / w.div) < 1e-9;
   }
   Check(ok, "cap: exact caps found as refresh/N (30 = 90/3, 45 = 90/2, 72, 90, 40 = 80/2, 120, 144, 36 = 72/2, 60 = "
-            "120/2)");
+            "120/2, 75, 37.5 = 75/2, 25 = 75/3, 24 = 72/3)");
   const Cap noisy = DetectCap(Steady(1000.0 / 30, 300, 1.5, 7, 50));
   Check(noisy.hz == 90 && noisy.div == 3, "cap: +-1.5 ms jitter and a missed slot every 50 frames: still 30 = 90/3");
   const Cap var = DetectCap(Steady(16.0, 600, 4.0, 3));

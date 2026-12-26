@@ -37,6 +37,10 @@ internal sealed partial class WebBridge
                 var (flight, ran) = await Task.Run(() =>
                 {
                     var read = LastFlight.Read(sources);
+                    // The headset's rate as SteamVR has it (Pimax's own is known only while the headset runs; there the
+                    // compositor's log is beside the flight).
+                    if (read?.Cap is { } cap)
+                        read = read with { Cap = cap.On(read.Headset?.CompositorFps ?? (service.ReadAppliedProfile() is { } at ? HeadsetRefresh.Detect(at.Profile.Runtime)?.Hz : null)) };
                     // What each feature did, for its switch: only what the logs of this flight say (FlightFeatures).
                     return (read, read is null ? null : FlightFeatures.Read(read, Diagnostics.ReadQuadViewsLog(sources.QuadViewsLog),
                         service.ReadAppliedProfile() is { } applied ? PupilShiftStatus.Read(applied.PupilShiftFolder, false) : null,
