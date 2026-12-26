@@ -59,6 +59,6 @@ if (-not (Test-NativeTestsCurrent $build $testFingerprint)) {
         try { & $wrapper ctest --test-dir $build --output-on-failure --no-tests=error -L alone | Tee-Object -Variable timingOutput } finally { Exit-TimingPriority $timingPriority }
         if ($LASTEXITCODE -ne 0) { throw 'Pupil shift timing tests failed.' }
         Save-TestSkips $build $timingOutput -Append
-        Save-NativeTestsPassed $build $testFingerprint
+        Save-NativeTestsPassed $build $testFingerprint -NotForRelease:([bool]$functionalPassed.NotForRelease)
     }
 }
