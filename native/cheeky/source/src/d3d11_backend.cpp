@@ -165,6 +165,32 @@ void release_resource_set(ResourceSet& resources) noexcept {
         left.SampleDesc.Quality == right.SampleDesc.Quality;
 }
 
+// DCS Control: only the D3D11 path writes into this texture; the composite of the transport reads its own output.
+[[nodiscard]] bool dcs_ensure_private_output(ResourceSet& resources) noexcept {
+    if (resources.dlss_srv != nullptr) return true;
+    ID3D11Device* device{};
+    resources.context->GetDevice(&device);
+    if (device == nullptr) return false;
+
+    // IMPORTANT: unlike the old implementation, the private texture is the
+    // size of the foveated output itself. DLSS writes the crop packed at (0, 0).
+    D3D11_TEXTURE2D_DESC private_desc = resources.game_output_desc;
+    private_desc.Width = resources.private_width;
+    private_desc.Height = resources.private_height;
+    private_desc.Usage = D3D11_USAGE_DEFAULT;
+    private_desc.BindFlags =
+        D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
+    private_desc.CPUAccessFlags = 0U;
+    private_desc.MiscFlags = 0U;
+
+    const bool ready =
+        SUCCEEDED(device->CreateTexture2D(&private_desc, nullptr, &resources.dlss_output)) &&
+        SUCCEEDED(device->CreateShaderResourceView(resources.dlss_output, nullptr, &resources.dlss_srv));
+    if (!ready) release(resources.dlss_output);
+    release(device);
+    return ready;
+}
+
 [[nodiscard]] bool initialize_resource_set(
     ID3D11DeviceContext* const context,
     const D3D11_TEXTURE2D_DESC& game_output_desc,
@@ -177,16 +203,12 @@ void release_resource_set(ResourceSet& resources) noexcept {
     }
 
     ID3D11Device* device{};
-    ID3D11Texture2D* dlss_output{};
-    ID3D11ShaderResourceView* dlss_srv{};
     ID3D11ComputeShader* composite_shader{};
     ID3D11Buffer* constant_buffer{};
 
     const auto clean_up = [&]() noexcept {
         release(constant_buffer);
         release(composite_shader);
-        release(dlss_srv);
-        release(dlss_output);
         release(device);
     };
 
@@ -195,38 +217,7 @@ void release_resource_set(ResourceSet& resources) noexcept {
         return false;
     }
 
-    // IMPORTANT: unlike the old implementation, the private texture is the
-    // size of the foveated output itself. DLSS writes the crop packed at (0, 0).
-    D3D11_TEXTURE2D_DESC private_desc = game_output_desc;
-    private_desc.Width = private_width;
-    private_desc.Height = private_height;
-    private_desc.Usage = D3D11_USAGE_DEFAULT;
-    private_desc.BindFlags =
-        D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
-    private_desc.CPUAccessFlags = 0U;
-    private_desc.MiscFlags = 0U;
-
-    auto result = device->CreateTexture2D(
-        &private_desc,
-        nullptr,
-        &dlss_output
-    );
-    if (FAILED(result)) {
-        clean_up();
-        return false;
-    }
-
-    result = device->CreateShaderResourceView(
-        dlss_output,
-        nullptr,
-        &dlss_srv
-    );
-    if (FAILED(result)) {
-        clean_up();
-        return false;
-    }
-
-    result = device->CreateComputeShader(
+    auto result = device->CreateComputeShader(
         d3d_shaders::composite11.data,
         d3d_shaders::composite11.size,
         nullptr,
@@ -250,16 +241,12 @@ void release_resource_set(ResourceSet& resources) noexcept {
 
     resources.context = context;
     resources.context->AddRef();
-    resources.dlss_output = dlss_output;
-    resources.dlss_srv = dlss_srv;
     resources.composite_shader = composite_shader;
     resources.constant_buffer = constant_buffer;
     resources.game_output_desc = game_output_desc;
     resources.private_width = private_width;
     resources.private_height = private_height;
 
-    dlss_output = nullptr;
-    dlss_srv = nullptr;
     composite_shader = nullptr;
     constant_buffer = nullptr;
     clean_up();
@@ -270,7 +257,8 @@ void release_resource_set(ResourceSet& resources) noexcept {
     ID3D11DeviceContext* const context,
     const D3D11_TEXTURE2D_DESC& game_output_desc,
     const std::uint32_t private_width,
-    const std::uint32_t private_height
+    const std::uint32_t private_height,
+    const bool private_output
 ) noexcept {
     std::lock_guard lock(resources_mutex);
     for (auto& resources : resource_sets) {
@@ -279,7 +267,7 @@ void release_resource_set(ResourceSet& resources) noexcept {
             resources.private_height == private_height &&
             same_texture_desc(resources.game_output_desc, game_output_desc)) {
             resources.last_used = ++resource_use_sequence;
-            return &resources;
+            return private_output && !dcs_ensure_private_output(resources) ? nullptr : &resources;
         }
     }
 
@@ -290,7 +278,8 @@ void release_resource_set(ResourceSet& resources) noexcept {
             private_width,
             private_height,
             resources
-        )) {
+        ) || (private_output && !dcs_ensure_private_output(resources))) {
+        release_resource_set(resources);
         return nullptr;
     }
 
@@ -918,7 +907,8 @@ extern "C" D3D11Evaluation* prepare_d3d11_private(
         context,
         output_desc,
         reconstruction.output_width,
-        reconstruction.output_height
+        reconstruction.output_height,
+        true
     );
     if (resources == nullptr) {
         diagnostic_note_state(
@@ -1439,7 +1429,7 @@ bool composite_d3d11_crop(
     release(output_texture);
 
     auto* const resources = find_or_create_resources(
-        context, output_desc, crop.output_width, crop.output_height
+        context, output_desc, crop.output_width, crop.output_height, false
     );
     if (resources == nullptr) return false;
 

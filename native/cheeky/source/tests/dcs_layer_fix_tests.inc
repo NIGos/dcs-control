@@ -249,6 +249,37 @@ void dcs_layer_nr_failed(DcsLayerFixture& f, bool initialization) {
         "The failure itself is logged once");
 }
 
+// CT-4: on the transport the composite reads the private DLSS's shared output; a D3D11 texture of the focus' size is made
+// only for the D3D11 path, which still gets its own.
+using DcsCreateTexture2D = HRESULT(STDMETHODCALLTYPE*)(ID3D11Device*, const D3D11_TEXTURE2D_DESC*, const D3D11_SUBRESOURCE_DATA*, ID3D11Texture2D**);
+DcsCreateTexture2D dcs_create_texture{};
+std::atomic<unsigned> dcs_focus_textures{};
+HRESULT STDMETHODCALLTYPE dcs_count_texture(ID3D11Device* device, const D3D11_TEXTURE2D_DESC* desc, const D3D11_SUBRESOURCE_DATA* data, ID3D11Texture2D** made) {
+    if (desc && desc->Width == 128U && desc->Height == 128U && desc->MiscFlags == 0U && made) ++dcs_focus_textures;
+    return dcs_create_texture(device, desc, data, made);
+}
+void dcs_layer_composite_only(DcsLayerFixture& f) {
+    f.set("set", "Enabled=true\nNrEnabled=false\nPeripheralDlaa=false\nD3D11D3D12Transport=true\n"
+        "AutoStereoAlignment=false\nCenterMode=0\nWidth=0.5\nHeight=0.5\nCenterSupersampling=1\nDcsTransportWorker=false");
+    const auto handle = f.new_feature();
+    auto* const slot = *reinterpret_cast<DcsCreateTexture2D**>(f.device) + 5; // ID3D11Device::CreateTexture2D
+    DWORD protection{};
+    require(VirtualProtect(slot, sizeof(*slot), PAGE_READWRITE, &protection) != 0, "Writable device table");
+    dcs_create_texture = std::exchange(*slot, &dcs_count_texture);
+    const auto creates = proc<unsigned(*)()>(f.ngx, "CheekyFakeCreates");
+    for (unsigned i = 0; i < 4U; ++i) f.frame(handle);
+    const auto transport = dcs_focus_textures.exchange(0U);
+    require(creates() == 1U, "The transport's private focus DLSS runs");
+    f.set("set", "D3D11D3D12Transport=false");
+    for (unsigned i = 0; i < 4U; ++i) f.frame(handle);
+    const auto direct = dcs_focus_textures.load();
+    *slot = dcs_create_texture;
+    VirtualProtect(slot, sizeof(*slot), protection, &protection);
+    std::printf("D3D11 textures of the focus' size: transport %u, D3D11 path %u\n", transport, direct);
+    require(transport == 0U, "The composite makes no texture it never reads");
+    require(creates() == 2U && direct == 1U, "The D3D11 path of the same size makes its own, once");
+}
+
 void verify_dcs_layer_fix(CheekyRuntimeCommandFn command, std::uint64_t attachment, ID3D11Device* device,
     ID3D11DeviceContext* context, HMODULE ngx, const std::filesystem::path& log_path, const std::filesystem::path& bin) {
     DcsLayerFixture fixture{command, attachment, device, context, ngx, log_path};
@@ -256,6 +287,7 @@ void verify_dcs_layer_fix(CheekyRuntimeCommandFn command, std::uint64_t attachme
     const std::string name = dcs_layer_fix_scenario;
     if (name == "idle-motion") return dcs_layer_idle_motion(fixture);
     if (name == "idle-private") return dcs_layer_idle_private(fixture);
+    if (name == "composite-only") return dcs_layer_composite_only(fixture);
     if (name == "held-reset" || name == "held-reset-worker") return dcs_layer_held_reset(fixture, name == "held-reset-worker");
     if (name == "create-retry" || name == "create-retry-transport") return dcs_layer_create_retry(fixture, name == "create-retry-transport");
     if (name == "nr-init-failed" || name == "nr-create-failed") return dcs_layer_nr_failed(fixture, name == "nr-init-failed");
