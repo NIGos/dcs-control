@@ -602,7 +602,7 @@ inline bool EnsureTone(ID3D11Device* dev, ViewState& v, uint32_t outW, uint32_t 
 }
 
 // Whether DLSS's Output holds DLSS 5 (Cheeky's DLSS-NR) after this evaluation. The signal is Cheeky's status block
-// (patches/cheeky/dcs_status_block.hpp, Local\DcsVrControlStatus-<pid>, published from DCS's Present every 100 ms):
+// (native/cheeky/source/src/dcs_status_block.hpp, Local\DcsVrControlStatus-<pid>, published from DCS's Present every 100 ms):
 // flags 1 (NR on: the setting and the in-flight DLSS 5 key), 8 (attached to DCS's device), fresh (published within
 // 2 s), and DLSS-NR actually evaluating: nr_evaluations_per_second > 0 (NR on but failing or
 // not reached, e.g. no NGX feature yet, leaves the output plain). With flag 2 (DCSVR_QUAD_FOCUS: NR on the Quad Views
@@ -617,7 +617,7 @@ struct CheekyStatusHead {  // the first fields of DcsVrStatusV1 (128 bytes, magi
 };
 static_assert(sizeof(CheekyStatusHead) == 40 && offsetof(CheekyStatusHead, flags) == 28 &&
                   offsetof(CheekyStatusHead, nrEvalsPerSec) == 36,
-              "Cheeky status block layout (patches/cheeky/dcs_status_block.hpp DcsVrStatusV1)");
+              "Cheeky status block layout (native/cheeky/source/src/dcs_status_block.hpp DcsVrStatusV1)");
 constexpr uint32_t kCheekyStatusMagic = 0x53525644u, kCheekyNrOn = 1u, kCheekyQuadFocus = 2u, kCheekyAttached = 8u;
 // cls: dlssv::Class (0 unknown, 1 periphery, 2 focus).
 inline bool Dlss5Output(bool statusOk, uint32_t flags, uint32_t nrEvalsPerSec, uint64_t ageMs, bool standIn, int cls) {

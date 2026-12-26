@@ -670,7 +670,7 @@ numbers go into this file as the input for M1.
 - A GPU pass timing of the capture (budget 60 us).
 - The Cheeky two-layer run: no "materialized" line and no change in its log.
 
-### OFXR agent (patches/ofxr-djules75, after 0127)
+### OFXR agent (OFXR 0128 and later)
 
 **Owns:**
 

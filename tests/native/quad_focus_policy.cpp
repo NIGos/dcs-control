@@ -1,6 +1,6 @@
 #include <windows.h>
-#include "../../patches/cheeky/dcs_quad_focus_policy.hpp"
-#include "../../patches/cheeky/dcs_nr_hotkey.hpp"
+#include "../../native/cheeky/source/src/dcs_quad_focus_policy.hpp"
+#include "../../native/cheeky/source/standalone/dcs_nr_hotkey.hpp"
 #include "../../external/cheeky/src/gaze_copy_graph.hpp"
 #include "../../external/cheeky/openxr_layer/projection_selection.hpp"
 #include <iostream>

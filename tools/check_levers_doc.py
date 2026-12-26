@@ -1,8 +1,8 @@
 """Check the lever registry and the tracking docs. Usage: py -3 -I tools/check_levers_doc.py [--root DIR] [--list]
 [--integ BRANCH] [--only E2,E10] [--strict] [--local] [--verbose] [--write-branches]
 
-Two checks from the start, plus E1-E16 (the docs audit of 2026-12-11, registry-audit.md section 6). Every check has a
-name for --only: keys, links, E1 ... E16. Exit 0: no failure (warnings are printed); 1: the failures are listed.
+Two checks from the start, plus E1-E16 without E12 (the docs audit of 2026-12-11, registry-audit.md section 6). Every
+check has a name for --only: keys, links, E1 ... E16. Exit 0: no failure (warnings are printed); 1: the failures are listed.
 
 keys  Every ini key the app writes and every key the native components read is named in docs/LEVERS.md, so no lever is
       lost. The keys come from:
@@ -12,10 +12,12 @@ keys  Every ini key the app writes and every key the native components read is n
              optional ini argument), a local lambda that names the section itself (clampKey), color_grade.h's
              [ColorFix] / [ColorEnhanced] keys (IniD / IniI with the section variable), the retired keys of
              main/config.inc (kRetiredKeys), and [Audio] from native/binaural/include/binaural_config.h's key table.
-  OFXR       the added lines of patches/ofxr-djules75/*.patch and patches/ofxr/*.patch: read_ofxr_switch(dir, L"<key>"),
-             GetPrivateProfile*W(L"<section>", L"<key>", ...), find(L"<key>") and the key lists of the live watcher.
-  Cheeky     scripts/patch-cheeky.py and patches/cheeky: CHEEKY_SETTING("<key>", ...) and get_config_value(.., "<key>").
-  Quad Views the added lines of patches/quadviews/*.patch: name == "<key>".
+  OFXR       native/ofxr/source: read_ofxr_switch(dir, L"<key>"), GetPrivateProfile*W(L"<section>", L"<key>", ...),
+             find(L"<key>") and the key lists of the live watcher.
+  Cheeky     native/cheeky/source: CHEEKY_SETTING("<key>", ...) and get_config_value(.., "<key>").
+  Quad Views native/quadviews (its source folder and our own files): name == "<key>".
+             These three hold every upstream file DCS Control changes, whole, so upstream's own keys in them count too
+             (tests excluded). A missing or empty source folder fails: its keys would go unseen.
       A key with a section must appear in LEVERS.md after its "[Section]" in the same table cell (or as `Section.Key`);
       a key without one (OFXR, Cheeky, Quad Views, the colour keys) must appear as a word. IGNORED lists pure plumbing
       keys, each with its reason.
@@ -49,8 +51,9 @@ E10 Branch census (warnings only). PARKED.md's "Branches with unmerged work" row
     Branches already merged are skipped with one `git for-each-ref --no-merged`; cherry results are cached in the
     git common dir (check_levers_doc-cherry.json), keyed by both commit ids.
 E11 Not in the integration branch. The keys of LEVERS' "Not in the integration branch" table are not read or written
-    by anything in this tree (the keys scan), and its OFXR / Quad Views patch numbers have no file in patches/.
-E12 Patch range. Every "0001-NNNN" in LEVERS and PARKED ends at the highest patch in patches/ofxr-djules75.
+    by anything in this tree (the keys scan), and its OFXR / Quad Views patch numbers have no table row in
+    native/ofxr/HISTORY.md / native/quadviews/HISTORY.md (the text there also names numbers that are not here).
+E12 is not used any more: it compared "0001-NNNN" with the newest OFXR patch file, and there are none since 2026-12-25.
 E14 README honesty. When E1, E2 or E10 fails, docs/README.md's "Needs update" section must not say "Nothing open".
 
 Warnings (printed, exit 0; --strict makes them failures):
@@ -120,18 +123,13 @@ def source_files(folder):
             yield full
 
 
-def added_lines(folder, suffix='.patch'):
-    """The added lines of every patch in folder, joined (a call split over lines stays one text)."""
-    out = []
-    if not os.path.isdir(folder):
-        return ''
-    for name in sorted(os.listdir(folder)):
-        if not name.endswith(suffix):
-            continue
-        for line in read(os.path.join(folder, name)).splitlines():
-            if line.startswith('+') and not line.startswith('+++'):
-                out.append(line[1:])
-    return '\n'.join(out)
+# The patched layers' sources, whole files at their upstream paths (scripts/layer-source.ps1 writes them over the pin).
+LAYER_SOURCES = {'Ofxr': 'native/ofxr/source', 'QuadViews': 'native/quadviews/source', 'Cheeky': 'native/cheeky/source'}
+
+
+def folder_text(root, rel):
+    """The source files below root/rel, tests excluded, joined; '' without the folder."""
+    return '\n'.join(read(path) for path in source_files(os.path.join(root, *rel.split('/'))))
 
 
 # ---- key sources ------------------------------------------------------------------------------------------------------
@@ -214,9 +212,9 @@ OFXR_VALUES = {'ofxr', 'overlay', 'diagnostics', 'off', 'on', 'upper_right', 'up
 
 
 def ofxr_keys(root):
-    """(section or None, key) the OFXR patches read."""
+    """(section or None, key) the OFXR layer's sources read."""
     keys = set()
-    text = added_lines(os.path.join(root, 'patches', 'ofxr-djules75')) + '\n' + added_lines(os.path.join(root, 'patches', 'ofxr'))
+    text = folder_text(root, LAYER_SOURCES['Ofxr'])
     for k in OFXR_SWITCH.findall(text):
         keys.add(('ofxr', k))
     for s, k in OFXR_PROFILE.findall(text):
@@ -240,28 +238,18 @@ def ofxr_keys(root):
 
 
 def cheeky_keys(root):
-    keys = set()
-    texts = []
-    script = os.path.join(root, 'scripts', 'patch-cheeky.py')
-    if os.path.exists(script):
-        texts.append(read(script))
-    folder = os.path.join(root, 'patches', 'cheeky')
-    if os.path.isdir(folder):
-        for name in sorted(os.listdir(folder)):
-            if 'test' in name:
-                continue
-            texts.append(read(os.path.join(folder, name)))
-    for text in texts:
-        for k in re.findall(r'CHEEKY_SETTING\(\s*"(\w+)"', text):
-            keys.add(('Cheeky', k))
-        for k in re.findall(r'get_config_value\(\s*\w+\s*,\s*\w+\s*,\s*"(\w+)"', text):
-            keys.add(('Cheeky', k))
-    return keys
+    text = folder_text(root, LAYER_SOURCES['Cheeky'])
+    return {('Cheeky', k) for pattern in (r'CHEEKY_SETTING\(\s*"(\w+)"', r'get_config_value\(\s*\w+\s*,\s*\w+\s*,\s*"(\w+)"')
+            for k in re.findall(pattern, text)}
 
 
 def quadviews_keys(root):
-    text = added_lines(os.path.join(root, 'patches', 'quadviews'))
-    return {('QuadViews', k) for k in re.findall(r'\bname\s*==\s*"(\w+)"', text)}
+    return {('QuadViews', k) for k in re.findall(r'\bname\s*==\s*"(\w+)"', folder_text(root, 'native/quadviews'))}
+
+
+def missing_layers(root):
+    """The layer source folders that are not here, or hold no source file: their keys would go unseen."""
+    return [rel for rel in LAYER_SOURCES.values() if not any(source_files(os.path.join(root, *rel.split('/'))))]
 
 
 def all_keys(root):
@@ -998,19 +986,11 @@ def write_branches(ctx):
     return '\n'.join(lines), notes
 
 
-# ---- E11 not in the integration branch, E12 patch range -------------------------------------------------------------
+# ---- E11 not in the integration branch -------------------------------------------------------------------------------
 
-def patch_numbers(root, folders):
-    out = set()
-    for folder in folders:
-        path = os.path.join(root, 'patches', folder)
-        if not os.path.isdir(path):
-            continue
-        for name in os.listdir(path):
-            m = re.match(r'(\d{4})-.*\.patch$', name)
-            if m:
-                out.add(m.group(1))
-    return out
+def patch_numbers(ctx, layer):
+    """The old patch numbers whose change is in native/<layer>/source: the table rows of its HISTORY.md, not its text."""
+    return set(re.findall(r'^\|\s*(\d{4})\s*\|', ctx.file('native/%s/HISTORY.md' % layer), re.M))
 
 
 def check_e11(ctx, res):
@@ -1032,31 +1012,12 @@ def check_e11(ctx, res):
                 for w in words:
                     if (sec.lower(), w.lower()) in pairs:
                         res.fails.append('line %d %s: [%s] %s is in this tree' % (r.lineno, r.name(), sec, w))
-            if re.search(r'\bOFXR\b', cell):
-                folders = ('ofxr-djules75', 'ofxr')
-            elif re.search(r'Quad ?Views', cell, re.I):
-                folders = ('quadviews',)
-            else:
-                folders = None
-            if folders:
-                have = patch_numbers(ctx.root, folders)
+            layer = 'ofxr' if re.search(r'\bOFXR\b', cell) else 'quadviews' if re.search(r'Quad ?Views', cell, re.I) else None
+            if layer:
+                have = patch_numbers(ctx, layer)
                 for n in re.findall(r'(?<![\w-])(\d{4})(?![\w-])', cell):
                     if n in have:
-                        res.fails.append('line %d %s: patch %s is in patches/%s' % (r.lineno, r.name(), n, folders[0]))
-
-
-def check_e12(ctx, res):
-    have = patch_numbers(ctx.root, ('ofxr-djules75',))
-    if not have:
-        res.notes.append('no patches/ofxr-djules75 here')
-        return
-    top = max(have)
-    for name in ('LEVERS', 'PARKED'):
-        text = ctx.doc(name) or ''
-        for i, line in enumerate(text.splitlines(), 1):
-            for n in re.findall(r'(?<![\w-])0001[-–](\d{4})(?![\w-])', line):
-                if n != top:
-                    res.fails.append('%s.md line %d: "0001-%s", the series ends at %s' % (name, i, n, top))
+                        res.fails.append('line %d %s: %s is in this tree (native/%s/HISTORY.md)' % (r.lineno, r.name(), n, layer))
 
 
 # ---- E14 README honesty ----------------------------------------------------------------------------------------------
@@ -1370,6 +1331,8 @@ def check_keys(ctx, res, doc_path, list_keys=False):
         by[comp] = by.get(comp, 0) + 1
     res.notes.append('keys checked: ' + ', '.join('%s %d' % (c, by[c]) for c in sorted(by))
                      + '; ignored (plumbing): %d' % len(IGNORED))
+    for rel in missing_layers(ctx.root):
+        res.fails.append('%s is missing or empty: the keys that layer reads were not checked' % rel)
     for comp, sec, key, qualified in missing_keys(ctx.root, doc_path):
         where = '[%s] %s' % (sec, key) if sec and qualified else key + (' (in [%s])' % sec if sec else '')
         res.fails.append('MISSING %s %s: add a row (or the key to an existing row) in docs/LEVERS.md' % (comp, where))
@@ -1399,7 +1362,6 @@ CHECKS = [
     ('E9', check_e9, True, 'status vs verdict'),
     ('E10', check_e10, True, 'branch census against PARKED.md'),
     ('E11', check_e11, True, '"Not in the integration branch" is really out'),
-    ('E12', check_e12, True, 'OFXR patch range'),
     ('E13', check_e13, False, 'module defaults'),
     ('E14', check_e14, True, 'README "Needs update" honesty'),
     ('E15', check_e15, False, 'uncited local runs'),

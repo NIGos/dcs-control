@@ -3,7 +3,7 @@
 Run with the Python launcher:  py -3 scripts/package-sources.py
 
 It refuses a working tree with uncommitted changes or untracked files (the archive would not be what the commit says),
-and upstream trees in external/ that were not built from the scripts and patches checked out here (external/ holds
+and upstream trees in external/ that were not built from the scripts and sources checked out here (external/ holds
 whatever was built last, on any branch). Only tracked files of this repository are packed.
 
   --allow-dirty         pack the tracked files as they are on disk, uncommitted edits included
@@ -38,7 +38,7 @@ if dirty and not (options.allow_dirty or options.include_untracked):
     sys.exit('The working tree is not clean, so the archive would not be the committed source:\n  ' + shown
              + '\nCommit or remove these, or pass --allow-dirty (tracked files as they are on disk; --include-untracked adds the untracked ones).')
 
-# The upstream trees must be the ones this checkout's scripts and patches produce (build stamps, OFXR patch marker).
+# The upstream trees must be the ones this checkout's scripts and sources produce (build stamps, scripts/layer-source.ps1).
 check = subprocess.run(['pwsh', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', str(root / 'scripts/assert-components-current.ps1')])
 if check.returncode != 0:
     sys.exit('The upstream sources in external/ do not match this checkout: nothing was packed.')
@@ -59,7 +59,7 @@ with zipfile.ZipFile(destination, 'w', zipfile.ZIP_DEFLATED, compresslevel=6) as
             added.add(name)
 
     def repository(path, prefix):
-        # An upstream tree as it was built: the patches edit tracked files and add new ones, so untracked files count.
+        # An upstream tree as it was built: our sources change tracked files and add new ones, so untracked files count.
         revision = git(path, 'rev-parse', 'HEAD').strip()
         revisions[prefix] = revision
         files = git(path, 'ls-files', '-z', '--cached', '--others', '--exclude-standard').split('\0')
@@ -87,7 +87,7 @@ with zipfile.ZipFile(destination, 'w', zipfile.ZIP_DEFLATED, compresslevel=6) as
     # OFXR's build dependency is a separate checkout, not an upstream gitlink.
     repository(root / 'external/ofxr/external/FidelityFX-SDK-v1.1.4', 'upstream/ofxr/external/FidelityFX-SDK-v1.1.4')
     archive.writestr('UPSTREAM_REVISIONS.json', json.dumps(revisions, indent=2))
-    archive.writestr('SOURCE_README.txt', 'Corresponding source. Build instructions: manager/README.md and manager/docs/THIRD_PARTY.md.\nThe Cheeky focus adapter, the Quad Views changes (manager/patches/quadviews/*.patch and the files of manager/native/quadviews, applied by scripts/build-quadviews.ps1) and the FidelityFX build fixes are included. The shipped OFXR layer is upstream/ofxr-djules75 (tag 0.2.9.1) plus manager/patches/ofxr-djules75/*.patch, applied by scripts/build-ofxr-djules75.ps1.\nUPSTREAM_REVISIONS.json lists base commits; snapshots include local modifications.\nGeneral-purpose SDK executables, binary libraries and debug symbols are excluded. Obtain MSVC, Windows SDK and the FidelityFX SDK build tools from the pinned official distributions before overlaying these source snapshots.\nSboys private functionality is not included. Vendor packages retain their own terms.\n')
+    archive.writestr('SOURCE_README.txt', 'Corresponding source. Build instructions: manager/README.md and manager/docs/THIRD_PARTY.md.\nThe Cheeky focus adapter, the Quad Views changes and the FidelityFX build fixes are included. The shipped OFXR layer is upstream/ofxr-djules75: tag 0.2.9.1 with DCS Control\'s changes.\nThe files DCS Control changed in OFXR, Quad Views and Cheeky, or added to them, are in manager/native/ofxr/source, manager/native/quadviews and manager/native/cheeky/source; the build scripts write them over the pinned upstream commit.\nUPSTREAM_REVISIONS.json lists base commits; snapshots include local modifications.\nGeneral-purpose SDK executables, binary libraries and debug symbols are excluded. Obtain MSVC, Windows SDK and the FidelityFX SDK build tools from the pinned official distributions before overlaying these source snapshots.\nSboys private functionality is not included. Vendor packages retain their own terms.\n')
 
 digest = hashlib.sha256(destination.read_bytes()).hexdigest()
 destination.with_suffix('.zip.sha256').write_text(digest + '\n', encoding='ascii')

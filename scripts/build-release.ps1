@@ -255,7 +255,7 @@ foreach ($project in @('src/DcsVr.App','src/DcsVr.Cli')) {
     if ($LASTEXITCODE -ne 0) { throw 'Publish failed.' }
 }
 foreach ($dir in @('packages','components/quadviews','components/cheeky-focus/CheekyFoveatedDLSS','licenses','scripts','profiles','docs')) { New-Item -ItemType Directory -Path (Join-Path $payloadRoot $dir) -Force | Out-Null }
-# Quad Views, OFXR and Cheeky are copied as built: each must have been built from the sources and patches here now
+# Quad Views, OFXR and Cheeky are copied as built: each must have been built from the sources here now
 # (the source package carries those, so they must match what ships).
 . (Join-Path $PSScriptRoot 'build-stamp.ps1')
 # -RequireOutputHashes: a release to publish refuses a stamp without its DLL's SHA-256 (rebuild the component).

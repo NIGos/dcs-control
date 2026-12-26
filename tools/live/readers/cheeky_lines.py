@@ -5,7 +5,7 @@ A1 starts), readout_factorial.py (CK_STOP_RX: the factorial's DcsTransportWorker
 reader keeps its own PLACE rule (whole start, inside the blocks, up to the window end); only WHAT is a worker failure and what
 is the DLSS 5 latch is defined here.
 
-The transport worker's failure lines, verbatim from Cheeky's source (f9-integ external/cheeky/src, = patches/cheeky):
+The transport worker's failure lines, verbatim from Cheeky's source (native/cheeky/source/src):
   dcs_transport_worker.inc dcs_worker_latch             "DCS transport worker stopped for this session: %s (0x%llX); DLSS
                                                         evaluation is back on the render thread"
   dcs_transport_worker.inc dcs_worker_log_deferred_done "DCS transport worker: a deferred done waiter gave up after %lu s:

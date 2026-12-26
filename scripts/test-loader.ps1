@@ -82,7 +82,7 @@ foreach($user in @((([string][char]0x141)+'ukasz'), (([string][char]0x5F20)+[cha
     Write-Output "Quad Views log under a non-ASCII LOCALAPPDATA: written ($((Get-Item -LiteralPath $qvLog).Length) bytes)"
 }
 # The same Quad Views chains with the OFXR layer every frame generation profile deploys: the djules75 fork with DCS
-# Control's patches (artifacts/native/ofxr-djules75, scripts/build-ofxr-djules75.ps1), with the [ofxr] keys the
+# Control's changes (artifacts/native/ofxr-djules75, scripts/build-ofxr-djules75.ps1), with the [ofxr] keys the
 # fork reads (defer_until_submitted belonged to the retired upstream 0.2.1 build, artifacts/native/ofxr-full, which
 # is kept only as the documented deadlock reproduction and is no longer part of this smoke).
 $deferredRoot=Join-Path $fixtureRoot 'deferred-ofxr'

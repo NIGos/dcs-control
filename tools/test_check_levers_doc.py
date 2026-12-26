@@ -588,7 +588,34 @@ class E10Test(unittest.TestCase):
         self.assertEqual(calls, [])
 
 
-class E11E12Test(unittest.TestCase):
+class LayerKeysTest(unittest.TestCase):
+    """The keys of the three patched layers come from their whole sources in native/."""
+
+    FILES = {
+        'native/ofxr/source/src/ini.cpp': 'x = read_ofxr_switch(dir,\n    L"new_switch");\n// old_switch is ignored\n',
+        'native/ofxr/source/tests/ini_tests.cpp': 'read_ofxr_switch(dir, L"only_in_a_test");\n',
+        'native/quadviews/source/openxr-api-layer/layer.cpp': 'if (name == "debug_keys") {\n',
+        'native/quadviews/dcsvr_live.h': 'if (name == "dcsvr_own") {\n',
+        'native/cheeky/source/uevr/settings_fields.inc': 'CHEEKY_SETTING("NrEnabled", nr_enabled)\n',
+        'native/cheeky/source/src/addon.cpp': 'reshade::get_config_value(nullptr, config_section, "XOffset", x);\n'}
+
+    def test_whole_files(self):
+        root = Fixture(self, files=self.FILES).root
+        self.assertEqual(cld.ofxr_keys(root), {('ofxr', 'new_switch')})
+        self.assertEqual(cld.quadviews_keys(root), {('QuadViews', 'debug_keys'), ('QuadViews', 'dcsvr_own')})
+        self.assertEqual(cld.cheeky_keys(root), {('Cheeky', 'NrEnabled'), ('Cheeky', 'XOffset')})
+        self.assertEqual(cld.missing_layers(root), [])
+
+    def test_a_missing_layer_fails(self):
+        files = {name: text for name, text in self.FILES.items() if '/ofxr/source/src/' not in name}
+        f = Fixture(self, {'LEVERS.md': 'debug_keys dcsvr_own NrEnabled XOffset\n'}, files=dict(files, **{'scripts/written-keys.txt': ''}))
+        res = cld.Result()
+        cld.check_keys(f.ctx, res, os.path.join(f.root, 'docs', 'LEVERS.md'))
+        self.assertEqual(len(res.fails), 1, res.fails)
+        self.assertIn('native/ofxr/source', res.fails[0])
+
+
+class E11Test(unittest.TestCase):
     LEVERS = table('Not in the integration branch', ['Lever', 'Keys', 'Branch', 'State'], [
         ['VRAM', '[Dev] VramCensus, TexturesGcNow', '`perf/v`', 'x'],
         ['Free cadence switch', 'OFXR 0220, 0221', '`perf/f9`', 'WIP'],
@@ -597,8 +624,9 @@ class E11E12Test(unittest.TestCase):
 
     def test_not_in_branch(self):
         keys = {('DcsQvCull', 'Dev', 'TexturesGcNow', True), ('DcsQvCull', 'TerrainCensus', 'Cells', True)}
-        f = Fixture(self, {'LEVERS.md': self.LEVERS}, keys=keys,
-                    files={'patches/ofxr-djules75/0220-free-cadence-live-switch.patch': ''})
+        # 0221 is only in the text above the table: a number that is not here.
+        history = 'Numbers not here: 0221.\n\n| No. | What | Date | Commit |\n|---|---|---|---|\n| 0220 | x | y | 1234567 |\n'
+        f = Fixture(self, {'LEVERS.md': self.LEVERS}, keys=keys, files={'native/ofxr/HISTORY.md': history})
         res = f.run(cld.check_e11)
         self.assertEqual(len(res.fails), 3, res.fails)
         self.assertTrue(any('TexturesGcNow' in x for x in res.fails))
@@ -606,15 +634,9 @@ class E11E12Test(unittest.TestCase):
         self.assertTrue(any('[TerrainCensus]' in x for x in res.fails))
 
     def test_clean(self):
-        res = Fixture(self, {'LEVERS.md': self.LEVERS}).run(cld.check_e11)
+        # The other layer's numbers are another series.
+        res = Fixture(self, {'LEVERS.md': self.LEVERS}, files={'native/quadviews/HISTORY.md': '| 0220 | x | y | z |\n'}).run(cld.check_e11)
         self.assertEqual(res.fails, [])
-
-    def test_patch_range(self):
-        files = {'patches/ofxr-djules75/0001-a.patch': '', 'patches/ofxr-djules75/0221-b.patch': ''}
-        f = Fixture(self, {'LEVERS.md': 'Fork (0001-0221)\n', 'PARKED.md': 'series 0001-0218 applies\n'}, files=files)
-        res = f.run(cld.check_e12)
-        self.assertEqual(len(res.fails), 1)
-        self.assertIn('PARKED.md line 1', res.fails[0])
 
 
 class E13Test(unittest.TestCase):
@@ -720,9 +742,9 @@ class ReportTest(unittest.TestCase):
     def test_only_and_default_selection(self):
         names = [c[0] for c in cld.CHECKS]
         self.assertEqual(names[:2], ['keys', 'links'])
-        self.assertEqual(['E%d' % i for i in range(1, 17)], names[2:])
+        self.assertEqual(['E%d' % i for i in range(1, 17) if i != 12], names[2:])  # E12 is not used any more
         hard = {c[0] for c in cld.CHECKS if c[2]}
-        self.assertEqual(hard, {'keys', 'links', 'E1', 'E2', 'E4', 'E5', 'E9', 'E10', 'E11', 'E12', 'E14', 'E16'})
+        self.assertEqual(hard, {'keys', 'links', 'E1', 'E2', 'E4', 'E5', 'E9', 'E10', 'E11', 'E14', 'E16'})
 
 
 class RepoTest(unittest.TestCase):
@@ -730,6 +752,11 @@ class RepoTest(unittest.TestCase):
         comps = {c for c, _, _, _ in cld.all_keys(cld.ROOT)}
         for c in ('DcsQvCull', 'Ofxr', 'Cheeky', 'QuadViews', 'PupilShift', 'CpuOpt'):
             self.assertIn(c, comps)
+        # The app's own list alone names every component: each layer's sources must give keys too.
+        for read_keys in (cld.engine_reads, cld.ofxr_keys, cld.cheeky_keys, cld.quadviews_keys):
+            self.assertTrue(read_keys(cld.ROOT), read_keys.__name__)
+        self.assertEqual(cld.missing_layers(cld.ROOT), [])
+        self.assertTrue(cld.patch_numbers(cld.Context(cld.ROOT), 'ofxr') and cld.patch_numbers(cld.Context(cld.ROOT), 'quadviews'))
 
     def test_levers_doc_is_complete(self):
         doc = os.path.join(cld.ROOT, 'docs', 'LEVERS.md')

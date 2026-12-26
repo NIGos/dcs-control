@@ -1,6 +1,6 @@
 # OFXR layer: known limits
 
-What the frame-generation layer (the patched OFXR Bridge fork, `patches/ofxr-djules75`) is known not to do well. The
+What the frame-generation layer (DCS Control's build of the OFXR Bridge fork, `native/ofxr/source`) is known not to do well. The
 limits below were first measured in the bug-fix round of 2026-11-15/16 (0.6.6 and the 0.6.7 builds); later rows carry
 their own dates. Each limit has its numbers and the file they come from.
 
@@ -11,8 +11,8 @@ keys are in [LEVERS.md](LEVERS.md)). Free cadence: OFXR 0219 (planner v2) flew L
 pacing suite passed in the cand-r12d build on 2026-12-12 (OFXR 97 + 95 tests).
 
 The evidence files are flight notes and logs in the developer's `artifacts\` folder. That folder is not in the
-repository; the names are given so a number can be traced to its flight. Patch numbers are files in
-`patches/ofxr-djules75`.
+repository; the names are given so a number can be traced to its flight. Patch numbers are commits of
+`native/ofxr/source`, listed in [native/ofxr/HISTORY.md](../native/ofxr/HISTORY.md).
 
 Two things about the numbers. The series has no 0052: no file with that number was ever committed (0050, 0051 and
 0053 arrived together); the patch it stood for was withdrawn before release and the number is not reused. And the
@@ -103,7 +103,7 @@ The other form of 0084 (the guard's own time without that wait) was flown and dr
 Both 0.6.6 flights held 45 fps with 0.2 % of frames late. The fix form let the offset climb back to the values 0081
 was made to end, with no gain in any flight, so the guard stays as flown.
 Evidence: `artifacts\overnight\2026-11-15\_registro.md`, entries 03:42 and 05:35;
-`patches/ofxr-djules75/0084-*.patch`; commit 97bf2c6.
+OFXR 0084; commit 97bf2c6.
 
 **Where the frame does not fit two refreshes by itself (0237, file 0247, 2026-12-15).** The guard left this regime alone, so the
 offset was slept in every frame and bought nothing: a frame that misses its slots lands anywhere in the cycle. Flight

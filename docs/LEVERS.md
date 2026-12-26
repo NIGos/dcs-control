@@ -281,7 +281,8 @@ part; the DSP is `native/binaural`. Written only while 3D audio is on; every key
 
 ## OFXR frame generation (ofxr_bridge.ini)
 
-Fork `patches/ofxr-djules75` (0001-0293; 0237 went in as 0247, 0238 to 0240 are on research branches) on upstream OFXR. Section `[ofxr]` unless shown. The layer finds no DCS code:
+DCS Control's build of the OFXR fork (`native/ofxr/source`). Four-digit numbers are old patch numbers
+([native/ofxr/HISTORY.md](../native/ofxr/HISTORY.md)). Section `[ofxr]` unless shown. The layer finds no DCS code:
 everything is OpenXR and D3D11/D3D12; DCS-specific data comes from the engine module's exports (cockpit mask, depth,
 motion, symbology, frame contract). See [OFXR_LIMITS.md](OFXR_LIMITS.md) section 6 for keys never written.
 
@@ -383,7 +384,7 @@ motion, symbology, frame contract). See [OFXR_LIMITS.md](OFXR_LIMITS.md) section
 
 ## Cheeky: DLSS 5 and Foveated SR
 
-`CheekyFoveatedDLSS.ini`, built from upstream Cheeky by `scripts/patch-cheeky.py` with `patches/cheeky`. The layer finds no
+`CheekyFoveatedDLSS.ini`, DCS Control's build of Cheeky (`native/cheeky/source`). The layer finds no
 DCS code; the Quad Views focus adapter recognises DCS's DLSS features by their parameters through NGX.
 
 | Lever (UI name) | Keys | Default | What it does | Finds DCS | 2.9.33 | Verdict | Status |
@@ -402,15 +403,17 @@ DCS code; the Quad Views focus adapter recognises DCS's DLSS features by their p
 | Transport worker | [CheekyFoveatedDLSS] DcsTransportWorker | app 1 with DLSS 5 and Quad Views, 0 without them (profile field `neuralTransportWorker`, no control; r12; warm-start gate since 2026-12-11 after the start-up stall) | Private D3D12 work (NGX SR/NR) on a Cheeky worker thread, not DCS's render thread. | independent | yes | [GO + PILOT CHECK 2026-12-09 (2.9.32): FI -0.35 ms, RT -0.67 ms; 2.9.33: headroom only (cum_ramp, REPORT); warm-start gate PASS 2026-12-11, 4 of 4 starts waited 0; 2.9.33 gain queued (Q13)](MEASUREMENTS.md#a1-cheeky-transport-worker) | shipped |
 | Feature reuse across mission loads | [CheekyFoveatedDLSS] DcsReuseFeatures; env `DCSVR_REUSE_UNCLAIMED_MS` | 0 | Parks idle views' private SR/NR features and reuses them at the next load. | independent | yes | [NOT RESOLVED 2026-12-07 (2.9.32): first-frame exactness unproven](MEASUREMENTS.md#cheeky-feature-reuse) | dev-only: exactness unproven (Q33) |
 | NR warm-up | env `DCSVR_NR_WARMUP_MS` | 2 s | DLSS 5 starts 2 s after the private device proves itself at mission load. | independent | yes | - | shipped |
-| DLSS 5 loader (bin\dxgi.dll) | none | always, with DLSS 5 or Foveated SR | DCS Control's build of Cheeky's loader (`patches/cheeky/dcs_dxgi_proxy.cpp`, GitHub #80): a DXGI call made while it loads Windows' dxgi.dll (a program hooked into DCS) is forwarded instead of ending DCS; so is the start with "Disable fullscreen optimizations" ticked for DCS.exe, where Windows calls the loader before it has attached (the reporter's trigger; 0.5.4-dcsc.2); every failure, and the loader version, go to `bin\CheekyFoveatedDLSS-Loader.log`. Both Cheeky routes ship it; the archive's dxgi.dll is no longer shipped. | independent | yes | CheekyLoader-* tests PASS 2026-12-22, `compat-layer` with that Windows setting (upstream's loader and 0.5.4-dcsc.1 end with #80's 0xC0000602 there); DCS start pending | shipped (fix/80-cheeky-loader, fix/80-followup) |
+| DLSS 5 loader (bin\dxgi.dll) | none | always, with DLSS 5 or Foveated SR | DCS Control's build of Cheeky's loader (`native/cheeky/source/bootstrap/dxgi_proxy.cpp`, GitHub #80): a DXGI call made while it loads Windows' dxgi.dll (a program hooked into DCS) is forwarded instead of ending DCS; so is the start with "Disable fullscreen optimizations" ticked for DCS.exe, where Windows calls the loader before it has attached (the reporter's trigger; 0.5.4-dcsc.2); every failure, and the loader version, go to `bin\CheekyFoveatedDLSS-Loader.log`. Both Cheeky routes ship it; the archive's dxgi.dll is no longer shipped. | independent | yes | CheekyLoader-* tests PASS 2026-12-22, `compat-layer` with that Windows setting (upstream's loader and 0.5.4-dcsc.1 end with #80's 0xC0000602 there); DCS start pending | shipped (fix/80-cheeky-loader, fix/80-followup) |
+| Upstream's own settings (not written) | [CheekyFoveatedDLSS] XOffset, HeightOffset, InvertStereoXOffset, AlignedHeightOffset, Roundness, AlignmentBorder, NrAlignmentBorder, CenterSupersampling, RrCenterPreset, RrPeripheralPreset, GazeQuantizationPixels, GazeJumpResetRatio, AfwManualCoverage, AfwAutomaticCoverage, AfwWarpMargin, EyeCalibrationMethod, EyeCalibrationLearnedMethod, EyeCalibrationLearnedSignature, EyeCalibrationLearnedSessions, SimulationPattern, ShowNextJumpTarget | Cheeky's own | Place, shape and border of the Foveated SR area, supersampling, ray reconstruction presets, gaze steps, AFW coverage, how the stereo calibration looks for the eyes and what it learned, a simulated gaze. | independent | yes | - | dev-only |
 | Plumbing kept on (no key) | none | always | NR failure latch, single codec load, live INI reload, CEF children skipped, log rotation, game exposure on the transport, hook scan on module load only, one NR fence per queue, status block, feature ledger, NGX Shutdown1 fix, trace ring. | independent | yes | - | shipped |
 
 ---
 
 ## Quad Views (settings.cfg)
 
-Bundled Quad Views (`patches/quadviews`, section `[exe:DCS]`), used only with Quad Views provider "Bundled" and no custom
-layer folder. The layer finds no DCS code; Far depth reads the engine module's depth export.
+Bundled Quad Views (`native/quadviews`, section `[exe:DCS]`), used only with Quad Views provider "Bundled" and no custom
+layer folder. The layer finds no DCS code; Far depth reads the engine module's depth export. Four-digit numbers are old
+patch numbers ([native/quadviews/HISTORY.md](../native/quadviews/HISTORY.md)).
 
 | Lever (UI name) | Keys | Default | What it does | Finds DCS | 2.9.33 | Verdict | Status |
 |---|---|---|---|---|---|---|---|
@@ -432,6 +435,7 @@ layer folder. The layer finds no DCS code; Far depth reads the engine module's d
 | Far depth | [exe:DCS] dcsvr_far_depth, dcsvr_far_depth_preset, dcsvr_far_depth_toggle | app 0; default; Alt+Shift+F8 | Depth-selective disparity warp of distant scenery from the engine's depth (0015-0041). | independent (engine module export) | yes | [GitHub #53 MSAA notice](MEASUREMENTS.md#trim2-far-depth-a2slots-block-3-0700-1003) | shipped (option, off) |
 | Far depth tuning (not written) | [exe:DCS] dcsvr_far_depth_allow_unmasked, dcsvr_far_depth_coverage, dcsvr_far_depth_coverage_dump, dcsvr_far_depth_coverage_sample, dcsvr_far_depth_debug, dcsvr_far_depth_debug_scale, dcsvr_far_depth_drift_per_s, dcsvr_far_depth_fade_end_m, dcsvr_far_depth_fade_start_m, dcsvr_far_depth_gamma, dcsvr_far_depth_gating, dcsvr_far_depth_hold_frames, dcsvr_far_depth_inner_deg, dcsvr_far_depth_max_arcmin, dcsvr_far_depth_mode, dcsvr_far_depth_outer_deg, dcsvr_far_depth_saccade_step, dcsvr_far_depth_world_ipd, dcsvr_far_depth_z0_m | layer defaults (preset) | The warp curve, gating and debug views. | independent | yes | - | dev-only |
 | Turbo mode | [exe:DCS] turbo_mode | app 0 (always 0 with FG) | Upstream turbo; with an application that waits on a second thread, as DCS does, without freeze or hang (0053). | independent | yes | [pose mismatch, old frames](MEASUREMENTS.md#turbo-mode) | shipped (option, off; kept: user-reported smoother without FG, #66; pose mismatch measured, see verdict) |
+| Upstream's own settings (not written) | [exe:DCS] horizontal_focus_widening_multiplier, vertical_focus_widening_multiplier, focus_widening_deadzone, prefer_foveated_rendering, unadvertise, debug_simulate_tracking, debug_focus_view, debug_eye_gaze, debug_keys | layer 0.5, 0.2, 0.15, 1, 0; debug 0 | A tracked focus grows the farther the gaze is from the centre, past a dead zone; the tracked focus size also for a game that does not ask for it; quad views hidden from the game; and for tests: the mouse as eye tracker, a black periphery, a square where the gaze is, Ctrl shortcuts that change the focus in flight. | independent | yes | - | dev-only |
 | Plumbing kept on (no key) | none | always | Per-process settings, direct source views, composition early out, cached views, sharpening only where shown, non-finite gaze guard, gaze export, live settings, submission log, session-end release, wide paths, eye tracker robustness, the focus shown where its own frame drew it (0054). | independent | yes | [early-out + CAS tile skip: 0.01-0.03 ms GPU](MEASUREMENTS.md#quad-views-composition-early-out-cas-tile-skip) | shipped |
 
 ---
@@ -537,7 +541,7 @@ The rows of 2026-12-25 name the tag that holds the code; what each was measured 
 | Content time fraction; slot content time | [ofxr] content_time_fraction, slot_content_time | [0057](MEASUREMENTS.md#content-time-fraction-slot-content-time) | Synthetics placed by content time. | dead |
 | Occlusion-aware levels 2 and 3 | [ofxr] nvidia_occlusion_aware values 2, 3 | [0057](MEASUREMENTS.md#occlusion-aware-level-2) | Worse on a still canopy over a moving world. | dead |
 | Occlusion fill | [ofxr] dcs_motion_occlusion_fill | before 0.7.1 | Fill around moving aircraft; worse by day. | dead |
-| Defer until submitted | [ofxr] defer_until_submitted (`patches/ofxr`) | replaced by the fork | For the retired upstream 0.2.1 build. | dead |
+| Defer until submitted | [ofxr] defer_until_submitted | replaced by the fork | For the retired upstream 0.2.1 build. | dead |
 | Free unused DLSS memory (UI) | [DLSS] ReleaseIdleSets (no longer written) | [0.7](MEASUREMENTS.md#free-unused-dlss-memory) | The UI option; the key stays as a developer lever above. | dead (UI) |
 
 ---
