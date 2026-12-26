@@ -407,6 +407,23 @@ static class FlightLogTests
                 "the preference of a flight whose log is longer than the part read");
             File.Delete(longLog);
         });
+        Test("Last flight: a crash that DCS's own handler caught is not a normal close, though it ends the log with \"Log closed\"", () =>
+        {
+            // The end of a real crash log: the crash itself stands about 70 KB earlier, before the list of modules.
+            const string head = "=== Log opened UTC 2026-12-19 18:00:05\n";
+            const string tail = "2026-12-19 18:16:05.916 INFO    APP (13888): try to write track file\n2026-12-19 18:16:05.987 INFO    APP (13888): Removed dcs.20261219-181605.crash\n"
+                + "2026-12-19 18:18:39.877 INFO    APP (13888): failed to open 'voice_chat.log' for reading\n=== Log closed.\n";
+            var written = new DateTimeOffset(2026, 12, 19, 18, 18, 40, TimeSpan.Zero);
+            Require(LastFlight.ParseDcsSession(head, tail, written) is { Closed: false, Crashed: true }, "a crash");
+            Require(LastFlight.ParseDcsSession(head, tail[(tail.IndexOf('\n') + 1)..], written) is { Closed: true, Crashed: false }, "the same end without the crash handler's line");
+            // Read: frame generation's own log closing on the way out does not turn it back.
+            var folder = Path.Combine(root, "last-flight-crash"); var log = Path.Combine(folder, "Saved Games/DCS/Logs/dcs.log");
+            AtomicFile.WriteText(log, head + tail);
+            var ofxr = Path.Combine(folder, "managed/profiles/p/ofxr/ofxr-bridge-flight-" + written.AddMinutes(-18).ToLocalTime().ToString("yyyyMMdd-HHmmss", System.Globalization.CultureInfo.InvariantCulture) + "-pid13888.log");
+            AtomicFile.WriteText(ofxr, "seq=1 ms=0.758 tid=1 phase=I op=logger result=401 dur_us=0 a=256 b=0 c=34896\nseq=2 ms=900000 tid=1 phase=I op=logger result=0 dur_us=0 a=0 b=0 c=0\n");
+            File.SetLastWriteTimeUtc(ofxr, written.UtcDateTime);
+            Require(LastFlight.Read(new(log, null, Path.Combine(folder, "managed/profiles"))) is { Closed: false, DcsPid: 13888 }, "with a closed frame generation log");
+        });
         Test("A flight log's earlier part gives only the records asked for, each once, around the start of the part read", () =>
         {
             static bool Keep(string l) => l.Contains("op=adaptive_switch ", StringComparison.Ordinal) || l.Contains("op=latency_status ", StringComparison.Ordinal);

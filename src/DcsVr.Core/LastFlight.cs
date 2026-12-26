@@ -16,13 +16,13 @@ public static partial class LastFlight
     public static FlightSummary? Read(FlightSources sources)
     {
         if (sources.DcsLog is not { } log || Session(log) is not { } session) return null;
-        var (start, end, closed) = session;
+        var (start, end, closed, crashed) = session;
         var (ofxrPath, ofxrPid) = FindOfxrLog(sources.ManagedProfiles, start, end);
         // A log still being written or replaced by its program is skipped, never the whole summary.
         var ofxrLines = Safe(() => ofxrPath is null ? null : OfxrLines(ofxrPath, ofxrPid));
         var ofxr = ParseOfxr(ofxrLines);
         // OFXR's close record ends its log when DCS destroys its OpenXR instance on the way out (fork patch 0065).
-        closed |= OfxrClosed(ofxrLines);
+        closed |= !crashed && OfxrClosed(ofxrLines);
         var boost = Safe(() => sources.BoostStatus is { } status && File.Exists(status) ? Cached(status, () => ParseBoostStatus(File.ReadAllText(status))) : null);
         if (boost is not null && !(boost.UpdatedAt >= start.AddMinutes(-1) && boost.UpdatedAt <= end.AddMinutes(10))) boost = null;
         var pid = ofxrPid ?? boost?.DcsPid;
@@ -116,7 +116,7 @@ public static partial class LastFlight
     // ---- dcs.log ---------------------------------------------------------------------------------------------------
 
     /// <summary>The session in dcs.log: "=== Log opened UTC …", the last timestamped line, and whether it closed.</summary>
-    private static (DateTimeOffset, DateTimeOffset, bool)? Session(string path)
+    private static (DateTimeOffset, DateTimeOffset, bool, bool)? Session(string path)
     {
         try
         {
@@ -132,9 +132,11 @@ public static partial class LastFlight
     }
 
     /// <summary>Start from the "Log opened UTC" header, end from the last timestamped line (or the file time). Closed: the
-    /// log says "=== Log closed." (older DCS builds, and the crash handler), or its last timestamped line is the render
-    /// thread stopping, which is how DCS 2.9.30 and 2.9.31 end a normal exit (R148: no "Log closed" line any more).</summary>
-    public static (DateTimeOffset Start, DateTimeOffset End, bool Closed)? ParseDcsSession(string head, string tail, DateTimeOffset written)
+    /// log says "=== Log closed." (older DCS builds), or its last timestamped line is the render
+    /// thread stopping, which is how DCS 2.9.30 and 2.9.31 end a normal exit (R148: no "Log closed" line any more). Crashed, and
+    /// never closed: DCS's crash handler ran. It writes "=== Log closed." too, right after the line that it saves the track;
+    /// the crash itself stands more than <paramref name="tail"/> before the end, with the list of modules after it.</summary>
+    public static (DateTimeOffset Start, DateTimeOffset End, bool Closed, bool Crashed)? ParseDcsSession(string head, string tail, DateTimeOffset written)
     {
         var opened = OpenedRegex().Match(head);
         if (!opened.Success || !DateTime.TryParseExact(opened.Groups[1].Value, "yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var startUtc)) return null;
@@ -146,7 +148,8 @@ public static partial class LastFlight
         if (end < start) end = start;
         var stopped = last is not null && tail.IndexOf('\n', last.Index) is var eol
             && tail[last.Index..(eol < 0 ? tail.Length : eol)].Contains("): render thread has stopped", StringComparison.Ordinal);
-        return (start, end, stopped || tail.Contains("=== Log closed.", StringComparison.Ordinal));
+        var crashed = tail.Contains("): try to write track file", StringComparison.Ordinal);
+        return (start, end, !crashed && (stopped || tail.Contains("=== Log closed.", StringComparison.Ordinal)), crashed);
     }
     [GeneratedRegex(@"=== Log opened UTC (\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)")] private static partial Regex OpenedRegex();
     [GeneratedRegex(@"(?m)^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d{3}) ")] private static partial Regex StampRegex();
