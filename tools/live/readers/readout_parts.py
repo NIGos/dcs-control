@@ -14,6 +14,7 @@ STOPPED it took itself out, the line is quoted. NOT ACTING: it left out nothing 
 low     vert only, 185 s, no stretches: GO there says the net holds in low flight; whether it ships is heavy's and low's together.
 Changed 2026-12-24 after round 0430, no limit moved: K4's line carries 'focus' or 'periphery'; where the lists follow each other faster than 3 lines (the moving camera: a new one every 6 s) an average is 30 s
         whatever the list, because every line there was lost before; -VertOnly flights name themselves partsvert (third class with the cascade part on and the cheaper look off, stretches of the third class alone).
+Changed 2026-12-25: the cheaper look left the engine and the flight; a round that flew it is still read.
 K4      rider: ENGAGED when Quad Views logged 'Sharpened picture made: ..., one for both eyes'. Its picture and price stand on the card bench; no time is judged here."""
 import argparse
 import glob
@@ -130,7 +131,7 @@ def result(arm, scene):
         c, s = R['parked', 'casc'], R.get(('slow', 'casc'), dict(verdict='NO DATA', why='not flown'))
         if c['verdict'] == 'GO' and s['verdict'] in ('NO-GO', 'STOPPED'):
             c.update(verdict='OPEN', why=c['why'] + '; but slow: ' + s['verdict'])
-    for p in {'heavy': ('vert', 'casc', 'lean'), 'low': ('vert',), 'vert': ('vert',)}[scene]:
+    for p in {'heavy': ('vert', 'casc'), 'low': ('vert',), 'vert': ('vert',)}[scene]:
         R.setdefault(('low' if scene == 'low' else 'parked', p), dict(verdict='NO DATA', why='its scene was not flown'))
     return R, say
 
