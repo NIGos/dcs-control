@@ -549,7 +549,8 @@ static class EngineModuleTests
             File.WriteAllText(dcsLog, "2026-10-07 21:00:00.000 ERROR   DcsQvCull (Main): failed to load native module: error loading module\n");
             File.SetLastWriteTimeUtc(dcsLog, DateTime.UtcNow.AddMinutes(1));
             Require(EngineOptimizations.Read(options, dcsLog, false) is { State: "failed" } failed && failed.Summary.Contains("failed to load native module"));
-            // What the module writes while DCS runs.
+            // What the module writes while DCS runs: after that dcs.log, which was ahead of the clock only for the check above.
+            File.SetLastWriteTimeUtc(dcsLog, DateTime.UtcNow);
             var log = Path.Combine(module, "DcsQvCull.log");
             File.WriteAllText(log, string.Join("\n", "21:00:00.000 loader: starting payload active_1.dll (generation 1)", "21:00:00.100 timer cache: dx11backend!ED_get_time redirected (refresh every 1000 us)",
                 "21:00:01.000 scene: DCSScene at 0000", "21:00:02.000 partition boost: unexpected scene layout (value 7); disabled", "21:00:03.000 stats: OFF timer=cache refresh/s=1000",

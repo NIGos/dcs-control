@@ -109,6 +109,10 @@ public static class EngineOptimizations
             if (failed is not null) return new("failed", "DCS could not load the module: " + failed, [failed], false, false, false, false, module, null, report, reportAt, null, noLists);
             return new("installed", dcsRunning ? "Installed. DCS loads it when its interface starts." : "Installed. DCS loads it at its next start.", [], false, false, false, false, module, null, report, reportAt, null, noLists);
         }
+        // A start that could not load the module writes nothing to its log: the log left is of an earlier start then, and only
+        // dcs.log, written since, tells.
+        if (dcsLog is not null && File.GetLastWriteTimeUtc(dcsLog) > File.GetLastWriteTimeUtc(log).AddSeconds(5) && LoadFailure(dcsLog, installedUtc) is { } notLoaded)
+            return new("failed", "DCS could not load the module: " + notLoaded, [notLoaded], false, false, false, false, module, null, report, reportAt, null, noLists);
         bool Has(string text) => lines.Any(l => l.Contains(text, StringComparison.Ordinal));
         // The loader's last outcome counts: a payload that failed to start after an earlier one ran is a failure now.
         var payloadStart = lines.FindLastIndex(l => l.Contains("loader: starting payload", StringComparison.Ordinal));

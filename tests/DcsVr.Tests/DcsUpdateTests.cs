@@ -44,6 +44,18 @@ static class DcsUpdateTests
             foreach (var other in new[] { "skip(ed_sound.dll not loaded)", "skip(bad_pe_image)", "skip(iat_not_zlib1(already_hooked?))", "err(iat_write_failed)", "err(VirtualAlloc failed for the trampoline)" })
                 Require(Part(other) is { State: "off", UnknownBuild: false }, other);
         });
+        Test("A start of DCS that could not load the engine module is not hidden by the log of an earlier start", () =>
+        {
+            Require(Engine("old-log") is { State: "loaded" }, "the earlier start");
+            var options = Make("old-log/sg/DCS/Config/options.lua", "options={}"); var log = Make("old-log/sg/DCS/Scripts/DcsQvCull/DcsQvCull.log", "21:40:32.000 loader: starting payload active_1.dll (generation 1)\n");
+            var dcsLog = Make("old-log/sg/DCS/Logs/dcs.log", "2026-10-07 21:00:00.000 ERROR   DcsQvCull (Main): failed to load native module: error loading module\n");
+            File.SetLastWriteTimeUtc(dcsLog, File.GetLastWriteTimeUtc(log).AddMinutes(1));
+            Require(EngineOptimizations.Read(options, dcsLog, false) is { State: "failed" } failed && failed.Summary.Contains("failed to load native module"), "the later start failed");
+            File.SetLastWriteTimeUtc(dcsLog, File.GetLastWriteTimeUtc(log).AddMinutes(-1));
+            Require(EngineOptimizations.Read(options, dcsLog, false) is { State: "loaded" }, "the module's log is the newer one");
+            File.WriteAllText(dcsLog, "2026-10-07 21:00:00.000 INFO    APP (Main): start\n"); File.SetLastWriteTimeUtc(dcsLog, File.GetLastWriteTimeUtc(log).AddMinutes(1));
+            Require(EngineOptimizations.Read(options, dcsLog, false) is { State: "loaded" }, "no failure in dcs.log");
+        });
         Test("After a DCS update that breaks the module's collect hook, the app says that all engine optimizations are off", () =>
         {
             const string AllOff = "21:40:34.000 engine: the collect hook is not installed; engine optimizations OFF for this session (the other features keep running)";
