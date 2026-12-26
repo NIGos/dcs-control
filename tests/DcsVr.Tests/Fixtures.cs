@@ -1,4 +1,4 @@
-// Helper types of the tests in Program.cs (fakes, fixtures and frozen expected text): no test lives here.
+// Helper types of the test files (fakes, fixtures and frozen expected text): no test lives here.
 using System.Diagnostics;
 using System.IO.Compression;
 using System.Text;

@@ -30,8 +30,8 @@ static class EngineModuleTests
         });
         Test("Low-power frame pacing greyed out on another CPU can still be switched off while it is on (Node)", () =>
         {
-            // app.js's rule (the Engine page's field condition, in a <uses-rules> region), run with the page's inputs: AMD CPU or not, on or off.
-            var app = File.ReadAllText(Path.Combine(workspace, "src/DcsVr.App/ui/app.js"));
+            // The page's rule (the Engine page's field condition, in a <uses-rules> region), run with the page's inputs: AMD CPU or not, on or off.
+            var app = PageScript();
             var regions = UsesRulesRegions(app);
             Require(regions.Contains("const amdCpu = ", StringComparison.Ordinal) && regions.Contains("const lowPowerPacerEditable = ", StringComparison.Ordinal) && app.Contains("field('engineCpuOptLowPowerPacer', 'toggle', null, lowPowerPacerEditable,", StringComparison.Ordinal), "the field uses the rule");
             var script = "const engine = p => p.engineOptimizations; let state, profile;\n" + regions + "\n"
@@ -206,20 +206,20 @@ static class EngineModuleTests
             }
             foreach (var mode in new[] { PrefetchFix.Observe, PrefetchFix.Skip })
                 Require(Ini(none with { BoostPrefetch = mode }) is { } prefetch && prefetch.Contains("\nPerceptionOnly=0\n") && prefetch.Contains("\nMode=" + mode.ToString().ToLowerInvariant() + "\n"), "the prefetch fix " + mode);
-            // The page's lists (app.js ENGINE_PARTS and GPU_SAVINGS) are the same parts, so its "nothing to run" agrees with the launch.
-            var app = File.ReadAllText(Path.Combine(workspace, "src/DcsVr.App/ui/app.js"));
+            // The page's lists (page.js ENGINE_PARTS and GPU_SAVINGS) are the same parts, so its "nothing to run" agrees with the launch.
+            var app = PageScript();
             var regions = UsesRulesRegions(app);
             var listed = new[] { "ENGINE_PARTS", "GPU_SAVINGS" }.SelectMany(name => System.Text.RegularExpressions.Regex.Matches(
                 System.Text.RegularExpressions.Regex.Match(regions, "const " + name + @" = \[([^\]]*)\]").Groups[1].Value, "'([^']+)'").Select(m => m.Groups[1].Value)).ToHashSet();
             var named = parts.Select(x => char.ToLowerInvariant(x.Name[0]) + x.Name[1..]).Except(["engineDiagnosticHooks", "engineDevMode"]).ToHashSet();
-            Require(listed.SetEquals(named), "app.js lists: " + string.Join(",", listed.Except(named)) + " / C#: " + string.Join(",", named.Except(listed)));
+            Require(listed.SetEquals(named), "page.js lists: " + string.Join(",", listed.Except(named)) + " / C#: " + string.Join(",", named.Except(listed)));
             // The page takes "nothing to run" and what runs from the backend (ControlService.EngineFacts), not from its own list
             // (round 7 I1, C1): Packed distant trees alone is a GPU saving by the page's count, but nothing to run.
             var facts = ControlService.EngineFacts(none, Path.Combine(root, "engine-none/no-distribution"));
             Require(facts == (false, true, false) && ControlService.EngineFacts(one2Of(nameof(VrProfile.EngineCostWeights)), engine) == (true, false, true)
                 && ControlService.EngineFacts(none with { EngineCpuOptInflate = true }, engine) == (false, true, true), "facts: " + facts);
             Require(regions.Contains("const engineFacts = ", StringComparison.Ordinal) && regions.Contains("function engineSummary(p)", StringComparison.Ordinal)
-                && app.Contains("return engineSummary(p);", StringComparison.Ordinal), "engineFacts and engineSummary in app.js's <uses-rules>, used by featureSummary");
+                && app.Contains("return engineSummary(p);", StringComparison.Ordinal), "engineFacts and engineSummary in the page's <uses-rules>, used by featureSummary");
             var script = "let state, profile;\n" + regions + "\n"
                 + "const packOnly = {engineOptimizations:true, boostPrefetch:'Off', engineBillboardPack:true}; profile = packOnly; const out = [];"
                 + " state = {engine:{runs:false, nothingToRun:true, moduleUsed:false}}; out.push(engineSummary(packOnly), engineRuns(packOnly));"

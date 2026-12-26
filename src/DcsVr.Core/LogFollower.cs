@@ -43,7 +43,7 @@ internal sealed class LogFollower(string path, long maxBytes = long.MaxValue)
         if (started && info.Exists && info.Length == length && info.LastWriteTimeUtc == written && info.CreationTimeUtc == created
             && DateTime.UtcNow - written > TimeSpan.FromSeconds(2) && partial is { } same)
             return new(false, [], same, length, origin);
-        using var stream = new FileStream(Path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 1 << 16);
+        using var stream = SharedFile.Open(Path, 1 << 16);
         var total = stream.Length;
         var reset = !started || total < offset || !Matches(stream, 0, head) || !Matches(stream, offset - before.Length, before);
         if (reset)

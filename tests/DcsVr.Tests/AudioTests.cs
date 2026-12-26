@@ -107,8 +107,8 @@ static class AudioTests
             };
             foreach (var (key, (def, min, max)) in expected)
                 Require(keys[key].Default == def && keys[key].Min == min && keys[key].Max == max, $"{key}: header {keys[key].Default} {keys[key].Min}..{keys[key].Max}, app {def} {min}..{max}");
-            // The interface's slider ranges are the same (app.js field(...,'number',[min,max,step])).
-            var app = File.ReadAllText(Path.Combine(workspace, "src/DcsVr.App/ui/app.js"));
+            // The interface's slider ranges are the same (fields.js field(...,'number',[min,max,step])).
+            var app = PageScript();
             foreach (var (path, key) in new[] { ("headCircumferenceCm", "HeadCircumferenceCm"), ("binauralMaxObjects", "MaxObjects"), ("binauralLevelTrimDb", "LevelTrimDb"), ("binauralCpuBudgetPercent", "CpuBudgetPercent") })
             {
                 var m = System.Text.RegularExpressions.Regex.Match(app, @"field\('" + path + @"', 'number', \[([-\d.]+),([-\d.]+),");
@@ -155,7 +155,7 @@ static class AudioTests
                 foreach (var (id, _) in Binaural.CockpitFamilies.Skip(1)) Require(header.Contains("\"" + id + "\"", StringComparison.Ordinal), "cockpit_space.h names the family " + id);
             }
             // The page's control, choices and rows (docs/COCKPIT_SPACE.md section 7).
-            var app = File.ReadAllText(Path.Combine(workspace, "src/DcsVr.App/ui/app.js"));
+            var app = PageScript();
             var catalog = File.ReadAllText(Path.Combine(workspace, "src/DcsVr.App/ui/catalog.js"));
             Require(app.Contains("field('cockpitSpace',", StringComparison.Ordinal) && catalog.Contains("cockpitSpace: {name:'Cockpit space',", StringComparison.Ordinal)
                 && catalog.Contains("[['0','Off'],['1','Subtle','','Default'],['2','Normal'],['3','Strong']]", StringComparison.Ordinal)

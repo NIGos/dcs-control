@@ -28,7 +28,22 @@ static partial class Suite
         HeadsetRefresh.Clock = () => now.AddSeconds(age);
     }
     internal static double[] SteadyHz(double hz, int n = 15) => Enumerable.Repeat(hz, n).ToArray();
-    // app.js's <uses-rules> regions as one text (what the page's pure rules are made of; the twin test above evaluates the same regions).
+    /// <summary>The page's own code as one text: the scripts index.html loads, in its order, without the catalogue, the
+    /// layout, the guided setup and the snow (which tests read by name).</summary>
+    internal static string PageScript()
+    {
+        var ui = Path.Combine(workspace, "src/DcsVr.App/ui"); var html = File.ReadAllText(Path.Combine(ui, "index.html"));
+        var files = System.Text.RegularExpressions.Regex.Matches(html, "<script src=\"([^\"]+)\" defer>").Select(m => m.Groups[1].Value).Except(["catalog.js", "layout.js", "setup.js", "snow.js"]).ToArray();
+        Require(files.Length > 0 && files[^1] == "app.js", "index.html loads app.js after the page's other scripts");
+        return string.Join("\n", files.Select(f => File.ReadAllText(Path.Combine(ui, f))));
+    }
+    /// <summary>The source of one class as one text, over its partial files: Name.cs, then Name.*.cs in name order.</summary>
+    internal static string SourceOf(string project, string name)
+    {
+        var folder = Path.Combine(workspace, "src", project);
+        return string.Join("\n", Directory.GetFiles(folder, name + ".*.cs").Order(StringComparer.Ordinal).Prepend(Path.Combine(folder, name + ".cs")).Select(File.ReadAllText));
+    }
+    // The page's <uses-rules> regions as one text (what the page's pure rules are made of; the twin test above evaluates the same regions).
     internal static string UsesRulesRegions(string app) => string.Join("\n", System.Text.RegularExpressions.Regex.Matches(app, @"// <uses-rules>\r?\n([\s\S]*?)// </uses-rules>").Select(m => m.Groups[1].Value));
     internal static string ReleaseFixture(string name, string version, string content)
     {

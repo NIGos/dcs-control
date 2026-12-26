@@ -52,10 +52,12 @@ static partial class SettingsMatrixTests
     {
         Pc? pc = null;
         Pc Fixture() => pc ??= MakePc(workspace, Path.Combine(root, "settings-matrix"), "matrix");
-        test("Settings matrix: every preset, route and option (one at a time, pairs of switches, numbers at their limits) validates, plans and writes valid files", () => Matrix(require, workspace, Fixture()));
+        foreach (var part in Enumerable.Range(0, MatrixParts))
+            test($"Settings matrix: every preset, route and option (one at a time, pairs of switches, numbers at their limits) validates, plans and writes valid files (part {part + 1} of {MatrixParts})", () => Matrix(require, workspace, Fixture(), part));
         test("Settings matrix: Live mode writes what a full apply of the same draft writes, on every route", () => Live(require, workspace, root));
         test("Route claims: on every route a usable setting does something and a greyed-out one says why", () => RoutesOffer(require, skip, workspace, root));
-        test("Route claims: on every route the Live tags are what Live mode does", () => RoutesLive(require, skip, workspace, root));
+        foreach (var part in Enumerable.Range(0, LiveParts))
+            test($"Route claims: on every route the Live tags are what Live mode does (part {part + 1} of {LiveParts})", () => RoutesLive(require, skip, workspace, root, part));
         test("Route claims: in flight, what waits stays listed for the next launch", () => TrayInFlight(require, skip, workspace, root));
         // Found by the matrix: a DLSS 5 runtime file deleted or moved since it was chosen (and no saved copy) made the plan
         // throw a bare "Could not find a part of the path" instead of refusing it like every other missing component.
@@ -295,7 +297,11 @@ static partial class SettingsMatrixTests
 
     // ---- The matrix ---------------------------------------------------------------------------------------------------
 
-    static void Matrix(Action<bool, string> require, string workspace, Pc pc)
+    /// <summary>The combinations are dealt out in turn to this many tests, which run side by side: as one test the matrix
+    /// held up the end of the run.</summary>
+    const int MatrixParts = 3;
+
+    static void Matrix(Action<bool, string> require, string workspace, Pc pc, int part)
     {
         var clock = Stopwatch.StartNew();
         var known = File.ReadAllLines(Path.Combine(workspace, "scripts/written-keys.txt")).Where(l => l.Length > 0 && l[0] != '#').ToHashSet(StringComparer.Ordinal);
@@ -322,7 +328,8 @@ static partial class SettingsMatrixTests
         int planned = 0, refused = 0, warned = 0, readiness = 0; var lateRefusals = new SortedSet<string>(StringComparer.Ordinal); var unplanned = 0;
         var invariant = CultureInfo.InvariantCulture; var saved = CultureInfo.CurrentCulture;
         var managed = pc.Service.ManagedRoot;
-        foreach (var (presetIndex, routeIndex, variantIndex, second) in combos)
+        var mine = combos.Where((_, i) => i % MatrixParts == part).ToArray();
+        foreach (var (presetIndex, routeIndex, variantIndex, second) in mine)
         {
             var (label, change) = variants[variantIndex];
             if (second >= 0) label += " + " + variants[second].Label;
@@ -411,10 +418,10 @@ static partial class SettingsMatrixTests
             written?.Add(what + "\t" + Written(plan, pc.Base) + "\t" + Said(r, issues, pc, variantIndex == 0));
         }
         clock.Stop();
-        if (written is not null) File.WriteAllLines(dump!, written);
-        Console.WriteLine($"Settings matrix: {variants.Count} options x {presets.Length} presets x {routes.Length} routes sampled to {combos.Count} combinations ({combos.Count(c => c.Second >= 0)} pairs): "
+        if (written is not null) File.WriteAllLines($"{dump}.{part + 1}", written);
+        Console.WriteLine($"Settings matrix: {variants.Count} options x {presets.Length} presets x {routes.Length} routes sampled to {combos.Count} combinations ({combos.Count(c => c.Second >= 0)} pairs), {mine.Length} of them in part {part + 1} of {MatrixParts}: "
             + $"{planned} planned, {unplanned} checked without a plan, {refused} refused by validation, {warned} not-running warnings, {readiness} Checks runs, {clock.Elapsed.TotalSeconds:0.0} s");
-        foreach (var note in notes) Console.WriteLine("Settings matrix: " + note);
+        if (part == 0) foreach (var note in notes) Console.WriteLine("Settings matrix: " + note);
         foreach (var late in lateRefusals) Console.WriteLine("Settings matrix: refused by the plan only (Checks shows it): " + late);
         require(problems.Count == 0, problems.Count + " problem(s), by kind:\n" + string.Join("\n", problems.GroupBy(x => x[(x.IndexOf(": ", StringComparison.Ordinal) + 2)..]).Select(g => $"[{g.Count()}x] {g.First()}").Take(80)));
     }
@@ -438,7 +445,7 @@ static partial class SettingsMatrixTests
     }
 
     /// <summary>One hash over everything a plan writes and sets (paths, bytes, environment), with the fixture's own folder left
-    /// out: two builds of the app write the same files when their lists (DCSVR_WRITTEN_FILES) are the same.</summary>
+    /// out: two builds of the app write the same files when their lists (DCSVR_WRITTEN_FILES, one a part: .1, .2, .3) are the same.</summary>
     static string Written(ApplyPlan plan, string home)
     {
         // UTF-16 files (OFXR's settings) are read as such, or their paths would not be found; the byte count and BOM stay in the text.

@@ -329,17 +329,17 @@ static class E2eTests
         Test("Launch DCS's layer comparison: same layers unchanged, a moved order or another disabled registration is a change", () =>
         {
             Dictionary<string, string> Env(string layers, params string[] disabled) { var e = new Dictionary<string, string> { ["XR_ENABLE_API_LAYERS"] = layers, ["XR_API_LAYER_PATH"] = "x", ["DCSVR_QUAD_FOCUS"] = "0" }; foreach (var d in disabled) e[d] = "1"; return e; }
-            Require(ControlService.LayerChange(Env("a;b", "DISABLE_A"), Env("a;b", "DISABLE_A")) is null);
+            Require(InstalledComparison.LayerChange(Env("a;b", "DISABLE_A"), Env("a;b", "DISABLE_A")) is null);
             var focus = Env("a;b"); focus["DCSVR_QUAD_FOCUS"] = "1";
-            Require(ControlService.LayerChange(Env("a;b"), focus) is null, "other variables are not layers");
+            Require(InstalledComparison.LayerChange(Env("a;b"), focus) is null, "other variables are not layers");
             // A manifest may name its disable variable as it likes (VR add-ons, Off for DCS): counted when the caller names it.
             var toolkitOff = Env("a;b"); toolkitOff["TOOLKIT_OFF"] = "1";
-            Require(ControlService.LayerChange(Env("a;b"), toolkitOff) is null && ControlService.LayerChange(Env("a;b"), toolkitOff, ["TOOLKIT_OFF"]) is not null
-                && ControlService.LayerChange(toolkitOff, Env("a;b"), ["toolkit_off"]) is not null, "a named disable variable counts both ways");
-            Require(ControlService.LayerChange(Env("q;o;XR_APILAYER_ULTRALEAP_hand_tracking"), Env("q;XR_APILAYER_ULTRALEAP_hand_tracking;o")) == "the OpenXR layers registered in Windows changed", "0.7.0's order");
-            Require(ControlService.LayerChange(Env("q"), Env("q", "DISABLE_XR_APILAYER_ULTRALEAP_hand_tracking")) is not null, "a registration now turned off for DCS");
-            Require(ControlService.LayerChange(Env("q"), Env("q", "QV_OFF")) is null && ControlService.LayerChange(Env("q"), Env("q", "QV_OFF"), ["QV_OFF"]) is not null, "a disable variable the manifest named its own way");
-            Require(ControlService.LayerChange(null, Env("q")) is not null, "no record");
+            Require(InstalledComparison.LayerChange(Env("a;b"), toolkitOff) is null && InstalledComparison.LayerChange(Env("a;b"), toolkitOff, ["TOOLKIT_OFF"]) is not null
+                && InstalledComparison.LayerChange(toolkitOff, Env("a;b"), ["toolkit_off"]) is not null, "a named disable variable counts both ways");
+            Require(InstalledComparison.LayerChange(Env("q;o;XR_APILAYER_ULTRALEAP_hand_tracking"), Env("q;XR_APILAYER_ULTRALEAP_hand_tracking;o")) == "the OpenXR layers registered in Windows changed", "0.7.0's order");
+            Require(InstalledComparison.LayerChange(Env("q"), Env("q", "DISABLE_XR_APILAYER_ULTRALEAP_hand_tracking")) is not null, "a registration now turned off for DCS");
+            Require(InstalledComparison.LayerChange(Env("q"), Env("q", "QV_OFF")) is null && InstalledComparison.LayerChange(Env("q"), Env("q", "QV_OFF"), ["QV_OFF"]) is not null, "a disable variable the manifest named its own way");
+            Require(InstalledComparison.LayerChange(null, Env("q")) is not null, "no record");
         });
         Test("E2E: the CLI's apply, launch-check and restore write exactly what the app writes", () =>
         {

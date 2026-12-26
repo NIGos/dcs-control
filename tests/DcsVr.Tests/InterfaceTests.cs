@@ -63,9 +63,9 @@ static class InterfaceTests
         {
             // The behaviour itself is checked by the web smoke (Undo with an active preset, close order, refused save, busy Live
             // edit); these are the source-level guards that keep the paths wired.
-            var bridge = File.ReadAllText(Path.Combine(workspace, "src/DcsVr.App/WebBridge.cs"));
+            var bridge = SourceOf("DcsVr.App", "WebBridge");
             var window = File.ReadAllText(Path.Combine(workspace, "src/DcsVr.App/WebWindow.cs"));
-            var app = File.ReadAllText(Path.Combine(workspace, "src/DcsVr.App/ui/app.js"));
+            var app = PageScript();
             var layer = File.ReadAllText(Path.Combine(workspace, "native/pupil_shift/pupil_shift_layer.cpp"));
             // 05: detach is applied under the draft lock, before the draft and the active preset are written.
             var saveLock = bridge.IndexOf("var presets = Presets; if (detach) presets.SetActive(null); preset = Drafts.SaveEdit(presets, _presetHeld, draft,", StringComparison.Ordinal);
@@ -84,7 +84,7 @@ static class InterfaceTests
         });
         Test("Round 8 review: Ko-fi opens from links.json only; the video memory census logs an error's type and HResult, never its message", () =>
         {
-            var bridge = File.ReadAllText(Path.Combine(workspace, "src/DcsVr.App/WebBridge.cs"));
+            var bridge = SourceOf("DcsVr.App", "WebBridge");
             // 10: one source for Ko-fi (the Support menu and the "Support" buttons open the same address).
             Require(!bridge.Contains("ko-fi.com", StringComparison.OrdinalIgnoreCase) && bridge.Contains("SupportLinks.Url(Links(), \"kofi\")", StringComparison.Ordinal), "supportOpen goes through SupportLinks");
             // 16: a process name or path in the exception's message stays out of app.log.
@@ -179,7 +179,7 @@ static class InterfaceTests
                 const fs = require('fs'), vm = require('vm');
                 const [, , appPath, profilesPath, catalogPath] = process.argv;
                 const regions = [...fs.readFileSync(appPath, 'utf8').matchAll(/\/\/ <uses-rules>\r?\n([\s\S]*?)\/\/ <\/uses-rules>/g)].map(m => m[1]);
-                if (regions.length === 0) throw new Error('No <uses-rules> region in app.js');
+                if (regions.length === 0) throw new Error('No <uses-rules> region on the page');
                 const profiles = JSON.parse(fs.readFileSync(profilesPath, 'utf8'));
                 // The page's catalog as the app sets it (WebHost.CatalogScript): the parts of DLSS improvements.
                 const window = {}; vm.runInNewContext(fs.readFileSync(catalogPath, 'utf8'), {window});
@@ -209,7 +209,8 @@ static class InterfaceTests
                 """);
             ProcessStartInfo start = new("node") { UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true, CreateNoWindow = true };
             var catalog = Path.Combine(dir, "catalog.js"); File.WriteAllText(catalog, PageCatalog.Script);
-            foreach (var argument in new[] { harness, Path.Combine(workspace, "src/DcsVr.App/ui/app.js"), profiles, catalog }) start.ArgumentList.Add(argument);
+            var script = Path.Combine(dir, "page-script.js"); File.WriteAllText(script, PageScript());
+            foreach (var argument in new[] { harness, script, profiles, catalog }) start.ArgumentList.Add(argument);
             Process node;
             try { node = Process.Start(start)!; }
             catch (System.ComponentModel.Win32Exception) { Skip("node is not on PATH"); return; }
@@ -337,17 +338,17 @@ static class InterfaceTests
                 if (!Accepts(with(fov[0]), code) || Accepts(with(fov[0] - fov[2]), code)) mismatches.Add($"FOCUS_RANGES.fov: the minimum {fov[0]} is not ProfileValidation's {code} floor");
                 if (!Accepts(with(fov[1]), "quad-coverage-cap") || Accepts(with(fov[1] + fov[2]), "quad-coverage-cap")) mismatches.Add($"FOCUS_RANGES.fov: the maximum {fov[1]} is not the bundled Quad Views' coverage cap");
             }
-            Require(mismatches.Count == 0, "app.js differs from C#:\n  " + string.Join("\n  ", mismatches));
+            Require(mismatches.Count == 0, "The page differs from C#:\n  " + string.Join("\n  ", mismatches));
         });
         Test("Checks: every issue code ProfileValidation and the bridge emit has a title and a way to its fix in app.js", () =>
         {
             // Without an entry a check shows under the generic title "Profile" with no button (CHECK_INFO, checkItems).
-            var source = File.ReadAllText(Path.Combine(workspace, "src/DcsVr.Core/ProfileValidation.cs")) + File.ReadAllText(Path.Combine(workspace, "src/DcsVr.App/WebBridge.cs"));
+            var source = File.ReadAllText(Path.Combine(workspace, "src/DcsVr.Core/ProfileValidation.cs")) + SourceOf("DcsVr.App", "WebBridge");
             var codes = System.Text.RegularExpressions.Regex.Matches(source, "\\b(?:Error|Range)\\(\"([a-z0-9-]+)\"|\\bnew\\(\"([a-z0-9-]+)\", IssueSeverity\\.")
                 .Select(m => m.Groups[1].Success ? m.Groups[1].Value : m.Groups[2].Value).Distinct().ToList();
-            var app = File.ReadAllText(Path.Combine(workspace, "src/DcsVr.App/ui/app.js"));
+            var app = PageScript();
             var start = app.IndexOf("const CHECK_INFO = {", StringComparison.Ordinal);
-            Require(start >= 0, "CHECK_INFO in app.js");
+            Require(start >= 0, "CHECK_INFO in the page's scripts");
             var block = app[start..app.IndexOf("\n};", start, StringComparison.Ordinal)];
             var known = System.Text.RegularExpressions.Regex.Matches(block, "'([a-z0-9-]+)':\\[").Select(m => m.Groups[1].Value).ToHashSet();
             // Handled outside CHECK_INFO: key conflicts (conflictInfo), app lists (APP_LIST_CHECKS) and Visual realism ranges (visualInfo).
@@ -355,7 +356,7 @@ static class InterfaceTests
             Require(codes.Count > 80, "codes found: " + codes.Count);
             var missing = codes.Where(c => !known.Contains(c) && !handled.Contains(c) && !c.StartsWith("visual-", StringComparison.Ordinal)).ToList();
             Require(missing.Count == 0, "no CHECK_INFO entry for: " + string.Join(", ", missing));
-            foreach (var c in handled) Require(app.Contains("'" + c + "'", StringComparison.Ordinal), "app.js handles " + c);
+            foreach (var c in handled) Require(app.Contains("'" + c + "'", StringComparison.Ordinal), "the page handles " + c);
         });
         Test("Far depth's help says it grows with Depth boost's eye distance (FAR_DEPTH.md section 1: the rendered IPD, Depth boost included)", () =>
         {
