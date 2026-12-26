@@ -486,6 +486,12 @@ inline void Apply(ID3D11DeviceContext* c, ID3D11DeviceContext1* c1, const PassSt
 // True when both snapshots describe the same state (same objects, same values).
 inline bool Equal(const PassState& a, const PassState& b) { return memcmp(&a, &b, sizeof(PassState)) == 0; }
 
+}  // namespace defrec
+
+#include "plain_buffers.h"  // kUpdatePlain's buffers, one stock for the workers of both recorders
+
+namespace defrec {
+
 // ---------------------------------------------------------------------------
 // Constant-buffer ring (one per deferred context)
 // ---------------------------------------------------------------------------
@@ -500,7 +506,8 @@ enum class CbMode : int {
                  // at most perBucket allocations per bucket between two Close() calls
   // For runtimes that emulate command lists (THREADING.DriverCommandLists = 0,
   // [Model] RecordersEmulatedLists): one small DEFAULT buffer per allocation
-  // (reused by index in later lists), bound plain with *SetConstantBuffers.
+  // (plain_buffers.h: from a stock all workers share), bound plain with
+  // *SetConstantBuffers.
   // Allocations are written to CPU memory; Close() records one
   // UpdateSubresource per buffer allocated since the last Close() (whole
   // buffer, no box: emulated deferred UpdateSubresource misreads boxed
@@ -549,10 +556,10 @@ struct CbConfig {
   UINT minBucket = 16;           // kDiscard: smallest bucket (multiple of 16)
   UINT maxBucket = 4096;         // kDiscard: largest bucket
   UINT perBucket = 8;            // kDiscard: buffers per bucket (<= 32)
-  // kUpdatePlain: 512-byte DEFAULT buffers created at Init (the pool's Start, off the frame), so the first frames'
-  // lists do not create one per draw on the workers (a CreateBuffer storm on a real driver). More are created on
-  // demand, kept for later lists. 2048 = 1 MB per worker.
-  UINT plainReserve = 2048;
+  // kUpdatePlain: 512-byte DEFAULT buffers created at Init (the pool's Start, off the frame) for the stock all workers
+  // share (plain_buffers.h): this many per worker, 8192 with both recorders. The busiest 10 s of GitHub #92's flight
+  // had 6843 draws a frame.
+  UINT plainReserve = 256;
 };
 
 // A constant-buffer allocation. Bind with CbRing::BindVS/BindPS. `num` == 0
@@ -562,6 +569,7 @@ struct CbSlice {
   uint8_t* ptr = nullptr;  // write here before the next Alloc (kUpdatePlain's CPU copies may move) or Close()
   UINT first = 0;          // in 16-byte constants (multiple of 16)
   UINT num = 0;            // in 16-byte constants (multiple of 16)
+  UINT Bytes() const { return num ? num * 16 : PlainBuffers::kBytes; }  // of the batched modes (Batched)
   explicit operator bool() const { return buf != nullptr; }
 };
 
@@ -588,15 +596,27 @@ class CbRing {
          b *= 2)
       bucketSize_[buckets_++] = b;
     Reset();
-    if (mode_ == CbMode::kUpdatePlain) ReservePlain(cfg_.plainReserve < kMaxPlain ? cfg_.plainReserve : kMaxPlain);
+    if (mode_ == CbMode::kUpdatePlain && (stock_ = PlainBuffers::Open(dev)) != nullptr) {
+      GrowPlain(kPlainStart);
+      if (cfg_.plainReserve > kMaxPlain) cfg_.plainReserve = kMaxPlain;
+      created += stock_->Reserve(cfg_.plainReserve);
+    }
     return true;
   }
 
-  // kUpdatePlain: buffers ready without a CreateBuffer in a list (created at Init, or by an earlier list).
-  UINT PlainReady() const {
-    UINT n = 0;
-    while (n < plainCap_ && plain_[n]) ++n;
-    return n;
+  // kUpdatePlain: buffers ready without a CreateBuffer in a list (this worker's and the shared stock's).
+  UINT PlainReady() const { return stock_ ? plainHeld_ + stock_->Ready() : 0; }
+
+  // After a job, its done event set (Pool::RunJob): what its longest list did not need goes back to the stock, which
+  // is topped up if it runs low (`nextJob`: this worker has its next one, stop).
+  template <class NextJob>
+  void AfterJob(const NextJob& nextJob) {
+    if (!stock_) return;
+    Reset();
+    const UINT keep = (plainLongest_ + PlainBuffers::kBatch - 1) / PlainBuffers::kBatch * PlainBuffers::kBatch;
+    plainLongest_ = 0;
+    GiveBack(keep);
+    created += stock_->TopUp(nextJob);
   }
 
   void Release() {
@@ -604,12 +624,17 @@ class CbRing {
     for (auto*& c : chunks_) SafeRelease(c);
     for (auto& bk : bufs_)
       for (auto*& b : bk) SafeRelease(b);
-    for (UINT i = 0; i < plainCap_; ++i) SafeRelease(plain_[i]);
+    if (stock_) {
+      GiveBack(0);
+      stock_->Unreserve(cfg_.plainReserve);
+      stock_->Close();
+      stock_ = nullptr;
+    }
     free(plain_);
     plain_ = nullptr;
     if (plainMem_) _aligned_free(plainMem_);
     plainMem_ = nullptr;
-    plainCap_ = plainUsed_ = plainDirtyFrom_ = 0;
+    plainCap_ = plainUsed_ = plainDirtyFrom_ = plainLongest_ = 0;
     SafeRelease(dc1_);
     dc_ = nullptr;
     dev_ = nullptr;
@@ -623,6 +648,7 @@ class CbRing {
     off_ = 0;
     chunkOpen_ = false;
     chunkMappedInList_ = false;
+    if (plainUsed_ > plainLongest_) plainLongest_ = plainUsed_;
     plainUsed_ = plainDirtyFrom_ = 0;
     memset(rr_, 0, sizeof(rr_));
     memset(open_, 0, sizeof(open_));
@@ -650,7 +676,7 @@ class CbRing {
   void Close() {
     if (mode_ == CbMode::kUpdatePlain) {
       for (UINT i = plainDirtyFrom_; i < plainUsed_; ++i) {
-        dc_->UpdateSubresource(plain_[i], 0, nullptr, plainMem_ + static_cast<size_t>(i) * kPlainBytes, 0, 0);
+        dc_->UpdateSubresource(plain_[i], 0, nullptr, plainMem_ + static_cast<size_t>(i) * PlainBuffers::kBytes, 0, 0);
         ++maps;
       }
       plainDirtyFrom_ = plainUsed_;
@@ -686,33 +712,33 @@ class CbRing {
   }
 
   uint64_t maps = 0, discards = 0, overflows = 0, bytesUsed = 0, created = 0;
-  uint64_t createdBytes = 0;  // ByteWidth summed over the buffers created (vram_count.h)
+  uint64_t createdBytes = 0;  // ByteWidth summed over the ring's own buffers (vram_count.h); not kUpdatePlain's shared ones
 
  private:
   static constexpr int kMaxChunks = 256;
-  static constexpr UINT kPlainBytes = 512;  // kUpdatePlain: per buffer (the recorders' 304-byte window)
-  static constexpr UINT kMaxPlain = 32768;  // kUpdatePlain: per list (16 MB, as kOffsets' 64 x 256 KB)
+  static constexpr UINT kPlainStart = 2048;  // kUpdatePlain: a list's CPU copies at Init (1 MB of system memory)
+  static constexpr UINT kMaxPlain = 32768;   // kUpdatePlain: per list (16 MB, as kOffsets' 64 x 256 KB)
 
   // Grows (doubling) the CPU copies and the buffer table to at least `need` entries. False when out of memory.
   bool GrowPlain(UINT need) {
     if (need <= plainCap_) return true;
-    UINT cap = plainCap_ ? plainCap_ : 1024;
+    UINT cap = plainCap_ ? plainCap_ : kPlainStart;
     while (cap < need) cap *= 2;
     if (cap > kMaxPlain) cap = kMaxPlain;
     if (cap < need) return false;
-    auto* mem = static_cast<uint8_t*>(_aligned_malloc(static_cast<size_t>(cap) * kPlainBytes, 64));
+    auto* mem = static_cast<uint8_t*>(_aligned_malloc(static_cast<size_t>(cap) * PlainBuffers::kBytes, 64));
     auto** tab = static_cast<ID3D11Buffer**>(calloc(cap, sizeof(ID3D11Buffer*)));
     if (!mem || !tab) {
       if (mem) _aligned_free(mem);
       free(tab);
       return false;
     }
-    memset(mem, 0, static_cast<size_t>(cap) * kPlainBytes);
+    memset(mem, 0, static_cast<size_t>(cap) * PlainBuffers::kBytes);
     if (plainMem_) {
-      memcpy(mem, plainMem_, static_cast<size_t>(plainCap_) * kPlainBytes);
+      memcpy(mem, plainMem_, static_cast<size_t>(plainCap_) * PlainBuffers::kBytes);
       _aligned_free(plainMem_);
     }
-    for (UINT i = 0; i < plainCap_; ++i) tab[i] = plain_[i];
+    for (UINT i = 0; i < plainHeld_; ++i) tab[i] = plain_[i];
     free(plain_);
     plainMem_ = mem;
     plain_ = tab;
@@ -720,23 +746,34 @@ class CbRing {
     return true;
   }
 
-  // Creates the first `n` buffers (Init, before any list). A failed create stops there: the rest come on demand.
-  void ReservePlain(UINT n) {
-    if (!n || !GrowPlain(n)) return;
-    for (UINT i = 0; i < n; ++i)
-      if (!plain_[i] && !Create(kPlainBytes, &plain_[i], D3D11_USAGE_DEFAULT)) break;
+  // Buffers for the list's next allocations (plainHeld_ < plainCap_): a batch of the stock's, else one made now.
+  bool HoldMore() {
+    if (!stock_) return false;
+    const UINT room = plainCap_ - plainHeld_;
+    const UINT n = stock_->Take(plain_ + plainHeld_, room < PlainBuffers::kBatch ? room : PlainBuffers::kBatch);
+    plainHeld_ += n;
+    if (n) return true;
+    if ((plain_[plainHeld_] = stock_->TakeNew()) == nullptr) return false;
+    ++plainHeld_;
+    ++created;
+    return true;
+  }
+  // Every buffer past the first `keep` goes back to the stock (between lists).
+  void GiveBack(UINT keep) {
+    if (plainHeld_ <= keep) return;
+    stock_->Give(plain_ + keep, plainHeld_ - keep);
+    plainHeld_ = keep;
   }
 
   CbSlice AllocPlain(UINT bytes) {
-    if (!bytes || bytes > kPlainBytes || plainUsed_ >= kMaxPlain) return Overflow();
+    if (!bytes || bytes > PlainBuffers::kBytes || plainUsed_ >= kMaxPlain) return Overflow();
     if (plainUsed_ >= plainCap_ && !GrowPlain(plainUsed_ + 1)) return Overflow();
-    const UINT i = plainUsed_;
-    if (!plain_[i] && !Create(kPlainBytes, &plain_[i], D3D11_USAGE_DEFAULT)) return Overflow();
-    ++plainUsed_;
+    if (plainUsed_ >= plainHeld_ && !HoldMore()) return Overflow();
+    const UINT i = plainUsed_++;
     CbSlice s;
     s.buf = plain_[i];
-    s.ptr = plainMem_ + static_cast<size_t>(i) * kPlainBytes;
-    bytesUsed += kPlainBytes;
+    s.ptr = plainMem_ + static_cast<size_t>(i) * PlainBuffers::kBytes;
+    bytesUsed += PlainBuffers::kBytes;
     return s;  // num 0: bound plain
   }
 
@@ -798,19 +835,13 @@ class CbRing {
     return s;
   }
 
-  bool Create(UINT size, ID3D11Buffer** out, D3D11_USAGE usage = D3D11_USAGE_DYNAMIC) {
-    D3D11_BUFFER_DESC d{};
-    d.ByteWidth = size;
-    d.Usage = usage;
-    d.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
-    d.CPUAccessFlags = usage == D3D11_USAGE_DYNAMIC ? D3D11_CPU_ACCESS_WRITE : 0;
-    const bool ok = SUCCEEDED(dev_->CreateBuffer(&d, nullptr, out)) && *out;  // free-threaded
-    if (ok) {
-      TagListOwned(*out);  // written inside the lists (the watch's proof: List writes above)
+  bool Create(UINT size, ID3D11Buffer** out) {
+    *out = CreateCb(dev_, size, D3D11_USAGE_DYNAMIC);
+    if (*out) {
       ++created;
       createdBytes += size;
     }
-    return ok;
+    return *out != nullptr;
   }
 
   CbSlice Overflow() {
@@ -831,10 +862,12 @@ class CbRing {
   bool chunkOpen_ = false;
   bool chunkMappedInList_ = false;
   uint8_t* chunkBase_ = nullptr;
-  // kUpdatePlain: CPU copies (kPlainBytes each), buffers, used in this list, first not yet uploaded
+  // kUpdatePlain: CPU copies (PlainBuffers::kBytes each), the buffers held (plainHeld_ of them), used in this list,
+  // first not yet uploaded, the job's longest list so far
+  PlainBuffers* stock_ = nullptr;
   uint8_t* plainMem_ = nullptr;
   ID3D11Buffer** plain_ = nullptr;
-  UINT plainCap_ = 0, plainUsed_ = 0, plainDirtyFrom_ = 0;
+  UINT plainCap_ = 0, plainHeld_ = 0, plainUsed_ = 0, plainDirtyFrom_ = 0, plainLongest_ = 0;
   // kDiscard
   int buckets_ = 0;
   UINT bucketSize_[kMaxBuckets] = {};
@@ -1010,6 +1043,8 @@ class Pool {
   // with D3D11_CREATE_DEVICE_SINGLETHREADED.
   bool Start(ID3D11Device* dev, const PoolConfig& cfg = PoolConfig()) {
     if (started_) return true;
+    const double videoMb = VideoMemoryMb(dev);
+    uint64_t made = 0;
     cfg_ = cfg;
     if (cfg_.workers < 1) cfg_.workers = 1;
     if (cfg_.workers > kMaxWorkers) cfg_.workers = kMaxWorkers;
@@ -1031,7 +1066,9 @@ class Pool {
         return false;
       }
       w.dc->QueryInterface(__uuidof(ID3D11DeviceContext1), reinterpret_cast<void**>(&w.dc1));
+      made -= w.ring.created;
       w.ring.Init(dev, w.dc, caps_, cfg_.cb);
+      made += w.ring.created;
       w.wake = CreateEventW(nullptr, FALSE, FALSE, nullptr);
       w.done = CreateEventW(nullptr, TRUE, TRUE, nullptr);
       w.state.store(kIdle);
@@ -1046,8 +1083,10 @@ class Pool {
       ++n_;
     }
     started_ = true;
-    Log("%s: %d workers on deferred contexts (DriverCommandLists=%d, CB mode %s, offsets %d, no-overwrite CB %d)",
-        cfg_.name, n_, caps_.commandLists, ModeName(w_[0].ring.Mode()), caps_.cbOffsetting, caps_.noOverwriteCb);
+    Log("%s: %d workers on deferred contexts (DriverCommandLists=%d, CB mode %s, offsets %d, no-overwrite CB %d); constant "
+        "buffers made at the start: %llu; DCS uses %.0f MB of video memory, %.0f before",
+        cfg_.name, n_, caps_.commandLists, ModeName(w_[0].ring.Mode()), caps_.cbOffsetting, caps_.noOverwriteCb,
+        static_cast<unsigned long long>(made), VideoMemoryMb(dev), videoMb);
     return true;
   }
 
@@ -1316,6 +1355,7 @@ class Pool {
     // Small RT 2 (kSr2ClRelease): the lists recorder passes handed over, released here, after the job (its state and
     // done event are published: nobody waits on this). One relaxed load when the queue is empty.
     DrainRetired(kDrainJob);
+    w.ring.AfterJob([&w] { return w.state.load(std::memory_order_relaxed) == kQueued; });
   }
 
   static DWORD WINAPI ThreadMain(void* arg) {

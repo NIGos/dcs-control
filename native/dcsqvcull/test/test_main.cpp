@@ -666,6 +666,8 @@ int main(int argc, char** argv) {
   if (getenv("QV_DEFREC_ONLY")) {
     drtest::Run();
     drtest::RunEmulated();
+    drtest::RunSharedBuffers(false);
+    drtest::RunSharedBuffers(true);
     PrintSummary();
     return g_fail ? 1 : 0;
   }
@@ -2451,6 +2453,8 @@ int main(int argc, char** argv) {
   if (QvGpuGroup("drtest")) {
     drtest::Run();
     drtest::RunEmulated();  // [Model] RecordersEmulatedLists: the CB ring on WARP's emulated command lists
+    drtest::RunSharedBuffers(false);  // and its small buffers, one stock for both recorders: WARP, then the card
+    drtest::RunSharedBuffers(true);
   }
   // Shadow recorder (R17 S1-S3): mesh fields, tables, reflection, probe checks, jobs, device record vs stock.
   if (QvGpuGroup("srtest")) srtest::Run();

@@ -52,7 +52,7 @@ bool RecordRange(defrec::Worker& w, Job& j, const Piece& s, int role) {
     BuildWindow(j, cd, win);
     memcpy(sl.ptr, win, kCbLen);
     j.slices[c] = sl;
-    j.cbBytesT[role] += static_cast<uint64_t>(sl.num) * 16;
+    j.cbBytesT[role] += sl.Bytes();
   }
   w.ring.Close();
   dc->OMSetRenderTargets(kRtv, j.rtv, j.dsv);

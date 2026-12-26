@@ -116,7 +116,7 @@ bool RecordGroups(defrec::Worker& w, Job& j, uint32_t from, uint32_t to, int lis
       memcpy(s.ptr, cb, kCbLen);
       memcpy(s.ptr + kPsoCb, &base, 4);
       j.slices[g.first] = s;
-      *cbBytes += static_cast<uint64_t>(s.num) * 16;
+      *cbBytes += s.Bytes();
       continue;
     }
     for (uint32_t r = g.first, k = 0; k < g.count; ++k, r = j.recNext[r]) {
@@ -125,7 +125,7 @@ bool RecordGroups(defrec::Worker& w, Job& j, uint32_t from, uint32_t to, int lis
       memcpy(s.ptr, cb, kCbLen);
       memcpy(s.ptr + kPsoCb, &j.recs[r].pso, 4);
       j.slices[r] = s;
-      *cbBytes += static_cast<uint64_t>(s.num) * 16;
+      *cbBytes += s.Bytes();
     }
   }
   w.ring.Close();
