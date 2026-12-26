@@ -3269,6 +3269,10 @@ set(XRFG_DCS_ALONE_ONLY_TESTS
         xrfg_layer_adaptive_throughput_gpu
         xrfg_layer_adaptive_2x_default
         xrfg_layer_adaptive_2x_steamvr-presenter
+        xrfg_layer_steamvr_presenter_transition
+        xrfg_layer_shallow_steamvr-presenter
+        xrfg_layer_compositor_pacing_steamvr-presenter
+        xrfg_layer_triple_steamvr-presenter
         xrfg_layer_adaptive_2x_flight-simulator
         xrfg_layer_adaptive_2x_dcs
         xrfg_layer_triple_deep_steady
