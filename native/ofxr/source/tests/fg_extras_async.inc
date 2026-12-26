@@ -103,7 +103,7 @@ void run_fg_extras_async(D3D12WarpFixture& fixture) {
             // A frame's pace (about 90 Hz): the background build gets the time a session gives it.
             std::this_thread::sleep_for(std::chrono::milliseconds(10));
         }
-        require(operation_succeeded(synthesizer->wait_for_idle()), "fg extras async: idle");
+        require(operation_succeeded(drained(*synthesizer)), "fg extras async: idle");
         outcome.build_us = synthesizer->fg_settings().extras_build_us; // 0 while the build still runs
         if (!key_on) {
             const auto settings = synthesizer->fg_settings();

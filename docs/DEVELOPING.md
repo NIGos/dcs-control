@@ -193,6 +193,11 @@ that dot-source `quiet-lock.ps1` find it with `DCSC_QUIET_LOCK_SCRIPT`.
   OFXR also keeps the outcome of its last run: with `-LocalOnly`, a run that failed (the known environmental
   `xrfg_layer_two_layers_deep_hold_arming_single`) is reused and stamped local-only again; without it the tests run.
   `DCSC_FORCE_TESTS=1` runs every suite.
+- OFXR's tests are recorded one by one as well (`scripts/ctest-record.ps1`, `tests-passed.jsonl` in the build folder):
+  each pass with a hash over the test's command, its program, the layer, its script and ini, the scripts that run it,
+  Windows' build and the graphics driver. After a failure, or a run that was stopped, start
+  `build-ofxr-djules75.ps1` again: only the tests without a pass for exactly these files run. A test that fails and then
+  passes with the same files is named as a retry in the stamp.
 - `build-release.ps1` builds and runs the functional tests of DcsQvCull and pupil shift, and builds and tests
   dcs-cpu-opt, side by side, in processes of their own, while it publishes the app; once they have all ended, DcsQvCull's
   timing tests, then pupil shift's timing tests, then BinauralCore, each alone. Their output goes to
@@ -229,9 +234,12 @@ that dot-source `quiet-lock.ps1` find it with `DCSC_QUIET_LOCK_SCRIPT`.
   A run lasts at least as long as its longest test (the `Slowest:` line at its end): cut a long one into parts that need
   nothing of each other, as `SettingsMatrixTests.cs` does. The slowest tests of the last whole run in this checkout and
   the new ones start first (`artifacts/tests/times.json`).
-- OFXR's labelled `alone` / `pacing` tests run one at a time, its other tests and Cheeky's two
-  at a time (GPU and WARP tests, never checked with more neighbours). A release builds pupil shift and BinauralCore
-  each alone, after DcsQvCull and dcs-cpu-opt.
+- OFXR's labelled `alone` / `pacing` tests run one at a time, its other tests six at a time (on 16 threads, fewer on a
+  smaller processor): each scenario has a folder, a copy of the layer and names of its own, and the long ones on the
+  graphics card share two lanes (`xrfg_gpu_lane_*` at the end of the fork's `CMakeLists.txt`). A new test there writes
+  only into a folder of its own, or below a temporary folder with its process id in the name. Cheeky's tests run two at a
+  time (GPU and WARP tests, never checked with more neighbours). A release builds pupil shift and BinauralCore each
+  alone, after DcsQvCull and dcs-cpu-opt.
 
 ## Releases
 
@@ -315,7 +323,8 @@ next to a page's title opens. `UI.manual` in `catalog.js` names the section of e
     from before 2026-12-13 has no hash, so it means "rebuild needed": run the component's build script. It re-stamps
     without running anything else when nothing changed since its last test pass. Cheeky's and Quad Views' tests take the
     old pass and stamp away when they start, so a run that fails leaves neither.
-  - The OFXR stamp lists the pacing tests that passed only on a retry (`retries none` or `<test>=<retries>`). Any retry,
+  - The OFXR stamp lists the tests that passed only on a retry, in the same run or a later one with the same files
+    (`retries none` or `<test>=<retries>`). Any retry,
     or a pass from before the list existed (`retries unknown`), stops the build. The fix is to run
     `scripts/build-ofxr-djules75.ps1` with `DCSC_FORCE_TESTS=1` on a quiet PC. `-AcceptOfxrRetries "<why>"` builds
     anyway.

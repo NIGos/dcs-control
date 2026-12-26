@@ -74,3 +74,11 @@ string(FIND "${contents}" "op=adaptive_throughput result=6 " cadence_status)
 if(NOT cadence_status EQUAL -1)
     message(FATAL_ERROR "An adaptive cadence record without adaptive_cadence=1")
 endif()
+# DCS Control (0048, 0156): the ini has neither `frame_records` nor
+# `copy_timers`: none of their records.
+file(STRINGS "${flight_log}" unasked REGEX " op=(frame|frame_slot|frame_gpu|frame_hold|copy_gpu) result=")
+list(LENGTH unasked unasked_count)
+if(NOT unasked_count EQUAL 0)
+    list(GET unasked 0 unasked_first)
+    message(FATAL_ERROR "frame_records and copy_timers off, yet the log has ${unasked_count} of their records: ${unasked_first}")
+endif()

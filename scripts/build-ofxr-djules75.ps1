@@ -4,6 +4,8 @@
 # failed tests, instead of stopping without one. build-release.ps1 refuses a local-only stamp (scripts/build-stamp.ps1),
 # so nothing built this way can be published, and no stamp has to be written by hand. The first phase must still pass.
 # When everything passes the stamp is a full one, -LocalOnly or not.
+# After a failure, or a run that was stopped, start it again: with the same programs and files only the tests that have not
+# passed yet run (scripts/ctest-record.ps1), and the stamp names those that had failed before. DCSC_FORCE_TESTS=1 runs all.
 # -BuildOnly: configure and build, then stop: no test, no stamp (the stamp of an earlier build is left as it is).
 # -LockOwner <name>: the caller holds artifacts\.lane\quiet.lock under that name (same as DCSC_LOCK_OWNER): the build and
 # the pacing phase run under it instead of waiting for it (scripts/quiet-lock.ps1). While the pilot uses the PC
@@ -158,13 +160,14 @@ if ($BuildOnly) {
     return
 }
 # Both test phases are skipped when nothing they read changed since their last complete run (scripts/test-cache.ps1):
-# every program and library of the build (Ninja relinks nothing when no source changed), the fork's tests and scripts
-# folders, the test list ctest made, this script. The record also keeps that run's outcome: a full pass, or the tests that
-# failed (a local-only stamp). A recorded failure is reused only by a -LocalOnly build, which stamps it local-only again;
-# a build without -LocalOnly runs the tests. DCSC_FORCE_TESTS=1 always runs them; DCSC_SKIP_TIMING_TESTS=1 reuses no record.
+# every program and library of the build (Ninja relinks nothing when no source changed; -Exclude: the copies of the layer
+# the tests put into folders of their own there), the fork's tests and scripts folders, the test list ctest made, this
+# script. The record also keeps that run's outcome: a full pass, or the tests that failed (a local-only stamp). A recorded
+# failure is reused only by a -LocalOnly build, which stamps it local-only again; a build without -LocalOnly runs the
+# tests. DCSC_FORCE_TESTS=1 always runs them; DCSC_SKIP_TIMING_TESTS=1 reuses no record of a whole run.
 . (Join-Path $PSScriptRoot 'test-cache.ps1')
 Assert-FullTestRun 'OFXR'
-$testFingerprint = Get-NativeTestFingerprint $forkBuild @((Join-Path $forkRoot 'tests'), (Join-Path $forkRoot 'scripts'), (Join-Path $forkBuild 'CTestTestfile.cmake')) -NoDcs
+$testFingerprint = Get-NativeTestFingerprint $forkBuild @((Join-Path $forkRoot 'tests'), (Join-Path $forkRoot 'scripts'), (Join-Path $forkBuild 'CTestTestfile.cmake'), (Join-Path $PSScriptRoot 'ctest-record.ps1')) -NoDcs -Exclude '^\\[^\\]+\\'
 $outcomeRecord = Join-Path $forkBuild 'tests-outcome.txt'
 $recordedOutcome = if (Test-Path -LiteralPath $outcomeRecord) { @(Get-Content -LiteralPath $outcomeRecord) } else { @() }
 function Save-OfxrTestOutcome([string]$Outcome) { Set-Content -LiteralPath $outcomeRecord -Value @($testFingerprint, $Outcome) -Encoding ascii }
@@ -206,11 +209,33 @@ $pacingLabelled = @($testLabels.Keys | Where-Object { $testLabels[$_] -contains 
 if (-not $aloneTests.Count -or -not $pacingLabelled.Count) { throw 'The OFXR fork build has no test labelled alone / pacing: the end of native/ofxr/source/CMakeLists.txt gives them the labels.' }
 $unpaired = @($pacingLabelled | Where-Object { $testLabels[$_] -notcontains 'alone' })
 if ($unpaired.Count) { throw "OFXR fork tests labelled pacing but not alone: $($unpaired -join ', ')." }
-# The first phase: every test once, except the ones labelled alone, the tray tests (they create a notification icon)
-# and the benches (label bench: GPU times printed, nothing required; `ctest -L bench` runs them).
+# Test by test (scripts/ctest-record.ps1): what passed with exactly these programs and files does not run again, so a phase
+# that failed or was stopped goes on where it was. The tray tests (they create a notification icon) and the benches (label
+# bench: GPU times printed, nothing required; `ctest -L bench` runs them) run in neither phase.
+. (Join-Path $PSScriptRoot 'ctest-record.ps1')
+$testRecord = Join-Path $forkBuild 'tests-passed.jsonl'
+if ($env:DCSC_FORCE_TESTS -eq '1') { Clear-CtestRecord $testRecord }
+$testInputs = @(Get-CtestInputs @($testInfo | Where-Object { $testLabels[[string]$_.name] -notcontains 'bench' -and $_.name -notmatch 'tray_lifecycle' }) $forkBuild @($PSCommandPath))
+function Invoke-OwedTests([string]$Phase, [object[]]$Tests, [scriptblock]$Run) {
+    $owed = @(Get-CtestOwed $Tests (Read-CtestRecord $testRecord))
+    if ($owed.Count -lt $Tests.Count) { Write-Host "OFXR fork tests, ${Phase}: $($Tests.Count - $owed.Count) of $($Tests.Count) passed already with these programs and files, $($owed.Count) to run (DCSC_FORCE_TESTS=1 runs them all)." }
+    if (-not $owed.Count) { return [pscustomobject]@{ ExitCode = 0; Output = @(); Failed = @(); Skipped = @(); Lost = @() } }
+    $ran = Invoke-RecordedCtest $owed $testRecord $Run
+    # Without a result, or passed while one of its files changed: no verdict.
+    $ran | Add-Member -NotePropertyName Lost -NotePropertyValue @($ran.Missing + $ran.Changed) -PassThru
+}
+$keptNote = 'What passed is recorded: run this script again and only the rest runs.'
+# The first phase: every test without the label alone, six side by side on 16 threads (a scenario on WARP takes about two).
+# Each has a folder and names of its own; of the long ones on the graphics card two at most run at once (the lanes at the
+# end of the fork's CMakeLists.txt).
 # The quotes keep the '|' from cmd: msvc.cmd passes its arguments on through %*.
-$mainOutput = @(& $wrapper ctest --test-dir $forkBuild --output-on-failure --no-tests=error --parallel 2 --timeout 300 -LE "`"bench|^alone$`"" -E tray_lifecycle | ForEach-Object { Write-Host $_; $_ })
-if ($LASTEXITCODE -ne 0) { throw 'OFXR fork tests failed.' }
+$sideBySide = [Math]::Max(2, [Math]::Min(6, [Math]::Floor([Environment]::ProcessorCount * 3 / 8)))
+$main = Invoke-OwedTests 'first phase' @($testInputs | Where-Object { $_.Labels -notcontains 'alone' }) {
+    param($list)
+    & $wrapper ctest --test-dir $forkBuild --output-on-failure --no-tests=error --parallel $sideBySide --timeout 300 -LE "`"bench|^alone$`"" -E tray_lifecycle --tests-from-file $list
+}
+if ($main.Failed.Count) { throw "OFXR fork tests failed: $($main.Failed -join ', '). $keptNote" }
+if ($main.ExitCode -ne 0 -or $main.Lost.Count) { throw "OFXR fork tests: no verdict for $($main.Lost.Count) tests (ctest ended with $($main.ExitCode)). $keptNote" }
 . (Join-Path $PSScriptRoot 'build-stamp.ps1')
 $pacingRefused = $env:DCSC_SKIP_TIMING_TESTS -ne '1' -and -not (Test-TimingAllowed 'OFXR pacing phase' $LockOwner)
 if ($env:DCSC_SKIP_TIMING_TESTS -eq '1' -or $pacingRefused) {
@@ -285,27 +310,25 @@ function Invoke-PacingRetries([string[]]$FailedTests, [string[]]$FirstOutput, [s
         [pscustomobject]@{ Name = $failedTest; Retryable = $true; PassedAt = $passedAt; Attempts = $attempt }
     }
 }
-# What the stamp says about retries: "none", or "<test>=<retries it needed>" for each pacing test that passed only
-# at attempt 2 or 3 (Format-PacingRetries; the retry log has every attempt).
+# What the stamp says about retries: "none", or "<test>=<retries it needed>" for each test that passed only after it had
+# failed with the same programs and files (the retry log has every attempt of the pacing tests).
 function Format-PacingRetries([object[]]$Retried) {
     $passedLate = @($Retried | Where-Object { $_.PassedAt -gt 1 })
     if (-not $passedLate.Count) { return 'none' }
     ($passedLate | ForEach-Object { '{0}={1}' -f $_.Name, ($_.PassedAt - 1) }) -join ', '
 }
-$pacingRetries = 'none'
-$firstOutput = @(& $wrapper ctest --test-dir $forkBuild --output-on-failure --no-tests=error --parallel 1 --timeout 300 -LE bench -L "`"^alone$`"" | ForEach-Object { Write-Host $_; $_ })
-if ($LASTEXITCODE -ne 0) {
-    $failedList = Join-Path $forkBuild 'Testing/Temporary/LastTestsFailed.log'
-    $failedTests = @(if (Test-Path -LiteralPath $failedList) {
-        Get-Content -LiteralPath $failedList | ForEach-Object { ($_ -split ':', 2)[-1].Trim() } | Where-Object { $_ }
-    })
-    if ($failedTests.Count -eq 0) { throw 'OFXR fork pacing tests failed (no failed test listed).' }
+$second = Invoke-OwedTests 'second phase' @($testInputs | Where-Object { $_.Labels -contains 'alone' }) {
+    param($list)
+    & $wrapper ctest --test-dir $forkBuild --output-on-failure --no-tests=error --parallel 1 --timeout 300 -LE bench -L "`"^alone$`"" --tests-from-file $list
+}
+$firstOutput = @($second.Output); $failedTests = @($second.Failed)
+if ($second.Lost.Count -or ($second.ExitCode -ne 0 -and -not $failedTests.Count)) { throw "OFXR fork pacing tests: no verdict for $($second.Lost.Count) tests (ctest ended with $($second.ExitCode)). $keptNote" }
+if ($failedTests.Count) {
     $retryLog = Join-Path $workspaceRoot 'artifacts/native/ofxr-djules75-retries.log'
     # --no-tests=error: a name that matches no test is a failure, not an empty run that exits 0.
     $runOne = {
         param([string]$name)
-        $lines = @(& $wrapper ctest --test-dir $forkBuild --output-on-failure --timeout 300 --no-tests=error -R "`"^$name$`"" | ForEach-Object { Write-Host $_; $_ })
-        [pscustomobject]@{ ExitCode = $LASTEXITCODE; Output = $lines }
+        Invoke-RecordedCtest @($testInputs | Where-Object Name -CEQ $name) $testRecord { & $wrapper ctest --test-dir $forkBuild --output-on-failure --timeout 300 --no-tests=error -R "`"^$name$`"" }
     }
     $retried = @(Invoke-PacingRetries $failedTests $firstOutput $runOne $retryLog)
     Write-Host ''
@@ -319,21 +342,26 @@ if ($LASTEXITCODE -ne 0) {
     $broken = @($retried | Where-Object { -not $_.PassedAt })
     if ($broken.Count) {
         $brokenNames = ($broken | ForEach-Object Name) -join ', '
-        if (-not $LocalOnly) { throw "OFXR fork tests failed in the second phase: $brokenNames." }
+        if (-not $LocalOnly) { throw "OFXR fork tests failed in the second phase: $brokenNames. $keptNote" }
         Add-Content -LiteralPath $retryLog -Encoding utf8 -Value ('{0} local-only stamp written by the build script: {1} (failed: {2}); not for publishing' -f
             (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $LocalOnly, $brokenNames)
         Save-BuildStamp 'ofxr' -LocalOnly "$LocalOnly (failed: $brokenNames)"
         Save-OfxrTestOutcome "failed: $brokenNames"
         return
     }
-    $pacingRetries = Format-PacingRetries $retried
-    Write-Host "OFXR fork pacing retries recorded in the build stamp: $pacingRetries (build-release.ps1 -Sign refuses them unless -AcceptOfxrRetries `"<why>`")."
 } else {
-    Write-Host 'OFXR fork pacing tests, second phase: all passed at the first attempt, nothing retried.'
+    Write-Host 'OFXR fork pacing tests, second phase: nothing failed, nothing retried.'
 }
+# Every test has a recorded pass now, or was skipped in this run; anything else must not get a stamp.
+$recorded = Read-CtestRecord $testRecord
+$unproven = @((Get-CtestOwed $testInputs $recorded).Name | Where-Object { $_ -and $_ -cnotin $main.Skipped -and $_ -cnotin $second.Skipped })
+if ($unproven.Count) { throw "OFXR fork tests without a recorded pass: $($unproven -join ', '). $keptNote" }
+# The retries of this run, and the tests of either phase that failed in an earlier run with the same programs and files.
+$pacingRetries = Format-PacingRetries @(Get-CtestLatePasses $testInputs $recorded)
+if ($pacingRetries -ne 'none') { Write-Host "OFXR fork retries recorded in the build stamp: $pacingRetries (build-release.ps1 -Sign refuses them unless -AcceptOfxrRetries `"<why>`")." }
 # Built and tested: build-release.ps1 ships this DLL only while its sources match this stamp, and the
 # DLL's SHA-256 is the stamp's.
-$notRun = @(Get-TestSkips (@($mainOutput) + @($firstOutput))) + @($testLabels.Keys | Where-Object { $_ -match 'tray_lifecycle' } | Sort-Object | ForEach-Object { "SKIP $_ (excluded)" })
+$notRun = @(Get-TestSkips (@($main.Output) + @($firstOutput))) + @($testLabels.Keys | Where-Object { $_ -match 'tray_lifecycle' } | Sort-Object | ForEach-Object { "SKIP $_ (excluded)" })
 $notRun = if ($notRun.Count) { $notRun -join '; ' } else { 'none' }
 if ($notRun -ne 'none') { Write-Warning "OFXR fork tests not run, recorded in the build stamp: $notRun" }
 Save-BuildStamp 'ofxr' -Retries $pacingRetries -Skipped $notRun

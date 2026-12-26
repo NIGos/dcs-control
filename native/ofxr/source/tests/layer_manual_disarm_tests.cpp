@@ -36,6 +36,25 @@ std::array<std::size_t, 2> marker_pixels(
     return counts;
 }
 
+// The new file over the old one. The layer's watcher may have that open for its
+// read: tried again for a second.
+bool replace_file(const std::filesystem::path& temporary, const std::filesystem::path& target) {
+    for (int attempt = 0; attempt < 50; ++attempt) {
+        if (MoveFileExW(temporary.c_str(), target.c_str(), MOVEFILE_REPLACE_EXISTING) != FALSE) return true;
+        Sleep(20);
+    }
+    return false;
+}
+
+// The same for taking the file away.
+bool remove_file(const std::filesystem::path& target) {
+    for (int attempt = 0; attempt < 50; ++attempt) {
+        if (DeleteFileW(target.c_str()) != FALSE) return true;
+        Sleep(20);
+    }
+    return false;
+}
+
 int main(int argc, char** argv) {
     if (argc != 3 && argc != 4) return 1;
     const std::string mode = argv[2];
@@ -300,9 +319,7 @@ int main(int argc, char** argv) {
                 live_ini_written = text.str();
                 const auto temporary = root / L"ofxr_bridge.ini.tmp";
                 { std::ofstream(temporary, std::ios::binary | std::ios::trunc) << live_ini_written; }
-                require(MoveFileExW(temporary.c_str(), (root / L"ofxr_bridge.ini").c_str(),
-                            MOVEFILE_REPLACE_EXISTING) != FALSE,
-                    "live ini: replace the ini");
+                require(replace_file(temporary, root / L"ofxr_bridge.ini"), "live ini: replace the ini");
             }
             const auto synthetic_before_live = g_synthetic_release_calls.load();
             // DCS Control (0123): no private swapchain is made by the change.
@@ -358,9 +375,7 @@ int main(int argc, char** argv) {
                 const auto replace = [&](const std::string& text) {
                     const auto temporary = root / L"ofxr_bridge.ini.tmp";
                     { std::ofstream(temporary, std::ios::binary | std::ios::trunc) << text; }
-                    require(MoveFileExW(temporary.c_str(), (root / L"ofxr_bridge.ini").c_str(),
-                                MOVEFILE_REPLACE_EXISTING) != FALSE,
-                        "live ini: replace the ini (0157)");
+                    require(replace_file(temporary, root / L"ofxr_bridge.ini"), "live ini: replace the ini (0157)");
                 };
                 const auto reads = [&](int expected) {
                     const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(3);
@@ -374,7 +389,7 @@ int main(int argc, char** argv) {
                 replace("[diagnostics]\nlogging_enabled=1\n[overlay]\nposition=off\n");
                 require(reads(0), "live ini: a file without [ofxr] reads as not found (0157)");
                 // Gone: no reading (the poll reads the file itself, as before).
-                require(DeleteFileW((root / L"ofxr_bridge.ini").c_str()) != FALSE, "live ini: remove the ini");
+                require(remove_file(root / L"ofxr_bridge.ini"), "live ini: remove the ini");
                 require(reads(-1), "live ini: no file, no reading (0157)");
                 require(multiplier_poll() == 8,
                     "live ini: no reading, the poll reads the (missing) file itself (0157)");
@@ -416,7 +431,7 @@ int main(int argc, char** argv) {
                 require(free_reads(0), "live ini: both written 0 read 0 (0220)");
                 replace(with_free("free_cadence=1\n"));
                 require(free_reads(1), "live ini: free cadence on again (0220)");
-                require(DeleteFileW((root / L"ofxr_bridge.ini").c_str()) != FALSE, "live ini: remove the ini (0220)");
+                require(remove_file(root / L"ofxr_bridge.ini"), "live ini: remove the ini (0220)");
                 Sleep(600);
                 require(live_free() == 1, "live ini: a missing file keeps the last reading (0220)");
                 replace(live_ini_written);
@@ -583,14 +598,7 @@ int main(int argc, char** argv) {
                 require(control_snapshot(&held) != 0, "control snapshot before the quality key");
                 const auto temporary = root / L"ofxr_bridge.ini.tmp";
                 { std::ofstream(temporary, std::ios::binary | std::ios::trunc) << text; }
-                // The watcher may have the file open for its read: tried again.
-                bool replaced = false;
-                for (int attempt = 0; attempt < 50 && !replaced; ++attempt) {
-                    replaced = MoveFileExW(temporary.c_str(), (root / L"ofxr_bridge.ini").c_str(),
-                        MOVEFILE_REPLACE_EXISTING) != FALSE;
-                    if (!replaced) Sleep(20);
-                }
-                require(replaced, "live ini: replace the ini (0283)");
+                require(replace_file(temporary, root / L"ofxr_bridge.ini"), "live ini: replace the ini (0283)");
                 bool applied = false;
                 const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(5);
                 while (!applied && std::chrono::steady_clock::now() < until) {

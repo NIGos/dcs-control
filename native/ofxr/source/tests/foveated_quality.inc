@@ -679,7 +679,7 @@ struct PairResult {
         result.synthetics.push_back(
             readback_pattern(fixture, synthetic[i].Get(), D3D12_RESOURCE_STATE_RENDER_TARGET));
     }
-    require_hresult(synthesizer.wait_for_idle(), "foveated quality: drain");
+    require_hresult(drained(synthesizer), "foveated quality: drain");
     require_hresult(history->invalidate(), "foveated quality: history invalidate");
     return result;
 }
@@ -793,7 +793,7 @@ void rig_pair(Rig& rig, const ReprojectionViews& views, bool triple,
             }
         }
     }
-    require_hresult(rig.synthesizer.wait_for_idle(), "foveated quality rig: drain");
+    require_hresult(drained(rig.synthesizer), "foveated quality rig: drain");
     require_hresult(rig.history->invalidate(), "foveated quality rig: history invalidate");
     return result;
 }

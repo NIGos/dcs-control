@@ -74,6 +74,21 @@ void require_hresult(HRESULT result, const char* operation) {
     return SUCCEEDED(result);
 }
 
+// Everything a history or a synthesizer submitted has completed. The 2 s of
+// one wait are the layer's bound; WARP or the card beside other work may need
+// longer: 30 s, against a hang only.
+template <typename Pipeline>
+[[nodiscard]] HRESULT drained(Pipeline& pipeline) noexcept {
+    HRESULT result = E_FAIL;
+    for (int attempt = 0; attempt < 15; ++attempt) {
+        result = pipeline.wait_for_idle_for_retry();
+        if (result != HRESULT_FROM_WIN32(ERROR_TIMEOUT)) {
+            break;
+        }
+    }
+    return result;
+}
+
 // DCS Control (0233): the bound the test gives a submission to finish on WARP
 // where it only needs it finished (the layer's own gate bounds are the
 // caller's choice and are not tested here). WARP runs on CPU threads shared
@@ -269,7 +284,8 @@ public:
         wait_for_fence(fence_.Get(), fence_value, timeout_milliseconds);
     }
 
-    void wait_for_fence(ID3D12Fence* fence, std::uint64_t value, DWORD timeout_milliseconds = 10'000) {
+    // Only against a hang: WARP beside a full processor took more than 10 s once.
+    void wait_for_fence(ID3D12Fence* fence, std::uint64_t value, DWORD timeout_milliseconds = 60'000) {
         require(fence != nullptr, "cannot wait on a null fence");
         const std::uint64_t completed = fence->GetCompletedValue();
         require(
@@ -1681,7 +1697,7 @@ void test_stereo_capture_ring(D3D12WarpFixture& fixture) {
         discarded_resource == nullptr && discarded_fence == nullptr,
         "discarded ticket returned COM objects");
     require(
-        operation_succeeded(history.wait_for_idle()),
+        operation_succeeded(drained(history)),
         "discarded capture did not drain");
 
     upload_pattern(fixture, sources[2].Get(), pattern_c);
@@ -1790,7 +1806,7 @@ void test_stereo_capture_ring(D3D12WarpFixture& fixture) {
         "rejected stale ticket returned COM objects");
 
     require_source_is_render_target(fixture, sources[1].Get());
-    require(operation_succeeded(history.wait_for_idle()), "history wait_for_idle failed");
+    require(operation_succeeded(drained(history)), "history wait_for_idle failed");
 }
 
 void test_capture_is_async_and_consumer_fence_blocks_reuse(D3D12WarpFixture& fixture) {
@@ -1921,7 +1937,7 @@ void test_capture_is_async_and_consumer_fence_blocks_reuse(D3D12WarpFixture& fix
     require(
         ticket_d.slot == outcome.ticket.slot && ticket_d.serial == 4,
         "history did not preserve chronological ring identity after lease retirement");
-    require(operation_succeeded(history.wait_for_idle()), "asynchronous history drain failed");
+    require(operation_succeeded(drained(history)), "asynchronous history drain failed");
     require_source_is_render_target(fixture, sources[0].Get());
 }
 
@@ -1970,7 +1986,7 @@ void test_pending_consumer(D3D12WarpFixture& fixture) {
     require(pending(ticket, nullptr, 0), "pending read: still said once finished");
     const CaptureResources again = acquire_capture_for_inspection(history, ticket);
     history.cancel_consumer(again.lease);
-    require(operation_succeeded(history.wait_for_idle()), "pending read: drain failed");
+    require(operation_succeeded(drained(history)), "pending read: drain failed");
 }
 
 void test_depth_capture_path(D3D12WarpFixture& fixture) {
@@ -2015,7 +2031,7 @@ void test_depth_capture_path(D3D12WarpFixture& fixture) {
     constexpr std::array<float, kEyeCount> kPostCaptureDepths{0.5F, 0.625F};
     clear_depth_slices(fixture, sources[1].Get(), kPostCaptureDepths);
     require(
-        operation_succeeded(history.wait_for_idle()),
+        operation_succeeded(drained(history)),
         "depth history wait_for_idle failed");
 }
 
@@ -2059,7 +2075,7 @@ void test_depth_private_history_allows_shader_resource_views(D3D12WarpFixture& f
     constexpr std::array<float, kEyeCount> kPostCaptureDepths{0.125F, 0.625F};
     clear_depth_slices(fixture, source.Get(), kPostCaptureDepths);
     require(
-        operation_succeeded(history.wait_for_idle()),
+        operation_succeeded(drained(history)),
         "shader-readable history wait_for_idle failed");
 }
 
@@ -2203,7 +2219,7 @@ void test_in_place_history_matches_copies(
                     "in-place test: the hook names the source let go of");
             }
         }
-        require(operation_succeeded(run.synthesizer->wait_for_idle()),
+        require(operation_succeeded(drained(*run.synthesizer)),
             "in-place test: synthesis idle");
     }
     require(runs[1].retired.size() >= 2, "in-place test: the hook ran for each retired source");
@@ -2232,7 +2248,7 @@ void test_in_place_history_matches_copies(
     for (Run& run : runs) {
         require(operation_succeeded(run.synthesizer->retire_previous()),
             "in-place test: retire the rolling source");
-        require(operation_succeeded(run.history->wait_for_idle()), "in-place test: history idle");
+        require(operation_succeeded(drained(*run.history)), "in-place test: history idle");
         run.synthesizer.reset();
     }
     std::cout << "in-place history matches the copying history byte for byte ("
@@ -2319,7 +2335,7 @@ void test_current_in_place(
                 "current in place: pair");
         }
         // Its outputs are the last pair's: busy until that is through.
-        require(operation_succeeded(synthesizer.wait_for_previous_submission(2000)), "current in place: the last pair");
+        require(operation_succeeded(synthesizer.wait_for_previous_submission(kTestGateMs)), "current in place: the last pair");
         require(operation_succeeded(synthesizer.submit_pair(capture, views, views, 2, 2, &ticket)),
             "current in place: a repeated capture");
         // The synthesis let go of source 0; the frame showing it has not.
@@ -2348,7 +2364,7 @@ void test_current_in_place(
             history->end_hold(0, hold, false, nullptr, 0);
         }
         require(!history->source_leased(0), "current in place: the source is free again");
-        require(operation_succeeded(synthesizer.wait_for_idle()), "current in place: idle");
+        require(operation_succeeded(drained(synthesizer)), "current in place: idle");
         for (std::size_t index = 0; index < 3; ++index) {
             require(readback_pattern(fixture, sources[index].Get(), D3D12_RESOURCE_STATE_COMMON) == frames[index],
                 "current in place: a source is no longer the application's frame");
@@ -2361,7 +2377,7 @@ void test_current_in_place(
                 readback_pattern(fixture, synthetic[index].Get(), D3D12_RESOURCE_STATE_RENDER_TARGET);
         }
         require(operation_succeeded(synthesizer.retire_previous()), "current in place: retire");
-        require(operation_succeeded(history->wait_for_idle()), "current in place: history idle");
+        require(operation_succeeded(drained(*history)), "current in place: history idle");
     }
     require(synthetics[0] == synthetics[1], "current in place: a synthetic output differs");
     std::cout << "current in place: synthetics byte for byte the same, holds keep their source ("
@@ -2454,7 +2470,7 @@ void test_visibility_mask_draws_only_the_visible_area(
                     operation_succeeded(run.synthesizer->submit_pair(
                         capture, views, views, 0, 1, &ticket)),
             "mask test: pair");
-        require(operation_succeeded(run.synthesizer->wait_for_idle()), "mask test: idle");
+        require(operation_succeeded(drained(*run.synthesizer)), "mask test: idle");
     }
     const StereoPattern full = readback_pattern(
         fixture, runs[0].synthetic.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET);
@@ -2598,7 +2614,7 @@ void test_synthesis_on_a_dedicated_queue(D3D12WarpFixture& fixture) {
     // The prime is still queued; the pair tests the same submission slot, so
     // let it land first the way the frame-start poll does in the layer.
     require(
-        operation_succeeded(synthesizer.wait_for_previous_submission(500)),
+        operation_succeeded(synthesizer.wait_for_previous_submission(kTestGateMs)),
         "waiting out the dedicated-queue prime failed");
 
     xrfg::D3D12HistoryCaptureTicket capture_b{};
@@ -2648,7 +2664,7 @@ void test_synthesis_on_a_dedicated_queue(D3D12WarpFixture& fixture) {
             fixture.queue(), pair_ticket.fence_value)),
         "flushing the held-back copy across queues failed");
     require(
-        operation_succeeded(synthesizer.wait_for_idle()),
+        operation_succeeded(drained(synthesizer)),
         "dedicated-queue synthesizer did not go idle");
 
     // The synthesizer falls out of scope here. Its destructor has to drain the
@@ -2735,7 +2751,7 @@ void test_reconfigure_keeps_fence_values_in_flight(D3D12WarpFixture& fixture) {
                 (ticket.synthetic_fence_value == 0 || ticket.synthetic_fence_value > last_value),
                 "the rebuilt synthesizer began its fence values again");
             last_value = ticket.fence_value;
-            require(operation_succeeded(synthesizer.wait_for_previous_submission(2000)),
+            require(operation_succeeded(synthesizer.wait_for_previous_submission(kTestGateMs)),
                 "reconfigure test submission");
         }
         // The change, the last pair's copy not flushed yet.
@@ -2761,7 +2777,7 @@ void test_reconfigure_keeps_fence_values_in_flight(D3D12WarpFixture& fixture) {
         require(operation_succeeded(synthesizer.wait_for_previous_submission(0)),
             "the rebuilt synthesizer is busy before its first submission");
     }
-    require(operation_succeeded(synthesizer.wait_for_idle()), "idle after the rebuilds");
+    require(operation_succeeded(drained(synthesizer)), "idle after the rebuilds");
 }
 
 void test_rolling_frame_synthesizer(D3D12WarpFixture& fixture) {
@@ -2962,7 +2978,7 @@ void test_rolling_frame_synthesizer(D3D12WarpFixture& fixture) {
     // nonblocking and cannot accumulate another complete transaction.
     require_hresult(gate->Signal(1), "ID3D12Fence::Signal(synthesis gate)");
     require(
-        operation_succeeded(synthesizer.wait_for_previous_submission(500)),
+        operation_succeeded(synthesizer.wait_for_previous_submission(kTestGateMs)),
         "frame-start synthesis gate did not settle the asynchronous prime");
 
     std::future<SynthesisOutcome> pair_future = std::async(
@@ -2996,7 +3012,7 @@ void test_rolling_frame_synthesizer(D3D12WarpFixture& fixture) {
         "A/B synthesis ticket is incorrect");
 
     require(
-        operation_succeeded(synthesizer.wait_for_previous_submission(500)),
+        operation_succeeded(synthesizer.wait_for_previous_submission(kTestGateMs)),
         "frame-start synthesis gate did not settle the A/B pair");
     xrfg::D3D12FrameSynthesisTicket repeated_pair{};
     const ReprojectionViews repeated_views = make_reprojection_views(0.025F);
@@ -3127,7 +3143,7 @@ void test_rolling_frame_synthesizer(D3D12WarpFixture& fixture) {
     require(
         operation_succeeded(synthesizer.retire_previous()),
         "rolling previous retirement was not idempotent");
-    require(operation_succeeded(synthesizer.wait_for_idle()), "synthesizer drain failed");
+    require(operation_succeeded(drained(synthesizer)), "synthesizer drain failed");
 
     CaptureResources history_b = acquire_capture_for_inspection(*history, capture_b);
     fixture.wait_for_fence(history_b.fence.Get(), capture_b.fence_value);
@@ -3154,7 +3170,7 @@ void test_rolling_frame_synthesizer(D3D12WarpFixture& fixture) {
         pattern_d,
         "history D after rolling synthesis");
     retire_completed_inspection(fixture, *history, history_d);
-    require(operation_succeeded(history->wait_for_idle()), "synthesis leases did not retire");
+    require(operation_succeeded(drained(*history)), "synthesis leases did not retire");
 
     xrfg::D3D12HistoryConsumerLease stale_lease{};
     ID3D12Resource* stale_resource = nullptr;
@@ -3362,7 +3378,7 @@ void test_stereo_motion_synthesis_beats_same_pixel_blend(
                 repeated.fence_value > pair.fence_value,
             "motion synthesizer did not accept an unchanged capture");
         require(
-            operation_succeeded(synthesizer.wait_for_idle()),
+            operation_succeeded(drained(synthesizer)),
             "repeated motion synthesis drain failed");
         fixture.require_no_debug_errors();
         const StereoPattern repeated_current = readback_pattern(
@@ -3392,7 +3408,7 @@ void test_stereo_motion_synthesis_beats_same_pixel_blend(
         }
     } else {
         require(
-            operation_succeeded(synthesizer.wait_for_idle()),
+            operation_succeeded(drained(synthesizer)),
             "motion synthesis drain failed");
     }
     if (backend == xrfg::D3D12OpticalFlowBackend::nvidia) {
@@ -3722,7 +3738,7 @@ void test_dlss_motion_vector_gpu_ingress(
         fixture.execute_and_wait([](ID3D12GraphicsCommandList*) {});
     }
     require(
-        operation_succeeded(synthesizer.wait_for_idle()),
+        operation_succeeded(drained(synthesizer)),
         "DLSS-motion final drain failed");
     require(
         operation_succeeded(history->invalidate()),
@@ -3899,7 +3915,7 @@ void test_dlss_motion_vector_strafe_rejects_double_edges(
             "DLSS strafe did not remove the motion-compensable double edge for eye " +
                 std::to_string(eye));
     }
-    require(operation_succeeded(synthesizer.wait_for_idle()),
+    require(operation_succeeded(drained(synthesizer)),
         "strafe final drain failed");
     require(operation_succeeded(history->invalidate()),
         "strafe history invalidate failed");
@@ -4023,7 +4039,7 @@ void test_rotation_aware_synthesis_beats_uncompensated_flow(
                 pair.current_serial == capture_b.serial,
             std::string(label) + " pair chronology is incorrect");
         require(
-            operation_succeeded(synthesizer.wait_for_idle()),
+            operation_succeeded(drained(synthesizer)),
             std::string(label) + " synthesis drain failed");
 
         const StereoPattern actual_current = readback_pattern(
@@ -4384,7 +4400,7 @@ void test_double_wide_single_slice_views(
         "double-wide advancing pair failed with HRESULT " +
             std::to_string(static_cast<std::int32_t>(advanced_pair_result)));
     require(
-        operation_succeeded(synthesizer.wait_for_idle()),
+        operation_succeeded(drained(synthesizer)),
         "double-wide advancing synthesis drain failed");
     validate_pattern(
         current_destinations[0].Get(),
@@ -4524,7 +4540,7 @@ void test_submission_backpressure_and_recovery(
     require(
         operation_succeeded(synthesizer.wait_for_previous_submission(100)),
         "the drain wait did not recover after the queue advanced");
-    const HRESULT drain_result = synthesizer.wait_for_idle();
+    const HRESULT drain_result = drained(synthesizer);
     require(
         operation_succeeded(drain_result),
         "backpressure final drain failed with HRESULT " +
@@ -4645,7 +4661,7 @@ void test_nvidia_serialized_eye_context_stress(
     const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::steady_clock::now() - started);
     require(
-        operation_succeeded(synthesizer.wait_for_idle()) &&
+        operation_succeeded(drained(synthesizer)) &&
             operation_succeeded(history->invalidate()),
         "NVIDIA context stress retirement failed");
     fixture.require_no_debug_errors();
@@ -5027,7 +5043,7 @@ struct CursorRun {
                       << " ms to run (over wait_for_idle's 2 s bound)\n";
         }
     }
-    require(operation_succeeded(synthesizer.wait_for_idle()), "cursor: idle");
+    require(operation_succeeded(drained(synthesizer)), "cursor: idle");
     run.current_output = readback_pattern(fixture, currents[1].Get(), D3D12_RESOURCE_STATE_RENDER_TARGET);
     run.synthetic[0] = readback_pattern(fixture, synthetics[0].Get(), D3D12_RESOURCE_STATE_RENDER_TARGET);
     if (scenario.triple) {
@@ -5453,7 +5469,7 @@ void test_cursor_reacquire(D3D12WarpFixture& fixture) {
             require_hresult(synthesizer.smooth_cursor_stats(&stats), "cursor reacquire: stats");
             drawn_after[frame] = stats.drawn;
         }
-        require_hresult(synthesizer.wait_for_idle(), "cursor reacquire: idle");
+        require_hresult(drained(synthesizer), "cursor reacquire: idle");
         require_hresult(synthesizer.smooth_cursor_stats(&stats), "cursor reacquire: stats");
         // The last pair's synthetic against what it must show: the
         // background, the look-alike where it stands, the cursor once, half
@@ -5619,7 +5635,7 @@ void test_cursor_replay(D3D12WarpFixture& fixture) {
                     "cursor replay: submission");
                 require_frame_start_gate(synthesizer, "cursor replay: frame-start gate");
             }
-            require_hresult(synthesizer.wait_for_idle(), "cursor replay: idle");
+            require_hresult(drained(synthesizer), "cursor replay: idle");
             xrfg::D3D12SmoothCursorStats stats{};
             require_hresult(synthesizer.smooth_cursor_stats(&stats), "cursor replay: stats");
             require_hresult(history->invalidate(), "cursor replay: history invalidate");
@@ -6030,7 +6046,7 @@ void test_cursor_replay_full(D3D12WarpFixture& fixture) {
         }
         for (std::size_t index = 0; index < units.size(); ++index) {
             ReplayPipeline& pipeline = pipelines[index];
-            require_hresult(pipeline.synthesizer->wait_for_idle(), "cursor replay full: idle");
+            require_hresult(drained(*pipeline.synthesizer), "cursor replay full: idle");
             xrfg::D3D12SmoothCursorStats stats{};
             require_hresult(pipeline.synthesizer->smooth_cursor_stats(&stats), "cursor replay full: stats");
             std::cout << "RS " << stretch << " key " << (follow ? 1 : 0) << " unit " << units[index].layer << "_eye"
@@ -6182,7 +6198,7 @@ void test_single_eye_nvidia_timing(D3D12WarpFixture& fixture) {
             ++timings;
         }
     }
-    require(operation_succeeded(synthesizer.wait_for_idle()), "single eye: idle");
+    require(operation_succeeded(drained(synthesizer)), "single eye: idle");
     xrfg::D3D12NvidiaGpuTiming timing{};
     while (synthesizer.consume_nvidia_gpu_timing(&timing) == S_OK) {
         if (timing.previous_serial != 0) ++timings;
@@ -6271,8 +6287,8 @@ void bench_triple_composition(D3D12WarpFixture& fixture, UINT width, UINT height
             }
         }
     }
-    require(operation_succeeded(pipelines[0].synthesizer->wait_for_idle()) &&
-                operation_succeeded(pipelines[1].synthesizer->wait_for_idle()), "triple bench: idle");
+    require(operation_succeeded(drained(*pipelines[0].synthesizer)) &&
+                operation_succeeded(drained(*pipelines[1].synthesizer)), "triple bench: idle");
     const auto median = [](std::vector<std::uint64_t> values) -> std::uint64_t {
         if (values.empty()) return 0;
         std::sort(values.begin(), values.end());
@@ -6434,7 +6450,7 @@ void bench_warm_one(D3D12WarpFixture& fixture, UINT width, UINT height) {
         while (synthesizer.consume_nvidia_gpu_timing(&timing) == S_OK) {
         }
     }
-    require(operation_succeeded(synthesizer.wait_for_idle()), "warm 1X bench: idle");
+    require(operation_succeeded(drained(synthesizer)), "warm 1X bench: idle");
     const auto median = [](std::vector<double> values) {
         if (values.empty()) return 0.0;
         std::sort(values.begin(), values.end());
@@ -6568,8 +6584,8 @@ void bench_smooth_cursor(D3D12WarpFixture& fixture, UINT width, UINT height) {
         return values[values.size() / 2];
     };
     xrfg::D3D12SmoothCursorStats stats{};
-    require(operation_succeeded(pipelines[1].synthesizer->wait_for_idle()) &&
-                operation_succeeded(pipelines[0].synthesizer->wait_for_idle()), "bench: idle");
+    require(operation_succeeded(drained(*pipelines[1].synthesizer)) &&
+                operation_succeeded(drained(*pipelines[0].synthesizer)), "bench: idle");
     static_cast<void>(pipelines[1].synthesizer->smooth_cursor_stats(&stats));
     std::cout << "cursor bench " << width << "x" << height << " x2: composition median off "
               << median(pipelines[0].composition) << " us, on " << median(pipelines[1].composition)
@@ -6758,7 +6774,7 @@ EyeSwapchainRun run_eye_swapchains(D3D12WarpFixture& fixture, UINT width, UINT h
             if (fence->GetCompletedValue() < tickets[eye].fence_value) {
                 require_hresult(fence->SetEventOnCompletion(tickets[eye].fence_value, event),
                     "parallel eyes: completion event");
-                require(WaitForSingleObject(event, 5000) == WAIT_OBJECT_0, "parallel eyes: pair never completed");
+                require(WaitForSingleObject(event, 60000) == WAIT_OBJECT_0, "parallel eyes: pair never completed");
             }
         }
         if (frame > 0) {
@@ -6802,7 +6818,7 @@ EyeSwapchainRun run_eye_swapchains(D3D12WarpFixture& fixture, UINT width, UINT h
         if (paced) Sleep(4); // an idle GPU before each pair, as between DCS frames
     }
     for (UINT eye = 0; eye < kEyeCount; ++eye) {
-        require(operation_succeeded(eyes[eye].synthesizer->wait_for_idle()), "parallel eyes: idle");
+        require(operation_succeeded(drained(*eyes[eye].synthesizer)), "parallel eyes: idle");
     }
     CloseHandle(event);
     fixture.require_no_debug_errors();
@@ -7125,7 +7141,7 @@ LayerSwapchainRun run_layer_swapchains(D3D12WarpFixture& fixture, std::span<cons
         Sleep(4); // an idle GPU before each pair, as between DCS frames
     }
     for (EyeSwapchain& swapchain : swapchains) {
-        require(operation_succeeded(swapchain.synthesizer->wait_for_idle()), "foveated bench: idle");
+        require(operation_succeeded(drained(*swapchain.synthesizer)), "foveated bench: idle");
     }
     CloseHandle(event);
     fixture.require_no_debug_errors();

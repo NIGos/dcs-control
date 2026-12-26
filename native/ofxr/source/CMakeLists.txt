@@ -1083,9 +1083,14 @@ if(WIN32 AND XRFG_BUILD_LAYER)
             target_compile_definitions(xrfg_provider_api_tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
         endif()
         add_dependencies(xrfg_provider_api_tests XR_APILAYER_XRFrameBridge_diagnostic)
+        # It writes the ofxr_bridge.ini beside the layer: in a folder of its own.
         add_test(
             NAME xrfg_provider_api
-            COMMAND xrfg_provider_api_tests $<TARGET_FILE:XR_APILAYER_XRFrameBridge_diagnostic>)
+            COMMAND "${CMAKE_COMMAND}"
+                "-DLAYER_DLL=$<TARGET_FILE:XR_APILAYER_XRFrameBridge_diagnostic>"
+                "-DPROGRAM=$<TARGET_FILE:xrfg_provider_api_tests>"
+                "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/provider-api"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_beside_layer_copy.cmake")
 
         add_executable(xrfg_layer_call_chain tests/layer_call_chain.cpp)
         target_include_directories(xrfg_layer_call_chain PRIVATE
@@ -1670,7 +1675,8 @@ if(WIN32 AND XRFG_BUILD_LAYER)
                 -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/layer_adaptive_frame_gen.cmake")
         set_tests_properties(xrfg_layer_adaptive_frame_gen PROPERTIES TIMEOUT 120)
         # DCS Control (0048): the per-real-frame records, on (frame,
-        # frame_slot and frame_gpu with sane fields) and off (none).
+        # frame_slot and frame_gpu with sane fields); off, none, is
+        # checked on adaptive_frame_gen's log: the same scenario and ini.
         add_test(
             NAME xrfg_layer_frame_records
             COMMAND "${CMAKE_COMMAND}"
@@ -1682,20 +1688,9 @@ if(WIN32 AND XRFG_BUILD_LAYER)
                 "-DFRAME_RECORDS=1"
                 -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/layer_frame_records.cmake")
         set_tests_properties(xrfg_layer_frame_records PROPERTIES TIMEOUT 120)
-        add_test(
-            NAME xrfg_layer_frame_records_off
-            COMMAND "${CMAKE_COMMAND}"
-                "-DLAYER_DLL=$<TARGET_FILE:XR_APILAYER_XRFrameBridge_diagnostic>"
-                "-DCALL_CHAIN=$<TARGET_FILE:xrfg_layer_call_chain>"
-                "-DRECORDS_INI=${CMAKE_CURRENT_SOURCE_DIR}/tests/ofxr_bridge_adaptive.ini"
-                "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/frame-records-off"
-                "-DMODE=dcs-adaptive"
-                "-DFRAME_RECORDS=0"
-                -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/layer_frame_records.cmake")
-        set_tests_properties(xrfg_layer_frame_records_off PROPERTIES TIMEOUT 120)
         # DCS Control (0156): the copy GPU timers, on (copy_gpu records with
         # sane fields: history and current copies in dcs-adaptive, the
-        # bridge's own copy in d3d11-bridge) and off (none).
+        # bridge's own copy in d3d11-bridge); off as the frame records.
         add_test(
             NAME xrfg_layer_copy_timers
             COMMAND "${CMAKE_COMMAND}"
@@ -1720,18 +1715,6 @@ if(WIN32 AND XRFG_BUILD_LAYER)
                 "-DREQUIRED_KINDS=0,2"
                 -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/layer_copy_timers.cmake")
         set_tests_properties(xrfg_layer_copy_timers_bridge PROPERTIES TIMEOUT 120)
-        add_test(
-            NAME xrfg_layer_copy_timers_off
-            COMMAND "${CMAKE_COMMAND}"
-                "-DLAYER_DLL=$<TARGET_FILE:XR_APILAYER_XRFrameBridge_diagnostic>"
-                "-DCALL_CHAIN=$<TARGET_FILE:xrfg_layer_call_chain>"
-                "-DTIMERS_INI=${CMAKE_CURRENT_SOURCE_DIR}/tests/ofxr_bridge_adaptive.ini"
-                "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/copy-timers-off"
-                "-DMODE=dcs-adaptive"
-                "-DCOPY_TIMERS=0"
-                "-DREQUIRED_KINDS="
-                -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/layer_copy_timers.cmake")
-        set_tests_properties(xrfg_layer_copy_timers_off PROPERTIES TIMEOUT 120)
         # DCS Control (0081): the 2X release offset when the application's
         # frame changes weight, and `[ofxr] release_offset_guard`
         # (tests/layer_release_offset.cmake, the call chain's
@@ -2138,8 +2121,7 @@ if(WIN32 AND XRFG_BUILD_LAYER)
                     ${two_layer_define}
                     "-DEXTRA_KEYS=${two_layer_extra}"
                     -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/layer_two_layers.cmake")
-            # The scenarios of a build folder wait for each other (a mutex of the test's).
-            set_tests_properties(${two_layer_test} PROPERTIES TIMEOUT 360)
+            set_tests_properties(${two_layer_test} PROPERTIES TIMEOUT 180)
         endforeach()
         # DCS Control (0277): `[ofxr] composed_ring_textures`: the same judge without
         # foveated layers: every image reaches the runtime through one swapchain per
@@ -2180,7 +2162,7 @@ if(WIN32 AND XRFG_BUILD_LAYER)
                     "-DFALLBACK_IDLE_MS=1"
                     ${two_layer_define}
                     -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/layer_two_layers.cmake")
-            set_tests_properties(${two_layer_test} PROPERTIES TIMEOUT 360)
+            set_tests_properties(${two_layer_test} PROPERTIES TIMEOUT 180)
         endforeach()
         # is heavy, light, then heavy again; tests/layer_release_offset.cmake)
         # in the two-layer shape, where the tree has that patch: the flight
@@ -3153,14 +3135,17 @@ if(WIN32 AND EXISTS "${XRFG_OPENVR_INCLUDE_DIR}/openvr.h")
     endif()
 endif()
 
-# DCS Control (0091): two ctest labels, so that the build script names no test.
+# DCS Control (0091): two ctest labels, so that the build script names no test. A test without either runs in the first
+# phase, beside several others: it needs a folder and names of its own, and no verdict on how long something took.
 #   alone  - the test runs in the second phase, one at a time with no neighbour: every test that measures pacing, and
-#            the correctness tests that were given a quiet machine on purpose (two_layers_*, async_arm_*, release_offset_*).
+#            the correctness tests that were given a quiet machine on purpose (async_arm_*, release_offset_*, a wait
+#            that must end within its bound).
 #   pacing - also in the second phase, and its verdict is a pacing measure (deadlines, missed slots, the time of a 408)
 #            that CPU contention can fail: the build script may run it again, up to 3 times in all.
 # A test with `alone` and without `pacing` is never run again: a failure there is a fault in the layer. The two_layers_*
 # tests check which image, role and alpha a layer names and warm_private_images a start-up record: they stay out of
-# `pacing` whatever they are named. A new test that needs either label is added here; a name that is no test stops
+# `pacing` whatever they are named; the two_layers_* ones here have a cadence verdict besides, or a timed arming, and
+# the others run in the first phase. A new test that needs either label is added here; a name that is no test stops
 # the configuration.
 set(XRFG_DCS_PACING_TESTS
         xrfg_layer_pipelined_deep_hold
@@ -3243,23 +3228,28 @@ set(XRFG_DCS_ALONE_ONLY_TESTS
         xrfg_layer_async_arm_warm_private_images
         xrfg_layer_async_arm_warm_private_images_off
         xrfg_layer_arm_refused_stalled
-        xrfg_layer_two_layers_deep_hold_off
-        xrfg_layer_two_layers_deep_hold_plain
-        xrfg_layer_two_layers_deep_hold_plain_twin
+        # The scenario must show a held slot's repeat (in refused_frames as its last refusal), which a full processor may
+        # leave out.
+        xrfg_layer_pipelined_deep_hold_refused_frames
         xrfg_layer_two_layers_deep_hold_2x
+        xrfg_layer_two_layers_deep_hold_composed_2x
+        xrfg_layer_two_layers_deep_hold_composed_refused
         xrfg_layer_two_layers_deep_hold_3x
         xrfg_layer_two_layers_deep_hold_3x_twin
         xrfg_layer_two_layers_deep_hold_auto
         xrfg_layer_two_layers_deep_hold_arming_single
-        xrfg_layer_two_layers_deep_hold_roles
-        xrfg_layer_two_layers_deep_hold_roles_opaque
-        xrfg_layer_two_layers_deep_hold_composed_off
-        xrfg_layer_two_layers_deep_hold_composed_2x
         xrfg_layer_two_layers_deep_hold_composed_3x
         xrfg_layer_two_layers_deep_hold_composed_auto
-        xrfg_layer_two_layers_deep_hold_composed_opaque
-        xrfg_layer_two_layers_deep_hold_composed_refused
         xrfg_layer_two_layers_deep_hold_release_offset
+        # A GPU 0.5 to 2 ms late must be waited for within 2 or 10 ms, or given up at that bound: beside other tests the
+        # wait itself comes back later than that.
+        xrfg_layer_private_ring_textures_off_late_kept
+        xrfg_layer_private_ring_textures_late_kept
+        xrfg_layer_private_ring_textures_source_kept
+        xrfg_layer_private_ring_textures_source_prime
+        xrfg_layer_private_ring_textures_source_bound
+        xrfg_layer_private_ring_textures_source_pair_kept
+        xrfg_layer_prime_busy
         xrfg_layer_edge_lead_1x
         xrfg_layer_edge_lead_2x
         xrfg_layer_edge_lead_3x
@@ -3273,6 +3263,8 @@ set(XRFG_DCS_ALONE_ONLY_TESTS
         xrfg_layer_shallow_steamvr-presenter
         xrfg_layer_compositor_pacing_steamvr-presenter
         xrfg_layer_triple_steamvr-presenter
+        xrfg_layer_triple_frame_gen_presenter
+        xrfg_layer_triple_helmet_real
         xrfg_layer_adaptive_2x_flight-simulator
         xrfg_layer_adaptive_2x_dcs
         xrfg_layer_triple_deep_steady
@@ -3288,9 +3280,7 @@ set(XRFG_DCS_ALONE_ONLY_TESTS
         xrfg_layer_display_time_shallow
         xrfg_layer_display_time_triple
         xrfg_layer_frame_records
-        xrfg_layer_frame_records_off
         xrfg_layer_copy_timers
-        xrfg_layer_copy_timers_off
         xrfg_bridge_flight_logger_tests
         xrfg_stall_note_tests
         xrfg_layer_stall_note
@@ -3305,4 +3295,42 @@ if(TEST xrfg_layer_adaptive_cadence)
     endforeach()
     set_property(TEST ${XRFG_DCS_PACING_TESTS} APPEND PROPERTY LABELS pacing alone)
     set_property(TEST ${XRFG_DCS_ALONE_ONLY_TESTS} APPEND PROPERTY LABELS alone)
+    # The time limits of the others are only there for a hang: side by side on a full processor a scenario of 12 s took over
+    # two minutes, so they get four times the limit it has alone (ctest's 300 s where it has none), at most half an hour.
+    get_property(XRFG_DCS_SHARED_TESTS DIRECTORY PROPERTY TESTS)
+    list(REMOVE_ITEM XRFG_DCS_SHARED_TESTS ${XRFG_DCS_PACING_TESTS} ${XRFG_DCS_ALONE_ONLY_TESTS})
+    foreach(XRFG_DCS_TEST IN LISTS XRFG_DCS_SHARED_TESTS)
+        get_test_property(${XRFG_DCS_TEST} TIMEOUT XRFG_DCS_LIMIT)
+        if(NOT XRFG_DCS_LIMIT)
+            set(XRFG_DCS_LIMIT 300)
+        endif()
+        if(XRFG_DCS_LIMIT LESS 1800) # the longest benches have more
+            math(EXPR XRFG_DCS_LIMIT "${XRFG_DCS_LIMIT} * 4")
+            if(XRFG_DCS_LIMIT GREATER 1800)
+                set(XRFG_DCS_LIMIT 1800)
+            endif()
+            set_tests_properties(${XRFG_DCS_TEST} PROPERTIES TIMEOUT ${XRFG_DCS_LIMIT})
+        endif()
+    endforeach()
+    # The long tests of the first phase start first (COST), so that none of them is what the phase waits for at its end:
+    # the two longest on WARP, and those on the real graphics card in two lanes, so that no more than two of them use it at
+    # once however many tests run.
+    foreach(XRFG_DCS_TEST IN ITEMS xrfg_d3d12_edge_lead_frames xrfg_d3d12_history_tests)
+        if(TEST ${XRFG_DCS_TEST})
+            set_tests_properties(${XRFG_DCS_TEST} PROPERTIES COST 1100)
+        endif()
+    endforeach()
+    set(XRFG_DCS_GPU_LANE_1 xrfg_foveated_focus_tests xrfg_d3d12_dcs_motion)
+    set(XRFG_DCS_GPU_LANE_2 xrfg_foveated_focus_tests_fast xrfg_d3d12_fg_cover
+        xrfg_d3d12_fg_focus_motion xrfg_d3d12_parallel_eye_synthesis)
+    foreach(XRFG_DCS_LANE RANGE 1 2)
+        set(XRFG_DCS_COST 1000)
+        foreach(XRFG_DCS_TEST IN LISTS XRFG_DCS_GPU_LANE_${XRFG_DCS_LANE})
+            if(TEST ${XRFG_DCS_TEST})
+                set_tests_properties(${XRFG_DCS_TEST} PROPERTIES
+                    RESOURCE_LOCK xrfg_gpu_lane_${XRFG_DCS_LANE} COST ${XRFG_DCS_COST})
+            endif()
+            math(EXPR XRFG_DCS_COST "${XRFG_DCS_COST} - 100")
+        endforeach()
+    endforeach()
 endif()

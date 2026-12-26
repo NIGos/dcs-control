@@ -634,6 +634,17 @@ bool g_free_slots_mode = false;
 // records of the modes in the flight log.
 bool g_free_live_mode = false;
 std::filesystem::path g_free_live_ini;
+// The new file over the old one. The layer's watcher may have that open for its
+// read: tried again for a second.
+bool replace_live_ini(const std::filesystem::path& temporary) {
+    for (int attempt = 0; attempt < 50; ++attempt) {
+        if (MoveFileExW(temporary.c_str(), g_free_live_ini.c_str(), MOVEFILE_REPLACE_EXISTING) != FALSE) {
+            return true;
+        }
+        Sleep(20);
+    }
+    return false;
+}
 // Rewrites the two keys of the ini the layer's live watcher reads (the file
 // replaced whole, as the app writes it).
 bool set_live_free_keys(bool free, bool slots) {
@@ -667,7 +678,7 @@ bool set_live_free_keys(bool free, bool slots) {
         std::ofstream out(temporary, std::ios::binary | std::ios::trunc);
         out << text;
     }
-    return MoveFileExW(temporary.c_str(), g_free_live_ini.c_str(), MOVEFILE_REPLACE_EXISTING) != FALSE;
+    return replace_live_ini(temporary);
 }
 // DCS Control (0288): one key's value rewritten in the same way, as the app
 // writes the ini while DCS runs.
@@ -688,7 +699,7 @@ bool set_live_key(const std::string& key, const std::string& value) {
         std::ofstream out(temporary, std::ios::binary | std::ios::trunc);
         out << text;
     }
-    return MoveFileExW(temporary.c_str(), g_free_live_ini.c_str(), MOVEFILE_REPLACE_EXISTING) != FALSE;
+    return replace_live_ini(temporary);
 }
 // dcs-free-cadence-ahead (DCS Control, 0219): dcs-free-cadence-slots with
 // DCS's own call order (flight 2026-12-10): the wait for the next frame is
@@ -3904,7 +3915,7 @@ template <typename Record>
     }
     bool completed = false;
     if (SUCCEEDED(fence->SetEventOnCompletion(1, event))) {
-        completed = WaitForSingleObject(event, 5000) == WAIT_OBJECT_0;
+        completed = WaitForSingleObject(event, 60000) == WAIT_OBJECT_0;
     }
     CloseHandle(event);
     if (!completed) {
@@ -4082,7 +4093,7 @@ void hold_panel_read(std::size_t kind) {
     }
     bool completed = false;
     if (SUCCEEDED(fence->SetEventOnCompletion(1, event))) {
-        completed = WaitForSingleObject(event, 5000) == WAIT_OBJECT_0;
+        completed = WaitForSingleObject(event, 60000) == WAIT_OBJECT_0;
     }
     CloseHandle(event);
     return completed;
@@ -4162,7 +4173,7 @@ void hold_panel_read(std::size_t kind) {
     }
     bool completed = false;
     if (SUCCEEDED(fence->SetEventOnCompletion(1, event))) {
-        completed = WaitForSingleObject(event, 5000) == WAIT_OBJECT_0;
+        completed = WaitForSingleObject(event, 60000) == WAIT_OBJECT_0;
     }
     CloseHandle(event);
     if (!completed) {
@@ -4563,7 +4574,7 @@ void two_layer_check(const XrFrameEndInfo* end_info) {
         }
         const HRESULT event_result = fence->SetEventOnCompletion(1, event);
         const DWORD wait_result = SUCCEEDED(event_result)
-            ? WaitForSingleObject(event, 5'000)
+            ? WaitForSingleObject(event, 60'000)
             : WAIT_FAILED;
         CloseHandle(event);
         return wait_result == WAIT_OBJECT_0 &&
@@ -4583,7 +4594,7 @@ void two_layer_check(const XrFrameEndInfo* end_info) {
     }
     const HRESULT event_result = fence->SetEventOnCompletion(1, event);
     const DWORD wait_result =
-        SUCCEEDED(event_result) ? WaitForSingleObject(event, 5'000) : WAIT_FAILED;
+        SUCCEEDED(event_result) ? WaitForSingleObject(event, 60'000) : WAIT_FAILED;
     CloseHandle(event);
     return wait_result == WAIT_OBJECT_0 && fence->GetCompletedValue() >= 1;
 }
@@ -5233,36 +5244,14 @@ int call_chain_main(int argc, char** argv) {
         return EXIT_FAILURE;
     }
 
-    // One scenario at a time per build folder: another build's tests have their
-    // own. As long as the holder lives; ctest's timeout ends one that hangs.
-    std::wstring build_folder(32'768, L'\0');
-    build_folder.resize(GetModuleFileNameW(
-        nullptr, build_folder.data(), static_cast<DWORD>(build_folder.size())));
-    build_folder = std::filesystem::path(build_folder).parent_path().wstring();
-    CharLowerW(build_folder.data());
-    const std::wstring mutex_name = L"Local\\XRFGLayerCallChainFakeRuntimeTest-" +
-        std::to_wstring(std::hash<std::wstring>{}(build_folder));
-    const HANDLE execution_mutex = CreateMutexW(nullptr, FALSE, mutex_name.c_str());
-    const DWORD mutex_wait = execution_mutex == nullptr
-                                 ? WAIT_FAILED
-                                 : WaitForSingleObject(execution_mutex, INFINITE);
-    if (execution_mutex == nullptr ||
-        (mutex_wait != WAIT_OBJECT_0 && mutex_wait != WAIT_ABANDONED_0)) {
-        if (execution_mutex != nullptr) {
-            CloseHandle(execution_mutex);
-        }
-        std::cerr << "failed to serialize the fake-runtime test\n";
-        return EXIT_FAILURE;
+    // Scenarios of one build folder run side by side: everything named here or by
+    // the layer carries this process's id or its own folder, except the engine
+    // module's blocks (cockpit mask, motion, symbols), which the layer opens by
+    // name: with a name of its own a scenario reads none of another program.
+    if (GetEnvironmentVariableW(L"DCSVR_PERCEPTION_SHM_SUFFIX", nullptr, 0) == 0) {
+        const std::wstring own_blocks = L"_call_chain_" + std::to_wstring(GetCurrentProcessId());
+        SetEnvironmentVariableW(L"DCSVR_PERCEPTION_SHM_SUFFIX", own_blocks.c_str());
     }
-    struct ExecutionMutexGuard {
-        HANDLE handle{};
-        ~ExecutionMutexGuard() {
-            if (handle != nullptr) {
-                ReleaseMutex(handle);
-                CloseHandle(handle);
-            }
-        }
-    } execution_mutex_guard{execution_mutex};
     {
         std::ofstream reset_log(argv[2], std::ios::out | std::ios::trunc);
         if (!reset_log) {
@@ -7476,8 +7465,10 @@ int call_chain_main(int argc, char** argv) {
                 }
             }
             g_simulated_render_us = light_us;
+            // The shrink's two slots come back 5 and 8 s into this stretch (18 s);
+            // its last three whole seconds are judged.
             for (int index = 0; sequence_succeeded &&
-                 index < (g_scenes_shrink ? 1000 : 330); ++index) {
+                 index < (g_scenes_shrink ? 540 : 330); ++index) {
                 sequence_succeeded = run_frame(true);
             }
             scene_marks[3] = scene_mark();
@@ -7874,7 +7865,8 @@ int call_chain_main(int argc, char** argv) {
                 g_c23_hold_ns.store(
                     g_c23_fixed_free_mode ? 0 : c23_fixed_hold_ms * 1'000'000LL,
                     std::memory_order_release);
-                c23_for(10'000, false);
+                // Where the detector arms, it has 1.5 s after the load began.
+                c23_for(5'000, false);
                 g_c23_held_long.store(0, std::memory_order_release);
                 const int frames_before = c23_frames;
                 const auto judged_from = std::chrono::steady_clock::now();
@@ -7896,7 +7888,7 @@ int call_chain_main(int argc, char** argv) {
                 g_simulated_render_us = 2'000;
                 g_late_gpu_ms = 8;
                 g_c23_hold_ns.store(30'000'000, std::memory_order_release);
-                c23_for(10'000, false);
+                c23_for(5'000, false); // the detector arms 1.5 s in
                 g_c23_held_long.store(0, std::memory_order_release);
                 c23_for(5'000, true);
                 g_c23_hold_ns.store(0, std::memory_order_release);
@@ -8421,7 +8413,10 @@ int call_chain_main(int argc, char** argv) {
                 sequence_succeeded = run_frame(true);
             }
             std::cout << "DEEP_HOLD_LATE_FROM=" << pending.predictedDisplayTime << '\n';
-            for (int index = 0; sequence_succeeded && index < (g_hold_panel_bridge ? 150 : 500); ++index) {
+            // The cases with every 60th frame refused want four of those: nine
+            // in 560 frames.
+            const int late_frames = g_hold_panel_bridge ? 150 : g_two_layer_refuse ? 200 : 500;
+            for (int index = 0; sequence_succeeded && index < late_frames; ++index) {
                 g_simulated_render_us = index % 50 == 25 ? kSteadyUs + kLateUs : kSteadyUs;
                 sequence_succeeded = run_frame(true);
             }
