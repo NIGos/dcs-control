@@ -161,7 +161,7 @@ if src_stacks:
         check(c == 3 and 'NO DATA' in k, 'audit1 e2e: explicit --tid with 0 samples -> NO DATA, exit 3 (no silent 0-sample report)', k)
 
 ps = open(os.path.join(HERE, 'wpr-readout.ps1'), encoding='utf-8').read()
-check('--qvlog' in ps and "render thread[^0-9]" not in ps, 'audit1: wpr-readout.ps1 passes --qvlog, the old "render thread[^0-9]*(\d+)" regex is gone')
+check('--qvlog' in ps and "render thread[^0-9]" not in ps, r'audit1: wpr-readout.ps1 passes --qvlog, the old "render thread[^0-9]*(\d+)" regex is gone')
 
 print(f'{N[0]} passed, {N[1]} failed')
 sys.exit(1 if N[1] else 0)
