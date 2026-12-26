@@ -167,7 +167,7 @@ static class ReleaseTests
             // Review 2026-11-29 #6: the ProgramData layer folder goes only through the app's Back to stock (its own checks).
             var uninstall = setup.IndexOf("void Uninstall(const Options& options, Progress& progress, bool restoreDcs, bool deleteState) {", StringComparison.Ordinal);
             var refuse = setup.IndexOf("if (deleteState && !restoreDcs) return fail(", StringComparison.Ordinal);
-            var restoreRun = setup.IndexOf("L\" restore\") != 0)", StringComparison.Ordinal);
+            var restoreRun = setup.IndexOf("L\" restore\" + StateArgument(options)) != 0)", StringComparison.Ordinal);
             var removal = setup.IndexOf("L\" -Action Uninstall -Destination \"", StringComparison.Ordinal);
             Require(uninstall > 0 && refuse > uninstall && refuse < restoreRun && refuse < removal, "refused before anything is restored or removed");
             Require(setup.Contains("const bool restore = Checked(kRestore) || (remove && !IsWindowVisible(Item(kRestore)));") && setup.Contains("if (g_ui.options.uninstall) CheckChoices();\n    const bool remove = Checked(kDelete);"),
@@ -177,7 +177,7 @@ static class ReleaseTests
             // an options.lua replaced whole). Their saved copies are never deleted with the settings, and the result page says so.
             Require(setup.Contains("for (const wchar_t* pattern : {L\"\\\\*.original\", L\"\\\\baseline.json.damaged-*\", L\"\\\\*.replaced\"})")
                 && setup.Contains("if (!HoldsOriginals(originals)) { DeleteTree(folder); continue; }\n            DeleteStateKeepingOriginals(folder);")
-                && setup.Contains("_wcsicmp(name.c_str(), L\"originals\") == 0) continue;") && !setup.Contains("for (const std::wstring& folder : StateFolders()) DeleteTree(folder);")
+                && setup.Contains("_wcsicmp(name.c_str(), L\"originals\") == 0) continue;") && !setup.Contains(") DeleteTree(folder);")
                 && setup.Contains("so their saved originals were kept: \") + keptOriginals"), "saved originals that were not put back survive the deletion of the settings");
             // Review 2026-11-29 #7: the setup cannot tell another install's updater or server from this DCS's.
             Require(setup.Contains("std::wstring DcsBusy(const std::wstring& then, bool binHelpers) {") && setup.Contains("if (!binHelpers) return std::wstring();")

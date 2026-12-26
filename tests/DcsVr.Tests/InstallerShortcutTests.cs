@@ -58,16 +58,23 @@ static class InstallerShortcutTests
 
         /// <summary>The setup's uninstaller, without a window, on this installation. The release's program and script go
         /// into it first: the fixture's package owns DcsControl.exe alone.</summary>
-        public (int Code, string Log) Uninstall(string setup)
+        /// <param name="own">Started from the installation itself, as Settings > Apps does: it goes on from a copy in the
+        /// temporary folder, and this waits for its end.</param>
+        public (int Code, string Log) Uninstall(string setup, bool own = false, params string[] choices)
         {
             foreach (var file in Directory.EnumerateFiles(Path.Combine(_folder, "release", "files"), "*", SearchOption.AllDirectories))
             {
                 var copy = Path.Combine(App, Path.GetRelativePath(Path.Combine(_folder, "release"), file)); Directory.CreateDirectory(Path.GetDirectoryName(copy)!); File.Copy(file, copy, true);
             }
             var start = new ProcessStartInfo(setup) { UseShellExecute = false, CreateNoWindow = true }; start.Environment["TEMP"] = Temp; start.Environment["TMP"] = Temp;
-            foreach (var argument in new[] { "--uninstall", "--quiet", "--destination", App, "--start-menu", Menu, "--desktop", Desktop, "--uninstall-key", @"HKCU:\" + Key }) start.ArgumentList.Add(argument);
+            if (own) File.Copy(setup, start.FileName = Path.Combine(App, "Uninstall DCS Control.exe"), true);
+            foreach (var argument in new[] { "--uninstall", "--quiet", "--destination", App, "--start-menu", Menu, "--desktop", Desktop, "--uninstall-key", @"HKCU:\" + Key }.Concat(choices)) start.ArgumentList.Add(argument);
             using var process = Process.Start(start)!; if (!process.WaitForExit(120000)) { process.Kill(true); throw new Exception("the uninstaller timed out"); }
-            return (process.ExitCode, File.ReadAllText(Path.Combine(Temp, "DcsControl-Uninstall.log")));
+            var log = Path.Combine(Temp, "DcsControl-Uninstall.log"); if (!own) return (process.ExitCode, File.ReadAllText(log));
+            // The copy says how it ended and then removes itself.
+            for (var waited = Stopwatch.StartNew(); Directory.EnumerateDirectories(Temp, "DcsControl-Uninstall-*").Any(); Thread.Sleep(100))
+                if (waited.Elapsed.TotalSeconds > 120) throw new Exception("the uninstaller's copy did not end: " + File.ReadAllText(log));
+            var said = File.ReadAllText(log); return (said.TrimEnd().EndsWith("Done.") ? 0 : 1, said);
         }
 
         public string? Entry(string name) { using var key = Registry.CurrentUser.OpenSubKey(Key); return key?.GetValue(name) as string; }
@@ -162,6 +169,61 @@ static class InstallerShortcutTests
                 if (gone.Log.Contains("then uninstall again")) { Skip("DCS or DCS Control runs on this PC, so the uninstaller stops first"); return; }
                 Require(gone.Code == 0 && !File.Exists(pc.AppPath) && File.Exists(pc.DesktopLink) == held > 0 && File.Exists(pc.MenuLink) == held > 1, $"{held} held, exit {gone.Code}: {gone.Log}");
                 Require(gone.Log.Split('\n').Any(line => line.TrimEnd('\r') == says), $"{held} held: {gone.Log}");
+            }
+        });
+        // Alone, as the one above. What is lost here cannot be had back: the only copies of the pilot's DCS files.
+        TestAlone("Setup: the uninstaller puts DCS back and deletes the settings as told, and never the only copy of a DCS file", () =>
+        {
+            if (Cli() is not { } cli || !File.Exists(cli) || !File.Exists(PowerShell)) { Skip("the CLI built with the tests or Windows PowerShell was not found"); return; }
+            var setup = Path.Combine(workspace, "artifacts", "native", "setup", "DcsControlSetup.exe");
+            if (!File.Exists(setup) || File.GetLastWriteTimeUtc(setup) < File.GetLastWriteTimeUtc(Path.Combine(workspace, "native", "setup", "setup.cpp")))
+            { Skip("the setup is not built from this setup.cpp (scripts/build-setup.ps1)"); return; }
+            // One PC: DCS Control with settings of its own and two DCS files changed, one of them in a folder that may go.
+            (Pc Pc, string State, string Dxgi, string Lost, OriginalsStore Store) Installed(string name)
+            {
+                var pc = new Pc(cli, "Pilot Żółć"); var run = pc.Run("Install", "-DesktopShortcut"); Require(run.Code == 0, $"exit {run.Code}: {run.Output}");
+                var folder = "uninstaller/" + name; var state = Path.GetFullPath(Path.Combine(root, folder, "state"));
+                Make(folder + "/state/draft.json", "{}"); Make(folder + "/state/presets/My preset.json", "{}");
+                var dxgi = Make(folder + "/game/bin/dxgi.dll", "the pilot's ReShade"); var lost = Make(folder + "/other/bin/lost.cfg", "the pilot's own");
+                var store = new OriginalsStore(Path.Combine(state, "originals"));
+                store.Apply(Plan("p", Write(dxgi, "installed", Path.GetDirectoryName(dxgi)!), Write(lost, "installed", Path.GetDirectoryName(lost)!)));
+                Require(File.ReadAllText(dxgi) == "installed" && Directory.EnumerateFiles(store.Directory, "*.original").Count() == 2, "the fixture");
+                return (pc, state, dxgi, lost, store);
+            }
+            var stopped = false;
+            (int Code, string Log) Uninstall(Pc pc, string state, bool own, params string[] choices)
+            {
+                var gone = pc.Uninstall(setup, own, ["--state", state, .. choices]); stopped = gone.Log.Contains("then uninstall again"); return gone;
+            }
+            var told = Installed("told");
+            using (told.Pc)
+            {
+                // The settings hold the only way back to stock: they go only together with it, and nothing goes before that is known.
+                var refused = Uninstall(told.Pc, told.State, false, "--delete-settings");
+                if (stopped) { Skip("DCS or DCS Control runs on this PC, so the uninstaller stops first"); return; }
+                Require(refused.Code == 1 && refused.Log.Contains("deleted only together with putting DCS back to stock") && File.Exists(told.Pc.AppPath) && File.Exists(told.Pc.MenuLink)
+                    && File.ReadAllText(told.Dxgi) == "installed" && File.Exists(Path.Combine(told.State, "draft.json")), "refused, nothing gone: " + refused.Log);
+                // Neither box: the app goes, the settings and what is in DCS stay for the next installation.
+                var kept = Uninstall(told.Pc, told.State, false);
+                Require(kept.Code == 0 && !File.Exists(told.Pc.AppPath) && File.ReadAllText(told.Dxgi) == "installed" && File.Exists(Path.Combine(told.State, "presets/My preset.json"))
+                    && told.Store.Status() is { Count: 2, State: "applied" }, "the settings stay: " + kept.Log);
+            }
+            var both = Installed("both");
+            using (both.Pc)
+            {
+                var gone = Uninstall(both.Pc, both.State, true, "--restore", "--delete-settings");
+                Require(gone.Code == 0 && !File.Exists(both.Pc.AppPath) && !File.Exists(Path.Combine(both.Pc.App, "Uninstall DCS Control.exe")) && !File.Exists(both.Pc.MenuLink) && both.Pc.Entry("InstallLocation") is null, "the app is gone: " + gone.Log);
+                Require(File.ReadAllText(both.Dxgi) == "the pilot's ReShade" && File.ReadAllText(both.Lost) == "the pilot's own" && !Directory.Exists(both.State), "DCS is back and the settings are gone: " + gone.Log);
+            }
+            var missing = Installed("missing");
+            using (missing.Pc)
+            {
+                Directory.Delete(Path.Combine(root, "uninstaller/missing/other"), true); // the folder of one DCS file was moved
+                var gone = Uninstall(missing.Pc, missing.State, false, "--restore", "--delete-settings");
+                Require(gone.Code == 0 && !File.Exists(missing.Pc.AppPath) && File.ReadAllText(missing.Dxgi) == "the pilot's ReShade", "the app is gone, the rest of DCS is back: " + gone.Log);
+                Require(!File.Exists(Path.Combine(missing.State, "draft.json")) && !Directory.Exists(Path.Combine(missing.State, "presets"))
+                    && Directory.EnumerateFiles(missing.Store.Directory, "*.original").Select(File.ReadAllText).Contains("the pilot's own")
+                    && gone.Log.Contains("the saved originals stay in " + Path.Combine(missing.State, "originals")), "the original that has no place is kept, and said: " + gone.Log);
             }
         });
     }
