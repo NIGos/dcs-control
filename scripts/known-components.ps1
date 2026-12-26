@@ -30,7 +30,7 @@ $failed = @(Wait-NativeBuilds $builds)
 if ($failed.Count) { throw (Get-NativeFailureReport $failed) }
 $components = @(Get-RecordedComponents $root)
 $absent = @($components | Where-Object { -not $_.Hash })
-if ($absent.Count) { throw "Not built or fetched here: $($absent.Name -join ', ')." }
+if ($absent.Count) { throw "Not built here: $($absent.Name -join ', ')." }
 $added = @(Add-KnownComponents (Join-Path $root $listName) $components $Label)
 foreach ($line in $added) { Write-Host "new: $line" }
 $open = -not $AllowDirty -and @($source.Changes | Where-Object { $_.EndsWith($listName) }).Count

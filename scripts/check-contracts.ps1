@@ -1,10 +1,10 @@
 #Requires -Version 7
-# The shared-memory contract headers (scripts/contracts.json) must be identical in every copy: the canonical one, each
-# copy, and the hash recorded in the manifest, compared without CR and a UTF-8 BOM. A copy that does not exist (in another
-# checkout, -Root) is skipped and listed. -Update records the canonical copies' hashes, after both
-# sides agreed a change. -Root checks another checkout (the engine module's build reads ours read-only). -Only checks
-# only the copies whose path starts with one of the given prefixes (e.g. -Only native/, as the native builds do: OFXR's
-# copies, in native/ofxr/source, are among them).
+# The headers that native components share (scripts/contracts.json: the shared-memory contracts, the rule of the in-flight
+# keys) must be identical in every copy: the canonical one, each copy, and the hash recorded in the manifest, compared
+# without CR and a UTF-8 BOM. A copy that does not exist (in another checkout, -Root) is skipped and listed. -Update
+# records the canonical copies' hashes, after both sides agreed a change. -Root checks another checkout (the engine
+# module's build reads ours read-only). -Only checks only the copies whose path starts with one of the given prefixes
+# (e.g. -Only native/, as the native builds do: OFXR's copies, in native/ofxr/source, are among them).
 param([switch]$Update, [string]$Root = (Split-Path -Parent $PSScriptRoot), [string[]]$Only)
 $ErrorActionPreference = 'Stop'
 $manifestPath = Join-Path $PSScriptRoot 'contracts.json'

@@ -166,13 +166,12 @@ public sealed partial class ControlService(string distributionRoot, string state
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return null; }
     }
 
-    /// <summary>One of this app's DLSS 5 loaders, or the file the applied profile installed at <paramref name="path"/>.</summary>
-    private bool IsOurLoader(string path, string hash)
-    {
-        var ours = new[] { "components/cheeky/dxgi.dll", "components/cheeky-focus/dxgi.dll" }.Select(p => Path.Combine(DistributionRoot, p)).Where(File.Exists).Select(Hashing.FileSha256Cached);
-        var installed = ReadAppliedProfile()?.Journal.Entries.Any(e => string.Equals(e.Path, path, StringComparison.OrdinalIgnoreCase) && e.InstalledSha256 == hash) == true;
-        return installed || ours.Contains(hash, StringComparer.OrdinalIgnoreCase);
-    }
+    /// <summary>The file the applied profile installed at <paramref name="path"/>, or a component of this version or an earlier
+    /// one (its loader outlives a lost record). Not Cheeky's own release loader, ours up to 0.7.8: without a record it may be a
+    /// Cheeky the pilot installed by hand.</summary>
+    private bool IsOurLoader(string path, string hash) =>
+        ReadAppliedProfile()?.Journal.Entries.Any(e => string.Equals(e.Path, path, StringComparison.OrdinalIgnoreCase) && e.InstalledSha256 == hash) == true
+        || !Leftovers.UpstreamHashes.Contains(hash) && OwnHashes().Contains(hash);
 
     /// <summary>ReShade or another program that wraps DCS's graphics from DCS's bin folder (GitHub #50), whatever the
     /// profile: this app's own loader is not one, the pilot's dxgi.dll it chained as dxgi2.dll is. Null when none.</summary>
@@ -259,18 +258,12 @@ public sealed partial class ControlService(string distributionRoot, string state
             string? ofxr = null, cheeky = null, layer = null;
             if (profile.UsesCheeky)
             {
-                if (!profile.UsesOwnCheeky)
+                cheeky = Path.Combine(DistributionRoot, "components/cheeky-focus");
+                foreach (var filename in new[] { "dxgi.dll", "CheekyFoveatedDLSS/CheekyFoveatedDLSSHost.dll", "CheekyFoveatedDLSS/CheekyFoveatedDLSSRuntime.dll" })
                 {
-                    // Foveated Super Resolution alone: upstream Cheeky 0.5.4's host, extracted at build time from the pinned
-                    // archive, its runtime with one shader corrected (scripts/cheeky-stereo-runtime.py), and DCS Control's
-                    // build of its dxgi.dll loader (GitHub #80).
-                    cheeky = Path.Combine(DistributionRoot, "components/cheeky");
-                    foreach (var filename in new[] { "dxgi.dll", "CheekyFoveatedDLSS/CheekyFoveatedDLSSHost.dll", "CheekyFoveatedDLSS/CheekyFoveatedDLSSRuntime.dll" })
-                    {
-                        var path = PathPolicy.UnderRoot(cheeky, filename);
-                        if (!File.Exists(path) || !Matches(path))
-                            throw new InvalidDataException("The Cheeky components are modified or incomplete.");
-                    }
+                    var path = PathPolicy.UnderRoot(cheeky, filename);
+                    if (!File.Exists(path) || !Matches(path))
+                        throw new InvalidDataException("The DLSS 5 and Foveated Super Resolution components are modified or incomplete.");
                 }
                 layer = Path.Combine(DistributionRoot, "components/CheekyOpenXRLayer.dll");
                 if (!Matches(layer)) throw new InvalidDataException("Cheeky layer is modified or incomplete.");
@@ -282,17 +275,6 @@ public sealed partial class ControlService(string distributionRoot, string state
                 {
                     var path = Path.Combine(quad, filename);
                     if (!Matches(path)) throw new InvalidDataException("Quad Views provider is modified or incomplete.");
-                }
-            }
-            string? focus = null;
-            if (profile.UsesOwnCheeky)
-            {
-                focus = Path.Combine(DistributionRoot, "components/cheeky-focus");
-                foreach (var filename in new[] { "dxgi.dll", "CheekyFoveatedDLSS/CheekyFoveatedDLSSHost.dll", "CheekyFoveatedDLSS/CheekyFoveatedDLSSRuntime.dll" })
-                {
-                    var path = PathPolicy.UnderRoot(focus, filename);
-                    if (!Matches(path))
-                        throw new InvalidDataException("The DLSS 5 components are modified or incomplete.");
                 }
             }
             string? ofxrLayer = null;
@@ -332,7 +314,7 @@ public sealed partial class ControlService(string distributionRoot, string state
                 if (!File.Exists(pupilShift) || !File.Exists(pupilShift + ".sha256") || !Matches(pupilShift))
                     throw new InvalidDataException("The pupil shift layer is modified or incomplete.");
             }
-            return new DeploymentPlanner(new(ofxr, cheeky, layer, quad, focus, ofxrLayer, engine, pupilShift)).Build(profile, inventory, ManagedRoot, draft, appliedFovea, ownedSettings, savedNeuralSha, ChainedDxgi(profile, inventory), ShaderCacheDirectoryFor(inventory.OptionsPath),
+            return new DeploymentPlanner(new(ofxr, cheeky, layer, quad, ofxrLayer, engine, pupilShift)).Build(profile, inventory, ManagedRoot, draft, appliedFovea, ownedSettings, savedNeuralSha, ChainedDxgi(profile, inventory), ShaderCacheDirectoryFor(inventory.OptionsPath),
                 profile.UsesBinauralAudio ? Hrtf.ForDeployment() : null, live, savedNeuralLength);
         }
         // A component is the file its .sha256 names. Live mode writes no component: it takes the .sha256 as it is and

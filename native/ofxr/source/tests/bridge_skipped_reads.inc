@@ -126,6 +126,39 @@ void test_skipped_release_is_no_read(const Devices& devices) {
         "skipped read: the runtime image holds the last release");
 }
 
+// The application's context waits for the layer's last read of an image only while that read runs: once it has ended
+// the next write queues no wait, and the read has seen what it was given either way.
+void test_ended_read_queues_no_wait(const Devices& devices) {
+    UnsubmittedFixture fixture;
+    if (!create_unsubmitted_fixture(devices, &fixture, "ended read: bridge initialised")) {
+        return;
+    }
+    auto& bridge = fixture.bridge;
+    HRESULT released = E_FAIL;
+    expect(render_and_release(devices, bridge, 0, 40, &released) && released == S_OK &&
+        SUCCEEDED(bridge.mark_read(0)) && SUCCEEDED(bridge.wait_for_idle()), "ended read: a read, ended");
+    const std::uint64_t before = bridge.context_waits();
+    expect(render_and_release(devices, bridge, 0, 50, &released) && SUCCEEDED(bridge.wait_for_idle()),
+        "ended read: written again");
+    expect(bridge.context_waits() == before, "ended read: the context was made to wait for a read that had ended");
+    ComPtr<ID3D12Fence> blocker;
+    if (FAILED(devices.d3d12->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(blocker.GetAddressOf())))) {
+        expect(false, "ended read: blocking fence");
+        return;
+    }
+    expect(SUCCEEDED(devices.queue->Wait(blocker.Get(), 1)), "ended read: queue held");
+    QueuedCapture capture;
+    const bool queued = capture.queue(devices, bridge.shared_images()[0]);
+    expect(queued && bridge.mark_read(0) == S_OK, "ended read: a read that does not end");
+    expect(render_and_release(devices, bridge, 0, 60, &released), "ended read: written while it is read");
+    expect(bridge.context_waits() == before + 1, "ended read: the context does not wait for a read still running");
+    expect(!context_finishes(devices, std::chrono::milliseconds(200)), "ended read: the write overtakes the read");
+    expect(SUCCEEDED(blocker->Signal(1)), "ended read: queue released");
+    expect(context_finishes(devices, std::chrono::milliseconds(5000)), "ended read: the application goes on");
+    expect(SUCCEEDED(bridge.wait_for_idle()), "ended read: idle");
+    expect(queued && capture.red() == 50, "ended read: the read saw the image it was given");
+}
+
 // A read that really was queued, then skipped releases of the same image: the
 // application still waits for that read, so the read sees what it was given.
 void test_outstanding_read_survives_skip(const Devices& devices) {

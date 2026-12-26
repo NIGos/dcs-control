@@ -128,7 +128,7 @@ function Test-NativeTestsCurrent([string]$Build, [string]$Fingerprint) {
     if ($env:DCSC_FORCE_TESTS -eq '1') { return $false }
     $stamp = Join-Path $Build 'tests-passed.stamp'
     if (-not (Test-Path -LiteralPath $stamp)) { return $false }
-    if (-not (Test-RecordKeyCounts (Get-Content -LiteralPath $stamp -Raw).Trim() $Fingerprint)) { return $false }
+    if (-not (Test-RecordKeyCounts "$(Get-Content -LiteralPath $stamp -Raw)".Trim() $Fingerprint)) { return $false }  # an empty file is no pass
     Write-Host "Tests unchanged since they last passed in $Build ($((Get-Item -LiteralPath $stamp).LastWriteTime.ToString('yyyy-MM-dd HH:mm'))); skipped (DCSC_FORCE_TESTS=1 runs them)."
     return $true
 }
@@ -139,7 +139,8 @@ function Save-NativeTestsPassed([string]$Build, [string]$Fingerprint, [switch]$N
 function Clear-NativeTestsPassed([string]$Build) { Remove-Item -LiteralPath (Join-Path $Build 'tests-passed.stamp') -Force -ErrorAction SilentlyContinue }
 # The functional tests of a suite passed: the inputs, the run id of the build that ran them, what it left out ("no-gpu"),
 # then the SKIP lines it printed (so the list of the whole suite is right also when only the timing tests run again).
-# Get-FunctionalTestsPassed: that list as { Skips }, or nothing when the functional tests have to run. With
+# Get-FunctionalTestsPassed: that list as { Skips; NotForRelease }, or nothing when the functional tests have to run.
+# NotForRelease: they passed in a local-only build, so the full pass made with them is marked so too. With
 # DCSC_FORCE_TESTS=1 only a pass of the same run id counts: the first of a release's two calls, never an older one. A pass
 # that left something out counts only for a call that would leave out the same ($Without).
 function Save-FunctionalTestsPassed([string]$Build, [string]$Fingerprint, [string]$RunId, [string]$Without, [string[]]$Skips) {
@@ -152,6 +153,6 @@ function Get-FunctionalTestsPassed([string]$Build, [string]$Fingerprint, [string
     if ($lines.Count -lt 3 -or -not (Test-RecordKeyCounts $lines[0] $Fingerprint)) { return }
     if ($env:DCSC_FORCE_TESTS -eq '1' -and (-not $RunId -or $lines[1] -cne "run $RunId")) { return }
     if ($lines[2] -cne 'without ' -and $lines[2] -cne "without $Without") { return }
-    [pscustomobject]@{ Skips = [string[]]@($lines | Select-Object -Skip 3) }
+    [pscustomobject]@{ Skips = [string[]]@($lines | Select-Object -Skip 3); NotForRelease = $lines[0] -cne $Fingerprint }
 }
 function Clear-FunctionalTestsPassed([string]$Build) { Remove-Item -LiteralPath (Join-Path $Build 'functional-passed.stamp') -Force -ErrorAction SilentlyContinue }

@@ -19,10 +19,11 @@ Rules (LIVE_READY.md has the reasons):
             -> INVALID (#11); the evaluations must rise inside the last measured "win k snr" window (#15); a transport
             failure in snr_old only -> INVALID (#16: no valid reference arm).
             Cheeky's own VRAM lines (FEATURE_VRAM / VRAM_STAGE delta_mb) are a REPORT, only when present (changed
-            2026-12-09 after the 20261209-1506 snr_new abort: stereo profiles deploy the UNMODIFIED upstream Cheeky 0.5.4
-            (ControlService.cs components/cheeky), which has no VRAM probe; only the patched QV cheeky-focus build writes
-            those lines). A "Transport texture X D3D12->D3D11 failed ...; sharing route unavailable" line followed by
-            "Transport texture X shared via D3D11->D3D12" is Cheeky's normal second route, not a failure.
+            2026-12-09 after the 20261209-1506 snr_new abort: up to 0.8.1 stereo profiles deployed the UNMODIFIED upstream
+            Cheeky 0.5.4 (components/cheeky), which has no VRAM probe; only DCS Control's build (components/cheeky-focus, since
+            then for every profile) writes those lines). A "Transport texture X D3D12->D3D11 failed ...; sharing route
+            unavailable" line followed by "Transport texture X shared via D3D11->D3D12" is Cheeky's normal second route, not a
+            failure.
             NO-GO: a failure / fallback in snr_new only; images (OpenXR captures, left eye, frame 0): the median new-old
             luma MAD over NO-GO limit max(NOISE_K x noise, noise + NOISE_ADD) AND over the scene drift (the same arm's image
             k vs k+1), or a tile far over its noise and drift in 2 of 3 pairs, or a black snr_new image. noise = frame 0 vs

@@ -105,7 +105,7 @@ $quadOutput = Join-Path $quadRoot 'bin/x64/Release'
 $buildRecordPath = Join-Path $quadIntermediate 'dcs-control-build.txt'
 $buildInputs = @("folder $quadRoot", "inputs $layerInputs", "props $trimText", "dispatch $dispatchHash", "msbuild $($msbuildArguments -join ' ')", "toolset $(Get-BuildToolset)")
 function Get-QuadBuildOutputs {
-    $outputs = @(if (Test-Path -LiteralPath $quadOutput) { Get-ChildItem -LiteralPath $quadOutput -Recurse -File | Where-Object Name -ne 'tests-passed.stamp' })
+    $outputs = @(if (Test-Path -LiteralPath $quadOutput) { Get-ChildItem -LiteralPath $quadOutput -Recurse -File | Where-Object Name -notin 'tests-passed.stamp', 'tests-skipped.txt' })
     $shaderHeader = Join-Path $quadIntermediate 'x64/Release/ProjectionPS.h'
     if (Test-Path -LiteralPath $shaderHeader) { $outputs += Get-Item -LiteralPath $shaderHeader }
     return @($outputs | Sort-Object FullName | ForEach-Object { 'output ' + $_.FullName.Substring($quadRoot.Length) + ' ' + (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash })
@@ -134,7 +134,7 @@ foreach ($builtText in @([Text.Encoding]::ASCII.GetString($builtBytes), [Text.En
 # so a full build (which deletes that folder) always runs them.
 . (Join-Path $PSScriptRoot 'test-cache.ps1')
 $testSources = @('tests/quadviews-composition', 'tests/quadviews-gaze', 'tests/quadviews-locate', 'tests/quadviews-frame', 'tests/quadviews-turbo', 'tests/quadviews-live', 'tests/quadviews-paths', 'tests/perception', 'tests/threeviews', 'tests/depthwarp',
-    'scripts/build-depthwarp-test.ps1', 'native/quadviews' | ForEach-Object { Join-Path $workspaceRoot $_ })
+    'tests/native/fake_keys.h', 'scripts/build-depthwarp-test.ps1', 'native/quadviews' | ForEach-Object { Join-Path $workspaceRoot $_ })
 $testSources += @((Join-Path $quadRoot 'openxr-api-layer'), (Join-Path $quadRoot 'external/FidelityFX-CAS/ffx-cas'), (Join-Path $quadRoot 'obj/x64/Release/ProjectionPS.h'))
 # OFXR's foveated single layer (OFXR 0099): its composition of the two layers is checked against this composition too.
 $foveatedCompose = Join-Path $workspaceRoot 'native/ofxr/source/src/d3d12/foveated_compose.hlsl'
@@ -143,10 +143,13 @@ $testSources += $foveatedCompose
 Assert-FullTestRun 'Quad Views'
 $testFingerprint = Get-NativeTestFingerprint $quadOutput $testSources -NoDcs
 $skipRecord = Join-Path $quadOutput 'tests-skipped.txt'  # what that pass did not run: the stamp's "skipped" line
-if ((Test-Path -LiteralPath $skipRecord) -and (Test-NativeTestsCurrent $quadOutput $testFingerprint)) {
+if ((Get-Content -LiteralPath $skipRecord -Raw -ErrorAction Ignore) -and (Test-NativeTestsCurrent $quadOutput $testFingerprint)) {
     Save-BuildStamp 'quadviews' -Skipped (Get-Content -LiteralPath $skipRecord -Raw).Trim()
     return
 }
+# As in build-upstream.ps1: no pass and no build stamp until this run has passed whole.
+Clear-NativeTestsPassed $quadOutput
+Clear-BuildStamp 'quadviews'
 try {
 # Eight independent programs, compiled side by side; then each runs as described below, the CPU-only ones together.
 $qvTest = Join-Path $workspaceRoot 'artifacts/native/qv-test'

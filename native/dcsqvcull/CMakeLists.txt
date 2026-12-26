@@ -201,6 +201,13 @@ target_compile_definitions(DcsQvMotionContractTests PRIVATE NOMINMAX)
 add_test(NAME DcsQvMotionContractTests COMMAND DcsQvMotionContractTests WORKING_DIRECTORY ${DCSQV_TEST_DIR})
 set_tests_properties(DcsQvMotionContractTests PROPERTIES PASS_REGULAR_EXPRESSION "\n0 failure\\(s\\)" TIMEOUT 60)
 
+# The rule of the in-flight keys (src/dcsvr_keys.h, the same text in every native part): states of the keyboard, AltGr
+# among them, against saved modifiers.
+add_executable(DcsQvKeysTests test/keys_test.cpp)
+target_compile_options(DcsQvKeysTests PRIVATE /W4 /WX /O2 /EHsc)
+add_test(NAME DcsQvKeysTests COMMAND DcsQvKeysTests WORKING_DIRECTORY ${DCSQV_TEST_DIR})
+set_tests_properties(DcsQvKeysTests PROPERTIES PASS_REGULAR_EXPRESSION "\n0 failure\\(s\\)" TIMEOUT 60)
+
 # The detour stub's code and pointer pages: a hot reload must never leave the stub without execute rights (the shipped
 # page builder, src/detour_page.h, rewritten by the loader's own WriteSlot while six threads run through it).
 add_executable(DcsQvCullDetourTests test/detour_test.cpp)

@@ -27,7 +27,7 @@ $BuildStampOutputs = @{
         'artifacts/native/cheeky/bin/Release/CheekyFoveatedDLSS/CheekyFoveatedDLSSRuntime.dll',
         # The DLSS 5 loader DCS loads as bin\dxgi.dll: DCS Control's build of Cheeky's (GitHub #80, native/cheeky/source/bootstrap/dxgi_proxy.cpp).
         'artifacts/native/cheeky/bin/Release/standalone-loader/dxgi.dll',
-        # The pinned release's runtime with one shader corrected, for the profiles without Quad Views (scripts/cheeky-stereo-runtime.py).
+        # The pinned release's runtime with one shader corrected: the tests compare with it (scripts/cheeky-stereo-runtime.py).
         'artifacts/native/cheeky/bin/Release/stereo/CheekyFoveatedDLSSRuntime.dll')
     dcsqvcull = @('artifacts/native/dcsqvcull/DcsQvCull.dll', 'artifacts/native/dcsqvcull/DcsQvCullPayload.dll')
 }
@@ -50,6 +50,8 @@ function Get-BuildInputsFingerprint([string]$Name) {
     return [Convert]::ToHexString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes(($lines -join "`n"))))
 }
 function Get-BuildStampPath([string]$Name) { Join-Path (Split-Path -Parent $PSScriptRoot) "artifacts/build-stamps/$Name.txt" }
+# When a component's tests start: an older stamp must not vouch for a DLL whose tests have failed since.
+function Clear-BuildStamp([string]$Name) { Remove-Item -LiteralPath (Get-BuildStampPath $Name) -Force -ErrorAction SilentlyContinue }
 # A stamp is the inputs' fingerprint on its first line. A LOCAL-ONLY stamp also has a line, "local-only <date> <why>":
 # the component was built from these inputs but did not pass everything a release asks (a pacing test that failed, tests
 # skipped while a game was running). It is the marked form of what was otherwise done by editing the stamp by hand:

@@ -113,7 +113,8 @@ text the branch changed and names it: put the new text into a copy of the list.
   (`Get-ChildItem -Recurse -Force -Attributes ReparsePoint`) and remove each with `cmd /c rmdir <link>` (the link
   only), then check none is left.
   `scripts/prune-worktrees.ps1 -Integ <branch>` lists every worktree whose branch that integration branch holds,
-  `-Apply` removes them; it leaves worktrees with uncommitted files or with any link in them.
+  `-Apply` removes them; it leaves worktrees with uncommitted files or with any link in them, and says the command that
+  takes the link away.
 - **Retest queue numbers are given at merge.** A branch adds its queue row as `Q?` (anchor `q-new-<branch>`); whoever
   merges it into the integration branch gives it the next free number and fixes the links. Two agents working in
   parallel otherwise take the same number.
@@ -312,7 +313,8 @@ next to a page's title opens. `UI.manual` in `catalog.js` names the section of e
   - Every component stamp (Quad Views, OFXR, Cheeky, and DcsQvCull, written when its tests pass with the timing run)
     records its DLL's SHA-256. The release compares the copy it packages with the stamp and refuses a mismatch. A stamp
     from before 2026-12-13 has no hash, so it means "rebuild needed": run the component's build script. It re-stamps
-    without running anything else when nothing changed since its last test pass.
+    without running anything else when nothing changed since its last test pass. Cheeky's and Quad Views' tests take the
+    old pass and stamp away when they start, so a run that fails leaves neither.
   - The OFXR stamp lists the pacing tests that passed only on a retry (`retries none` or `<test>=<retries>`). Any retry,
     or a pass from before the list existed (`retries unknown`), stops the build. The fix is to run
     `scripts/build-ofxr-djules75.ps1` with `DCSC_FORCE_TESTS=1` on a quiet PC. `-AcceptOfxrRetries "<why>"` builds
@@ -326,7 +328,8 @@ next to a page's title opens. `UI.manual` in `catalog.js` names the section of e
     `QV_SHARD`, `QV_SF_STRESS`, `PUPIL_*_ONLY`, ...); a release also refuses `*_PERF` and `*_BENCH`. One group is run
     by starting the test program itself. Every `ctest` call has `--no-tests=error`.
   - `upload-release.ps1 -Tag` refuses while a Retest queue row has "Blocks release" yes and its State is not done,
-    closed or PASS. `-AcceptOpenBlockers "Q48, Q49"` accepts exactly those rows; any other open row still stops it.
+    closed or PASS. `-AcceptOpenBlockers "Q48, Q49"` accepts exactly those rows; any other open row still stops it. A row
+    with a wrong number of cells stops it too, by its number: its State would be read from another column.
     `-MatrixWaiver "<why>"` is recorded the same way, with the matrix failure it lifted.
   - Their tests are `scripts/test-release-gates.ps1`, `test-known-components.ps1`, `test-native-suites.ps1` and
     `test-release-command.ps1`, part of `scripts/test-scripts.ps1`. They build and upload nothing.

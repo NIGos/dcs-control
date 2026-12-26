@@ -732,7 +732,7 @@ static class LiveComponentTests
             var f = E2e("live-cheeky"); var draft = LiveCheekyDraft(); var inventory = E2eInventory(f);
             f.Service.SyncApplied(draft, inventory);
             var ini = LiveEntry(f, LiveSettings.NeuralFile).Path;
-            // The release's runtime (Foveated Super Resolution alone) reads its INI at start only: nothing is written or called live.
+            // The release's runtime, as earlier versions installed it, reads its INI at start only: nothing is written or called live.
             var released = File.ReadAllBytes(ini); var stereo = WhileDcsRuns(f, () => f.Service.ApplyLive(draft with { NeuralIntensity = 0.42, NeuralBrightnessMatch = true }, inventory));
             Require(stereo.Written.Count == 0 && stereo.Applied.Count == 0 && stereo.Waiting.Order().SequenceEqual(["neuralBrightnessMatch", "neuralIntensity"]) && File.ReadAllBytes(ini).SequenceEqual(released), "the release's runtime: " + stereo.Message);
             Require(!LiveSettings.AvailableFields(draft, f.Service.ReadAppliedProfile()!.Journal).Any(n => n.StartsWith("neural", StringComparison.Ordinal)), "no DLSS 5 setting is tagged Live");

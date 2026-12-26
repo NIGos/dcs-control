@@ -296,8 +296,7 @@ public static class LiveSettings
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, (long Length, DateTime Written, bool Has)> NeuralModelCache = new(StringComparer.OrdinalIgnoreCase);
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, (long Length, DateTime Written, bool Has)> NeuralReloadCache = new(StringComparer.OrdinalIgnoreCase);
     /// <summary>The installed Cheeky runtime reads its INI again while DCS runs: DCS Control's own build, by the start of its
-    /// log line. The release's reads it only at start: foveated Super Resolution alone runs it, and up to 0.8.1 DLSS 5
-    /// without Quad Views did, where the app said "Applied live" and nothing changed.</summary>
+    /// log line. The release's, which profiles without Quad Views had up to 0.8.1, reads it only at start.</summary>
     public static bool NeuralReloads(TransactionJournal? journal) => LayerHas(journal, "CheekyFoveatedDLSSRuntime.dll", "DCS Control live reload"u8, NeuralReloadCache);
     /// <summary>The installed Cheeky runtime takes the DLSS 5 model (NrPreset) while DCS runs. An earlier one reads it only
     /// at start; NrGameExposure is the key that came with it.</summary>
@@ -510,7 +509,7 @@ public static class LiveSettings
         "Color.StarSize", "Views.LampLight", "Views.SunGlare",  // Even lights
         "Color.Mode", "Color.PanelGamut", "Color.ModeKey", "ColorFix.*", "ColorEnhanced.*", "VrFx.*",
         "Perception.FixationDepth", "Perception.CockpitTrueIpd", "Perception.CockpitTrueIpdOwnship", "Perception.CockpitTrueIpdOwnshipOneRead", "Perception.AltitudeExport",
-        "DLSS.ReleaseIdleSets", "DLSS.PeripheryPreset", "DLSS.FocusPreset", "Dev.PayloadPath", "Dev.IniPath",
+        "DLSS.ReleaseIdleSets", "DLSS.PeripheryPreset", "DLSS.FocusPreset", "DLSS.DcsPixelDensity", "Dev.PayloadPath", "Dev.IniPath",
         // 0.7: water no-submit (hot reload), early shaders (worker tick). [Views] ThreeViews is parked: the app no longer writes it.
         "Water.SkipHiddenWater", "D3D.EarlyShaders",
         // Small exact levers, second round: the worker applies them within a second (main/worker.inc Apply2, ApplyR90Config).

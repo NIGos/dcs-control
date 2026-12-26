@@ -178,15 +178,23 @@ static class FileTests
             var target = Path.GetFullPath(Path.Combine(root, "junction/target")); Directory.CreateDirectory(target);
             var link = Path.GetFullPath(Path.Combine(root, "junction/moved")); var inner = Path.GetFullPath(Path.Combine(root, "junction/real/linked"));
             Directory.CreateDirectory(Path.Combine(root, "junction/real"));
-            foreach (var (from, to) in new[] { (link, target), (inner, target) })
+            try
             {
-                using var mklink = Process.Start(new ProcessStartInfo("cmd.exe", $"/c mklink /J \"{from}\" \"{to}\"") { UseShellExecute = false, RedirectStandardOutput = true, CreateNoWindow = true })!;
-                mklink.WaitForExit(); Require(mklink.ExitCode == 0, "mklink /J failed");
+                foreach (var (from, to) in new[] { (link, target), (inner, target) })
+                {
+                    using var mklink = Process.Start(new ProcessStartInfo("cmd.exe", $"/c mklink /J \"{from}\" \"{to}\"") { UseShellExecute = false, RedirectStandardOutput = true, CreateNoWindow = true })!;
+                    mklink.WaitForExit(); Require(mklink.ExitCode == 0, "mklink /J failed");
+                }
+                Require(PathPolicy.UnderRoot(link, "Config/options.lua").StartsWith(link, StringComparison.OrdinalIgnoreCase));
+                PathPolicy.RejectReparsePoints(Path.Combine(link, "options.lua"));
+                Throws<InvalidDataException>(() => PathPolicy.UnderRoot(Path.Combine(root, "junction/real"), "linked/options.lua"));
+                Throws<InvalidDataException>(() => PathPolicy.RejectReparsePoints(link));
             }
-            Require(PathPolicy.UnderRoot(link, "Config/options.lua").StartsWith(link, StringComparison.OrdinalIgnoreCase));
-            PathPolicy.RejectReparsePoints(Path.Combine(link, "options.lua"));
-            Throws<InvalidDataException>(() => PathPolicy.UnderRoot(Path.Combine(root, "junction/real"), "linked/options.lua"));
-            Throws<InvalidDataException>(() => PathPolicy.RejectReparsePoints(link));
+            finally
+            {   // the junctions only: one left here keeps the whole worktree from being cleared away (scripts/prune-worktrees.ps1)
+                foreach (var made in new[] { link, inner }) if (Directory.Exists(made)) Directory.Delete(made);
+            }
+            Require(Directory.Exists(target), "what they pointed to stays");
         });
         Test("Lua decodes numeric, hexadecimal and skip escapes and compares numbers by value", () =>
         {

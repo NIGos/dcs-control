@@ -57,6 +57,11 @@ try {
     Remove-Item -LiteralPath "$scratch/fail"
     Write-File 'scripts/test-a.ps1' "Add-Content -LiteralPath '$scratch/a.txt' -Value 'run'; Add-Content -LiteralPath '$repo/tools/etw/one.txt' -Value 'x'; exit 0"
     Check 'files that change during the run: no pass is recorded' ((& $run @('-Cached')) -eq '5 7' -and $code -eq 0 -and "$output".Contains('nothing is recorded') -and (& $run @('-Cached')) -eq '6 8') "$($output[-1])"
+    Write-File 'scripts/test-a.ps1' "Add-Content -LiteralPath '$scratch/a.txt' -Value 'run'; 'SKIP no checkout here'; exit 0"
+    Check 'a test that only skipped is no pass: it runs again, and its skip is shown again' ((& $run @('-Cached')) -eq '7 9' -and (& $run @('-Cached')) -eq '8 9' -and $code -eq 0 -and "$output".Contains('test-a.ps1: SKIP no checkout here')) "$($output[-1])"
+    Write-File 'scripts/test-a.ps1' "Add-Content -LiteralPath '$scratch/a.txt' -Value 'run'; 'SKIP one check'; 'test-a: 3 passed'; exit 0"
+    Check 'one that skipped a part and tested the rest is' ((& $run @('-Cached')) -eq '9 10' -and (& $run @('-Cached')) -eq '9 10' -and $code -eq 0) "$($output[-1])"
+    Check '-Only takes a Windows path too' ((& $run @('-Only', 'tools\etw\*')) -eq '9 11' -and $code -eq 0) "$($output[-1])"
 
     # ---- The key: a change in every folder -----------------------------------------------------------------------------------
     $tests = 'scripts/test-a.ps1', 'tools/etw/test_b.py'

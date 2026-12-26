@@ -10,10 +10,12 @@
 // (patch 0055): what is submitted must be the eye's view of that frame. With two layers the runtime reads each by its
 // swapchain's format, Pimax's the stored bytes: the focus must show the scene's colours on both. And each thing the layer
 // makes on the device for its first frame failing once: the frame after it must be the right one. And how often the layer
-// reads the band match's state back from the device, and how much it writes to its log when every frame fails.
+// reads the band match's state back from the device, and how much it writes to its log when every frame fails. And Far
+// depth's key on a pretend keyboard.
 // Usage: qv_frame_test <layer.dll> <empty folder>          every case, key 0 and key 1, each in a process of its own
 //        qv_frame_test <layer.dll> <folder> <case> <file>  one of them (settings.cfg in <folder>), its result to <file>
 #include "../quadviews-locate/pretend_runtime.h"
+#include "../native/fake_keys.h"
 #include "dcsvr_depth_export.h"
 #include "dcsvr_depthwarp.h"
 
@@ -60,6 +62,7 @@ namespace {
         Lenses lenses = Lenses::Still;
         const char* runtime = "Test runtime";
         enum Kind { Pictures, Failures, Band, Errors, Probe } kind = Pictures;
+        bool keys = false;  // Far depth's key is pressed (PressKeys)
     };
     constexpr const char* Pimax = "Pimax OpenXR";
     constexpr Case Special(const wchar_t* name, const char* settings, Case::Kind kind) {
@@ -119,6 +122,7 @@ namespace {
 #define BAND COMMON "focus_view_shape=2\ndcsvr_two_layers=2\ndcsvr_two_layers_alpha=3\ndcsvr_band_match=1\n"
         Special(L"errors", COMMON, Case::Errors), Special(L"probe", COMMON, Case::Probe),
         Special(L"band", BAND, Case::Band), Special(L"band-stats", BAND "dcsvr_band_stats=1\n", Case::Band),
+        {L"a+far-key", FAR_DEPTH "dcsvr_far_depth_toggle=119:6\n", {}, {}, false, 0, "", true, true, Back::Own, "DCS", Lenses::Still, "Test runtime", Case::Pictures, true},
     };
     constexpr int Frames = 9;
     const Case* g_test = nullptr;
@@ -441,6 +445,16 @@ namespace {
         }
     }
 
+    // The key saved as Alt+Shift+F8: AltGr+Shift+F8 in the third frame, then Alt+Shift+F8 in the sixth while another
+    // program's window is in front (the layer switches at most every 300 ms).
+    constexpr const char* KeyStates = "110001111";  // Far depth on (1) or off by its key, frame by frame
+    void PressKeys(int f) {
+        if (f == 2) fake_keys::Hold({VK_LCONTROL, VK_RMENU, VK_LSHIFT, VK_F8});
+        if (f == 3) fake_keys::Hold({}), Sleep(310);
+        if (f == 5) fake_keys::dcs_in_front = false, fake_keys::Hold({VK_LMENU, VK_LSHIFT, VK_F8});
+        if (f == 6) fake_keys::Hold({});
+    }
+
     int One(wchar_t** argv) {
         const Case* test = nullptr;
         for (const Case& c : Cases)
@@ -453,7 +467,7 @@ namespace {
             const std::wstring name(test->name);
             for (const auto& layout : layouts::All)
                 if (name.substr(0, name.find(L'+')) == layout.name) SetEyes(layout, 200);
-            farDepth = test->settings == std::string(FAR_DEPTH);
+            farDepth = test->keys || test->settings == std::string(FAR_DEPTH);
             g_tracker = test->tracked;
             g_gazeValid = true;
         }
@@ -481,6 +495,8 @@ namespace {
             return *text == 'a' && text[1] == ' ' && g_instances == 1 ? 0 : 1;
         }
         const Layer layer = StartLayer(argv[1]);
+        std::string keyStates;
+        if (test->keys) Need(fake_keys::Install(GetModuleHandleW(argv[1])), "the layer's keyboard is the test's");
         GET(xrGetSystem);
         GET(xrEnumerateViewConfigurationViews);
         GET(xrCreateSession);
@@ -628,7 +644,9 @@ namespace {
             XrCompositionLayerProjection projection{XR_TYPE_COMPOSITION_LAYER_PROJECTION, nullptr, 0, (XrSpace)3, 4, submitted};
             const XrCompositionLayerBaseHeader* layers[] = {reinterpret_cast<const XrCompositionLayerBaseHeader*>(&projection)};
             XrFrameEndInfo end{XR_TYPE_FRAME_END_INFO, nullptr, timeOf(f) + (test->back == Back::Unknown ? 3'000'000 : 0), XR_ENVIRONMENT_BLEND_MODE_OPAQUE, 1, layers};
-            if (farDepth) PushDepth(argv[1], located, sizes, uint64_t(f) + 1);
+            if (test->keys) PressKeys(f);
+            // No depth while the key holds it off: the engine stops its copies then.
+            if (farDepth && (keyStates.empty() || keyStates.back() == '1')) PushDepth(argv[1], located, sizes, uint64_t(f) + 1);
             if (failures) {
                 g_failAt = seed ? 0 : f / 2;
                 g_made = 0;
@@ -651,6 +669,7 @@ namespace {
             Need(xrEndFrame(session, &end) == XR_SUCCESS, "the frame is submitted");
             g_ending = false;
             if (farDepth) warped += (reinterpret_cast<uint32_t (*)()>(GetProcAddress(GetModuleHandleW(argv[1]), "DcsVr_QuadViewsDisparityStatus"))() & 2) != 0;
+            if (test->keys) keyStates += reinterpret_cast<uint64_t (*)()>(GetProcAddress(GetModuleHandleW(argv[1]), "DcsVr_QuadViewsDisparityStatus2"))() & 1 ? '1' : '0';
             g_context->Flush();
         }
         if (failures) {
@@ -698,7 +717,9 @@ namespace {
             if (g_focusFormat) file << "; the focus in format " << g_focusFormat;
             // Pimax blends the focus right only in UNORM (tools/runtime-probe).
             const bool format = !g_focusFormat || (g_focusFormat == DXGI_FORMAT_R8G8B8A8_UNORM) == (test->runtime == Pimax);
-            return file.good() && format && !g_small && !g_other && g_texels[0] && g_texels[1] && !g_far[0] && !g_far[1] && (!farDepth || warped == Frames) ? 0 : 1;
+            if (test->keys) file << "; Far depth by its key " << keyStates << ", wanted " << KeyStates;
+            const bool warps = test->keys ? keyStates == KeyStates && warped == std::count(keyStates.begin(), keyStates.end(), '1') : !farDepth || warped == Frames;
+            return file.good() && format && !g_small && !g_other && g_texels[0] && g_texels[1] && !g_far[0] && !g_far[1] && warps ? 0 : 1;
         }
         file.write(reinterpret_cast<const char*>(&live), sizeof(live));
         file.write(reinterpret_cast<const char*>(&left), sizeof(left));

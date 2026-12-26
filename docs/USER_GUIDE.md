@@ -424,6 +424,7 @@ When the graphics card is still busy as the next frame comes in, that frame wait
 
 - The **Helmet symbols** setting reduces double images on displays such as the Apache’s IHADSS, the A-10C II’s HMCS and the OH-58D’s ODA during head turns. It works with **Sharp HUD on or off**. **Best** (default) covers the whole sharp area of Quad Views. **Faster** saves video memory but can occasionally cut off symbols at the edge of the sharp area during fast head turns. With **Off**, symbols can double in head turns. A change applies at the next DCS start.
 - **Sharp HUD** (off by default): a sharper HUD in fast motion. About 0.15 ms per frame and 160 MB of video memory. The symbols move at the rate DCS draws them, about 20 times a second.
+- Helmet symbols and Sharp HUD need **Color Grading** off in DCS's graphics settings, and Anti-aliasing on DLAA, DLSS or off. The helmets of the A-10C II and OH-58D also work with Color Grading.
 - **Smooth mouse cursor** (off): the cursor moves at the headset's rate. Where you click does not change.
 
 **DCS frame limit**
@@ -573,7 +574,7 @@ Launch DCS sets DCS's **Speaker layout** to **Stereo** while it is on. Don't use
 | **Alt+Shift+F6** | 3D headphone audio |
 | **Ctrl+Alt+F11** | Starts or stops the test suite (fixed) |
 
-Click a key, then press the new one. Esc cancels, Backspace clears. Keys need Ctrl, Alt or Shift, except F-keys, Pause, Scroll Lock, Insert, Home, End, Page Up and Page Down. A combination DCS uses by default is accepted with a note. Ctrl+Alt with F8 to F12, Page Up or Page Down is reserved.
+Click a key, then press the new one. Esc cancels, Backspace clears. Keys need Ctrl, Alt or Shift, except F-keys, Pause, Scroll Lock, Insert, Home, End, Page Up and Page Down. AltGr counts as Alt. Shift together with Ctrl or Alt works whatever window is in front, simpler keys and joystick buttons only while DCS is. A combination DCS uses by default is accepted with a note. Ctrl+Alt with F8 to F12, Page Up or Page Down is reserved.
 
 The **headset panel key** and the **frame generation key** can be a joystick or HOTAS button. Of two identical sticks, the first one works.
 

@@ -133,6 +133,7 @@ struct D3D11BridgeSwapchain::Impl {
     bool released_since_frame{};
     std::uint32_t unsubmitted_frames{};
     std::uint32_t stale_index{kNoStaleIndex};
+    std::uint64_t context_waits{}; // tests
     static constexpr std::uint32_t kNoStaleIndex = std::numeric_limits<std::uint32_t>::max();
     // DCS VR Control (0006): releases hand the shared texture to the layer's
     // queue but leave the runtime's image alone, because the frame goes to
@@ -1068,11 +1069,18 @@ struct D3D11BridgeSwapchain::Impl {
         if (path == D3D11BridgePath::depth_private || last_read[index] == 0) {
             return S_OK;
         }
+        const std::uint64_t completed = d3d12_fence->GetCompletedValue();
         // DCS Control (0284): whether this makes the application's context
         // wait on the GPU, for the stall note (GitHub #86).
         if (stall_note::g_enabled.load(std::memory_order_relaxed)) {
-            stall_note::context_wait(d3d12_fence->GetCompletedValue() < last_read[index]);
+            stall_note::context_wait(completed < last_read[index]);
         }
+        // Read to its end already: nothing to wait for (UINT64_MAX, the
+        // removed device, is left to the Wait's own answer).
+        if (completed >= last_read[index] && completed != std::numeric_limits<std::uint64_t>::max()) {
+            return S_OK;
+        }
+        ++context_waits;
         const HRESULT result =
             d3d11_context4->Wait(d3d11_fence.Get(), last_read[index]);
         if (FAILED(result)) {
@@ -1351,6 +1359,11 @@ void D3D11BridgeSwapchain::test_fail_next_copies(std::uint32_t count) noexcept {
         impl_->test_copy_failures = count;
     } catch (...) {
     }
+}
+
+std::uint64_t D3D11BridgeSwapchain::context_waits() const noexcept {
+    std::scoped_lock lock(impl_->mutex);
+    return impl_->context_waits;
 }
 
 bool D3D11BridgeSwapchain::copies_complete() const noexcept {

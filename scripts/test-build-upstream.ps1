@@ -38,6 +38,12 @@ exit 0
     Check 'nothing changed: the pass is reused, and its skips with it' ((Build) -eq 0 -and (Stamp) -eq $want -and (Runs) -eq 2) "$(Stamp), $(Runs) runs`n$output"
     Remove-Item -LiteralPath (Join-Path $ws 'artifacts/native/cheeky/tests-skipped.txt'), (Join-Path $ws 'artifacts/build-stamps/cheeky.txt')
     Check 'a pass that did not record its skips is not reused' ((Build) -eq 0 -and (Stamp) -eq $want -and (Runs) -eq 3) "$(Stamp), $(Runs) runs`n$output"
+    $env:DCSC_FORCE_TESTS = '1'; Write-File 'fail' ''
+    Check 'a forced run that fails takes the older pass and its build stamp away' ((Build) -ne 0 -and (Stamp) -eq 'no stamp' -and (Runs) -eq 4) "$(Stamp), $(Runs) runs`n$output"
+    $env:DCSC_FORCE_TESTS = $null; Remove-Item -LiteralPath (Join-Path $ws 'fail')
+    Check 'so the next build runs the tests again' ((Build) -eq 0 -and (Stamp) -eq $want -and (Runs) -eq 5) "$(Stamp), $(Runs) runs`n$output"
+    Write-File 'artifacts/native/cheeky/tests-skipped.txt' ''
+    Check 'an empty list of skips is no record' ((Build) -eq 0 -and (Stamp) -eq $want -and (Runs) -eq 6) "$(Stamp), $(Runs) runs`n$output"
     Remove-Item -LiteralPath (Join-Path $ws 'artifacts/build-stamps/cheeky.txt'); Write-File 'drift' ''
     Check 'the checkout is no longer that of the sources: no stamp' ((Build) -ne 0 -and (Stamp) -eq 'no stamp' -and $output -match 'different: src/a\.cpp') "$(Stamp)`n$output"
 } finally {

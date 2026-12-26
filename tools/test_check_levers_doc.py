@@ -366,6 +366,14 @@ class E2Test(unittest.TestCase):
         self.assertTrue(any('Q2: in Release' in w for w in res.warns))
         self.assertTrue(any('Q3: blocks the release' in w for w in res.warns))
 
+    def test_queue_row_with_a_wrong_number_of_cells_fails(self):
+        good = self._parts([('Q1', 'q1', 'a', 'yes', 'queued')], [('Q2', 'q2', 'b', 'no', 'queued')])
+        for bad, count in ((good.replace('| yes |', '|'), 9), (good.replace('| yes |', '| yes | no |'), 11)):
+            self.assertNotEqual(bad, good)
+            res = self._run(bad)
+            self.assertEqual(len(res.fails), 1, res.fails)
+            self.assertIn('Q1: %d cells, its table has 10' % count, res.fails[0])
+
 
 class E4E5Test(unittest.TestCase):
     def _run(self, fn, *rows, head=MEAS_HEAD, heading='Shipped GO'):

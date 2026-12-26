@@ -118,7 +118,7 @@ public static partial class Diagnostics
     public static string Explain(string reason, string? dlssSize, string? focusSize) => reason switch
     {
         "snapshot-unavailable" => "DLSS 5 could not find the focus area. Choose Bundled under Quad Views and turn off any other Quad Views layer, such as a separately installed Quad-Views-Foveated.",
-        "snapshot-not-ready" => "Quad Views did not report the focus area in time. This is normal for a moment after loading. If it lasts, check that eye tracking runs and the headset is awake.",
+        "snapshot-not-ready" => "Quad Views did not report the focus area in time. This is normal for a moment after loading. If it lasts, check that the headset is awake and shows DCS.",
         "ambiguous-match" => "More than one image matched the focus area, so none was used. Please send a diagnostic package.",
         "no-proof/output-not-focus-size" => "DCS did not run DLSS on the focus area, so DLSS 5 had nothing to work on. Choose Bundled under Quad Views and remove any other Quad Views layer."
             + (dlssSize is null ? "" : $" DCS ran DLSS on {dlssSize.Replace('x', '×')} images.") + (focusSize is null ? "" : $" The focus area is {focusSize.Replace('x', '×')}."),

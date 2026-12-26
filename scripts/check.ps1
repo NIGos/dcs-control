@@ -1,11 +1,11 @@
 #Requires -Version 7
-# Every check that needs no build, in one command: what the commit hook runs (-Staged, 2 to 4 seconds), what runs before a
+# Every check that needs no build, in one command: what the commit hook runs (-Staged, some seconds), what runs before a
 # merge, in the release preflight and on GitHub. Each check is a program of its own; this only picks them, runs them side by
 # side and says which failed and how to go on.
-#   pwsh -NoProfile -File scripts\check.ps1            everything, the whole tree (about 6 s)
+#   pwsh -NoProfile -File scripts\check.ps1            everything, the whole tree (about 6 s on a quiet PC)
 #   pwsh -NoProfile -File scripts\check.ps1 -Staged    only what the staged files can break (the pre-commit hook)
 #   -Build             also the app and its tests compiled with the style rules of .editorconfig (under a minute)
-#   -Tests             also the script tests (about 6 minutes; the ones of one tool: scripts\test-scripts.ps1 -Only <path>)
+#   -Tests             also the script tests (6 to 12 minutes; the ones of one tool: scripts\test-scripts.ps1 -Only <path>)
 #   -Only <wildcard>   the checks of that name
 # Exit 0 = all passed; 1 = one failed. A new check is one line in $checks: a check that never found anything, or that
 # nobody can act on, is one to take out again.
@@ -23,10 +23,9 @@ $trackingDocs = '^docs/(LEVERS|MEASUREMENTS|PARKED)\.md$'
 $files = @(if ($Staged) { & git -C $root diff --cached --name-only --no-renames })
 if ($Staged -and -not $files.Count) { Write-Host 'check: nothing staged'; exit 0 }
 # Name; When: the paths that can break it (-Staged; NotRemoved: not by going away); Run: the program, from the root;
-# Next: how to go on when it fails.
+# Next: how to go on when it fails, for a program that does not say so itself.
 $checks = @(
-    @{ Name = 'personal data'; When = '.'; Run = @('scripts/check-personal-data.ps1') + $(if (-not $Staged) { '-All' })
-       Next = 'Take it out of the file: git history is public and stays.' }
+    @{ Name = 'personal data'; When = '.'; Run = @('scripts/check-personal-data.ps1') + $(if (-not $Staged) { '-All' }) }
     @{ Name = 'text'; When = '.'; Run = @('tools/check_text.py') + $(if ($Staged) { '--staged' })
        Next = 'Mend the line it names. A page or file that moved: git grep its name.' }
     @{ Name = 'ratchet'; When = '\.(h|hpp|inc|cpp|c|cs|js|css|py|ps1|rs|hlsl)$|^docs/LEVERS\.md$'; Run = @('tools/ratchet.py') + $(if ($Staged) { '--staged' })
@@ -76,7 +75,7 @@ foreach ($r in $failed) {
     if ($lines.Count -gt 40) { $lines = @($lines | Where-Object { $_ -match 'FAIL|PROBLEM|WORSE|error' }) + @($lines | Select-Object -Last 10) }
     $lines | Select-Object -First 40 | ForEach-Object { Write-Host "  $_" }
     if ($lines.Count -gt 40) { Write-Host "  ... $($lines.Count - 40) more lines: run it alone" }
-    Write-Host "  -> $($r.Next)"
+    if ($r.Next) { Write-Host "  -> $($r.Next)" }
 }
 if ($failed.Count) { exit 1 }
 if ($Staged) { Write-Host "check: $($results.Count) passed" }

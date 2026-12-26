@@ -126,6 +126,12 @@ struct D3D12SwapchainHistory::Impl {
     // DCS VR Control (0008): see initialize_in_place.
     bool in_place{};
     D3D12SwapchainHistory::ReadRetiredHook read_retired_hook;
+    // Of this window (synthesis_busy result=4, bridge_flight_logger.hpp): the reads in place, those of them queued
+    // behind an unfinished one, and when it began.
+    std::uint64_t window_reads{};
+    std::uint64_t window_reads_behind{};
+    std::uint64_t window_began_ms{};
+    bool reads_behind_said{};
     std::uint64_t next_serial{1};
     std::uint64_t next_fence_value{1};
     std::uint64_t next_lease_serial{1};
@@ -624,6 +630,30 @@ struct D3D12SwapchainHistory::Impl {
         has_pending_capture = false;
     }
 
+    // Said at once the first time, then every 10 s while it happens.
+    void count_in_place_read(bool behind) noexcept {
+        if (!bridge_flight_logger().enabled()) {
+            return;
+        }
+        const std::uint64_t now = GetTickCount64();
+        if (window_reads == 0) {
+            window_began_ms = now;
+        }
+        ++window_reads;
+        window_reads_behind += behind ? 1U : 0U;
+        const std::uint64_t window_ms = now - window_began_ms;
+        if (window_ms < 10000U && (reads_behind_said || !behind)) {
+            return;
+        }
+        if (window_reads_behind != 0) {
+            reads_behind_said = true;
+            bridge_flight_logger().event(BridgeFlightOperation::synthesis_busy, 4,
+                window_reads_behind, window_reads, window_ms);
+        }
+        window_reads = 0;
+        window_reads_behind = 0;
+    }
+
     [[nodiscard]] HRESULT acquire_consumer(
         const D3D12HistoryCaptureTicket& requested_ticket,
         D3D12HistoryConsumerLease* output_lease,
@@ -654,17 +684,26 @@ struct D3D12SwapchainHistory::Impl {
             slot.active_lease_serial != 0 || slot.resource == nullptr || producer_fence == nullptr) {
             return HRESULT_FROM_WIN32(ERROR_BUSY);
         }
+        bool unfinished = false;
         if (slot.consumer_fence_value != 0) {
             const HRESULT consumer_status =
                 fence_status(slot.consumer_fence.Get(), slot.consumer_fence_value);
-            if (consumer_status == S_FALSE) {
-                return HRESULT_FROM_WIN32(ERROR_BUSY);
-            }
             if (FAILED(consumer_status)) {
                 return consumer_status;
             }
-            slot.consumer_fence.Reset();
-            slot.consumer_fence_value = 0;
+            unfinished = consumer_status == S_FALSE;
+            // In place the GPU orders the two reads: the application's write between them waited for the first, and
+            // the new read waits for that write. The first stays known until the new one is retired.
+            if (unfinished && !in_place) {
+                return HRESULT_FROM_WIN32(ERROR_BUSY);
+            }
+            if (!unfinished) {
+                slot.consumer_fence.Reset();
+                slot.consumer_fence_value = 0;
+            }
+        }
+        if (in_place) {
+            count_in_place_read(unfinished);
         }
 
         const std::uint64_t lease_serial = next_lease_serial++;
@@ -690,7 +729,7 @@ struct D3D12SwapchainHistory::Impl {
         }
         const HistorySlot& slot = slots[requested_ticket.slot];
         if (!slot.valid || !matching_ticket(slot.ticket, requested_ticket) ||
-            slot.active_lease_serial != 0 ||
+            slot.active_lease_serial != 0 || in_place ||
             fence_status(slot.consumer_fence.Get(), slot.consumer_fence_value) != S_FALSE) {
             return S_OK;
         }

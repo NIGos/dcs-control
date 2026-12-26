@@ -2239,6 +2239,193 @@ void test_in_place_history_matches_copies(
               << ")\n";
 }
 
+[[nodiscard]] ComPtr<ID3D12Resource> create_shared_source(D3D12WarpFixture& fixture) {
+    const D3D12_HEAP_PROPERTIES properties = heap_properties(D3D12_HEAP_TYPE_DEFAULT);
+    D3D12_RESOURCE_DESC description = stereo_texture_description();
+    description.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS;
+    ComPtr<ID3D12Resource> texture;
+    require_hresult(
+        fixture.device()->CreateCommittedResource(&properties, D3D12_HEAP_FLAG_NONE, &description,
+            D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(texture.GetAddressOf())),
+        "ID3D12Device::CreateCommittedResource(shared source)");
+    return texture;
+}
+
+// A source read in place comes round again while its last read is still on the GPU: the application's write of it
+// waited for that read on the GPU, so the new read is given at once. The old read stays known until the new one is
+// retired: a cancelled lease changes nothing for wait_for_idle.
+void test_in_place_read_behind_an_unfinished_one(D3D12WarpFixture& fixture) {
+    const ComPtr<ID3D12Resource> source = create_shared_source(fixture);
+    ID3D12Resource* const source_pointer = source.Get();
+    xrfg::D3D12SwapchainHistory history;
+    require(operation_succeeded(history.initialize_in_place(fixture.device(), fixture.queue(),
+                std::span<ID3D12Resource* const>(&source_pointer, 1), D3D12_RESOURCE_STATE_COMMON)),
+        "in-place order: history");
+    ComPtr<ID3D12Fence> read;
+    require_hresult(fixture.device()->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(read.GetAddressOf())),
+        "ID3D12Device::CreateFence(in-place order)");
+    xrfg::D3D12HistoryCaptureTicket ticket{};
+    const auto take = [&] {
+        require(operation_succeeded(history.capture(0, &ticket)) && operation_succeeded(history.commit(ticket)),
+            "in-place order: capture");
+    };
+    take();
+    CaptureResources held = acquire_capture_for_inspection(history, ticket);
+    require(operation_succeeded(history.retire_consumer(held.lease, read.Get(), 7)), "in-place order: first read");
+    take();
+    ComPtr<ID3D12Fence> pending;
+    std::uint64_t pending_value = 0;
+    require(history.pending_consumer(ticket, pending.GetAddressOf(), &pending_value) == S_OK && pending == nullptr,
+        "in-place order: nothing to wait for on the CPU");
+    held = acquire_capture_for_inspection(history, ticket);
+    history.cancel_consumer(held.lease);
+    require(read->GetCompletedValue() == 0, "in-place order: the first read is still open");
+    std::thread finish([&read] {
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        static_cast<void>(read->Signal(7));
+    });
+    const HRESULT idle = history.wait_for_idle();
+    const std::uint64_t completed = read->GetCompletedValue();
+    finish.join();
+    require(operation_succeeded(idle) && completed == 7, "in-place order: idle waits for the first read");
+    held = acquire_capture_for_inspection(history, ticket);
+    require(operation_succeeded(history.retire_consumer(held.lease, read.Get(), 9)) &&
+                operation_succeeded(read->Signal(9)) && operation_succeeded(history.wait_for_idle()),
+        "in-place order: the new read takes the old one's place");
+}
+
+// The same with a GPU that is behind: DCS's writes, the reads and the pairs are all queued while the synthesis queue
+// is held, on the waits the D3D11 bridge queues (the next write of a source waits for its last read, the pair for
+// that write). Every pair is made at once and every picture is the one made with the GPU idle between the frames.
+void test_in_place_history_on_a_slow_queue(
+    D3D12WarpFixture& fixture,
+    xrfg::D3D12OpticalFlowBackend backend = xrfg::D3D12OpticalFlowBackend::fidelity_fx) {
+    constexpr std::uint32_t kRing = 3;
+    constexpr std::uint32_t kFrames = 7; // a prime, then two rounds of three pairs
+    std::array<ComPtr<ID3D12Resource>, kFrames> rendered;
+    std::array<StereoPattern, kFrames> frames;
+    for (std::uint32_t frame = 0; frame < kFrames; ++frame) {
+        frames[frame] = translated_motion_pattern(kWidth, kHeight,
+            {static_cast<int>(frame % 4U), static_cast<int>((frame * 2U) % 5U)});
+        rendered[frame] = create_shared_source(fixture);
+        upload_pattern(fixture, rendered[frame].Get(), frames[frame], true);
+    }
+    std::array<std::vector<StereoPattern>, 2> pictures; // 0: idle between the frames, 1: held
+    std::uint32_t behind = 0;
+    for (std::size_t run = 0; run < pictures.size(); ++run) {
+        const bool slow = run == 1;
+        D3D12_COMMAND_QUEUE_DESC queue_description{};
+        queue_description.Type = D3D12_COMMAND_LIST_TYPE_DIRECT;
+        queue_description.Priority = D3D12_COMMAND_QUEUE_PRIORITY_HIGH; // as the layer's
+        ComPtr<ID3D12CommandQueue> queue;
+        require_hresult(fixture.device()->CreateCommandQueue(&queue_description,
+                            IID_PPV_ARGS(queue.GetAddressOf())),
+            "slow queue: synthesis queue");
+        std::array<ComPtr<ID3D12Resource>, kRing> sources, current, synthetic;
+        std::array<ID3D12Resource*, kRing> source_pointers{}, current_pointers{}, synthetic_pointers{};
+        for (std::uint32_t index = 0; index < kRing; ++index) {
+            sources[index] = create_shared_source(fixture);
+            current[index] = create_source_texture(fixture);
+            synthetic[index] = create_source_texture(fixture);
+            source_pointers[index] = sources[index].Get();
+            current_pointers[index] = current[index].Get();
+            synthetic_pointers[index] = synthetic[index].Get();
+        }
+        auto history = std::make_shared<xrfg::D3D12SwapchainHistory>();
+        require(operation_succeeded(history->initialize_in_place(fixture.device(), fixture.queue(),
+                    std::span<ID3D12Resource* const>(source_pointers), D3D12_RESOURCE_STATE_COMMON)),
+            "slow queue: history");
+        struct Read {
+            ComPtr<ID3D12Fence> fence;
+            std::uint64_t value{};
+        };
+        std::array<Read, kRing> last_read;
+        history->set_read_retired_hook([&](std::uint32_t source, ID3D12Fence* fence, std::uint64_t value) {
+            last_read[source].fence = fence;
+            last_read[source].value = value;
+        });
+        xrfg::D3D12FrameSynthesizer synthesizer;
+        require(operation_succeeded(synthesizer.initialize(fixture.device(), queue.Get(), history,
+                    std::span<ID3D12Resource* const>(current_pointers),
+                    std::span<ID3D12Resource* const>(synthetic_pointers), kFormat,
+                    D3D12_RESOURCE_STATE_RENDER_TARGET, backend)),
+            "slow queue: synthesizer");
+        const ReprojectionViews views = make_reprojection_views();
+        ComPtr<ID3D12Fence> gate;
+        require_hresult(fixture.device()->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(gate.GetAddressOf())),
+            "ID3D12Device::CreateFence(slow queue)");
+        std::array<ComPtr<ID3D12CommandAllocator>, kFrames> allocators;
+        std::array<ComPtr<ID3D12GraphicsCommandList>, kFrames> lists;
+        xrfg::D3D12FrameSynthesisTicket ticket{};
+        const auto land = [&] { // wait_for_idle would drop the frame the next pair starts from
+            require(operation_succeeded(synthesizer.wait_for_previous_submission(10'000)), "slow queue: idle");
+        };
+        const auto show = [&](std::uint32_t frame) {
+            const std::uint32_t source = frame % kRing;
+            // The application's write of the source, as D3D11BridgeSwapchain::before_write queues it.
+            const Read& read = last_read[source];
+            const bool unfinished = read.fence != nullptr && read.fence->GetCompletedValue() < read.value;
+            if (read.fence != nullptr) {
+                require_hresult(fixture.queue()->Wait(read.fence.Get(), read.value), "slow queue: the write waits");
+            }
+            require_hresult(fixture.device()->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT,
+                                IID_PPV_ARGS(allocators[frame].ReleaseAndGetAddressOf())),
+                "slow queue: allocator");
+            require_hresult(fixture.device()->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT,
+                                allocators[frame].Get(), nullptr,
+                                IID_PPV_ARGS(lists[frame].ReleaseAndGetAddressOf())),
+                "slow queue: list");
+            lists[frame]->CopyResource(sources[source].Get(), rendered[frame].Get());
+            require_hresult(lists[frame]->Close(), "slow queue: close");
+            ID3D12CommandList* const list = lists[frame].Get();
+            fixture.queue()->ExecuteCommandLists(1, &list);
+            xrfg::D3D12HistoryCaptureTicket capture{};
+            require(operation_succeeded(history->capture(source, &capture)) &&
+                        operation_succeeded(history->commit(capture)),
+                "slow queue: capture");
+            const HRESULT result = frame == 0
+                ? synthesizer.submit_prime(capture, views, 0, &ticket)
+                : synthesizer.submit_pair(capture, views, views, source, source, &ticket);
+            if (slow && frame != 0) {
+                require(gate->GetCompletedValue() < (frame + kRing - 1U) / kRing, "slow queue: the GPU is held");
+                behind += unfinished ? 1U : 0U;
+            }
+            require(operation_succeeded(result),
+                "slow queue: frame " + std::to_string(frame) + (slow ? " held" : "") +
+                    (unfinished ? ", its source's last read unfinished," : "") + " was refused");
+            if (!slow) {
+                land();
+            }
+        };
+        show(0);
+        land();
+        for (std::uint32_t round = 1; round <= (kFrames - 1U) / kRing; ++round) {
+            if (slow) {
+                require_hresult(queue->Wait(gate.Get(), round), "slow queue: hold");
+            }
+            for (std::uint32_t index = 0; index < kRing; ++index) {
+                show((round - 1U) * kRing + 1U + index);
+            }
+            require_hresult(gate->Signal(round), "slow queue: release");
+            land();
+            for (std::uint32_t index = 0; index < kRing; ++index) {
+                const std::uint32_t frame = (round - 1U) * kRing + 1U + index;
+                pictures[run].push_back(readback_pattern(
+                    fixture, current[frame % kRing].Get(), D3D12_RESOURCE_STATE_RENDER_TARGET));
+                require(pictures[run].back() == frames[frame], "slow queue: a real frame is not its own picture");
+                pictures[run].push_back(readback_pattern(
+                    fixture, synthetic[frame % kRing].Get(), D3D12_RESOURCE_STATE_RENDER_TARGET));
+            }
+        }
+        require(operation_succeeded(synthesizer.wait_for_idle()), "slow queue: the end");
+    }
+    require(behind == 2, "slow queue: the case did not come up once a round");
+    require(pictures[0] == pictures[1], "slow queue: a picture differs from the one made without load");
+    std::cout << "in-place history on a slow queue: " << behind << " pairs read behind an unfinished read, "
+              << "every picture the same ("
+              << (backend == xrfg::D3D12OpticalFlowBackend::nvidia ? "NVIDIA" : "FidelityFX") << ")\n";
+}
+
 // DCS Control (0278): `[ofxr] current_in_place`. A prime, two pairs and a pair of
 // a repeated capture, once with current outputs of their own and once with the
 // in-place sources as the current outputs: the synthetics are byte for byte the
@@ -5352,6 +5539,57 @@ void test_smooth_cursor(
     }
 }
 
+// 3X composes both generated images of both eyes in one pass (NVIDIA). With an
+// option that has a pipeline of its own on, the cursor's redraw after the first
+// eye must not leave the plain one bound for the second: away from the cursor
+// both eyes are, byte for byte, what they are without the cursor.
+void test_triple_cursor_keeps_the_option(D3D12WarpFixture& fixture) {
+    xrfg::D3D12NvidiaOpticalFlowOptions plain{};
+    plain.foveated_layers = true;
+    xrfg::D3D12NvidiaOpticalFlowOptions sharp = plain;
+    sharp.fg_quality = xrfg::kFgQualitySharpComposition;
+    CursorScenario with{};
+    with.triple = true;
+    with.yaw = 0.03F;
+    CursorScenario without = with;
+    without.feature = false;
+    const auto run = [&](const xrfg::D3D12NvidiaOpticalFlowOptions& options, const CursorScenario& scenario) {
+        return run_cursor_scenario(fixture, xrfg::D3D12OpticalFlowBackend::nvidia, options, scenario);
+    };
+    const CursorRun cursor = run(sharp, with);
+    const CursorRun none = run(sharp, without);
+    const CursorRun without_option = run(plain, without);
+    require(cursor.stats.drawn == 1, "3X cursor with an option: the cursor was not redrawn");
+    // Bytes that differ away from the cursor's places in the two frames.
+    const auto differing = [&](const CursorRun& a, const CursorRun& b, UINT output, UINT eye) {
+        constexpr int kReach = 48;
+        const CursorPosition from = with.previous[eye];
+        std::size_t count = 0;
+        for (int y = 0; y < static_cast<int>(kCursorHeight); ++y)
+            for (int x = 0; x < static_cast<int>(kCursorWidth); ++x) {
+                if (x >= from[0] - kReach && x < from[0] + with.motion[0] + 32 + kReach &&
+                    y >= from[1] - kReach && y < from[1] + with.motion[1] + 32 + kReach) continue;
+                const std::size_t at = (static_cast<std::size_t>(y) * kCursorWidth + static_cast<std::size_t>(x)) *
+                    kBytesPerPixel;
+                for (std::size_t channel = 0; channel < kBytesPerPixel; ++channel)
+                    count += a.synthetic[output][eye][at + channel] != b.synthetic[output][eye][at + channel];
+            }
+        return count;
+    };
+    std::array<std::array<std::size_t, kEyeCount>, 2> wrong{};
+    for (UINT output = 0; output < 2U; ++output)
+        for (UINT eye = 0; eye < kEyeCount; ++eye) {
+            wrong[output][eye] = differing(cursor, none, output, eye);
+            const std::size_t option = differing(none, without_option, output, eye);
+            std::cout << "3X cursor with sharp_composition: output " << output << " eye " << eye << ": "
+                      << wrong[output][eye] << " bytes away from the cursor not as without it (the option changes "
+                      << option << ")\n";
+            require(option > 100, "3X cursor with an option: the option changes nothing here, this proves nothing");
+        }
+    require(wrong == std::array<std::array<std::size_t, kEyeCount>, 2>{},
+        "3X cursor with an option: an eye was composed without the option");
+}
+
 // DCS Control (0082): `[ofxr] cursor_follow_mouse`. A flight's case: the cursor
 // leaves the tracking window in one frame (the mouse jumped) while something
 // that looks like it stands still inside the window (there a HUD's symbols,
@@ -5497,6 +5735,126 @@ void test_cursor_reacquire(D3D12WarpFixture& fixture) {
     require(with.second >= 6U, "cursor reacquire: with the key the cursor was not found again after the jump");
     require(with.first.tracked > 0U, "cursor reacquire: accepted pairs are not tracked from");
     std::cout << "smooth cursor reacquire after a refused pair passed\n";
+}
+
+// With `cursor_follow_mouse`, a cursor whose believed place went out of date is
+// found by the first pairs that hold it in both frames:
+//  - after a gap: two pairs, then frames that are only primed while the mouse
+//    carries the cursor 200 pixels away, then pairs again: the first is drawn;
+//  - on images whose field of view follows the gaze: the view steps by 150
+//    pixels at a frame that does not show the cursor. The pair into that frame
+//    and the one out of it cannot be drawn, the next one is.
+void test_cursor_belief_out_of_date(D3D12WarpFixture& fixture) {
+    constexpr UINT kWidth = 640, kHeight = 480;
+    struct Frame {
+        CursorPosition mouse{}; // the cursor's place, in the first frame's image
+        bool pair{true};
+        bool shown{true};
+        int view_shift{}; // the image's left edge, in pixels right of the first frame's
+    };
+    const Sprite sprite = make_sprite(xrfg::built_in_arrow_template());
+    // The pairs drawn after each frame.
+    const auto run = [&](const char* name, const std::vector<Frame>& frames, bool gaze) {
+        std::vector<ComPtr<ID3D12Resource>> sources;
+        std::vector<ID3D12Resource*> source_pointers;
+        for (const Frame& frame : frames) {
+            StereoPattern image;
+            for (UINT eye = 0; eye < kEyeCount; ++eye) {
+                image[eye].resize(static_cast<std::size_t>(kWidth) * kHeight * kBytesPerPixel);
+                for (UINT y = 0; y < kHeight; ++y)
+                    for (UINT x = 0; x < kWidth; ++x) {
+                        const RgbaBytes texel = cursor_background_texel(
+                            (x + static_cast<UINT>(frame.view_shift)) % kCursorWidth, y % kCursorHeight, eye);
+                        std::copy(texel.begin(), texel.end(), image[eye].begin() +
+                            static_cast<std::ptrdiff_t>((static_cast<std::size_t>(y) * kWidth + x) * kBytesPerPixel));
+                    }
+            }
+            if (frame.shown)
+                draw_cursor_into(&image, kWidth, kHeight,
+                    CursorPosition{frame.mouse[0] - frame.view_shift, frame.mouse[1]}, sprite);
+            sources.push_back(create_source_texture(fixture, kWidth, kHeight));
+            upload_pattern(fixture, sources.back().Get(), image);
+            source_pointers.push_back(sources.back().Get());
+        }
+        std::array<ComPtr<ID3D12Resource>, 2> currents;
+        std::array<ComPtr<ID3D12Resource>, 2> synthetics;
+        for (auto& texture : currents) texture = create_source_texture(fixture, kWidth, kHeight);
+        for (auto& texture : synthetics) texture = create_source_texture(fixture, kWidth, kHeight);
+        std::array<ID3D12Resource*, 2> current_pointers{currents[0].Get(), currents[1].Get()};
+        std::array<ID3D12Resource*, 2> synthetic_pointers{synthetics[0].Get(), synthetics[1].Get()};
+        auto history = std::make_shared<xrfg::D3D12SwapchainHistory>();
+        require_hresult(history->initialize(fixture.device(), fixture.queue(),
+            std::span<ID3D12Resource* const>(source_pointers.data(), source_pointers.size()),
+            D3D12_RESOURCE_STATE_RENDER_TARGET), "cursor belief: history");
+        xrfg::D3D12NvidiaOpticalFlowOptions flow{};
+        flow.foveated_layers = gaze; // places by their tangents (kCursorFlagFoveatedFocus)
+        xrfg::D3D12FrameSynthesizer synthesizer;
+        require_hresult(synthesizer.initialize(fixture.device(), fixture.queue(), history,
+            std::span<ID3D12Resource* const>(current_pointers.data(), current_pointers.size()),
+            std::span<ID3D12Resource* const>(synthetic_pointers.data(), synthetic_pointers.size()),
+            kFormat, D3D12_RESOURCE_STATE_RENDER_TARGET, xrfg::D3D12OpticalFlowBackend::fidelity_fx, flow),
+            "cursor belief: synthesizer");
+        xrfg::D3D12SmoothCursorOptions options{};
+        options.enabled = true;
+        options.templates.push_back(xrfg::built_in_arrow_template());
+        options.follow_mouse = true;
+        require(synthesizer.set_smooth_cursor(options) == S_OK, "cursor belief: set_smooth_cursor");
+        const std::shared_ptr<xrfg::D3D12FoveatedLink> link =
+            gaze ? std::make_shared<xrfg::D3D12FoveatedLink>() : nullptr;
+        std::vector<std::uint64_t> drawn;
+        xrfg::D3D12SmoothCursorStats stats{};
+        for (std::size_t index = 0; index < frames.size(); ++index) {
+            const Frame& frame = frames[index];
+            ReprojectionViews views = make_reprojection_views();
+            for (UINT eye = 0; eye < kEyeCount; ++eye) {
+                views[eye].image_rect = xrfg::D3D12ImageRect{0, 0, kWidth, kHeight};
+                const float left = std::tan(views[eye].fov.angle_left);
+                const float right = std::tan(views[eye].fov.angle_right);
+                const float shift = (right - left) * static_cast<float>(frame.view_shift) / static_cast<float>(kWidth);
+                if (frame.view_shift != 0) {
+                    views[eye].fov.angle_left = std::atan(left + shift);
+                    views[eye].fov.angle_right = std::atan(right + shift);
+                }
+            }
+            if (gaze) synthesizer.set_foveated_link(link, true, 1000U * (index + 1U));
+            synthesizer.note_cursor_position(frame.mouse[0], frame.mouse[1], 300'000U + index * 11U);
+            xrfg::D3D12HistoryCaptureTicket capture{};
+            xrfg::D3D12FrameSynthesisTicket ticket{};
+            require_hresult(history->capture(static_cast<std::uint32_t>(index), &capture), "cursor belief: capture");
+            require_hresult(history->commit(capture), "cursor belief: commit");
+            const UINT output = static_cast<UINT>(index % 2U);
+            if (!frame.pair) // as the layer does before a frame that starts a new history
+                require_hresult(synthesizer.retire_previous(), "cursor belief: retire");
+            require_hresult(frame.pair ? synthesizer.submit_pair(capture, views, views, 0, output, &ticket)
+                                       : synthesizer.submit_prime(capture, views, output, &ticket),
+                (std::string("cursor belief: submission of frame ") + std::to_string(index)).c_str());
+            require_hresult(synthesizer.wait_for_previous_submission(kTestGateMs), "cursor belief: frame-start gate");
+            fixture.drain_queue(60'000);
+            require_hresult(synthesizer.smooth_cursor_stats(&stats), "cursor belief: stats");
+            drawn.push_back(stats.drawn);
+        }
+        require_hresult(synthesizer.wait_for_idle(), "cursor belief: idle");
+        require_hresult(history->invalidate(), "cursor belief: history invalidate");
+        std::cout << "cursor belief, " << name << ": pairs drawn after each frame:";
+        for (const std::uint64_t value : drawn) std::cout << ' ' << value;
+        std::cout << " (of " << stats.pairs << "; not found " << stats.not_found << ", jump " << stats.jump << ")\n";
+        return drawn;
+    };
+    std::vector<Frame> gap;
+    for (int frame = 0; frame < 9; ++frame) {
+        const int primed = std::clamp(frame - 2, 0, 3); // of frames 3, 4 and 5
+        gap.push_back({{140 + frame * 8 + primed * 64, 200 + frame * 4}, frame != 0 && (frame < 3 || frame > 5)});
+    }
+    const std::vector<std::uint64_t> after_gap = run("a gap", gap, false);
+    std::vector<Frame> gaze;
+    for (int frame = 0; frame < 8; ++frame)
+        gaze.push_back({{240 + frame * 8, 200 + frame * 4}, frame != 0, frame != 3, frame < 3 ? 0 : 150});
+    const std::vector<std::uint64_t> after_gaze = run("a gaze step", gaze, true);
+    require(after_gap[2] == 2U && after_gaze[2] == 2U, "cursor belief: the first two pairs were not drawn");
+    require(after_gap[6] == 3U, "cursor belief: the first pair after a gap was searched at the old place");
+    require(after_gap.back() == 5U, "cursor belief: a later pair after the gap was not drawn");
+    require(after_gaze[5] == 3U, "cursor belief: a gaze step left the search at the old image's place");
+    require(after_gaze.back() == 5U, "cursor belief: a later pair after the gaze step was not drawn");
 }
 
 // DCS Control (0082): XRFG_TEST_CURSOR_REPLAY=<folder>, with
@@ -7389,6 +7747,7 @@ int main() {
         // alone, and its GPU cost on hardware.
         if (GetEnvironmentVariableA("XRFG_TEST_NVIDIA_CURSOR", nullptr, 0)) {
             D3D12WarpFixture nvidia_fixture(true);
+            test_triple_cursor_keeps_the_option(nvidia_fixture);
             test_smooth_cursor(nvidia_fixture, xrfg::D3D12OpticalFlowBackend::nvidia);
             test_single_eye_nvidia_timing(nvidia_fixture); // DCS VR Control (0012)
             xrfg::D3D12NvidiaOpticalFlowOptions full_bidirectional{};
@@ -7453,6 +7812,24 @@ int main() {
             std::cout << "D3D12 live rebuild tests passed\n";
             return 0;
         }
+        // The history read in place alone.
+        if (GetEnvironmentVariableA("XRFG_TEST_IN_PLACE", nullptr, 0)) {
+            test_in_place_history_matches_copies(fixture);
+            test_in_place_read_behind_an_unfinished_one(fixture);
+            test_in_place_history_on_a_slow_queue(fixture);
+            test_current_in_place(fixture);
+            fixture.require_no_debug_errors();
+            std::cout << "D3D12 in-place history tests passed\n";
+            return 0;
+        }
+        // The smooth cursor's detection alone.
+        if (GetEnvironmentVariableA("XRFG_TEST_CURSOR_DETECTION", nullptr, 0)) {
+            test_cursor_reacquire(fixture);
+            test_cursor_belief_out_of_date(fixture);
+            fixture.require_no_debug_errors();
+            std::cout << "D3D12 cursor detection tests passed\n";
+            return 0;
+        }
         test_stereo_capture_ring(fixture);
         test_capture_is_async_and_consumer_fence_blocks_reuse(fixture);
         test_pending_consumer(fixture); // DCS Control (0264)
@@ -7460,12 +7837,15 @@ int main() {
         test_depth_private_history_allows_shader_resource_views(fixture);
         test_rolling_frame_synthesizer(fixture);
         test_in_place_history_matches_copies(fixture); // DCS VR Control (0008)
+        test_in_place_read_behind_an_unfinished_one(fixture);
+        test_in_place_history_on_a_slow_queue(fixture);
         test_current_in_place(fixture); // DCS Control (0278)
         test_visibility_mask_draws_only_the_visible_area(fixture); // 0008
         test_cockpit_mask_composition(fixture); // DCS Control (0031)
         test_cockpit_mask_pupil_relabel(fixture); // DCS Control (0132)
         test_cockpit_depth_composition(fixture); // DCS Control (0035)
         test_focus_edge_band(fixture); // DCS Control (0034)
+        test_bare_views(fixture);
         test_synthesis_on_a_dedicated_queue(fixture);
         test_reconfigure_keeps_fence_values_in_flight(fixture); // DCS Control (0288)
         test_double_wide_single_slice_views(fixture);
@@ -7477,6 +7857,7 @@ int main() {
         test_cursor_template_decoding(); // DCS VR Control (0010)
         test_smooth_cursor(fixture); // 0010
         test_cursor_reacquire(fixture); // DCS Control (0082)
+        test_cursor_belief_out_of_date(fixture);
         test_cursor_replay(fixture); // optional: XRFG_TEST_CURSOR_REPLAY
         test_submission_backpressure_and_recovery(
             fixture,
@@ -7542,6 +7923,9 @@ int main() {
             test_in_place_history_matches_copies(
                 nvidia_fixture,
                 xrfg::D3D12OpticalFlowBackend::nvidia);
+            test_in_place_history_on_a_slow_queue(
+                nvidia_fixture,
+                xrfg::D3D12OpticalFlowBackend::nvidia);
             test_visibility_mask_draws_only_the_visible_area(
                 nvidia_fixture,
                 xrfg::D3D12OpticalFlowBackend::nvidia);
@@ -7577,6 +7961,7 @@ int main() {
                 nvidia_fixture,
                 xrfg::D3D12OpticalFlowBackend::nvidia,
                 nvidia_options);
+            test_triple_cursor_keeps_the_option(nvidia_fixture);
             test_submission_backpressure_and_recovery(
                 nvidia_fixture,
                 xrfg::D3D12OpticalFlowBackend::nvidia,
