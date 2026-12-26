@@ -3076,6 +3076,7 @@ void test_hud_two_layers(Gpu& gpu) {
     test_hud_helmet_by_tangents(gpu);
     test_hud_layer_synthesis(gpu);
     test_hud_bare_views(gpu);
+    test_hud_crew_menu(gpu);
 }
 
 // DCS Control (0230): the helmet symbology head-locked on the headset

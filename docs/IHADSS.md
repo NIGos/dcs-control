@@ -109,7 +109,8 @@ frame generation took both focus images for the finished picture of the whole le
 went into the generated focus images as well, shrunk to the focus area, and moved with it. The IHADSS does not show this:
 DCS draws it for the right eye alone. Mended by 0d9b5fc6 (every image gets the symbols of its own view); bundled Quad Views
 and plain stereo never had it. Tests on WARP: the engine's "crew menu" cases (the IHADSS and a menu in one view, the menu
-in the focus and beside it, Sharp HUD switched in flight).
+in the focus and beside it, Sharp HUD switched in flight), and frame generation's `test_hud_crew_menu`, which also shows the
+second menu when the mend is left out.
 
 DcsQvCull.log counts them: `helmet symbols and crew menus after the tone map: frames taken by view: left eye ...; runs
 taken ..., seen but not taken ... (reasons)`. The line is missing while the aircraft draws none. A "left eye" count that
