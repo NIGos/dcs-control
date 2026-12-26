@@ -113,7 +113,8 @@ internal sealed partial class WebBridge(ControlService service, Window? owner = 
             // Off the UI thread (it hashes dxgi.dll, reads the applied record and probes the headset); the fields it reads
             // only change under the command lock, held until it returns. The keyboard layout is the UI thread's.
             var keys = NeuralHotkeys.DcsDefaultsForCurrentLayout();
-            return Reply(id, await Task.Run(() => State(keys)));
+            var keyNames = NeuralHotkeys.LayoutNames();
+            return Reply(id, await Task.Run(() => State(keys, keyNames)));
         }
         // An error before the id was read (a request too large, for example) still answers the page's request, so it
         // never stays busy.

@@ -733,6 +733,8 @@ window.runWebSmoke = async function(userGuide) {
       press(75,'cw'); check('Any combination with the Windows key is refused',nrKey.classList.contains('capturing') && $('keynote-neuralToggleKey').textContent.includes('Windows key cannot') && ui.profile.neuralToggleKey === before);
       for (const code of [0,255,229]) { press(code,'c'); check('A key without a usable key code is refused ('+code+')',nrKey.classList.contains('capturing') && $('keynote-neuralToggleKey').textContent.includes('no usable key code') && ui.profile.neuralToggleKey === before); }
       press(27); check('Esc cancels and keeps the key',!nrKey.classList.contains('capturing') && ui.profile.neuralToggleKey === before);
+      { const names = ui.state.keyNames; const own = ui.keyLabel([188,3]) === 'Ctrl+Alt+'+names[188]; ui.state.keyNames = {186:'È'}; const italian = ui.keyLabel([186,3]) === 'Ctrl+Alt+È' && ui.keyLabel([123,5]) === 'Ctrl+Shift+F12'; ui.state.keyNames = names;
+        check('A key is named as the pilot\'s own keyboard prints it',own && italian); }
       nrKey.click(); press(75,'ca'); check('Ctrl+Alt+K is recorded as virtual-key:modifiers',!nrKey.classList.contains('capturing') && ui.profile.neuralToggleKey === '75:3' && nrKey.textContent === 'Ctrl+Alt+K' && $('keynote-neuralToggleKey').textContent === 'Works while DCS is in front.');
       diagKey.click(); press(75,'ca');
       check('The other in-flight key cannot take the same combination',diagKey.classList.contains('capturing') && $('keynote-diagnosticOverlayKey').textContent.includes('already the DLSS 5 key') && ui.profile.diagnosticOverlayKey !== '75:3');

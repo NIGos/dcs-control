@@ -53,7 +53,7 @@ internal sealed partial class WebBridge
         else if (_profile.KeepDcsLauncher && LaunchSafety.LauncherRestartUnknown) issues.Insert(0, new("dcs-launcher", IssueSeverity.Warning, LaunchSafety.LauncherUnknownMessage));
         return issues;
     }
-    private object State(IReadOnlySet<string> dcsDefaultKeys)
+    private object State(IReadOnlySet<string> dcsDefaultKeys, IReadOnlyDictionary<int, string> keyNames)
     {
         var originals = service.Originals.Status();
         // DCS Control's files the record does not list (the record was lost): listed and removed like the others.
@@ -79,7 +79,7 @@ internal sealed partial class WebBridge
             appliedDraft = applied?.Profile is not null ? JsonData.ProfileNode(ProfileMigrations.Shown(applied)) : null, appliedDcs = applied?.Executable, appliedOptions = applied?.OptionsPath, foveaChanged = FoveaChanged(applied), updateNotInstalled = service.UpdateNotInstalled(applied, CurrentInventory with { DcsRunning = dcsNow }), dcsRunning = dcsNow, launchNotice = LaunchNoticeNow(dcsNow), dcsStuck = DcsStuckLast(dcsNow), dcsStuckIds = DcsStuckIds(DcsStuckLast(dcsNow)), vramLine = dcsNow ? null : _vramLine,
             // The settings Live mode writes while DCS runs (LiveSettings): the page tags them.
             liveFields = LiveSettings.AvailableFields(applied?.Profile, applied?.Journal, CurrentInventory.DcsSettings), livePartly = LiveSettings.PartlyFields(applied?.Profile),
-            savedRuntime = SavedRuntimeView(), retainedRuntime = RetainedRuntime(), sboysReady = _sboys is not null, launcherBlocked, launcherUnknown = LaunchSafety.LauncherRestartUnknown, dcsDefaultKeys, readiness,
+            savedRuntime = SavedRuntimeView(), retainedRuntime = RetainedRuntime(), sboysReady = _sboys is not null, launcherBlocked, launcherUnknown = LaunchSafety.LauncherRestartUnknown, dcsDefaultKeys, keyNames, readiness,
             // 3D headphone audio: the pilot's own HRTF sets (the generic one is always there), and whether this build has
             // the pupil shift layer that publishes the head pose.
             // The SOFA converter (DcsVr.Cli hrtf-convert, out of process) ships with every build: nothing is probed here.
