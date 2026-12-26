@@ -109,6 +109,7 @@ DcsVr.Tests.AudioLibraryTests.Register();
 DcsVr.Tests.E2eTests.Register();
 DcsVr.Tests.LiveTests.Register();
 DcsVr.Tests.LiveComponentTests.Register();
+DcsVr.Tests.ClearEdgesTests.Register();
 // A file of tests that no line above registers compiles and never runs: every class with a Register() has a test here.
 static Type FileClass(Type type) => type.DeclaringType is { } outer ? FileClass(outer) : type;
 var registered = tests.Select(t => FileClass(t.Test.Method.DeclaringType!)).ToHashSet();

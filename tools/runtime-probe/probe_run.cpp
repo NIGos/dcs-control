@@ -9,8 +9,10 @@
 //   probe_run <outdir> --quad --layer <manifest.json|dll> [--layer ...] [--quick] [--format 28|29]
 //             [--motion | --motion-only] [--motion-phases M] [--motion-frames N] [--motion-grabs G] [--motion-warmup F]
 //             [--motion-pattern lattice|scene] [--motion-diag] [--motion-seed S] [--motion-fg 1|2|3]
+// Edge mode (EDGE.md): a picture both wider than the display and turned.
+//   probe_run <outdir> --edge [--quick] [--wait <seconds>] [--compositor <process>]
 // Exit codes: 0 done, 2 runtime or session failure, 3 headset not tracked (the compositor shows no app then), 4 no mirror,
-// 5 the runtime refused the session (start the probe again).
+// 5 the runtime refused the session (start the probe again), 6 edge mode: the headset's display sleeps.
 #define XR_USE_PLATFORM_WIN32
 #define XR_USE_GRAPHICS_API_D3D11
 #define XR_USE_GRAPHICS_API_D3D12
@@ -144,6 +146,8 @@ struct Scene {
 static Scene g_scene; static Chain chA[2], chB[2], chR[2]; static bool g_array = false; static Source srcA[2], srcB[2], srcR[2];
 static Fov g_eyeFov[2]; static bool g_haveFov = false; static uint64_t g_viewFlags = 0; static XrPosef g_eyePose[2];
 static int g_frames = 0, g_endFailures = 0; static double g_lastFps = 0;
+static XrResult g_endError = XR_SUCCESS; static double g_period = 1.0 / 90; // the last xrEndFrame error; seconds a refresh
+static void (*g_afterFrame)() = nullptr;                                     // work of ours after every frame
 
 // Chain mode: the view configuration the session runs with, and the frame function of the four-view submission.
 static XrViewConfigurationType g_viewConfig = XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
@@ -195,6 +199,7 @@ static bool Frame() {
   if (!g_running) { Sleep(20); return true; }
   XrFrameState fst{XR_TYPE_FRAME_STATE}; XrFrameWaitInfo fwi{XR_TYPE_FRAME_WAIT_INFO};
   if (XR_FAILED(xrWaitFrame_(ses, &fwi, &fst))) return false;
+  if (fst.predictedDisplayPeriod > 0) g_period = double(fst.predictedDisplayPeriod) / 1e9;
   XrFrameBeginInfo fbi{XR_TYPE_FRAME_BEGIN_INFO}; if (XR_FAILED(xrBeginFrame_(ses, &fbi))) return false;
   XrCompositionLayerProjectionView va[2], vb[2];
   XrCompositionLayerProjection la{XR_TYPE_COMPOSITION_LAYER_PROJECTION}, lb{XR_TYPE_COMPOSITION_LAYER_PROJECTION};
@@ -231,7 +236,8 @@ static bool Frame() {
     }
   }
   XrFrameEndInfo fei{XR_TYPE_FRAME_END_INFO}; fei.displayTime = fst.predictedDisplayTime; fei.environmentBlendMode = XR_ENVIRONMENT_BLEND_MODE_OPAQUE; fei.layerCount = nl; fei.layers = layers;
-  if (XR_FAILED(xrEndFrame_(ses, &fei))) ++g_endFailures;
+  XrResult ended = xrEndFrame_(ses, &fei); if (XR_FAILED(ended)) { ++g_endFailures; g_endError = ended; }
+  if (g_afterFrame) g_afterFrame();
   ++g_frames;
   static LARGE_INTEGER qf, q0; static int n0 = 0; LARGE_INTEGER q1; if (!qf.QuadPart) { QueryPerformanceFrequency(&qf); QueryPerformanceCounter(&q0); }
   QueryPerformanceCounter(&q1); double dt = double(q1.QuadPart - q0.QuadPart) / qf.QuadPart;
@@ -260,6 +266,7 @@ static bool GrabMirrorOnce(const char* handleKey, Image& out) {
   tex->Release(); return ok;
 }
 // Two grabs some frames apart must agree: the mirror is written at half rate into a ring of two buffers.
+static double g_mirrorStable = 0.002; // share of pixels that may differ between the two
 static bool GrabMirror(bool screen, Image& out, double* unstable) {
   const char* key = screen ? "screen_mirror_handle" : "undistorted_mirror_handle_0";
   for (int attempt = 0; attempt < 4; ++attempt) {
@@ -271,7 +278,7 @@ static bool GrabMirror(bool screen, Image& out, double* unstable) {
     for (size_t i = 0; i < n; i += 7) if (memcmp(&a.px[i * 4], &b.px[i * 4], 3)) ++diff;
     *unstable = double(diff) / double(n / 7);
     out = std::move(b);
-    if (*unstable < 0.002) return true;
+    if (*unstable < g_mirrorStable) return true;
   }
   return !out.px.empty();
 }
@@ -753,17 +760,22 @@ static int QuadRun(const QuadOptions& o) {
   return ok ? 0 : (g_quit ? 2 : 4);
 }
 
+#include "edge_run.h"
+
 int main(int argc, char** argv) {
-  if (argc < 2) { printf("usage: probe_run <outdir> [--runtime <dll>] [--quick] [--d3d12]\n       probe_run <outdir> --quad --layer <manifest.json|dll> [--layer ...] [--quick] [--format 28|29] [--motion|--motion-only] [--motion-phases M] [--motion-frames N] [--motion-grabs G] [--motion-warmup F] [--motion-pattern lattice|scene] [--motion-diag] [--motion-seed S] [--motion-fg 1|2|3]   (see CHAIN.md)\n"); return 2; }
+  if (argc < 2) { printf("usage: probe_run <outdir> [--runtime <dll>] [--quick] [--d3d12]\n       probe_run <outdir> --quad --layer <manifest.json|dll> [--layer ...] [--quick] [--format 28|29] [--motion|--motion-only] [--motion-phases M] [--motion-frames N] [--motion-grabs G] [--motion-warmup F] [--motion-pattern lattice|scene] [--motion-diag] [--motion-seed S] [--motion-fg 1|2|3]   (see CHAIN.md)\n       probe_run <outdir> --edge [--quick] [--wait <seconds>] [--compositor <process>]   (see EDGE.md)\n"); return 2; }
   g_out = argv[1]; CreateDirectoryA(g_out.c_str(), nullptr);
   std::string rtPath = "C:\\Program Files\\Pimax\\Runtime\\PiOpenXR_64.dll"; bool quick = false, allowUntracked = false;
   for (int i = 2; i < argc; ++i) { if (!strcmp(argv[i], "--runtime") && i + 1 < argc) rtPath = argv[++i]; else if (!strcmp(argv[i], "--quick")) quick = true; else if (!strcmp(argv[i], "--d3d12")) g_d3d12 = true; else if (!strcmp(argv[i], "--allow-untracked")) allowUntracked = true; }
   // Chain mode options (a second pass, so the line above stays as it was).
-  QuadOptions qo; std::vector<std::string> layerArgs; int64_t formatArg = 0; bool patternBad = false;
+  QuadOptions qo; std::vector<std::string> layerArgs; int64_t formatArg = 0; bool patternBad = false, edge = false;
   for (int i = 2; i < argc; ++i) {
     auto val = [&](int def) { return i + 1 < argc ? atoi(argv[++i]) : def; };
     if (!strcmp(argv[i], "--layer") && i + 1 < argc) layerArgs.push_back(argv[++i]);
     else if (!strcmp(argv[i], "--runtime")) ++i;
+    else if (!strcmp(argv[i], "--edge")) edge = true;
+    else if (!strcmp(argv[i], "--wait") && i + 1 < argc) g_edgeWait = atoi(argv[++i]);
+    else if (!strcmp(argv[i], "--compositor") && i + 1 < argc) g_compositor = argv[++i];
     else if (!strcmp(argv[i], "--quad")) g_quad = true;
     else if (!strcmp(argv[i], "--motion")) qo.motion = true;
     else if (!strcmp(argv[i], "--motion-only")) qo.motionOnly = true;
@@ -780,6 +792,7 @@ int main(int argc, char** argv) {
   qo.quick = quick; qo.phases = qo.phases < 4 ? 4 : (qo.phases > 64 ? 64 : qo.phases); qo.frames = qo.frames < 1 ? 1 : (qo.frames > 120 ? 120 : qo.frames);
   qo.grabs = qo.grabs < 1 ? 1 : (qo.grabs > 4 ? 4 : qo.grabs); qo.warmup = qo.warmup < 0 ? 0 : qo.warmup;
   g_log = fopen((g_out + "\\probe_run.log").c_str(), "w"); if (!g_log) return 2;
+  if (edge && g_quad) { L("--edge talks to the runtime itself: not with --quad"); return 2; }
   if (g_quad && g_d3d12) { L("--quad is D3D11 only (Quad Views bypasses itself for any other API)"); return 2; }
   if ((qo.motion || qo.motionOnly) && !g_quad) { L("--motion needs --quad"); return 2; }
   if (patternBad) { L("--motion-pattern: lattice or scene"); return 2; }
@@ -812,6 +825,8 @@ int main(int argc, char** argv) {
   // it), and the instance is created through the layers. The application name stays ours, not "DCS World".
   const char* quadExts[] = {"XR_KHR_D3D11_enable", "XR_VARJO_quad_views"};
   if (g_quad) { ici.enabledExtensionCount = 2; ici.enabledExtensionNames = quadExts; }
+  const char* edgeExts[] = {exts[0], XR_KHR_VISIBILITY_MASK_EXTENSION_NAME}; bool maskExtension = edge && info["extensions"].find(edgeExts[1]) != std::string::npos;
+  if (maskExtension) { ici.enabledExtensionCount = 2; ici.enabledExtensionNames = edgeExts; }
   if (!g_layers.empty()) { XrResult cr = CreateInstanceChained(ici); if (XR_FAILED(cr)) { L("xrCreateInstance through the layer chain failed %d", cr); return 2; } }
   else
   if (XR_FAILED(fn<PFN_xrCreateInstance>("xrCreateInstance")(&ici, &g_inst))) { L("xrCreateInstance failed"); return 2; }
@@ -853,6 +868,7 @@ int main(int argc, char** argv) {
   // Session running, FOV known, headset tracked: the Pimax compositor shows no application until the headset tracks.
   int exitCode = 0;
   if (g_quad) exitCode = QuadSetup(info, sys, allowUntracked);
+  else if (edge) exitCode = EdgeSetup();
   else { for (int i = 0; i < 300 && !g_running && !g_quit; ++i) { PollEvents(); Sleep(20); }
     uint64_t v0 = VramUsed();
     if (!MakeChain(chA[0], AW, AH, 1, g_fmt) || !MakeChain(chA[1], AW, AH, 1, g_fmt)) return 2;
@@ -869,6 +885,7 @@ int main(int argc, char** argv) {
   int mirrorBefore[2] = {PvrGetInt("enable_undistorted_mirror", -1), PvrGetInt("enable_screen_mirror", -1)};
   info["mirror_keys_before"] = std::to_string(mirrorBefore[0]) + " " + std::to_string(mirrorBefore[1]);
   if (exitCode == 0 && g_quad) exitCode = QuadRun(qo);
+  else if (exitCode == 0 && edge) exitCode = EdgeRun(info, sys, int(vcv[0].recommendedImageRectWidth), int(vcv[0].recommendedImageRectHeight), maskExtension, quick);
   else if (exitCode == 0) {
     if (!SetMirror("enable_undistorted_mirror", 1)) exitCode = 4;
     Frames(90);
@@ -921,6 +938,7 @@ int main(int argc, char** argv) {
   SetMirror("enable_undistorted_mirror", mirrorBefore[0] > 0 ? 1 : 0); SetMirror("enable_screen_mirror", mirrorBefore[1] > 0 ? 1 : 0);
   info["mirror_keys_after"] = std::to_string(PvrGetInt("enable_undistorted_mirror", -1)) + " " + std::to_string(PvrGetInt("enable_screen_mirror", -1));
   info["end"] = NowStamp(); info["exit"] = std::to_string(exitCode); info["cases"] = std::to_string(g_caseNo); info["end_failures"] = std::to_string(g_endFailures);
+  if (edge) { info["mode"] = "edge"; info["end_error"] = std::to_string(g_endError); info["tracked"] = Tracked() ? "1" : "0"; info["state"] = std::to_string(g_state); info["fov0"] = F(g_eyeFov[0].l) + " " + F(g_eyeFov[0].r) + " " + F(g_eyeFov[0].u) + " " + F(g_eyeFov[0].d); }
   SaveCase(g_out + "\\run.txt", info);
   if (g_running) { fn<PFN_xrRequestExitSession>("xrRequestExitSession")(ses); for (int i = 0; i < 100 && g_running; ++i) { Frame(); } }
   fn<PFN_xrDestroySession>("xrDestroySession")(ses); fn<PFN_xrDestroyInstance>("xrDestroyInstance")(g_inst);

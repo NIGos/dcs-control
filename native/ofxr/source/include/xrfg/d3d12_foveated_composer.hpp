@@ -18,6 +18,8 @@
 #include <mutex>
 #include <span>
 
+#include "xrfg/edge_rim.hpp"
+
 namespace xrfg {
 
 // One source view: a slice of a texture (array or not), the sub-image the view
@@ -51,9 +53,10 @@ struct D3D12FoveatedComposeView {
     D3D12FoveatedComposeSource focus;
     D3D12FoveatedFocusAlpha alpha{D3D12FoveatedFocusAlpha::unpremultiplied};
     std::uint32_t target_slice{};
+    edge_rim::Pixels rim{}; // the soft edge of "Clear edges": the picture starts at the target's pixel rim.left (prepare_rim first)
 };
 
-struct D3D12FoveatedComposeTarget {
+struct D3D12FoveatedComposeTarget { // width and height of the picture; the resource is wider by a view's rim
     ID3D12Resource* resource{};
     std::uint32_t width{};
     std::uint32_t height{};
@@ -119,6 +122,9 @@ public:
         ID3D12CommandQueue* queue,
         const D3D12FoveatedComposeTarget& target,
         std::span<const D3D12FoveatedComposeView> views) noexcept;
+
+    // What painting a rim needs, for targets of this resource format. Not made before somebody wants one.
+    [[nodiscard]] HRESULT prepare_rim(DXGI_FORMAT target) noexcept;
 
     // S_OK and a timing for each composition the queue has finished, in order;
     // S_FALSE when none is waiting.

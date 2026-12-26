@@ -23,6 +23,8 @@ Every document in the repository, grouped by who reads it. One line each. The pr
 - [FAR_DEPTH.md](FAR_DEPTH.md): far depth, the disparity warp that separates distant objects from the terrain.
 - [FOCUS_MOTION.md](FOCUS_MOTION.md): the focus views' motion vectors and per-pixel depth exported to frame generation
   (motion contract revision 4).
+- [EDGE_LEAD.md](EDGE_LEAD.md): Clear edges: views turned ahead against black strips in fast looks, and what each layer
+  must do with them.
 - [QUAD_FOCUS_ADAPTER.md](QUAD_FOCUS_ADAPTER.md): the Cheeky focus-pair adapter that runs DLSS 5 on the Quad Views
   focus views.
 - [BINAURAL_AUDIO.md](BINAURAL_AUDIO.md): 3D headphone audio (HRTF) for DCS.
@@ -112,6 +114,8 @@ Rules for keeping it current:
 - [tools/runtime-probe/CHAIN.md](../tools/runtime-probe/CHAIN.md): the probe's chain mode, the whole layer chain without
   DCS.
 - [tools/runtime-probe/REPLAY.md](../tools/runtime-probe/REPLAY.md): the foveated replay tool.
+- [tools/runtime-probe/EDGE.md](../tools/runtime-probe/EDGE.md): the edge probe: whether the compositor takes a picture
+  that is wider than the display and turned.
 - [tools/listening-test/README.md](../tools/listening-test/README.md) and
   [RATING_SHEET.md](../tools/listening-test/RATING_SHEET.md): the blind cockpit space listening test.
 - `tools/fgpace`, `tools/bench`, `tools/abtest`, `tools/etw`, `tools/vram`, `tools/shaders`, `tools/symbols`: measurement

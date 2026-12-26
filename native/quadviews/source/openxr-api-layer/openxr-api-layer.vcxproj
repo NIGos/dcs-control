@@ -557,6 +557,14 @@ for /f "usebackq delims== tokens=1,2" %%G in ("$(SolutionDir)\version.info") do 
       <ObjectFileOutput>
       </ObjectFileOutput>
     </FxCompile>
+    <FxCompile Include="dcsvr_edge_rim_ps.hlsl">
+      <ShaderType>Pixel</ShaderType>
+      <ShaderModel>5.0</ShaderModel>
+      <VariableName>g_%(Filename)</VariableName>
+      <HeaderFileOutput>$(IntDir)%(Filename).h</HeaderFileOutput>
+      <ObjectFileOutput>
+      </ObjectFileOutput>
+    </FxCompile>
   </ItemGroup>
   <ItemGroup>
     <FxCompile Include="dcsvr_bandmatch_cs.hlsl">

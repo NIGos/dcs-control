@@ -325,8 +325,13 @@ public static partial class Diagnostics
         var panelKey = p is not null && NeuralHotkeys.Bound(p.DiagnosticOverlayKey, NeuralHotkeys.DiagnosticDefault);
         var panelOn = p?.UsesHeadsetPanel == true;
         AddVr("Headset panel", p is null ? noProfile : !panelOn ? "off" : "on, " + (panelKey ? "key " + NeuralHotkeys.Label(p.DiagnosticOverlayKey) : "no key") + (p.DiagnosticOverlayAtStart ? ", shown at start" : ""),
-            panelLayer switch { true => "its layer (OFXR) was loaded", false => panelOn ? "not loaded: DCS had no panel layer (OFXR) at this start" : "not loaded", _ => "no OpenXR layer list in dcs.log" },
-            panelOn && panelLayer == false, panelLayer switch { true => "Loaded", false => "Not loaded", _ => noLog });
+            panelLayer switch { true when !panelOn && p?.UsesClearEdges == true => "off (OFXR was loaded for Clear edges)", true => "its layer (OFXR) was loaded", false => panelOn ? "not loaded: DCS had no panel layer (OFXR) at this start" : "not loaded", _ => "no OpenXR layer list in dcs.log" },
+            panelOn && panelLayer == false, panelLayer switch { true when !panelOn && p?.UsesClearEdges == true => "Off", true => "Loaded", false => "Not loaded", _ => noLog });
+
+        // Clear edges, while it is on: the same layer.
+        if (p?.UsesClearEdges == true)
+            AddVr("Clear edges", "on", panelLayer switch { true => "its layer (OFXR) was loaded", false => "not loaded: DCS had no OFXR layer at this start", _ => "no OpenXR layer list in dcs.log" },
+                panelLayer == false, panelLayer switch { true => "Loaded", false => "Not loaded", _ => noLog });
 
         // DLSS 5 / Foveated SR (Cheeky).
         var cheekyWanted = p is null ? noProfile : p.NeuralRendering ? "DLSS 5" + (p.UsesQuadFocus ? " on the focus area" : "") : p.UsesFoveatedDlss ? "Foveated SR" : "off";

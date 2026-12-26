@@ -67,7 +67,7 @@ struct ReaderLimits {
 };
 
 struct PredictedPose {
-    Entry entry{};           // the entry it was predicted from
+    Entry entry{};           // the entry it was predicted from; its orientation is the one DCS drew with
     Quat orientation{0, 0, 0, 1};  // OpenXR, base space
     Vec3 position{0, 0, 0};
     double ageS = 0;         // qpcNow - entry.qpcLocate
@@ -119,7 +119,7 @@ inline double AheadSeconds(const Entry& e, std::int64_t qpcTarget, std::int64_t 
 // increment multiplies on the left). rotated = false: no valid velocity, or above the speed limit.
 inline Quat ExtrapolateOrientation(const Entry& e, double dt, const ReaderLimits& limits, bool& rotated) {
     rotated = false;
-    const Quat q = OrientationOf(e);
+    const Quat q = HeadOf(e);
     if (!(e.flags & entry_flags::angular_velocity_valid) || dt == 0) return q;
     const Vec3 w{e.angularVelocity[0], e.angularVelocity[1], e.angularVelocity[2]};
     const double speed = std::sqrt(w.x * w.x + w.y * w.y + w.z * w.z);

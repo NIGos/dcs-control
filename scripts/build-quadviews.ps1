@@ -136,6 +136,7 @@ foreach ($builtText in @([Text.Encoding]::ASCII.GetString($builtBytes), [Text.En
 $testSources = @('tests/quadviews-composition', 'tests/quadviews-gaze', 'tests/quadviews-locate', 'tests/quadviews-frame', 'tests/quadviews-turbo', 'tests/quadviews-live', 'tests/quadviews-paths', 'tests/perception', 'tests/threeviews', 'tests/depthwarp',
     'tests/native/fake_keys.h', 'scripts/build-depthwarp-test.ps1', 'native/quadviews' | ForEach-Object { Join-Path $workspaceRoot $_ })
 $testSources += @((Join-Path $quadRoot 'openxr-api-layer'), (Join-Path $quadRoot 'external/FidelityFX-CAS/ffx-cas'), (Join-Path $quadRoot 'obj/x64/Release/ProjectionPS.h'))
+$testSources += @('tests/quadviews-edge', 'tests/edge-lead' | ForEach-Object { Join-Path $workspaceRoot $_ })
 # OFXR's foveated single layer (OFXR 0099): its composition of the two layers is checked against this composition too.
 $foveatedCompose = Join-Path $workspaceRoot 'native/ofxr/source/src/d3d12/foveated_compose.hlsl'
 if (-not (Test-Path -LiteralPath $foveatedCompose)) { throw "$foveatedCompose is missing: the composition test compares with it." }
@@ -151,7 +152,7 @@ if ((Get-Content -LiteralPath $skipRecord -Raw -ErrorAction Ignore) -and (Test-N
 Clear-NativeTestsPassed $quadOutput
 Clear-BuildStamp 'quadviews'
 try {
-# Eight independent programs, compiled side by side; then each runs as described below, the CPU-only ones together.
+# Independent programs, compiled side by side; then each runs as described below, the CPU-only ones together.
 $qvTest = Join-Path $workspaceRoot 'artifacts/native/qv-test'
 New-Item -ItemType Directory -Path $qvTest -Force | Out-Null
 $msvc = Join-Path $PSScriptRoot 'msvc.cmd'
@@ -164,6 +165,8 @@ $programs = @(
     @{ Name = 'perception_test'; Source = 'tests/perception'; Options = @('/std:c++20', '/W4', $ownHeaders); Libraries = @('d3d11.lib', 'd3dcompiler.lib', 'dxgi.lib') }
     @{ Name = 'threeviews_test'; Source = 'tests/threeviews'; Options = @('/std:c++20', '/W4', $ownHeaders); Libraries = @('d3d11.lib') }
     @{ Name = 'qv_locate_test'; Source = 'tests/quadviews-locate'; Options = @('/std:c++20', '/W4', $ownHeaders, "/I$(Join-Path $quadRoot 'external/OpenXR-SDK/include')", "/I$(Join-Path $quadRoot 'external/OpenXR-SDK/src/common')"); Libraries = @('d3d11.lib') }
+    @{ Name = 'qv_edge_test'; Source = 'tests/quadviews-edge'; Options = @('/std:c++20', '/W4', $ownHeaders, "/I$(Join-Path $quadRoot 'external/OpenXR-SDK/include')", "/I$(Join-Path $quadRoot 'external/OpenXR-SDK/src/common')"); Libraries = @('d3d11.lib') }
+    @{ Name = 'qv_rim_test'; Source = 'tests/quadviews-edge'; Options = @('/std:c++20', '/W4', $ownHeaders, "/I$(Join-Path $quadRoot 'external/OpenXR-SDK/include')", "/I$(Join-Path $quadRoot 'external/OpenXR-SDK/src/common')"); Libraries = @('d3d11.lib') }
     @{ Name = 'qv_frame_test'; Source = 'tests/quadviews-frame'; Options = @('/std:c++20', '/W4', $ownHeaders, "/I$(Join-Path $quadRoot 'external/OpenXR-SDK/include')", "/I$(Join-Path $quadRoot 'external/OpenXR-SDK/src/common')"); Libraries = @('d3d11.lib') }
     @{ Name = 'qv_turbo_test'; Source = 'tests/quadviews-turbo'; Options = @('/std:c++20', '/W4', "/I$(Join-Path $quadRoot 'external/OpenXR-SDK/include')", "/I$(Join-Path $quadRoot 'external/OpenXR-SDK/src/common')"); Libraries = @('d3d11.lib') })
 $compiled = @($programs | ForEach-Object -ThrottleLimit ([Math]::Min(6, (Get-BuildJobs))) -Parallel {
@@ -194,9 +197,13 @@ Invoke-QvTest 'qv_composition_test' @((Join-Path $quadRoot 'openxr-api-layer'), 
 # view pose (0045); whole frames with one sharpened picture for both eyes and with one per eye, the submitted
 # images the same to the byte and the memory counted (0046), and with another frame's focus area handed back, as DCS
 # can (0054), and with other fields of view from the runtime in flight and in a new session (0055, also in
-# the focus views, with a session begun while nothing is tracked); Turbo with one thread and with two, no call held up and every frame in the runtime's order (0053).
+# the focus views, with a session begun while nothing is tracked); with views turned ahead ("Clear edges") the gaze
+# filter decides as without, and the focus lies on the same point of the world; the soft edge beside the picture, which stays
+# the same to the byte; Turbo with one thread and with two, no call held up and every frame in the runtime's order (0053).
 $cpuOnly = @(@{ Name = 'qv_gaze_test' }, @{ Name = 'qv_live_test' }, @{ Name = 'qv_paths_test'; Arguments = @((Join-Path $qvTest 'paths')) },
     @{ Name = 'qv_locate_test'; Arguments = @($builtDll, (Join-Path $qvTest 'locate')) },
+    @{ Name = 'qv_edge_test'; Arguments = @($builtDll, (Join-Path $qvTest 'edge')) },
+    @{ Name = 'qv_rim_test'; Arguments = @($builtDll, (Join-Path $qvTest 'rim')) },
     @{ Name = 'qv_frame_test'; Arguments = @($builtDll, (Join-Path $qvTest 'frame')) },
     @{ Name = 'qv_turbo_test'; Arguments = @($builtDll, (Join-Path $qvTest 'turbo')) })
 $cpuResults = @($cpuOnly | ForEach-Object -ThrottleLimit 3 -Parallel {

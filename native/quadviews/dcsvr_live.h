@@ -46,6 +46,8 @@ namespace dcsvr::live {
 //   smoothen_focus_view_edges  m_smoothenFocusViewEdges  composition fade band (debug keys change it too)
 //   dcsvr_sharpen_taper        m_dcsvrSharpenTaper       sharpening fades out over that band
 //   dcsvr_periphery_sharpen    m_dcsvrPeripherySharpen   CAS on the periphery, 0: off
+//   dcsvr_edge_rim             m_dcsvrEdgeRim            degrees of soft edge (dcsvr_edge_rim.h), 0: off. Off and on again
+//                              in flight; the images get their width, and so the edge its own, when a session starts
 //   dcsvr_temporal             m_dcsvrTemporal.enabled   periphery stability on/off
 //   dcsvr_temporal_tau_ms      m_dcsvrTemporal.tauMs     its strength (DCS Control: 80 ms x strength)
 //   dcsvr_temporal_ramp_deg    m_dcsvrTemporal.rampDeg   from the focus edge to full weight
@@ -74,7 +76,8 @@ inline constexpr const char* Keys[] = {"sharpen_focus_view",      "smoothen_focu
                                        "dcsvr_temporal_saccade_reset", "dcsvr_gaze_glide_ms", "dcsvr_focus_fade_in",
                                        "dcsvr_band_match",        "dcsvr_band_match_color",    "dcsvr_band_stats",
                                        "dcsvr_head_focus", "dcsvr_head_yaw_gain", "dcsvr_head_pitch_gain",
-                                       "dcsvr_head_yaw_deadzone", "dcsvr_head_pitch_deadzone", "dcsvr_focus_distance"};
+                                       "dcsvr_head_yaw_deadzone", "dcsvr_head_pitch_deadzone", "dcsvr_focus_distance",
+                                       "dcsvr_edge_rim"};
 
 inline bool IsLiveKey(const std::string& name) {
     for (const char* key : Keys) {
@@ -88,6 +91,7 @@ struct Values {
     float smoothing{0.2f};
     bool taper{false};
     float peripherySharpen{0.f};
+    float edgeRim{0.f};
     bool temporal{false};
     float tauMs{40.f};
     float rampDeg{8.f};
@@ -116,6 +120,9 @@ struct Values {
     bool bandMatchColor{false};
     bool bandStats{false};
 };
+
+// dcsvr_edge_rim's: degrees at either side, 0 (also for what is no number) to 4.
+inline float EdgeRim(float value) { return value > 0.f ? (std::min)(value, 4.f) : 0.f; }
 
 // dcsvr_two_layers_opaque_ramp's clamp: 0 or less is 0 (no ramp, no blending); otherwise 0.02 to 0.95 of the radius.
 // Not a number (the layer's start parse, std::stof, keeps "nan"): the default 0.4, as an unparsed value keeps it; a
@@ -146,7 +153,7 @@ inline bool SameFarCurve(const Values& a, const Values& b) {
 
 inline bool operator==(const Values& a, const Values& b) {
     return a.sharpen == b.sharpen && a.smoothing == b.smoothing && a.taper == b.taper &&
-           a.peripherySharpen == b.peripherySharpen && a.temporal == b.temporal && a.tauMs == b.tauMs &&
+           a.peripherySharpen == b.peripherySharpen && a.edgeRim == b.edgeRim && a.temporal == b.temporal && a.tauMs == b.tauMs &&
            a.rampDeg == b.rampDeg && a.clip == b.clip && a.temporalSaccadeReset == b.temporalSaccadeReset &&
            a.head == b.head && SameGaze(a.gaze, b.gaze) && SameFarCurve(a, b) &&
            a.farKeyVk == b.farKeyVk && a.farKeyMods == b.farKeyMods && a.opaqueRamp == b.opaqueRamp &&
@@ -217,6 +224,9 @@ inline bool ApplyKey(const std::string& name, const std::string& value, Values& 
     } else if (name == "dcsvr_sharpen_taper") {
         if (!ToInt(value, i)) return false;
         io.taper = i != 0;
+    } else if (name == "dcsvr_edge_rim") {
+        if (!ToFloat(value, f)) return false;
+        io.edgeRim = EdgeRim(f);
     } else if (name == "dcsvr_periphery_sharpen") {
         if (!ToFloat(value, f)) return false;
         io.peripherySharpen = std::clamp(f, 0.f, 1.f);
@@ -429,6 +439,7 @@ inline std::string Changes(const Values& before, const Values& after) {
     add("sharpen_focus_view", before.sharpen, after.sharpen, "%.2f");
     add("smoothen_focus_view_edges", before.smoothing, after.smoothing, "%.2f");
     add("dcsvr_sharpen_taper", before.taper, after.taper, "%.0f");
+    add("dcsvr_edge_rim", before.edgeRim, after.edgeRim, "%.1f");
     add("dcsvr_periphery_sharpen", before.peripherySharpen, after.peripherySharpen, "%.2f");
     add("dcsvr_temporal", before.temporal, after.temporal, "%.0f");
     add("dcsvr_temporal_tau_ms", before.tauMs, after.tauMs, "%.1f");

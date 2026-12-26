@@ -146,6 +146,8 @@ constexpr std::uint64_t kMegabyte = 1024ull * 1024ull;
         return "pose_drift";
     case BridgeFlightOperation::stall_note: // DCS Control (0284)
         return "stall_note";
+    case BridgeFlightOperation::edge_lead:
+        return "edge_lead";
     case BridgeFlightOperation::synthesis_frame_start_wait:
         return "synthesis_frame_start_wait";
     case BridgeFlightOperation::embedded_configuration: return "embedded_configuration";

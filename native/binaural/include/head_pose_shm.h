@@ -61,11 +61,13 @@ struct Entry {
     std::uint64_t baseSpace;           // XrSpace handle value of the base space
     std::uint32_t flags;               // entry_flags
     std::uint32_t frame;               // the layer's located-frame counter
-    float orientation[4];              // x, y, z, w: VIEW in the base space
+    float orientation[4];              // x, y, z, w: VIEW in the base space, as DCS draws with it
     float position[3];                 // metres
     float angularVelocity[3];          // rad/s, axes of the base space
     float linearVelocity[3];           // m/s, base space
-    float reserved[5];                 // 0
+    float turn[4];                     // "Clear edges" (docs/EDGE_LEAD.md): orientation = the head's own at displayTime * turn;
+                                       // 0, 0, 0, 0: not turned
+    float reserved;                    // 0
 };
 struct Block {
     std::uint32_t magic;               // kMagic once the writer initialised it
@@ -198,15 +200,21 @@ inline Vec3 DcsToOxr(const Vec3& v) { return {v.z, v.y, -v.x}; }
 inline Quat OrientationOf(const Entry& e) {
     return Normalize({e.orientation[0], e.orientation[1], e.orientation[2], e.orientation[3]});
 }
+// The head's own orientation at the display time: what the angular velocity goes on from.
+inline Quat HeadOf(const Entry& e) {
+    const Quat drawn = OrientationOf(e);
+    if (e.turn[0] == 0 && e.turn[1] == 0 && e.turn[2] == 0 && e.turn[3] == 0) return drawn;
+    return Normalize(Mul(drawn, Conj(Normalize({e.turn[0], e.turn[1], e.turn[2], e.turn[3]}))));
+}
 inline Vec3 PositionOf(const Entry& e) { return {e.position[0], e.position[1], e.position[2]}; }
 
 // The entry's time in QPC ticks (qpcDisplay when known, else qpcLocate).
 inline std::int64_t QpcOf(const Entry& e) { return e.qpcDisplay ? e.qpcDisplay : e.qpcLocate; }
 
 // Orientation extrapolated to `qpcTarget` with the entry's angular velocity (base-space axes, so it multiplies on the
-// left), by at most kMaxPredictionS either way. Without a valid angular velocity: the entry's orientation.
+// left), by at most kMaxPredictionS either way. Without a valid angular velocity: the entry's own head orientation.
 inline Quat PredictOrientation(const Entry& e, std::int64_t qpcTarget, std::int64_t qpcFrequency) {
-    const Quat q = OrientationOf(e);
+    const Quat q = HeadOf(e);
     if (!(e.flags & entry_flags::angular_velocity_valid) || qpcFrequency <= 0) return q;
     double dt = static_cast<double>(qpcTarget - QpcOf(e)) / static_cast<double>(qpcFrequency);
     if (dt > kMaxPredictionS) dt = kMaxPredictionS;

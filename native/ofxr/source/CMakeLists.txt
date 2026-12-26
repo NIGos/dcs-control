@@ -147,6 +147,15 @@ if(XRFG_BUILD_TESTS)
         target_compile_definitions(xrfg_pose_drift_tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
     endif()
     add_test(NAME xrfg_pose_drift_tests COMMAND xrfg_pose_drift_tests)
+    # "Clear edges" (docs/EDGE_LEAD.md): the forecast of the head's turn and the block that tells the other layers of it.
+    add_executable(xrfg_edge_lead_tests tests/edge_lead_tests.cpp)
+    target_include_directories(xrfg_edge_lead_tests PRIVATE include)
+    target_compile_features(xrfg_edge_lead_tests PRIVATE cxx_std_20)
+    if(MSVC)
+        target_compile_options(xrfg_edge_lead_tests PRIVATE /W4 /WX /permissive- /EHsc)
+        target_compile_definitions(xrfg_edge_lead_tests PRIVATE NOMINMAX)
+    endif()
+    add_test(NAME xrfg_edge_lead_tests COMMAND xrfg_edge_lead_tests)
     # DCS Control (0190): the frame contract's reader.
     add_executable(xrfg_frame_contract_tests tests/frame_contract_tests.cpp)
     target_link_libraries(xrfg_frame_contract_tests PRIVATE xrfg_core)
@@ -522,6 +531,21 @@ if(WIN32 AND XRFG_BUILD_LAYER)
             "${CMAKE_CURRENT_SOURCE_DIR}/src/d3d12/foveated_compose.hlsl"
         DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/d3d12/foveated_compose.hlsl"
         VERBATIM)
+    # The soft edge of "Clear edges" at the composed picture's sides (docs/EDGE_LEAD.md).
+    foreach(pass Reduce Paint)
+        string(TOLOWER ${pass} name)
+        set(header "${XRFG_GENERATED_SHADER_DIR}/edge_rim_${name}_pixel_shader.hpp")
+        add_custom_command(
+            OUTPUT "${header}"
+            COMMAND "${CMAKE_COMMAND}" -E make_directory "${XRFG_GENERATED_SHADER_DIR}"
+            COMMAND "${XRFG_FXC_EXECUTABLE}" /nologo /T ps_5_1 /E EdgeRim${pass}PS
+                /O3 /WX /Ges /Qstrip_debug /Qstrip_reflect
+                /Fh "${header}" /Vn g_xrfg_edge_rim_${name}_pixel_shader
+                "${CMAKE_CURRENT_SOURCE_DIR}/src/d3d12/edge_rim.hlsl"
+            DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/d3d12/edge_rim.hlsl"
+            VERBATIM)
+        list(APPEND XRFG_FOVEATED_COMPOSE_HEADERS "${header}")
+    endforeach()
     add_custom_command(
         OUTPUT
             "${XRFG_PACK_INPUT_HEADER}"
@@ -694,6 +718,7 @@ if(WIN32 AND XRFG_BUILD_LAYER)
         src/d3d12/smooth_cursor_templates.cpp
         src/d3d12/cockpit_mask.cpp
         src/d3d12/hud_symbology.cpp # DCS Control (0049)
+        src/d3d12/d3d12_edge_rim.cpp
         src/d3d12/d3d12_foveated_composer.cpp # DCS Control (0099)
         src/common/dlss_motion_vectors.cpp
         "${XRFG_PACK_INPUT_HEADER}"
@@ -841,6 +866,7 @@ if(WIN32 AND XRFG_BUILD_LAYER)
 
     add_library(XR_APILAYER_XRFrameBridge_diagnostic SHARED
         src/common/embedded_control.cpp
+        src/layer/edge_lead_layer.cpp
         src/layer/gpu_stats_sampler.cpp
         src/layer/openxr_layer.cpp
         src/layer/provider_api.cpp)
@@ -1140,6 +1166,30 @@ if(WIN32 AND XRFG_BUILD_LAYER)
             # Under 1 s; on a PC with every core taken every wait for WARP is
             # slow and it takes half a minute.
             set_tests_properties(xrfg_layer_bare_views_${mode} PROPERTIES TIMEOUT 180)
+        endforeach()
+        # "Clear edges" (docs/EDGE_LEAD.md): the built layer over a runtime of the tests' own (edge_lead_runtime.hpp), without and
+        # with frame generation.
+        foreach(program layer_edge_lead_tests layer_edge_lead_fg_tests)
+            add_executable(xrfg_${program} tests/${program}.cpp)
+            target_include_directories(xrfg_${program} PRIVATE include "${XRFG_OPENXR_SDK_ROOT}/include")
+            target_compile_features(xrfg_${program} PRIVATE cxx_std_20)
+            target_link_libraries(xrfg_${program} PRIVATE d3d11 d3d12 dxgi)
+            target_compile_definitions(xrfg_${program} PRIVATE
+                NOMINMAX WIN32_LEAN_AND_MEAN XR_USE_GRAPHICS_API_D3D11 XR_USE_GRAPHICS_API_D3D12 XR_USE_PLATFORM_WIN32)
+            if(MSVC)
+                target_compile_options(xrfg_${program} PRIVATE /W4 /permissive- /EHsc)
+            endif()
+            add_dependencies(xrfg_${program} XR_APILAYER_XRFrameBridge_diagnostic)
+        endforeach()
+        foreach(mode off on log)
+            add_test(NAME xrfg_layer_edge_lead_${mode} COMMAND xrfg_layer_edge_lead_tests
+                $<TARGET_FILE:XR_APILAYER_XRFrameBridge_diagnostic> ${mode})
+            set_tests_properties(xrfg_layer_edge_lead_${mode} PROPERTIES TIMEOUT 60)
+        endforeach()
+        foreach(mode 1x 2x 3x rim)
+            add_test(NAME xrfg_layer_edge_lead_${mode} COMMAND xrfg_layer_edge_lead_fg_tests
+                $<TARGET_FILE:XR_APILAYER_XRFrameBridge_diagnostic> ${mode})
+            set_tests_properties(xrfg_layer_edge_lead_${mode} PROPERTIES TIMEOUT 180 SKIP_RETURN_CODE 77)
         endforeach()
         # DCS Control (0066): ofxr_bridge.ini's optical flow keys rewritten
         # while generation runs (D3D12 on WARP, the D3D11 bridge, DCS's
@@ -2918,6 +2968,10 @@ if(WIN32 AND XRFG_BUILD_LAYER)
         add_test(NAME xrfg_d3d12_fg_cover COMMAND xrfg_d3d12_history_tests)
         set_tests_properties(xrfg_d3d12_fg_cover PROPERTIES
             ENVIRONMENT "XRFG_TEST_FG_COVER=1" TIMEOUT 900 SKIP_RETURN_CODE 77)
+        # "Clear edges" (docs/EDGE_LEAD.md): generated pictures between views that lead the head (WARP, known motion).
+        add_test(NAME xrfg_d3d12_edge_lead_frames COMMAND xrfg_d3d12_history_tests)
+        set_tests_properties(xrfg_d3d12_edge_lead_frames PROPERTIES
+            ENVIRONMENT "XRFG_TEST_EDGE_LEAD_FRAMES=1" TIMEOUT 600)
         # DCS Control (0038): [ofxr] parallel_eye_synthesis (a synthesis queue
         # per eye swapchain) against the shared queue, every byte of every
         # output, then back to back; on NVIDIA hardware, skipped without one.
@@ -3206,6 +3260,9 @@ set(XRFG_DCS_ALONE_ONLY_TESTS
         xrfg_layer_two_layers_deep_hold_composed_opaque
         xrfg_layer_two_layers_deep_hold_composed_refused
         xrfg_layer_two_layers_deep_hold_release_offset
+        xrfg_layer_edge_lead_1x
+        xrfg_layer_edge_lead_2x
+        xrfg_layer_edge_lead_3x
         xrfg_layer_adaptive_lazy_slot
         xrfg_layer_adaptive_frame_gen_cadence_off
         xrfg_layer_adaptive_throughput_down

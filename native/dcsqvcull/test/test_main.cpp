@@ -391,6 +391,7 @@ struct NgBuildPin {
 #include "r84_test.h"  // R84 (R1b): live-object / handle / VRAM probe of the depth-export reinstall (used by the next)
 #include "cockpit_mask_test.h"  // R65: cockpit mask export (contract, layout, WARP max filter, xrEndFrame commit, reader fence)
 #include "cockpit_ipd_test.h"  // R31 option 3: cockpit at the true eye distance (patch, matcher, WARP pipeline, split)
+#include "eye_line_test.h"  // "Clear edges": the cockpit's cameras with the line between the eyes from the layer
 #include "exit_guard_test.h"  // field report 0.5.5: exit and mission-restart crashes
 #include "patch_writers_test.h"  // review 2026-12-22: code writers that suspend each other; the levers after the worker's death
 #include "perception_only_test.h"  // [General] PerceptionOnly: perception features only, no engine module
@@ -983,7 +984,14 @@ int main(int argc, char** argv) {
   // QV_COCKPITIPD_ONLY=1: only the cockpit-at-true-IPD tests (cockpit_ipd.h, R31 option 3).
   if (getenv("QV_COCKPITIPD_ONLY")) {
     cktest::Run();
+    eyelinetest::Run();
     r59helmet::Run();
+    PrintSummary();
+    return g_fail ? 1 : 0;
+  }
+  // QV_EYELINE_ONLY=1: only the dual camera with the eye line of "Clear edges" (eye_line_test.h).
+  if (getenv("QV_EYELINE_ONLY")) {
+    eyelinetest::Run();
     PrintSummary();
     return g_fail ? 1 : 0;
   }
@@ -2518,6 +2526,7 @@ int main(int argc, char** argv) {
   }
   if (QvGroup("cktest")) {
     cktest::Run(cktest::kFunctional);
+    eyelinetest::Run();
   }
   if (QvGroup("cktest::r128t")) cktest::r128t::Run(false);  // R128: cockpit ipd's dormant mode (exactness against the full work, first boosted frame)
   // [General] PerceptionOnly: no engine module, the perception features, status 0, keys inert, dual camera status.

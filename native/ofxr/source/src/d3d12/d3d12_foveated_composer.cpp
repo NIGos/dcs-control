@@ -2,6 +2,7 @@
 // and foveated_compose.hlsl.
 
 #include "xrfg/d3d12_foveated_composer.hpp"
+#include "xrfg/d3d12_edge_rim.hpp"
 #include "xrfg/pair_busy.hpp"
 
 #include "foveated_compose_pixel_shader.hpp"
@@ -150,6 +151,7 @@ struct D3D12FoveatedComposer::Impl {
     std::array<Slot, kSlots> slots{};
     std::uint64_t next{};
     std::uint64_t harvested{};
+    std::unique_ptr<D3D12EdgeRim> rim;
 
     ~Impl() {
         if (event != nullptr) {
@@ -311,6 +313,26 @@ HRESULT D3D12FoveatedComposer::initialize(ID3D12Device* device) noexcept {
     }
 }
 
+HRESULT D3D12FoveatedComposer::prepare_rim(DXGI_FORMAT target) noexcept {
+    std::scoped_lock lock(mutex_);
+    if (!impl_) {
+        return E_NOT_VALID_STATE;
+    }
+    try {
+        auto rim = std::make_unique<D3D12EdgeRim>();
+        HRESULT result = rim->initialize(impl_->device.Get(), kSlots, foveated_view_format(target).format);
+        if (SUCCEEDED(result)) {
+            result = impl_->wait_for(impl_->fence_value, 250); // an earlier one may still be drawn with
+        }
+        if (SUCCEEDED(result)) {
+            impl_->rim = std::move(rim);
+        }
+        return result;
+    } catch (...) {
+        return E_OUTOFMEMORY;
+    }
+}
+
 HRESULT D3D12FoveatedComposer::compose(
     ID3D12CommandQueue* queue,
     const D3D12FoveatedComposeTarget& target,
@@ -324,6 +346,10 @@ HRESULT D3D12FoveatedComposer::compose(
         return E_INVALIDARG;
     }
     Impl& impl = *impl_;
+    const bool rim = std::ranges::any_of(views, [](const auto& view) { return view.rim.both() != 0; });
+    if (rim && !impl.rim) {
+        return E_NOT_VALID_STATE;
+    }
     try {
         const std::uint32_t index = static_cast<std::uint32_t>(impl.next % kSlots);
         Impl::Slot& slot = impl.slots[index];
@@ -382,12 +408,13 @@ HRESULT D3D12FoveatedComposer::compose(
         list->SetDescriptorHeaps(1, heaps);
         list->SetGraphicsRootSignature(impl.root_signature.Get());
         list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-        const D3D12_VIEWPORT viewport{0, 0, static_cast<float>(target.width), static_cast<float>(target.height), 0, 1};
-        const D3D12_RECT scissor{0, 0, static_cast<LONG>(target.width), static_cast<LONG>(target.height)};
-        list->RSSetViewports(1, &viewport);
-        list->RSSetScissorRects(1, &scissor);
+        std::array<D3D12EdgeRimView, kMaxViews> rims{};
         for (std::uint32_t v = 0; v < views.size(); ++v) {
             const D3D12FoveatedComposeView& view = views[v];
+            const D3D12_VIEWPORT viewport{static_cast<float>(view.rim.left), 0, static_cast<float>(target.width), static_cast<float>(target.height), 0, 1};
+            const D3D12_RECT scissor{static_cast<LONG>(view.rim.left), 0, static_cast<LONG>(view.rim.left + target.width), static_cast<LONG>(target.height)};
+            list->RSSetViewports(1, &viewport);
+            list->RSSetScissorRects(1, &scissor);
             const D3D12_RESOURCE_DESC periphery_desc = view.periphery.resource->GetDesc();
             const D3D12_RESOURCE_DESC focus_desc = view.focus.resource->GetDesc();
             const D3D12FoveatedViewFormat periphery_format = foveated_view_format(periphery_desc.Format);
@@ -428,6 +455,11 @@ HRESULT D3D12FoveatedComposer::compose(
             list->SetGraphicsRoot32BitConstants(0, kRootConstants, &constants, 0);
             list->SetGraphicsRootDescriptorTable(1, table);
             list->DrawInstanced(3, 1, 0, 0);
+            rims[v] = {view.periphery.resource, periphery_format.format, view.periphery.array_slice, std::to_array(constants.periphery_rect),
+                std::to_array(constants.periphery_clamp), view.periphery.tangents, view.rim, rtv};
+        }
+        if (rim) {
+            impl.rim->paint(list, index, target.width, target.height, std::span(rims).first(views.size()));
         }
         if (barrier_count != 0) {
             for (std::uint32_t i = 0; i < barrier_count; ++i) {

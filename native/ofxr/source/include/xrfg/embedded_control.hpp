@@ -144,6 +144,18 @@ int exchange_live_reset_prime_private(int value) noexcept;
 // its next xrWaitFrame (apply_live_free_cadence).
 [[nodiscard]] int live_free_cadence() noexcept;
 
+// "Clear edges" (docs/EDGE_LEAD.md): `[ofxr] edge_lead`, `edge_lead_light_ms` and `edge_rim` as the live watcher last read
+// them, held inside their limits; all 0 before any read and with no watcher left. Followed at the next xrWaitFrame
+// (edge_lead_layer.hpp); the rim's width is the one of the session's start.
+struct EdgeLeadKeys {
+    std::uint8_t mode{}; // 0 off, 1 on, 2 calculate and log only
+    std::uint8_t rim{};  // degrees
+    std::int16_t light_ms{};
+    bool operator==(const EdgeLeadKeys&) const = default;
+};
+[[nodiscard]] EdgeLeadKeys live_edge_lead() noexcept;
+[[nodiscard]] EdgeLeadKeys read_edge_lead(const std::filesystem::path& ini) noexcept; // from the file, now
+
 // DCS Control (0149): the FPS overlay's three ini values (xrfg::OverlayIniValues:
 // [overlay] position and panel_position, [ofxr] foveated_layers) as a live
 // watcher last read them, when it made the session and then every 250 ms only
