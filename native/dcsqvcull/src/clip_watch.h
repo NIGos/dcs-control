@@ -5,9 +5,10 @@
 // terrain loads above all. So this notes each such array when DCS creates it (first content given or not) and marks the tiles of
 // every write seen since: UpdateSubresource(1), CopyResource, CopySubresourceRegion(1) on DCS's immediate context, through the
 // empty skip's write watch (empty_skip_watch.h: a second set of hooks in those entries could close a hook cycle).
-// The proof is the tile scan (zero_tiles.h, plan line "zero"): a tile that holds data while no write to it was ever seen is
-// "unexplained". One is enough: no GO. Also no GO, or not proven: first content given at creation, an array made before the hook,
-// a gap of the write watch while an array lives (a command list of DCS's, an entry lost).
+// The proof is the tile scan (zero_tiles.h, plan line "zero"). DCS uploads each slice whole while the terrain loads (round 20261224-0539),
+// which marks every tile, so the count starts afresh at a run's first scan (Restart): a tile that was zero in a scan and holds data in a
+// later one, with no write seen since the first, is "unexplained". One means no GO, unless the write watch had a gap while the array
+// lived (a command list of DCS's, an entry lost): then the write may have gone past the watch alone.
 //
 // The write watch is put in by the first pass DCS draws with the key on, so before a mission's terrain when DCS shows its menu
 // first; with a mission given at DCS's start it may come too late, and the line then says so (hooked=0 at creation).
@@ -124,6 +125,26 @@ inline void OnGap(const char*) {
   for (int i = 0, n = g_n.load(); i < n; ++i)
     if (g_a[i].tex.load()) ++g_a[i].gaps;
   ReleaseSRWLockExclusive(&g_lock);
+}
+// The tile scan's first look at the array in a run: what was written before says nothing about a write that is missed from here on.
+struct Before {
+  size_t tiles = 0, all = 0;
+  uint64_t writes = 0, gaps = 0;
+};
+inline Before Restart(int i) {
+  AcquireSRWLockExclusive(&g_lock);
+  Arr& a = g_a[i];
+  const Before b{static_cast<size_t>(std::count(a.wrote.begin(), a.wrote.end(), uint8_t{1})), a.wrote.size(), a.updates + a.copies, a.gaps};
+  std::fill(a.wrote.begin(), a.wrote.end(), uint8_t{0});
+  a.from.clear(), a.updates = a.copies = a.discards = a.gaps = 0, a.frame = ~0ull, a.mostTiles = a.mostCalls = 0;
+  ReleaseSRWLockExclusive(&g_lock);
+  return b;
+}
+inline std::vector<uint8_t> Written(int i) {
+  AcquireSRWLockShared(&g_lock);
+  std::vector<uint8_t> w = g_a[i].wrote;
+  ReleaseSRWLockShared(&g_lock);
+  return w;
 }
 inline bool Wrote(int i, size_t tile) { return i >= 0 && tile < g_a[i].wrote.size() && g_a[i].wrote[tile]; }
 
