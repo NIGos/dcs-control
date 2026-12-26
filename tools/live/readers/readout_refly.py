@@ -123,7 +123,7 @@ HEAVY_ARMS = ('a1v', 'vbpin_p', 'vbpin_u', 'prefilter')
 ENG = dict(section='D3D')
 # rev3 (review 2 item 9): ini = the file the key lives in, default = its value when absent from that ini (the module / add-on
 # default), both for the exit rule's lever state when the rig wrote no key (exitrule.lever_spec): DcsTransportWorker lives in the
-# Cheeky ini (default 0, patch-cheeky.py); BillboardPack absent = 0 (bb_pack.h: nothing installed) = ON for vbpin (inverted lever);
+# Cheeky ini (default 0, native/cheeky/source/src/settings.hpp); BillboardPack absent = 0 (bb_pack.h: nothing installed) = ON for vbpin (inverted lever);
 # BillboardPrefilterCache absent = 0 (config_load.inc).
 LEVERS = {
     'a1v': dict(item='a1live', section='CheekyFoveatedDLSS', key='DcsTransportWorker', on='1', off='0', ini='cheeky', default='0', confirm='cheeky', verdict=True, cpu=False),

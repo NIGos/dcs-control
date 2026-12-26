@@ -211,8 +211,7 @@ Intro text | not a table.
         } finally { foreach ($name in $saved.Keys) { if ($null -ne $saved[$name]) { Set-Item "env:$name" $saved[$name] } else { Remove-Item "env:$name" -ErrorAction SilentlyContinue } } }
     }
     # A suite whose tests were not registered must not pass: ctest exits 0 on "No tests were found" without the switch.
-    # build-upstream.ps1 is an input of the Cheeky stamp: its calls change with the next Cheeky rebuild.
-    $bare = @(foreach ($file in Get-ChildItem -LiteralPath $PSScriptRoot -Filter 'build-*.ps1' -File | Where-Object Name -ne 'build-upstream.ps1') {
+    $bare = @(foreach ($file in Get-ChildItem -LiteralPath $PSScriptRoot -Filter 'build-*.ps1' -File) {
         Select-String -LiteralPath $file.FullName -Pattern '^\s*[^#\s].*\bctest --test-dir' | Where-Object { $_.Line -notmatch '--no-tests=error|--show-only' } | ForEach-Object { "$($file.Name):$($_.LineNumber)" } })
     Check 'ctest: every call has --no-tests=error' ($bare.Count -eq 0) ($bare -join ', ')
 
@@ -243,7 +242,7 @@ Intro text | not a table.
     $ws = Join-Path $scratch 'ws'
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'build-stamp.ps1') -Destination (New-Item -ItemType Directory -Path (Join-Path $ws 'scripts') -Force)
     Write-File (Join-Path $ws 'scripts/build-ofxr-djules75.ps1') '# fake'
-    Write-File (Join-Path $ws 'patches/ofxr-djules75/0001.patch') 'fake'
+    Write-File (Join-Path $ws 'native/ofxr/source/a.cpp') 'fake'
     $dll = Join-Path $ws 'artifacts/native/ofxr-djules75/XR_APILAYER_XRFrameBridge_diagnostic.dll'
     Write-File $dll 'dll one'
     . (Join-Path $ws 'scripts/build-stamp.ps1')
@@ -271,6 +270,9 @@ Intro text | not a table.
     $quadBefore = Get-BuildInputsFingerprint 'quadviews'
     Write-File (Join-Path $ws 'tests/quadviews-live/b.cpp') 'a new test'
     Check 'stamp: a new Quad Views test is an input of its stamp' ((Get-BuildInputsFingerprint 'quadviews') -ne $quadBefore)
+    $quadBefore = Get-BuildInputsFingerprint 'quadviews'
+    Write-File (Join-Path $ws 'native/quadviews/HISTORY.md') 'a new wording'
+    Check 'stamp: a document is no input' ((Get-BuildInputsFingerprint 'quadviews') -eq $quadBefore)
     # Every test folder build-quadviews.ps1 compiles is one of those inputs.
     $quadTests = @([regex]::Matches((Get-Content -LiteralPath (Join-Path $PSScriptRoot 'build-quadviews.ps1') -Raw), "Source = '(tests/[\w-]+)'") | ForEach-Object { $_.Groups[1].Value } | Select-Object -Unique)
     $unstamped = @($quadTests | Where-Object { $BuildStampInputs.quadviews -notcontains $_ })
@@ -287,7 +289,7 @@ Intro text | not a table.
     Remove-Item -LiteralPath $dll
     Save-BuildStamp 'ofxr' -Retries 'none' 3>$null
     Check 'stamp: a DLL missing at stamp time is not vouched for' (Throws { Assert-BuildStampCurrent 'ofxr' -RequireOutputHashes } 'rebuild needed')
-    Check 'stamp: the real Cheeky inputs line is unchanged' ((Get-Content -LiteralPath (Join-Path $PSScriptRoot 'build-stamp.ps1') -Raw).Contains("cheeky    = @('scripts/build-upstream.ps1', 'scripts/patch-cheeky.py', 'scripts/cheeky-stereo-runtime.py', 'patches/cheeky')"))
+    Check 'stamp: the real Cheeky inputs line is unchanged' ((Get-Content -LiteralPath (Join-Path $PSScriptRoot 'build-stamp.ps1') -Raw).Contains("cheeky    = @('scripts/build-upstream.ps1', 'scripts/cheeky-source.ps1', 'scripts/layer-source.ps1', 'scripts/cheeky-stereo-runtime.py', 'native/cheeky/source')"))
 
     # ---- OFXR: the retry list the stamp gets ----------------------------------------------------------------------------
     $ofxrAst = [Management.Automation.Language.Parser]::ParseFile((Join-Path $PSScriptRoot 'build-ofxr-djules75.ps1'), [ref]$null, [ref]$null)

@@ -1441,8 +1441,8 @@ void RelStatus(const char* why) {
 
 // A DLSS-SR creation (from CreateHook, after the original). t0: just before the original. Returns the text appended to
 // the create line.
-// Cheeky's deferred focus-view handle (patches/cheeky/dcs_deferred_feature.inc: struct DcsDeferredHandle { unsigned id;
-// unsigned magic; }, ids from 0x7FD00000, magic 'DCSF').
+// Cheeky's deferred focus-view handle (native/cheeky/source/src/dcs_deferred_feature.inc:
+// struct DcsDeferredHandle { unsigned id; unsigned magic; }, ids from 0x7FD00000, magic 'DCSF').
 constexpr uint32_t kCheekyFirstId = 0x7FD00000u, kCheekyMagic = 0x44435346u;
 bool g_cheekyLogged = false;
 inline bool IsCheekyStandIn(const void* h) {

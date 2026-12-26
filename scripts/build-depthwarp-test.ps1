@@ -1,5 +1,5 @@
 # DCS Control: builds and runs the offline Far depth checks (tests/depthwarp/depthwarp_test.cpp) against the shaders in
-# native/quadviews and the Quad Views composition shaders (external/quadviews, patched by build-quadviews.ps1). Nothing
+# native/quadviews and the Quad Views composition shaders (external/quadviews, as build-quadviews.ps1 leaves them). Nothing
 # is installed. After build-quadviews.ps1 has built Far depth into the layer, the test checks the layer's ProjectionPS is
 # exactly its own injection into the shader the build kept from before (ProjectionPS.nofardepth.hlsl).
 #

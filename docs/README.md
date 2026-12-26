@@ -133,7 +133,7 @@ Rules for keeping it current:
   (`artifacts/motion-study/fg-diag/runs/`), audits, plans, rig output and built native components. The evidence that
   [MEASUREMENTS.md](MEASUREMENTS.md) cites is there; it is not published.
 - **Engine research notes** (a local folder outside the repository): the research notes and reports behind the October engine levers.
-- **`external/`** (git-ignored): the pinned upstream trees the build scripts clone and patch.
+- **`external/`** (git-ignored): the pinned upstream trees the build scripts clone and write our layer sources into.
 - **Session notes and memory** of the developer's assistants are not in the repository. Anything a reader needs must be
   written into these documents.
 

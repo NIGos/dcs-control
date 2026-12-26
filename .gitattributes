@@ -1,6 +1,5 @@
-# Patches and patch inputs are applied byte for byte: keep LF on every checkout.
+# A patch is applied byte for byte: keep LF on every checkout.
 *.patch text eol=lf
-patches/** text eol=lf
 scripts/*.py text eol=lf
 *.png binary
 *.ico binary
@@ -24,3 +23,7 @@ docs/notices/notices.json.sig -text
 *.webp binary
 src/DcsVr.App/ui/**/*.png binary
 src/DcsVr.App/ui/**/*.jpg binary
+# The files DCS Control changes in, or adds to, the layers it builds from pinned upstream sources: LF here, whatever scripts/layer-source.ps1 gives them in external/.
+native/ofxr/** text=auto eol=lf
+native/quadviews/source/** text=auto eol=lf
+native/cheeky/source/** text=auto eol=lf
