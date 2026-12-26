@@ -1155,6 +1155,7 @@ static void settings_io_torn_parse_tests() {
             }
             const auto it = values.find(std::wstring(section) + L"/" + key);
             wcsncpy_s(out, size, it == values.end() ? fallback : it->second.c_str(), _TRUNCATE);
+            return true;
         });
     replace_at = 3;
     const std::optional<LoadedSettings> loaded = w.load_now();
@@ -1167,6 +1168,62 @@ static void settings_io_torn_parse_tests() {
     check(w.try_take(taken) && !taken.d.enabled && std::fabs(taken.s.eye_radius - 0.009f) < 1e-6f, "settings io: a file replaced during check is parsed again",
           taken.s.eye_radius, 0.009);
     check(!w.check(), "settings io: the newer write time is the one recorded");
+}
+
+// Another program holds the file (a virus scanner, a sync tool): Windows gives every key as if it were not there. Those
+// must not become the settings, not for a whole read and not from the middle of one on.
+static void settings_io_held_file_tests() {
+    using namespace pupil_shift::io;
+    wchar_t dir[MAX_PATH]{};
+    GetTempPathW(MAX_PATH, dir);
+    const std::wstring path = std::wstring(dir) + L"pupil_shift_held_" + std::to_wstring(GetCurrentProcessId()) + L".ini";
+    const auto write = [&](const char* text) {
+        FILE* f = _wfsopen(path.c_str(), L"w", _SH_DENYNO);
+        if (f) { std::fputs(text, f); std::fclose(f); }
+    };
+    write("[PupilShift]\nEnabled=0\nEyeRadiusMm=12\nIpd=64\n[DepthBoost]\nEnabled=1\n");
+    HANDLE holder = INVALID_HANDLE_VALUE;
+    const auto hold = [&] { holder = CreateFileW(path.c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING, 0, nullptr); };
+    const auto release = [&] { if (holder != INVALID_HANDLE_VALUE) CloseHandle(holder); holder = INVALID_HANDLE_VALUE; };
+    ULONGLONG time = 1;
+    unsigned gets = 0, hold_at = 0;
+    SettingsWatcher w(
+        [&](FILETIME& t) { t.dwLowDateTime = static_cast<DWORD>(time); t.dwHighDateTime = 0; return true; },
+        [&](const wchar_t* section, const wchar_t* key, const wchar_t* fallback, wchar_t* out, unsigned size) {
+            if (++gets == hold_at) hold();
+            return read_ini_key(path.c_str(), section, key, fallback, out, size);
+        });
+    const auto whole = [](const LoadedSettings& l) { return !l.s.enabled && std::fabs(l.s.eye_radius - 0.012f) < 1e-6f && l.d.enabled; };
+    std::optional<LoadedSettings> loaded = w.load_now();
+    check(loaded && whole(*loaded), "settings io: a file that is free, with keys that are not in it, is read whole");
+    LoadedSettings taken;
+    for (const unsigned at : {1u, 13u}) {  // from the first key on, and from the middle of a read
+        ++time;
+        gets = 0;
+        hold_at = at;
+        check(!w.check() && !w.try_take(taken), "settings io: a held file publishes nothing", at);
+        check(!w.check() && !w.try_take(taken), "settings io: nor at the next check", at);
+        release();
+        hold_at = 0;
+        check(w.check() && w.try_take(taken) && whole(taken), "settings io: read again once it is free, though its time is the same", at);
+        check(!w.check(), "settings io: and then only when it changes", at);
+    }
+    // Instance creation: a short hold is waited for, a long one is not.
+    gets = 0;
+    hold_at = 1;
+    std::thread free([&] { Sleep(200); release(); });
+    loaded = w.load_now();
+    free.join();
+    check(loaded && whole(*loaded), "settings io: load_now waits for a file held for 200 ms");
+    gets = 0;
+    const ULONGLONG start = GetTickCount64();
+    loaded = w.load_now();
+    const ULONGLONG took = GetTickCount64() - start;
+    check(!loaded && took < 5000, "settings io: load_now gives a held file up", static_cast<double>(took), 1000);
+    release();
+    hold_at = 0;
+    check(w.check() && w.try_take(taken) && whole(taken), "settings io: the first check after that brings the settings");
+    DeleteFileW(path.c_str());
 }
 
 // ---- File I/O off the render thread (settings_io.hpp, blind-spot audit 2026-11-29 B1/C6) ----------------------------
@@ -1196,6 +1253,7 @@ static void settings_io_tests() {
             ++ini.gets;
             const auto it = ini.values.find(std::wstring(section) + L"/" + key);
             wcsncpy_s(out, size, it == ini.values.end() ? fallback : it->second.c_str(), _TRUNCATE);
+            return true;
         });
     ini.frame_thread = GetCurrentThreadId();
     // The parse: the defaults, and a few keys.
@@ -1364,7 +1422,7 @@ static void settings_io_tests() {
                 t = FILETIME{1, 0};
                 return true;
             },
-            [](const wchar_t*, const wchar_t*, const wchar_t* fallback, wchar_t* out, unsigned size) { wcsncpy_s(out, size, fallback, _TRUNCATE); });
+            [](const wchar_t*, const wchar_t*, const wchar_t* fallback, wchar_t* out, unsigned size) { return wcsncpy_s(out, size, fallback, _TRUNCATE), true; });
         std::thread worker([&] { stuck.check(); });
         while (!in_stat.load()) Sleep(1);
         const ULONGLONG start = GetTickCount64();
@@ -1813,6 +1871,7 @@ int main() {
     stereo_ack_tests();
     settings_io_tests();
     settings_io_torn_parse_tests();
+    settings_io_held_file_tests();
     fixation_depth_tests();
     gaze_source_tests();
     predictive_tests();
