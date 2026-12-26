@@ -445,10 +445,34 @@ ID3D11DepthStencilState* g_dssNever = nullptr;
 ID3D11Predicate* g_false = nullptr;  // an occlusion predicate over nothing, resolved long ago: FALSE, no wait
 std::unordered_map<ID3D11DepthStencilState*, ID3D11DepthStencilState*> g_dssMap;  // DCS's -> write-masked (nullptr: not marking)
 std::unordered_map<ID3D11BlendState*, ID3D11BlendState*> g_bsMap;                // DCS's -> no colour writes
-bool g_deviceLogged = false;
+bool g_deviceLogged = false, g_refusedLogged = false;
+bool g_ready = false;             // every object below is there
+uint64_t g_noDevFrame = ~0ull;    // a frame that began without them: its later passes run stock too (its views would be counted wrong)
 
+// What is missing is made; false at the first refusal (no memory, the card lost): asked again at the next frame, DCS draws its water meanwhile.
+bool MakeObjects() {
+  if (!g_dssNever) {
+    D3D11_DEPTH_STENCIL_DESC d{};
+    d.DepthEnable = TRUE, d.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ZERO, d.DepthFunc = D3D11_COMPARISON_NEVER;
+    d.StencilEnable = FALSE;
+    if (FAILED(g_dev->CreateDepthStencilState(&d, &g_dssNever))) return g_dssNever = nullptr, false;
+  }
+  D3D11_QUERY_DESC pd{D3D11_QUERY_OCCLUSION_PREDICATE, 0}, qd{D3D11_QUERY_OCCLUSION, 0};
+  if (!g_false) {
+    if (FAILED(g_dev->CreatePredicate(&pd, &g_false))) return g_false = nullptr, false;
+    g_ctx->Begin(g_false), g_ctx->End(g_false);
+  }
+  for (FrameRec& f : g_ring)
+    for (Rec& r : f.r) {
+      if (!r.pred && FAILED(g_dev->CreatePredicate(&pd, &r.pred))) return r.pred = nullptr, false;
+      for (ID3D11Query** q : {&r.occR, &r.occS, &r.gtR, &r.gtS})
+        if (!*q && FAILED(g_dev->CreateQuery(&qd, q))) return *q = nullptr, false;
+    }
+  return true;
+}
 bool EnsureDevice() {
-  if (g_ctx) return true;
+  if (g_ready) return true;
+  if (g_ctx) return g_ready = g_dev && MakeObjects();  // refused before
   ID3D11Device* dev = shadowinst::g_device;
   if (dev) dev->AddRef();
   else if (sfilt::Ctx* c = sfilt::g_ctx.load()) c->GetDevice(&dev);
@@ -462,25 +486,9 @@ bool EnsureDevice() {
   }
   g_dev = dev;
   dev->GetImmediateContext(&g_ctx);
-  D3D11_DEPTH_STENCIL_DESC d{};
-  d.DepthEnable = TRUE, d.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ZERO, d.DepthFunc = D3D11_COMPARISON_NEVER;
-  d.StencilEnable = FALSE;
-  if (FAILED(dev->CreateDepthStencilState(&d, &g_dssNever))) g_dssNever = nullptr;
-  {
-    D3D11_QUERY_DESC q{D3D11_QUERY_OCCLUSION_PREDICATE, 0};
-    if (SUCCEEDED(dev->CreatePredicate(&q, &g_false))) g_ctx->Begin(g_false), g_ctx->End(g_false);
-  }
-  for (FrameRec& f : g_ring)
-    for (Rec& r : f.r) {
-      D3D11_QUERY_DESC q{D3D11_QUERY_OCCLUSION_PREDICATE, 0};
-      dev->CreatePredicate(&q, &r.pred);
-      q.Query = D3D11_QUERY_OCCLUSION;
-      dev->CreateQuery(&q, &r.occR);
-      dev->CreateQuery(&q, &r.occS);
-      dev->CreateQuery(&q, &r.gtR);
-      dev->CreateQuery(&q, &r.gtS);
-    }
-  return g_ctx != nullptr;
+  if (!(g_ready = g_ctx && MakeObjects()) && !std::exchange(g_refusedLogged, true))
+    Log("water skip: DCS's device refused an object; views run stock until it is there (asked again every frame)");
+  return g_ready;
 }
 
 // Water-marking: stencil REPLACE with WATER (0x10) or UNDERWATER (0x30) in the composition bits, KEEP on fail.
@@ -608,6 +616,12 @@ void BsPast(Ctx* c, ID3D11BlendState* s, const FLOAT* f, UINT mask) {
   const d3ds::Below below(g_under[kUnBs], t_below[kUnBs]);
   reinterpret_cast<BsFn>(g_origBs)(c, s, f, mask);
 }
+// DCS's blend state without colour writes. Refused by the device: no sample is written, and the view counts as not tested.
+void BsMasked(Ctx* c, ID3D11BlendState* s, const FLOAT* f, UINT mask) {
+  ID3D11BlendState* const m = MaskedBs(s);
+  if (!m) g_unknown = true;
+  BsPast(c, m, f, m ? mask : 0);
+}
 void UpdPast(Ctx* c, ID3D11Resource* d, UINT ds, const D3D11_BOX* b, const void* p, UINT rp, UINT dp) {
   const d3ds::Below below(g_under[kUnUpd], t_below[kUnUpd]);
   reinterpret_cast<UpdFn>(g_origUpd)(c, d, ds, b, p, rp, dp);
@@ -628,7 +642,7 @@ void STDMETHODCALLTYPE H_Bs(Ctx* c, ID3D11BlendState* s, const FLOAT f[4], UINT 
   if (c == g_ctx && g_testing) {
     g_wantBs = s, g_wantMask = mask;
     if (f) memcpy(g_wantBf, f, sizeof(g_wantBf));
-    return BsPast(c, MaskedBs(s), f, mask);
+    return BsMasked(c, s, f, mask);
   }
   BsPast(c, s, f, mask);
 }
@@ -715,7 +729,7 @@ bool BeginTest() {
   d3ds::WriteTablePointer(&vt[g_slotBs], reinterpret_cast<void*>(&H_Bs));
   bool marking = false;
   DssPast(g_ctx, MaskedDss(g_wantDss, g_wantRef, &marking), g_wantRef);
-  BsPast(g_ctx, MaskedBs(g_wantBs), g_wantBf, g_wantMask);
+  BsMasked(g_ctx, g_wantBs, g_wantBf, g_wantMask);
   return true;
 }
 void EndTest() {
@@ -1250,7 +1264,8 @@ ExecFn Intercept(void* pass, uint64_t frame) {
   const PK k = KindOf(pass);
   const uint64_t fr = ptiming::g_execFrame.load(std::memory_order_relaxed);
   if (fr != g_frame) {
-    if (!EnsureDevice()) return nullptr;
+    if (fr == g_noDevFrame) return nullptr;
+    if (!EnsureDevice()) return g_noDevFrame = fr, nullptr;
     NewFrame(fr);
   }
   if (k == kOther) {
@@ -1625,7 +1640,8 @@ void Shutdown() {
   rel(g_false);
   rel(g_ctx);
   rel(g_dev);
-  g_frame = ~0ull;
+  g_ready = false;
+  g_frame = g_noDevFrame = ~0ull;
   g_cur = -1;
 }
 
