@@ -119,8 +119,13 @@ bool QuiesceForExit(DWORD timeoutMs) {
 }  // namespace
 
 #ifndef DCSQV_NO_ENTRY
+#ifdef DCSQV_TEST_UNIT
+#define DCSQV_ENTRY
+#else
+#define DCSQV_ENTRY extern "C" __declspec(dllexport)
+#endif
 // Payload entry points, called by the loader (loader.cpp).
-extern "C" __declspec(dllexport) int DcsQvPayload_Start(const DcsQvLoaderApi* api) {
+DCSQV_ENTRY int DcsQvPayload_Start(const DcsQvLoaderApi* api) {
   if (!api || api->version != kDcsQvLoaderApiVersion) return 1;
   g_api = api;
   g_dir = api->dir;
@@ -136,52 +141,52 @@ extern "C" __declspec(dllexport) int DcsQvPayload_Start(const DcsQvLoaderApi* ap
 // The prefetch fix's replacements (0 = PrefetchVirtualMemory, 1 =
 // GetProcAddress): lets a later payload generation recognize and take over
 // slots this one still holds (prefetch_fix.h).
-extern "C" __declspec(dllexport) void* DcsQvPayload_PrefetchHooks(unsigned which) {
+DCSQV_ENTRY void* DcsQvPayload_PrefetchHooks(unsigned which) {
   return which == 0 ? reinterpret_cast<void*>(&pffix::Replacement) : reinterpret_cast<void*>(&pffix::FixedGetProc);
 }
 
 // Optional export, called by the loader before DcsQvPayload_Start.
-extern "C" __declspec(dllexport) void DcsQvPayload_SetStatusWord(std::atomic<uint64_t>* word) {
+DCSQV_ENTRY void DcsQvPayload_SetStatusWord(std::atomic<uint64_t>* word) {
   g_statusSink.Attach(word);
 }
 // Optional export, called by the loader before DcsQvPayload_Start: the dual
 // camera status word (DcsQvCull_DualCameraStatus, loader_api.h).
-extern "C" __declspec(dllexport) void DcsQvPayload_SetDualCameraStatusWord(std::atomic<uint64_t>* word) {
+DCSQV_ENTRY void DcsQvPayload_SetDualCameraStatusWord(std::atomic<uint64_t>* word) {
   g_dualStatusSink.Attach(word);
 }
 // Optional export, called by the loader before DcsQvPayload_Start: the parts-off word (DcsQvCull_OffParts,
 // status_word.h; GitHub #73).
-extern "C" __declspec(dllexport) void DcsQvPayload_SetOffPartsWord(std::atomic<uint64_t>* word) {
+DCSQV_ENTRY void DcsQvPayload_SetOffPartsWord(std::atomic<uint64_t>* word) {
   g_offPartsSink.Attach(word);
 }
 
 // Optional exports for the loader's Lua callbacks (loader_api.h).
-extern "C" __declspec(dllexport) int DcsQvPayload_Quiesce(uint32_t timeoutMs) {
+DCSQV_ENTRY int DcsQvPayload_Quiesce(uint32_t timeoutMs) {
   return QuiesceForExit(timeoutMs) ? 1 : 0;
 }
-extern "C" __declspec(dllexport) void DcsQvPayload_MissionEvent(uint32_t event) { OnMissionEvent(event); }
+DCSQV_ENTRY void DcsQvPayload_MissionEvent(uint32_t event) { OnMissionEvent(event); }
 // R51 VrFx GVision: the ownship's acceleration in G (body axes; y = normal load), from the Lua hook's
 // onSimulationFrame (Export LoGetAccelerationUnits) through the loader's DcsQvCull_GLoad.
-extern "C" __declspec(dllexport) void DcsQvPayload_GLoad(float gx, float gy, float gz, double modelTime) {
+DCSQV_ENTRY void DcsQvPayload_GLoad(float gx, float gy, float gz, double modelTime) {
   fct::NoteLuaSim(modelTime);  // frame contract's official cross-check ([Contract] LuaCrossCheck; no-op unless on)
   vrfx::NoteG(gx, gy, gz, modelTime);
 }
 // R90 F7: whether the G samples are used at all ([VrFx] GVision on). The Lua hook's onSimulationFrame asks
 // first (loader export DcsQvCull_GLoadWanted) and returns before any Export call or allocation when not.
-extern "C" __declspec(dllexport) int DcsQvPayload_GLoadWanted() {
+DCSQV_ENTRY int DcsQvPayload_GLoadWanted() {
   return vrfx::g_wantGv.load() || fct::g_luaWant.load(std::memory_order_relaxed) ? 1 : 0;
 }
 // Depth boost's low-altitude gate (altitude_export.h): the ownship's height above the ground from the Lua hook's
 // onSimulationFrame (Export LoGetAltitudeAboveGroundLevel) through the loader's DcsQvCull_Agl, and whether the hook
 // should ask DCS for it at all ([Perception] AltitudeExport; loader export DcsQvCull_AglWanted).
-extern "C" __declspec(dllexport) void DcsQvPayload_Agl(double aglM) { qvagl::Note(aglM); }
-extern "C" __declspec(dllexport) int DcsQvPayload_AglWanted() { return qvagl::g_wanted.load() ? 1 : 0; }
+DCSQV_ENTRY void DcsQvPayload_Agl(double aglM) { qvagl::Note(aglM); }
+DCSQV_ENTRY int DcsQvPayload_AglWanted() { return qvagl::g_wanted.load() ? 1 : 0; }
 
 // Cockpit space (docs/COCKPIT_SPACE.md 8.3), through the loader's DcsQvCull_Audio* Lua callbacks: whether the hook
 // should ask DCS at all (3D audio and the space on), the player's unit type, and the canopy / camera state.
-extern "C" __declspec(dllexport) int DcsQvPayload_AudioWanted() { return audio::g_luaWanted.load() ? 1 : 0; }
-extern "C" __declspec(dllexport) void DcsQvPayload_AudioAircraft(const char* typeName) { audio::LuaAircraft(typeName); }
-extern "C" __declspec(dllexport) void DcsQvPayload_AudioState(double canopy, int canopySource, int inside) {
+DCSQV_ENTRY int DcsQvPayload_AudioWanted() { return audio::g_luaWanted.load() ? 1 : 0; }
+DCSQV_ENTRY void DcsQvPayload_AudioAircraft(const char* typeName) { audio::LuaAircraft(typeName); }
+DCSQV_ENTRY void DcsQvPayload_AudioState(double canopy, int canopySource, int inside) {
   audio::LuaState(canopy, canopySource, inside);
 }
 
@@ -213,7 +218,7 @@ void PassThroughAfterStop() {
     SehRestoreThreadsMax(scene, def);
 }
 
-extern "C" __declspec(dllexport) void DcsQvPayload_Stop() {
+DCSQV_ENTRY void DcsQvPayload_Stop() {
   Log("payload: stopping");
   g_statusSink.Detach();  // stores 0; this payload never writes the word again
   g_dualStatusSink.Detach();
