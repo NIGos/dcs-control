@@ -800,14 +800,16 @@ struct EmuResult {
 };
 
 // The three layouts of Run() (4 cascades on 4 workers, the whole cascade as one list, 4 quarter lists into one
-// target) for one ring mode; the texels differing from the immediate reference summed.
-EmuResult RunLayouts(Scene& s, CbMode mode, bool batched, const char* name, const std::vector<uint32_t>* refQ,
-                     const std::vector<uint32_t>& refFull, int draws) {
+// target) for one ring mode; the texels differing from the immediate reference summed. held: the pool to use, left
+// running for the caller to stop; null: one of its own.
+EmuResult RunLayouts(Scene& s, Pool* held, CbMode mode, bool batched, const char* name,
+                     const std::vector<uint32_t>* refQ, const std::vector<uint32_t>& refFull, int draws) {
   EmuResult r;
   r.name = name;
   r.mode = mode;
   r.batched = batched;
-  Pool pool;
+  Pool own;
+  Pool& pool = held ? *held : own;
   PoolConfig pc;
   pc.cb.mode = mode;
   pc.name = "defrec emulated test";
@@ -860,7 +862,7 @@ EmuResult RunLayouts(Scene& s, CbMode mode, bool batched, const char* name, cons
   }
   bad += Diff(Read(s, 0), refFull);
   Release(full);
-  ok = pool.Stop() && ok;
+  if (!held) ok = pool.Stop() && ok;
   r.bad = bad;
   r.ok = ok;
   return r;
@@ -915,14 +917,22 @@ void RunEmulated() {
   refFull = Read(s, 0);
   Check(Written(refFull) > kSize * kSize / 20, "deferred rec emulated: the WARP reference draws something");
 
+  // The rows with dynamic buffers keep their pools until the device goes. A constant buffer refilled while draws still
+  // use it (Map DISCARD or UpdateSubresource) gets a new copy, and one of WARP's render threads that is late (a busy PC)
+  // looks into the buffer to give the old copy back, even after a readback and the buffer's last Release. It faults if
+  // that memory is in use again: D3D10Warp.dll 10.0.26100.10248 +0x11fe6a, 2026-12-26. Plain D3D11 code with one thread
+  // does it too. The update-plain rows were never seen to: with WARP's threads held back and every copy given back
+  // counted, none came after its buffer's end.
+  Pool held[3];
   EmuResult res[] = {
-      RunLayouts(s, CbMode::kDiscard, false, "discard per draw (Map DISCARD)", refQ, refFull, kDraws),
-      RunLayouts(s, CbMode::kOffsets, false, "offsets per draw (dynamic, NO_OVERWRITE)", refQ, refFull, kDraws),
-      RunLayouts(s, CbMode::kOffsets, true, "offsets batched (dynamic; the recorders' driver-list mode)", refQ,
-                 refFull, kDraws),
-      RunLayouts(s, CbMode::kUpdatePlain, true, "update-plain batched (the recorders' emulated-list mode)", refQ,
-                 refFull, kDraws),
-      RunLayouts(s, CbMode::kUpdatePlain, false, "update-plain per draw", refQ, refFull, kDraws),
+      RunLayouts(s, &held[0], CbMode::kDiscard, false, "discard per draw (Map DISCARD)", refQ, refFull, kDraws),
+      RunLayouts(s, &held[1], CbMode::kOffsets, false, "offsets per draw (dynamic, NO_OVERWRITE)", refQ, refFull,
+                 kDraws),
+      RunLayouts(s, &held[2], CbMode::kOffsets, true, "offsets batched (dynamic; the recorders' driver-list mode)",
+                 refQ, refFull, kDraws),
+      RunLayouts(s, nullptr, CbMode::kUpdatePlain, true, "update-plain batched (the recorders' emulated-list mode)",
+                 refQ, refFull, kDraws),
+      RunLayouts(s, nullptr, CbMode::kUpdatePlain, false, "update-plain per draw", refQ, refFull, kDraws),
   };
   // The offsets rows are the hazard (informational: 2026-11-11 WARP misplaced about 2.08 M of the 7.3 M compared
   // texels with them, and also with DEFAULT chunks filled by UpdateSubresource and bound with offsets).
@@ -1031,6 +1041,9 @@ void RunEmulated() {
     Rel(def);
   }
   s.imm->ClearState();
+  bool stopped = true;
+  for (Pool& p : held) stopped = p.Stop() && stopped;
+  Check(stopped, "deferred rec emulated: the pools with dynamic buffers stop");
   Rel(imm1);
   Destroy(s);
   Rel(s.imm);
