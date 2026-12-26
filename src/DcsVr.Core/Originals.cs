@@ -1084,7 +1084,7 @@ public sealed class OriginalsStore(string directory, Func<IEnumerable<string>>? 
         try
         {
             if (!File.Exists(path)) return false;
-            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using var stream = SharedFile.Open(path);
             return stream.ReadByte() == 'M' && stream.ReadByte() == 'Z';
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return false; }

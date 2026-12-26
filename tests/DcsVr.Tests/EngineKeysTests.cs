@@ -7,7 +7,7 @@ namespace DcsVr.Tests;
 /// not read from the writer, so a renamed key, a moved section or a flipped default fails offline. Each state is the
 /// default profile with Engine Optimizations on (as the other engine tests build it) and only that option changed; a key
 /// the option does not list must not change between its states. A guard compares the table with the options the Engine
-/// page defines (src/DcsVr.App/ui/app.js, the engineControls card), so a new option without a row fails.</summary>
+/// page defines (src/DcsVr.App/ui, the engineControls card), so a new option without a row fails.</summary>
 static class EngineKeysTests
 {
     /// <summary>"Section.Key" -> the value written, or null: the key must be absent.</summary>
@@ -122,7 +122,7 @@ static class EngineKeysTests
             S("on, Faster terrain and shader paths off", p => p with { EngineEmptyItemSkip = true, EngineFastShaderPaths = false }, [.. EmptyItems(null, null, null), ("D3D.ShaderFast", "0"), ("D3D.ChainFast", "0"), ("D3D.CubeOverlap", null)]),
         ]),
         // Leave out tiny terrain triangles: with Quad Views in the headset and State filter. Automatic (null) by the card's memory: the
-        // test of the levers of 0.8 (Program.cs).
+        // test of the levers of 0.8 (EngineLeverTests.cs).
         new("engineComputeCull", IniKind.DcsQvCull,
         [
             S("on", p => p with { QuadViews = QuadProvider.QuadViewsFoveated, EngineComputeCull = true }, ("D3D.ComputeCull", "2"), ("D3D.SplitFilter", "1"), ("Model.SrvTailTrim", "1")),

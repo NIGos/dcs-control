@@ -78,7 +78,7 @@ public static partial class HeadsetRefresh
             var log = Directory.Exists(folder) ? new DirectoryInfo(folder).GetFiles("pvr_srv_log_*.txt").OrderByDescending(f => f.LastWriteTimeUtc).FirstOrDefault() : null;
             if (log is null) return null;
             // The panel's line is near the start of the log: read whole once (1.3 MB at most in 40 logs), then only what was added.
-            using var stream = new FileStream(log.FullName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using var stream = SharedFile.Open(log.FullName);
             read = Volatile.Read(ref _panelLog) is { } before && before.Path == log.FullName && before.End <= stream.Length ? before : new(log.FullName, 0, null, []);
             var added = new byte[stream.Length - read.End];
             stream.Position = read.End;

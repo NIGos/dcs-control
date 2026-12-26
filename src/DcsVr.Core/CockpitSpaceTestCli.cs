@@ -192,7 +192,7 @@ public static class CockpitSpaceTestCli
             {
                 if (File.Exists(logPath))
                 {
-                    using var stream = new FileStream(logPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                    using var stream = SharedFile.Open(logPath);
                     if (stream.Length < position) { position = 0; pending.Clear(); }
                     if (stream.Length > position)
                     {

@@ -84,12 +84,7 @@ size	native/pupil_shift/pupil_shift_harness.cpp	3385
 size	native/pupil_shift/pupil_shift_layer.cpp	2706
 size	native/pupil_shift/pupil_shift_tests.cpp	1821
 size	native/quadviews/source/openxr-api-layer/layer.cpp	6347	whole upstream file with our changes, or its tests: kept in one piece so that a new upstream version merges (docs/DEVELOPING.md, the three patched layers)
-size	src/DcsVr.App/WebBridge.cs	1717
-size	src/DcsVr.App/ui/app.js	3116
 size	src/DcsVr.App/ui/smoke.js	1554
-size	src/DcsVr.Core/ControlService.cs	1754
-size	src/DcsVr.Core/Models.cs	1610
-size	tests/DcsVr.Tests/Program.cs	14723
 size	tests/depthwarp/depthwarp_test.cpp	3472
 size	tools/check_levers_doc.py	1507
 unbuilt	native/dcsqvcull/src/helmet_colour.h	1

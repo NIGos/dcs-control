@@ -51,7 +51,7 @@ public static class EngineOptimizations
         {
             var info = new FileInfo(path);
             if (!info.Exists || info.Length > 4096 || (utcNow ?? DateTime.UtcNow) - info.LastWriteTimeUtc > WarmupFresh) return null;
-            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using var stream = SharedFile.Open(path);
             using var doc = System.Text.Json.JsonDocument.Parse(stream);
             var root = doc.RootElement;
             var state = root.TryGetProperty("state", out var s) && s.ValueKind == System.Text.Json.JsonValueKind.String ? s.GetString() : null;
@@ -444,7 +444,7 @@ public static class EngineOptimizations
     /// <summary>The Engine page shows "Multi-threading without driver support" only where it can matter: the GPU is AMD,
     /// or the latest module log says DriverCommandLists=0. Hidden on NVIDIA with command lists, where the module ignores
     /// it (on by default, so showing it while on would show it on every PC). The interface applies the same rule
-    /// (app.js, emulatedListsHidden).</summary>
+    /// (ui/fields.js, emulatedListsHidden).</summary>
     public static bool ShowsEmulatedListsOption(IReadOnlyList<GpuAdapter> adapters, bool logNoDriverCommandLists) =>
         logNoDriverCommandLists || AmdOnly(adapters);
 
@@ -549,7 +549,7 @@ public static class EngineOptimizations
         try
         {
             if (!File.Exists(path)) return null;
-            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using var stream = SharedFile.Open(path);
             // The Engine page asks every 5 s while it is open and DCS appends a statistics line every 2 s: a file that only
             // grew since the last read is read from where that read ended (the same lines as reading it whole, or its head
             // and tail). A long session's log is no longer read again in full (head and tail) at every ask (audit 2026-12-14).
@@ -568,7 +568,7 @@ public static class EngineOptimizations
         try
         {
             if (!File.Exists(path)) return null;
-            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using var stream = SharedFile.Open(path);
             return ReadWhole(stream);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return null; }
