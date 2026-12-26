@@ -342,6 +342,16 @@ static class InterfaceTests
             }
             Require(mismatches.Count == 0, "The page differs from C#:\n  " + string.Join("\n  ", mismatches));
         });
+        Test("The headset button follows the headset software after an edit, as the checks do (Node)", () =>
+        {
+            var page = File.ReadAllText(Path.Combine(workspace, "src/DcsVr.App/ui/page.js")); var start = page.IndexOf("function applyChanged(r) {", StringComparison.Ordinal);
+            var rule = page[start..(page.IndexOf("\n}", start, StringComparison.Ordinal) + 2)];
+            const string setup = "let drawn = null, engineStatus = null; const renderAddOns = () => {}, renderFeatures = () => {}, renderEngine = () => {}, renderEdits = () => {}, updateControls = () => { drawn = state.activeRoute?.route; }; let profile, state = {activeRoute:{route:'SteamVr'}};\n";
+            if (InPageRules(setup + rule, "[[{issues:[],activeRoute:{route:null}}, null], [{issues:[],activeRoute:{route:'VirtualDesktop'}}, 'VirtualDesktop'], [{issues:[]}, 'VirtualDesktop'], [{invalidated:true}, 'VirtualDesktop']].map(([reply, want]) => { applyChanged(reply); return drawn === want; })") is not { } output) { Skip("node is not on PATH"); return; }
+            Require(output == "[true,true,true,true]", output);
+            // The reply carries the look at this PC its checks were made with.
+            Require(SourceOf("DcsVr.App", "WebBridge").Contains("issues, activeRoute = new { route = route.Id", StringComparison.Ordinal), "the reply to an edit names the route");
+        });
         Test("Checks: every issue code ProfileValidation and the bridge emit has a title and a way to its fix in app.js", () =>
         {
             // Without an entry a check shows under the generic title "Profile" with no button (CHECK_INFO, checkItems).
