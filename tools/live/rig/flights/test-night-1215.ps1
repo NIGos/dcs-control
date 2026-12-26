@@ -251,7 +251,7 @@ try {
     . $QuietPs1
     $r = Night -Before { [void](New-QuietRecord (Join-Path $lane "shared\$('a' * 32).lock") 'build, test (shared), started 00:00' $PID ('a' * 32)) }; Check ($r -eq '3 ' -and $sum -match 'our own work is running[^\n]*build, test') 'somebody in the lane: no start, named' "$r $sum"; Remove-Item (Join-Path $lane "shared\$('a' * 32).lock") -ErrorAction SilentlyContinue
     $env:NIGHT_PLAN = 'prefail soak'; $r = Night; $env:NIGHT_PLAN = $null; Check ($r -eq '3 ' -and $sum -match '1 pre-flight\(s\) with a FAIL') 'a pre-flight FAIL: nothing flies' "$r $sum"
-    $r = Night -More '-ListOnly'; Check ($r -eq '0 ' -and -not (Test-Path $lock) -and ([regex]::Matches($sum, '\| FAIL 0 \|')).Count -eq 20 -and $sum -match 'All together 5 h 43 min') '-ListOnly: twenty pre-flights, the time added up, nothing flown' "$r $sum"
+    $r = Night -More '-ListOnly'; Check ($r -eq '0 ' -and -not (Test-Path $lock) -and ([regex]::Matches($sum, '\| FAIL 0 \|')).Count -eq 19 -and $sum -match 'All together 5 h 27 min') '-ListOnly: nineteen pre-flights, the time added up, nothing flown' "$r $sum"
     $env:NIGHT_PLAN = 'prefail thold'; $r = Night -More '-ListOnly'; $env:NIGHT_PLAN = $null; Check ($r -eq '1 ' -and $sum -match '1 pre-flight') '-ListOnly: a FAIL is a FAIL' "$r $sum" }
   Case 'slot' {
     $r = Night -Parts 'plean' -Before { Set-Content $slotFile "# comment`n20 | first | Add-Content '$ran' `"slot`$([int](Test-Path '$lock'))`"; exit 7`n5 | long one | Start-Sleep 60`n" }

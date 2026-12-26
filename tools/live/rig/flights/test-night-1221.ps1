@@ -111,8 +111,8 @@ for n, a, want in (('saves', (-0.4, True), ('GO', 8)), ('nothing', (0.0, True), 
   $x = @(Read-Levers $f $pay); Ok 'list: every entry comes back' ($x.Count -eq 6); Ok 'list: a good entry flies' (-not $x[0].why -and $x[0].cycles -eq 3)
   Ok 'list: scene, keys, unknown key, no difference, twice are named' ($x[1].why -match 'scene' -and $x[2].why -match 'same keys' -and $x[3].why -match 'does not know' -and $x[4].why -match 'the same.*minutes' -and $x[5].why -match 'twice')
   # a key whose lever left the engine still stands in the payload: a package of this commit, its payload with both names
-  $rp = Join-Path $T 'rpkg'; $rd = Join-Path $rp 'files\components\dcsqvcull'; [void](New-Item -ItemType Directory $rd); $rpay = Join-Path $rd 'DcsQvCullPayload.dll'; [IO.File]::WriteAllBytes($rpay, [Text.Encoding]::Unicode.GetBytes("xx`0EmptyItemSkip`0FocusBroadcast`0"))
-  [IO.File]::WriteAllText((Join-Path $rp 'release-manifest.json'), "{`"commit`":`"$(& git -C $here rev-parse HEAD)`"}")
+  $sha = "$(& git -C $here rev-parse HEAD)"; $rp = Join-Path $T 'rpkg'; $rd = Join-Path $rp 'files\components\dcsqvcull'; [void](New-Item -ItemType Directory $rd); $rpay = Join-Path $rd 'DcsQvCullPayload.dll'; [IO.File]::WriteAllBytes($rpay, [Text.Encoding]::Unicode.GetBytes("xx`0EmptyItemSkip`0FocusBroadcast`0"))
+  [IO.File]::WriteAllText((Join-Path $rp 'release-manifest.json'), "{`"commit`":`"$sha`"}")
   $rl = Join-Path $T 'retired.json'; [IO.File]::WriteAllText($rl, '{"levers":[{"name":"a","scene":"heavy","off":{"D3D/EmptyItemSkip":"0"},"on":{"D3D/EmptyItemSkip":"1"},"minutes":4},{"name":"b","scene":"heavy","off":{"D3D/FocusBroadcast":"0"},"on":{"D3D/FocusBroadcast":"2"},"minutes":4}]}')
   $x = @(Read-Levers $rl $rpay); Ok 'list: a lever that left the engine is refused although the payload holds its name' (-not $x[0].why -and $x[1].why -match 'D3D/FocusBroadcast is retired')
   [IO.File]::WriteAllText((Join-Path $rp 'release-manifest.json'), '{"commit":"0000000"}'); Ok 'list: a package of an unknown commit flies no lever' (@((Read-Levers $rl $rpay).why -match 'is not known').Count -eq 2)
@@ -135,7 +135,7 @@ for n, a, want in (('saves', (-0.4, True), ('GO', 8)), ('nothing', (0.0, True), 
 
   # the queue, with flights that only write what a flight writes
   $q = Join-Path $T 'q'; $lane = Join-Path $q 'lane'; $runs = Join-Path $q 'runs'; $trial = Join-Path $q 'pkg'; foreach ($d in $lane, $runs, (Join-Path $trial 'files\components\dcsqvcull')) { [void](New-Item -ItemType Directory $d) }
-  [IO.File]::WriteAllText((Join-Path $trial 'release-manifest.json'), '{"commit":"abc123"}'); [IO.File]::WriteAllText((Join-Path $trial 'files\components\dcsqvcull\DcsQvCullPayload.dll'), 'p')
+  [IO.File]::WriteAllText((Join-Path $trial 'release-manifest.json'), "{`"commit`":`"$sha`"}"); [IO.File]::WriteAllText((Join-Path $trial 'files\components\dcsqvcull\DcsQvCullPayload.dll'), 'p')
   $fake = @'
 param([string]$Trial, [string]$Commit, [string]$Repo, [string]$Census, [string]$Starts, [string]$Mission, [string]$Scene, [string]$List, [string]$Cores, [string]$Part, [string]$First, [switch]$Lever, [switch]$PreflightOnly, [switch]$DryRun)
 $item = (Split-Path $PSCommandPath -Leaf) -replace '^fly-r12-|\.ps1$'; if ($Mission -and $item -eq 'ccull') { $item = "ccull-$(if ($Lever) { 'lever-' })$Mission" }; if ($Cores) { $item = "levers-$Scene-${Cores}cores" }
@@ -167,7 +167,7 @@ exit $(if ($how -eq 'crash') { 5 } else { 0 })
     $script:qi++; Remove-Item (Join-Path $q 'live'), $runs, (Join-Path $q 'flown.txt'), (Join-Path $q 'events.txt') -Recurse -Force -ErrorAction SilentlyContinue; [void](New-Item -ItemType Directory (Join-Path $q 'live'), $runs)
     foreach ($s in 'eifflight', 'nightgains', 'ah64hud', 'fgoffset', 'ccull', 'gpumap', 'levers', 'fgpace', 'fgring') { Set-Content (Join-Path $q "live\fly-r12-$s.ps1") $fake }
     Set-Content (Join-Path $q 'live\skip-ccull.flag') 'x'; Set-Content (Join-Path $q 'events.txt') ''; Set-Content (Join-Path $q 'how.json') ($How | ConvertTo-Json); $rf = Join-Path $q 'ready.txt'; Set-Content $rf $Ready; Set-Content (Join-Path $q 'levers.json') $script:levers; if ($script:ring) { Set-Content (Join-Path $q 'live\readout_fgring.py') "import sys; print('x'); sys.exit($($script:ring - 1))" }
-    $o = & pwsh -NoProfile -File $script:queue -Trial $trial -Commit abc123 -Live (Join-Path $q 'live') -Lane $lane -Runs $runs -Repo $q -List (Join-Path $q 'levers.json') -TestReady $rf -TestEvents (Join-Path $q 'events.txt') -DcsName 'Night1221Dcs' -WaitClearSec 1 @More *>&1 | Out-String; $c = $LASTEXITCODE
+    $o = & pwsh -NoProfile -File $script:queue -Trial $trial -Commit $sha -Live (Join-Path $q 'live') -Lane $lane -Runs $runs -Repo $q -List (Join-Path $q 'levers.json') -TestReady $rf -TestEvents (Join-Path $q 'events.txt') -DcsName 'Night1221Dcs' -WaitClearSec 1 @More *>&1 | Out-String; $c = $LASTEXITCODE
     @{ out = $o; code = $c; flown = @(Get-Content (Join-Path $q 'flown.txt') -ErrorAction SilentlyContinue); sum = [string](Get-ChildItem (Join-Path $q 'live\night-1221-*.md') | Select-Object -Last 1 | Get-Content -Raw) }
   }
   $r = Run-Queue @{}; Ok 'queue: the order, the census key' (($r.flown -join '|') -eq 'eifflight |ah64hud |nightgains TerrainHold/WithSkip=1|fgpace |gpumap |fgoffset |levers-heavy-6cores |fgring first' -and $r.out -match '(?s)fgpace [^\n]*\n[^\n]*the core ends here: \d+ min[^\n]*\n[^\n]*gpumap .*fgring ')
