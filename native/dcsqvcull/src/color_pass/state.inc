@@ -371,7 +371,9 @@ struct CbEntry {
 };
 inline std::atomic<bool> g_cbOn{false};    // [Color] CheckBoundCache as applied
 inline std::atomic<int> g_cbVerify{0};     // [Suite] CheckBoundCacheVerify: every Nth hit also runs the full check
-inline std::mutex g_cbMu;                  // the render thread's check against the worker's idle drop
+// The render thread's check against the worker's idle drop. Nobody waits for it: a fault in a D3D call below one of our
+// __except handlers leaves it taken for good (/EHsc runs no destructor there), and a wait would then stop DCS or the worker.
+inline std::mutex g_cbMu;
 inline CbEntry g_cbe[kCbEntries];
 inline std::atomic<ULONGLONG> g_cbLastUse{0};
 inline std::atomic<uint64_t> g_cbHits{0}, g_cbMisses{0}, g_cbDropped{0}, g_cbChecks{0}, g_cbDiffs{0};
@@ -404,7 +406,8 @@ inline int CbAnswer(const CbEntry& e, Bound& b) {
 }
 // Same contract as CheckBound (same verdict, the same fields of b set for the caller); b starts empty.
 inline int CheckBoundCached(ID3D11DeviceContext* c, int v, Bound& b) {
-  std::lock_guard<std::mutex> lock(g_cbMu);
+  const std::unique_lock<std::mutex> lock(g_cbMu, std::try_to_lock);
+  if (!lock) return CheckBound(c, v, b);
   const uint64_t frame = g_rt.frame;
   g_cbLastUse.store(GetTickCount64(), std::memory_order_relaxed);
   c->OMGetRenderTargets(1, &b.rtv, nullptr);
@@ -477,7 +480,8 @@ inline void CbTick(bool on, int verify) {
   g_cbOn.store(on, std::memory_order_relaxed);
   const ULONGLONG last = g_cbLastUse.load(std::memory_order_relaxed);
   if (on && last && GetTickCount64() - last < 2000) return;
-  std::lock_guard<std::mutex> lock(g_cbMu);
+  const std::unique_lock<std::mutex> lock(g_cbMu, std::try_to_lock);
+  if (!lock) return;  // next second
   bool any = false;
   for (auto& e : g_cbe) any = any || e.used;
   if (any) CbDropAll();
