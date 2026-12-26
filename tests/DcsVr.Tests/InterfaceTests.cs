@@ -388,6 +388,17 @@ static class InterfaceTests
             var wrong = table.Zip(got).Where(x => x.First.Modifiers != x.Second).Select(x => $"{x.First.What}: {x.Second}, not {x.First.Modifiers}").ToArray();
             Require(got.Length == table.Length && wrong.Length == 0, string.Join("; ", wrong));
         });
+        Test("DLSS 5 area: the faster model's times only while the file is known to be version 310.9 (Node)", () =>
+        {
+            // A file the profile names itself has no version here: the model is offered, the times stay Original's, the longer ones.
+            var output = InPageRules("let state, profile;", """
+                [['310.9.16.0','','Faster'],['310,9,16,0',undefined,'Faster'],['310.9.16.0','','Original'],['310.8.0.0','','Faster'],[null,'','Faster'],[null,'C:/own/nvngx_dlssnr.dll','Faster'],['310.9.16.0','C:/own/nvngx_dlssnr.dll','Faster']]
+                  .map(([version,neuralRuntimePath,neuralModel]) => { state = {savedRuntime:version && {version}}; const p = {neuralRuntimePath,neuralModel}; return (neuralModels(p) ? 'offered' : 'hidden')+(usesFasterModel(p) ? ', faster' : ''); })
+                """);
+            if (output is null) { Skip("node is not on PATH"); return; }
+            var got = System.Text.Json.JsonDocument.Parse(output).RootElement.EnumerateArray().Select(e => e.GetString()).ToArray();
+            Require(got.SequenceEqual(["offered, faster", "offered, faster", "offered", "hidden", "hidden", "offered", "offered"]), string.Join(" / ", got));
+        });
         Test("Far depth's help says it grows with Depth boost's eye distance (FAR_DEPTH.md section 1: the rendered IPD, Depth boost included)", () =>
         {
             var catalog = File.ReadAllText(Path.Combine(workspace, "src/DcsVr.App/ui/catalog.js"));

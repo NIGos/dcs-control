@@ -159,9 +159,10 @@ function captureHotkey(f) {
 // <uses-rules>
 /** quad: the bundled Quad Views (VrProfile.UsesBundledQuadViews); a blank layer folder is no folder. */
 /** The DLSS 5 file holds two models: version 310.9 does, 310.8 has one. A file the profile names itself has no version here. */
-const neuralModels = p => Boolean(p.neuralRuntimePath) || /^310[.,]9[.,]/.test(state?.savedRuntime?.version ?? '');
-/** The faster model runs: chosen, in a file that has it (version 310.8 has Original alone). */
-const usesFasterModel = p => neuralModels(p) && p.neuralModel !== 'Original';
+const savedModels = () => /^310[.,]9[.,]/.test(state?.savedRuntime?.version ?? '');
+const neuralModels = p => Boolean(p.neuralRuntimePath) || savedModels();
+/** The faster model is known to run: chosen, in a saved file of version 310.9. A file the profile names itself may be 310.8. */
+const usesFasterModel = p => !p.neuralRuntimePath && savedModels() && p.neuralModel !== 'Original';
 const nr = p => p.neuralRendering, flow = p => p.frameGen === 'Nvidia', quad = p => p.quadViews === 'QuadViewsFoveated' && !String(p.quadViewsLayerDirectory ?? '').trim();
 // Mirrors VrProfile.UsesSymbologyLayer. The file-only override affects only the helmet-only export.
 const helmetSymbolsAvailable = p => !p.desktop && p.frameGen !== 'Off' && (p.frameGenHudSymbology || !p.frameGenHelmetSymbologyOff);

@@ -1193,6 +1193,15 @@ window.runWebSmoke = async function(userGuide) {
       }
       ui.state.savedRuntime = saved; edit('neuralModel',model); edit('neuralFocusArea',area);
       check('DLSS 5 area shows the times of the chosen model, under it and in its list',got[0] === '10.8,9.3,7.9,6.4,4.8' && got[1] === '6.3,5.4,4.6,3.6,2.7' && got[2] === got[0],got.join(' / ')); }
+    { // Only the model changes, with the same file and area: the time shown changes with it, back and forth.
+      const saved = ui.state.savedRuntime, own = ui.profile.neuralRuntimePath, model = ui.profile.neuralModel, area = ui.profile.neuralFocusArea, got = [];
+      const time = chosen => { edit('neuralModel',chosen); got.push($('mean-neuralFocusArea').textContent.match(/([\d.]+) ms/)?.[1] ?? '-'); };
+      ui.state.savedRuntime = {...saved,version:'310.9.16.0',path:'',originalPath:'',savedAt:0}; edit('neuralRuntimePath',''); edit('neuralFocusArea',80);
+      time('Original'); time('Faster'); time('Original'); time('Faster');
+      check('Changing only the DLSS 5 model changes the time shown',got.join() === '7.9,4.6,7.9,4.6',got.join());
+      edit('neuralRuntimePath','C:/own/nvngx_dlssnr.dll'); got.length = 0; time('Original'); time('Faster');
+      check('A DLSS 5 file of unknown version shows the times of Original',got.join() === '7.9,7.9',got.join());
+      ui.state.savedRuntime = saved; edit('neuralRuntimePath',own); edit('neuralModel',model); edit('neuralFocusArea',area); }
     let failure = false; try { await ui.run('preview'); } catch(e) { failure = /nvngx_dlssnr/.test(e.message); }
     check('Missing neural DLL reported by Review files',failure && $('statusTitle').textContent === 'Needs attention');
     $('launch').click(); await waitIdle();
