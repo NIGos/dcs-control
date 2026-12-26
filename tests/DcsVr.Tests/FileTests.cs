@@ -8,6 +8,15 @@ namespace DcsVr.Tests;
 /// <summary>Files DCS Control reads and writes: options.lua, ZIP packages, INI, manifests, hashes, paths, and the transaction that writes them.</summary>
 static class FileTests
 {
+    /// <summary>A plan's files, one of which another program writes between its check and its backup.</summary>
+    private sealed class WrittenMeanwhile(IReadOnlyList<FileMutation> files, int at, Action write) : IReadOnlyList<FileMutation>
+    {
+        public int Count => files.Count;
+        public FileMutation this[int index] { get { if (index == at) write(); return files[index]; } }
+        public IEnumerator<FileMutation> GetEnumerator() => files.GetEnumerator();
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+    }
+
     public static void Register()
     {
         Test("Test-folder pruning skips a run still going (its lock held) and folders touched in the last hour", () =>
@@ -84,6 +93,14 @@ static class FileTests
         {
             var path = Make("race/file", "old"); var hash = Hashing.FileSha256(path); AtomicFile.WriteText(path, "edit"); var store = new TransactionStore(Path.Combine(root, "journals/race"));
             Throws<IOException>(() => store.Apply(new("fixture", "Test", [new(path, hash, new byte[] { 4 }, "one")], new Dictionary<string, string>(), "fixture"))); Require(File.ReadAllText(path) == "edit");
+        });
+        Test("Transaction that stops while it makes its backups leaves no folder behind", () =>
+        {
+            var first = Make("backups-stopped/first", "old"); var second = Make("backups-stopped/second", "old"); var store = new TransactionStore(Path.Combine(root, "journals/backups-stopped"));
+            FileMutation Change(string path) => new(path, Hashing.FileSha256(path), new byte[] { 4 }, "one");
+            Throws<IOException>(() => store.Apply(new("fixture", "Test", new WrittenMeanwhile([Change(first), Change(second)], 1, () => AtomicFile.WriteText(second, "edit")), new Dictionary<string, string>(), "fixture")));
+            Require(File.ReadAllText(first) == "old" && File.ReadAllText(second) == "edit" && store.List().Count == 0, "nothing was written");
+            Require(Directory.GetDirectories(store.StateDirectory).Length == 0, "left behind: " + string.Join(", ", Directory.GetFiles(store.StateDirectory, "*", SearchOption.AllDirectories).Select(Path.GetFileName)));
         });
         Test("Transaction detects altered backup", () =>
         {

@@ -19,12 +19,12 @@ public static class ProfileValidation
     ], StringComparer.OrdinalIgnoreCase);
 
     /// <summary>The route's own streaming processes, protected like <see cref="BoostProtectedProcesses"/> on that route:
-    /// on Quest 3 VD, Virtual Desktop's streamer (it encodes the image) and its service; over Link, Meta's; on another
-    /// SteamVR headset, SteamVR's.</summary>
+    /// on Quest 3 VD, Virtual Desktop's streamer (it encodes the image) and its service; over Link, Meta's; SteamVR's
+    /// wherever SteamVR shows the image: on another SteamVR headset and on the Pimax through SteamVR.</summary>
     public static IReadOnlyList<string> RouteProtectedProcesses(VrProfile profile) =>
         profile.Desktop ? []
         : profile.OnMetaLink ? ["OVRServer_x64", "OVRServiceLauncher", "OVRRedir"]
-        : profile.OnSteamVrHeadset ? ["vrserver", "vrcompositor", "vrmonitor"]
+        : profile.Runtime == RuntimeKind.SboysSteamVr ? ["vrserver", "vrcompositor", "vrmonitor"]
         : profile.Runtime == RuntimeKind.VirtualDesktop ? ["VirtualDesktop.Streamer", "VirtualDesktop.Service"] : [];
 
     /// <summary>Settles feature combinations that cannot run, exactly like the interface's checklist (resolveFeatures in
@@ -174,7 +174,7 @@ public static class ProfileValidation
                     // Wildcards are matched exactly as at run time, so "D*" or "s*" is refused like "DCS" or "steam".
                     var hit = BoostProtectedProcesses.FirstOrDefault(p => BoostPlanner.MatchesProcessName(name, p));
                     if (hit is null && RouteProtectedProcesses(profile).FirstOrDefault(p => BoostPlanner.MatchesProcessName(name, p)) is { } stream)
-                        Error("boost-vd-stream", $"{feature} cannot {label} '{name}': {stream} {(profile.OnSteamVrHeadset ? "shows the image in the headset" : "streams the image to the Quest")}. Remove it from {list}.");
+                        Error("boost-vd-stream", $"{feature} cannot {label} '{name}': {stream} {(profile.Runtime == RuntimeKind.SboysSteamVr ? "shows the image in the headset" : "streams the image to the Quest")}. Remove it from {list}.");
                     else if (hit is not null)
                         Error("boost-launcher", (string.Equals(hit, name, StringComparison.OrdinalIgnoreCase)
                             ? $"{feature} cannot {label} {name}: it "
@@ -561,8 +561,9 @@ public static class ProfileValidation
 
     /// <summary>What DCS's MSAA does to this profile, in one warning; null when nothing it uses is affected. With MSAA the
     /// engine module gets multisampled depth and HDR targets: Far depth copies no depth (far_depth.h), the tone-map swap
-    /// that carries the color modes, Eye-focus blur and G vision is refused (color_pass.h CheckBound), and Depth boost's
-    /// lighting pass is drawn once from the true eye instead of split at the cockpit (cockpit_ipd.h phase 2).</summary>
+    /// that carries the color modes, Eye-focus blur and G vision is refused (color_pass.h CheckBound), and with it the symbols
+    /// frame generation keeps apart (engine/symbology/frame.inc CheckTarget), and Depth boost's lighting pass is drawn once
+    /// from the true eye instead of split at the cockpit (cockpit_ipd.h phase 2).</summary>
     public static string? MsaaWarning(VrProfile profile)
     {
         var off = new List<string>();
@@ -570,11 +571,13 @@ public static class ProfileValidation
         if (profile.UsesColorMode) off.Add(off.Count == 0 ? "Color modes" : "color modes");
         if (profile.UsesGazeDof) off.Add("Eye-focus blur");
         if (profile.UsesGVision) off.Add("G vision");
+        if (profile.UsesSymbologyLayer && profile.FrameGenHelmetSymbols != HelmetSymbols.Off) off.Add("Helmet symbols");
+        if (profile.UsesHudSymbology) off.Add("Sharp HUD");
         var text = "";
         if (off.Count > 0)
         {
             var names = off.Count == 1 ? off[0] : string.Join(", ", off.Take(off.Count - 1)) + " and " + off[^1];
-            text = names + (off.Count == 1 && off[0] != "Color modes" ? " doesn't" : " don't") + " work with MSAA. ";
+            text = names + (off.Count == 1 && off[0] is not ("Color modes" or "Helmet symbols") ? " doesn't" : " don't") + " work with MSAA. ";
         }
         if (profile.UsesDepthBoost)
             text += "With MSAA, Depth boost lights the world outside from your real eye position, so its shading can be slightly off. ";

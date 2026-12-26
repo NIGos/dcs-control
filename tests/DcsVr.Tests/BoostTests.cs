@@ -85,6 +85,10 @@ static class BoostTests
             var plan = BoostPlanner.Compose(new VrProfile { CpuBoost = true, Runtime = RuntimeKind.SboysSteamVr, QuadViews = QuadProvider.None }, boostTopo, BoostFixture());
             Require(!plan.Processes.Any(p => p.Category == "VR runtime"));
             Require(plan.Notes.Any(n => n.Contains("SteamVR route")));
+            // Nor when a background list names them.
+            var running = BoostFixture() with { Processes = [.. BoostFixture().Processes, new(410, "vrserver", 1, true), new(411, "vrcompositor", 1, true)] };
+            var listed = BoostPlanner.Compose(new VrProfile { CpuBoost = true, Runtime = RuntimeKind.SboysSteamVr, QuadViews = QuadProvider.None, BoostMoveBackgroundApps = true, BoostBackgroundApps = ["vr*", "vrserver"] }, boostTopo, running);
+            Require(!listed.Processes.Any(p => p.Name.StartsWith("vr", StringComparison.OrdinalIgnoreCase) && p.Running), "listed: " + string.Join(", ", listed.Processes.Select(p => p.Name)));
         });
         Test("Boost plan with no ranking only touches DCS priority", () =>
         {

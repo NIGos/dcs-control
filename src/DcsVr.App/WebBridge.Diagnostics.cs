@@ -101,7 +101,7 @@ internal sealed partial class WebBridge
     private async Task SaveDiagnosticPackage()
     {
         EnsureInteractive();
-        var packageDialog = new SaveFileDialog { Filter = "Diagnostic package|*.zip", FileName = $"dcs-control-diagnostics-{DateTime.Now:yyyyMMdd-HHmm}.zip" };
+        var packageDialog = new SaveFileDialog { Filter = "Diagnostic package|*.zip", FileName = $"dcs-control-diagnostics-{LogClock.FileName(DateTime.Now)[..13]}.zip" };
         if (packageDialog.ShowDialog(owner) != true) return;
         await Capture(hashFiles: true); _readiness = await Task.Run(() => Readiness.Check(_profile, CurrentInventory, service));
         var packageApplied = await Task.Run(service.ReadAppliedProfile);

@@ -53,7 +53,7 @@ public static class VramCensusReader
         StringComparer.OrdinalIgnoreCase);
     /// <summary>The headset software: Pimax, SteamVR, Meta, Virtual Desktop, Windows Mixed Reality.</summary>
     static readonly HashSet<string> HeadsetParts = new(
-        ["pi_server", "pi_overseer", "PimaxClient", "PiService", "PimaxPlay", "PiPlayService", "pi_platform",
+        ["pi_server", "pi_overseer", "PimaxClient", "PiService", "PimaxPlay", "PiPlayService", "pi_platform", "PimaxHome-Win64-Shipping",
          "vrserver", "vrcompositor", "vrmonitor", "vrdashboard", "vrwebhelper", "vrstartup",
          "OVRServer_x64", "OVRServiceLauncher", "OculusDash", "OculusClient",
          "VirtualDesktop.Streamer", "VirtualDesktop.Service", "MixedRealityPortal", "WUDFHost"],

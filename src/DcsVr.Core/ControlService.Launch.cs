@@ -273,7 +273,7 @@ public sealed partial class ControlService
             || !string.Equals(applied.Journal.AppVersion, ProductInfo.Version, StringComparison.Ordinal);
         var recorded = InstalledComparison.LayerList(installed).Where(n => DeploymentPlanner.RegisteredLayerTitle(n) is not null
             && !(bundledQuad && n.Equals(DeploymentPlanner.QuadViewsLayerName, StringComparison.OrdinalIgnoreCase))).ToArray();
-        var wanted = DeploymentPlanner.RegisteredLayersLoaded(launchProfile, inventory, File.Exists(Path.Combine(DistributionRoot, "components/pupilshift/XR_APILAYER_DCSVR_pupil_shift.dll")))
+        var wanted = DeploymentPlanner.RegisteredLayersLoaded(launchProfile, inventory, PerceptionLayerPresent)
             .Where(n => !(bundledQuad && n.Equals(DeploymentPlanner.QuadViewsLayerName, StringComparison.OrdinalIgnoreCase))).ToArray();
         var change = InstalledComparison.DescribeRegisteredChange(wanted.Except(recorded, StringComparer.OrdinalIgnoreCase), recorded.Except(wanted, StringComparer.OrdinalIgnoreCase));
         if (change is null) return null;

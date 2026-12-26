@@ -18,7 +18,7 @@ internal sealed partial class WebBridge
         catch (Exception e) when (e is JsonException or InvalidDataException or KeyNotFoundException or InvalidOperationException) { return Reply(id, new { invalidated = true }); }
         // Off the UI thread: the checks read the applied record (its lock) and the dxgi.dll check hashes files.
         var draftNow = _profile; await RereadDcsSettings();
-        var (issues, foreignDxgi, headsetRefresh, ownQuadViews, addOns) = await Task.Run(() => (Issues(), service.ForeignDxgi(draftNow, CurrentInventory), HeadsetRefresh.Detect(draftNow.Runtime), OwnQuadViewsView(draftNow), OtherLayers.AddOns(draftNow, CurrentInventory)));
+        var (issues, foreignDxgi, headsetRefresh, ownQuadViews, addOns) = await Task.Run(() => (Issues(), service.ForeignDxgi(draftNow, CurrentInventory), HeadsetRefresh.Detect(draftNow.Runtime), OwnQuadViewsView(draftNow), OtherLayers.AddOns(draftNow, CurrentInventory, service.PerceptionLayerPresent)));
         return Reply(id, new { invalidated = true, issues, foreignDxgi, headsetRefresh, ownQuadViews, addOns, engine = EngineView(draftNow), dcsSettings = _inventory.DcsSettings });
     }
     /// <summary>Check this PC: a new scan, then every automatic check.</summary>

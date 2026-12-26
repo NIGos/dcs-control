@@ -580,7 +580,7 @@ public static partial class Diagnostics
     [GeneratedRegex(@"(\bhrtf(?:\\\\|[\\/]))([^\\/:*?""<>|\r\n]+?)(\.dcshrtf\b)", RegexOptions.IgnoreCase)] private static partial Regex HrtfPathRegex();
 
     private static string Readme(IReadOnlyList<DiagnosticEntry> entries) =>
-        $"DCS Control {ProductInfo.VersionAndCommit} diagnostic package, {DateTimeOffset.Now:yyyy-MM-dd HH:mm zzz}.\n"
+        $"DCS Control {ProductInfo.VersionAndCommit} diagnostic package, {DateTimeOffset.Now.ToString("yyyy-MM-dd HH:mm zzz", CultureInfo.InvariantCulture)}.\n"
         + "Logs and settings of DCS, DCS Control's components and the headset software, DCS's crash reports, Windows Error Reporting's reports of DCS.exe and the graphics driver's Windows events. The Windows user name, PC name and e-mail addresses are replaced by <user>, <pc> and <e-mail>; account tokens, account ids and Steam IDs by <token>, <id> and <steam id>; the serial numbers of the headset and of SteamVR controllers, trackers and base stations by <serial>; network addresses (IPv4 and IPv6) and MAC addresses by <ip> and <mac>; Windows account SIDs by <sid>; the names of your own HRTF sets by \"personal set 1\" and so on.\n"
         + "Not replaced: a name that differs from your Windows user name (your full name, a company name in a OneDrive folder), other players' names in a multiplayer log, and passwords or keys another program wrote into its own log. Look the files over before you post the package.\n"
         + "Start with summary.txt: the headset software, what the profile asks for against what ran, frame generation in the last session, and the in-flight switches of these logs.\n"

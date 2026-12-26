@@ -81,7 +81,7 @@ public static class Readiness
         {
             if (!profile.BinauralHrtf.Equals(Binaural.DefaultHrtf, StringComparison.OrdinalIgnoreCase) && Binaural.IsValidHrtfName(profile.BinauralHrtf) && !service.Hrtf.Contains(profile.BinauralHrtf))
                 Add("audio-hrtf-missing", CheckState.Warning, "3D headphone audio", $"Your ear profile \"{profile.BinauralHrtf}\" is missing, so the generic one is used. Import the SOFA file again under Sound, or choose Generic.");
-            if (profile.UsesHeadPosePublish && !File.Exists(Path.Combine(service.DistributionRoot, "components/pupilshift/XR_APILAYER_DCSVR_pupil_shift.dll")))
+            if (profile.UsesHeadPosePublish && !service.PerceptionLayerPresent)
                 Add("audio-head-pose", CheckState.Manual, "3D headphone audio", "Head tracking between frames is not available in this version of DCS Control. Sounds follow DCS's own head position.");
             // Only about a DCS start that had it on (the applied profile's), never one from before it was turned on.
             if (inventory.OptionsPath is { } audioOptions && File.Exists(audioOptions) && service.ReadAppliedProfile()?.Profile.ForLaunch().UsesBinauralAudio == true
@@ -102,8 +102,8 @@ public static class Readiness
         checks.AddRange(VectorXr.Checks(profile, inventory));
         // Turbo mode of a Quad Views that is not the bundled one, with frame generation (OwnQuadTurbo).
         if (OwnQuadTurbo.Check(profile, inventory) is { } turbo) checks.Add(turbo);
-        // Ultraleap with the bundled Quad Views or VectorXR's Quadviews is moved below it (GitHub #20, #35): not one of the add-ons that load first.
-        var handsMoved = !profile.Desktop && (profile.QuadViews == QuadProvider.QuadViewsFoveated || VectorXr.RunsQuadViews(profile, inventory)) && HandTrackingLayer.Plan(inventory).Load is not null;
+        // Ultraleap with Quad Views in the chain is moved below it (GitHub #20, #35): not one of the add-ons that load first.
+        var handsMoved = OtherLayers.HandsBelowQuadViews(profile, inventory, service.PerceptionLayerPresent);
         if (handsMoved)
             Add("hand-tracking", CheckState.Pass, "Ultraleap hand tracking", "Installed. Launch DCS loads it below Quad Views, so DCS keeps its quad views. Other games keep it as it is.");
         // Turned on or off in Windows after the last launch: the applied launch does not have it yet.
@@ -113,7 +113,7 @@ public static class Readiness
         // compensation their own, any other the general warning. None is turned off here.
         var foreign = inventory.Layers.Where(l => l.Enabled && !GazeBridge.IsManaged(l, profile) && !VectorXr.Is(l)
             && !(handsMoved && string.Equals(l.Name, HandTrackingLayer.LayerName, StringComparison.OrdinalIgnoreCase))).ToArray();
-        checks.AddRange(OtherLayers.Checks(profile, foreign));
+        checks.AddRange(OtherLayers.Checks(profile, foreign, OtherLayers.QuadViewsInDcs(profile, inventory, service.PerceptionLayerPresent)));
         var manifest = HeadsetRoute.Manifest(profile, inventory);
         if (!profile.Desktop) try
         {
