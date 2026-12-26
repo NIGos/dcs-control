@@ -12,7 +12,8 @@
 // Small extras on the GPU (only when the mode needs them):
 //  - view 1: 16 bytes of b0 (exposure key .. EC) copied into our state buffer: the EC all views use (EqualizeEc);
 //  - view 0: the adaptation step (1 thread) on DCS's adapted luminance (t1[1].x) with asymmetric time constants and
-//    the focus / periphery log-average ratio (MeterFocus); views 0 and 2: a 16 x 16-thread log-average meter.
+//    the focus / periphery log-average ratio (MeterFocus); views 0 and 2: a 16 x 16-thread log-average meter. At a new
+//    scene DCS's own value is used until it has settled (kAdaptHlsl).
 // One state for the whole frame: the four views get the same exposure (no seam, no eye difference).
 // Timing ([Color] Timing=1, also with Mode 0 = stock): GPU timestamps around each view's tone-map draw (and ours).
 // Render-thread functions run inside DCS's draw hook (fixation_depth.h); the config thread compiles and creates.
@@ -42,12 +43,15 @@ inline LogFn g_log = nullptr;
 // Our slots in DCS's tone-map pixel shader stage (restored after the draw) and the state layout (bytes).
 constexpr UINT kPsCbSlot = 13, kPsStateSlot = 16;
 constexpr UINT kStAdapted = 0, kStValid = 4, kStDcs = 8, kStTarget = 12, kStPeri = 16, kStFocus = 20, kStEcRow = 32;
-constexpr UINT kRsBytes = 32;  // R81: the adaptation reset log reads state bytes 0..31 (adapted .. focus)
+// After a reset: the seconds waited for DCS's value, its calm frames in a row, the seconds it was near the meter.
+constexpr UINT kStWaited = 24, kStCalm = 28, kStNear = 52;
+constexpr UINT kRsBytes = 32;  // R81: the adaptation reset log reads state bytes 0..31 (adapted .. calm frames)
 constexpr UINT kStateBytes = vrfx::kStFxBytes;  // R51: 512 -> 768 (DCS adapted luminance at 48, per-view gProj at 512)
 // R50: per-eye glare stamp (+64), periphery size (+72), and each view's gProj copy (+256 + v * 64).
 constexpr UINT kStStamp = 64, kStPeriSize = 72, kStProj = 256;
 constexpr UINT kPsViewSlot = 12, kPsAuxSlot = 17, kPsAuxN = 5, kPsSamplerSlot = 15;
-static_assert(kStProj + 4 * 64 <= vrfx::kStFxProj && kStStamp >= vrfx::kStFxLum + 4, "R50 / R51 state layout");
+static_assert(kStProj + 4 * 64 <= vrfx::kStFxProj && kStNear >= vrfx::kStFxLum + 4 && kStStamp >= kStNear + 4,
+              "R50 / R51 state layout");
 static_assert(vrfx::kPsFxCbSlot != kPsViewSlot && vrfx::kPsFxCbSlot != kPsCbSlot &&
                   vrfx::kPsFxSrvSlot >= kPsAuxSlot + kPsAuxN,
               "R50 / R51 PS slots");

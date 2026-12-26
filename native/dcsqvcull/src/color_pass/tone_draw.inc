@@ -111,6 +111,9 @@ inline int ToneDrawPre(ID3D11DeviceContext* c, int v) {
                                                 g_sunY.load(std::memory_order_relaxed), g_rt.frame, dt, g_rt.resetNext,
                                                 g_rt.ldrW[2] != 0 || g_rt.ldrW[3] != 0)
                               : vrfx::StockCb(g_rt.frame);  // R51: Mode 0 + effects = DCS's tone map
+    // Only a new scene waits for DCS's luminance (kAdaptHlsl): 1. A mode switch or changed parameters: 2, the scene goes
+    // on. A gap alone: 3, the shader sees by DCS's value whether it does.
+    if (cb.reset > 0 && !(g_rt.resetWhy & (kRsStart | kRsMission))) cb.reset = g_rt.resetWhy & kRsGap ? 3.0f : 2.0f;
     if (g_glareDebug.load(std::memory_order_relaxed)) cb.debug = 1.0f;  // tests / preview (the ini: GlareDebug)
     g_rt.auxOn = cgrade::UsesAux(cb);
     g_rt.glareOn = cb.glareOn > 0;
@@ -137,8 +140,8 @@ inline int ToneDrawPre(ID3D11DeviceContext* c, int v) {
     const D3D11_BOX box{0, 0, 0, 16, 1, 1};
     c->CopySubresourceRegion(o->state, 0, kStEcRow, 0, 0, b.b0, 0, &box);
   }
-  const bool meter = p.meterFocus > 0 && (v == 0 || v == 2);
   const bool adapt = cgrade::UsesState(p) && v == 0;
+  const bool meter = adapt || (p.meterFocus > 0 && v == 2);  // the periphery's also tells whether DCS's value is far off
   // R50: each known view's projection (the focus views map their pixels into the eye's periphery field with it);
   // the eye's glare / low-pass chain at its periphery view (views 0 / 1 come before 2 / 3 in every frame).
   if (g_rt.auxOn && known) CopyProj(c, o, v);
