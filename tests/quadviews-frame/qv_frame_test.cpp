@@ -59,7 +59,7 @@ namespace {
         const char* application = "DCS";
         Lenses lenses = Lenses::Still;
         const char* runtime = "Test runtime";
-        enum Kind { Pictures, Failures, Band, Errors } kind = Pictures;
+        enum Kind { Pictures, Failures, Band, Errors, Probe } kind = Pictures;
     };
     constexpr const char* Pimax = "Pimax OpenXR";
     constexpr Case Special(const wchar_t* name, const char* settings, Case::Kind kind) {
@@ -117,7 +117,7 @@ namespace {
         Special(L"failures-shared", EVERYTHING "dcsvr_shared_sharpening=1\n", Case::Failures),
         Special(L"failures-two-layers", EVERYTHING "dcsvr_two_layers=2\ndcsvr_two_layers_alpha=3\n", Case::Failures),
 #define BAND COMMON "focus_view_shape=2\ndcsvr_two_layers=2\ndcsvr_two_layers_alpha=3\ndcsvr_band_match=1\n"
-        Special(L"errors", COMMON, Case::Errors),
+        Special(L"errors", COMMON, Case::Errors), Special(L"probe", COMMON, Case::Probe),
         Special(L"band", BAND, Case::Band), Special(L"band-stats", BAND "dcsvr_band_stats=1\n", Case::Band),
     };
     constexpr int Frames = 9;
@@ -468,6 +468,18 @@ namespace {
         g_endFrame = Submit;
         g_application = test->application;
         g_runtime = test->runtime;
+        if (test->kind == Case::Probe) {
+            // The runtime fails while the layer asks a first, throwaway instance what it can do.
+            g_refuseProperties = 1;
+            const char* text = "a runtime that fails the question for optional extensions: the instance is created all the same";
+            try {
+                StartLayer(argv[1]);
+            } catch (const std::exception&) {
+                text = "an exception left the layer's DLL";
+            }
+            std::ofstream(argv[4], std::ios::binary) << text << ", " << g_instances << " left";
+            return *text == 'a' && text[1] == ' ' && g_instances == 1 ? 0 : 1;
+        }
         const Layer layer = StartLayer(argv[1]);
         GET(xrGetSystem);
         GET(xrEnumerateViewConfigurationViews);

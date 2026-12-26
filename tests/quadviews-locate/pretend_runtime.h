@@ -85,7 +85,9 @@ namespace {
         *id = 1;
         return XR_SUCCESS;
     }
+    int g_refuseProperties = 0;  // the next calls that fail
     XrResult XRAPI_CALL GetSystemProperties(XrInstance, XrSystemId, XrSystemProperties* p) {
+        if (g_refuseProperties > 0) return g_refuseProperties--, XR_ERROR_RUNTIME_FAILURE;
         strcpy_s(p->systemName, "Test headset");
         for (auto* next = static_cast<XrBaseOutStructure*>(p->next); next; next = next->next)
             if (next->type == XR_TYPE_SYSTEM_EYE_TRACKING_PROPERTIES_FB)
@@ -109,7 +111,8 @@ namespace {
     }
     XrResult XRAPI_CALL BeginSession(XrSession, const XrSessionBeginInfo*) { return XR_SUCCESS; }
     XrResult XRAPI_CALL DestroySession(XrSession) { return XR_SUCCESS; }
-    XrResult XRAPI_CALL DestroyInstance(XrInstance) { return XR_SUCCESS; }
+    int g_instances = 0;
+    XrResult XRAPI_CALL DestroyInstance(XrInstance) { return g_instances--, XR_SUCCESS; }
     XrResult XRAPI_CALL CreateReferenceSpace(XrSession, const XrReferenceSpaceCreateInfo* info, XrSpace* space) {
         *space = info->referenceSpaceType == XR_REFERENCE_SPACE_TYPE_VIEW ? HeadSpace : BaseSpace;
         return XR_SUCCESS;
@@ -200,6 +203,7 @@ namespace {
     }
     XrResult XRAPI_CALL RuntimeCreate(const XrInstanceCreateInfo*, const XrApiLayerCreateInfo*, XrInstance* instance) {
         *instance = (XrInstance)1;
+        g_instances++;
         return XR_SUCCESS;
     }
 
