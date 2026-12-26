@@ -76,6 +76,12 @@ what the sources do not say themselves is written out here.
   worked because it compiled to a jump that left the register alone. An export's arguments are known from one driver only, so
   the shutdown and release hooks pass all four registers on as they came, and Cheeky's own calls give a valid pointer.
 
+## Foveated Super Resolution
+
+- Not done: the focus sits up to one output pixel off where output over render size is not whole (`src/foveation.cpp` rounds its
+  place down, 0.5 px on average at 3000/1740). A bilinear read at the lost fraction halves the contrast of one-pixel strokes at
+  half a pixel, and the sharpness would change with every step of the gaze.
+
 ## Hooks and discovery
 
 - Every loaded module was searched four times a second, about 2.8 % of a core. The hooks depend only on the module list, so the
