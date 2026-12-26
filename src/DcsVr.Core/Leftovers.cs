@@ -95,8 +95,9 @@ public static class Leftovers
             // The loaders first: until they are gone, the files after them prove whose they are (Remove).
             var loaders = Loaders.Select(f => Path.Combine(bin, f)).Where(f => Built(f) || proof && Own(f)).ToArray();
             var dxgi = Path.Combine(bin, "dxgi.dll"); var chained = Path.Combine(bin, "dxgi2.dll");
-            // The pilot's own dxgi.dll, chained after the loader, takes the loader's place in one step.
-            var putBack = loaders.Contains(dxgi, StringComparer.OrdinalIgnoreCase) && Free(chained) && HashOf(chained) is { } second && !own.Contains(second);
+            // The pilot's own dxgi.dll, chained after the loader, takes the loader's place in one step. One that cannot be
+            // read now counts too: the loader never goes without it.
+            var putBack = loaders.Contains(dxgi, StringComparer.OrdinalIgnoreCase) && Free(chained) && !Own(chained);
             foreach (var loader in loaders.Where(l => !putBack || !l.Equals(dxgi, StringComparison.OrdinalIgnoreCase))) Add(loader, "DLSS 5 loader, installed by DCS Control");
             if (putBack) Add(chained, "your own dxgi.dll (ReShade, an overlay), put back as dxgi.dll", dxgi);
             var anchors = proof ? CheekyAnchors.Select(f => Path.Combine(cheeky, f)).Where(Own).ToArray() : [];

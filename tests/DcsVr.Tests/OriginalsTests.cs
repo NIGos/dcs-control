@@ -109,6 +109,13 @@ static class OriginalsTests
             File.SetAttributes(dxgi, FileAttributes.ReadOnly);
             Require(Leftovers.Remove(Leftovers.Find([f.Bin], [f.SavedGames], f.Own, [], upstream), _ => { }).Count == 0, "Nothing refused");
             Require(File.ReadAllText(dxgi).StartsWith("MZ ReShade") && !File.Exists(chained) && !Directory.Exists(cheeky), "The pilot's own dxgi.dll is back, DLSS 5's files are gone");
+            // One that cannot even be read, on a PC that never read it before: nothing tells that it is DCS Control's.
+            f = LeftoverFixture("closed"); dxgi = Path.Combine(f.Bin, "dxgi.dll"); chained = Path.Combine(f.Bin, "dxgi2.dll"); cheeky = Path.Combine(f.Bin, "CheekyFoveatedDLSS");
+            upstream = new HashSet<string>([Hashing.FileSha256(dxgi)], StringComparer.OrdinalIgnoreCase);
+            using (new FileStream(chained, FileMode.Open, FileAccess.Read, FileShare.None)) problems = Leftovers.Remove(Leftovers.Find([f.Bin], [f.SavedGames], f.Own, [], upstream), _ => { });
+            Require(problems.Count == 1 && problems[0].Contains("dxgi2.dll"), "unread: " + string.Join(" | ", problems));
+            Require(File.ReadAllText(dxgi).StartsWith("MZ DCS Control's") && File.Exists(chained) && File.Exists(Path.Combine(cheeky, "CheekyFoveatedDLSSRuntime.dll")), "unread: bin is as it was");
+            Require(Leftovers.Remove(Leftovers.Find([f.Bin], [f.SavedGames], f.Own, [], upstream), _ => { }).Count == 0 && File.ReadAllText(dxgi).StartsWith("MZ ReShade") && !File.Exists(chained) && !Directory.Exists(cheeky), "unread: the next try");
         });
         Test("Leftovers: the empty menu scene goes too (its presence alone turns Unload menu hangar on); a scene of the pilot's stays", () =>
         {
