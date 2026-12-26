@@ -602,6 +602,17 @@ static class PerceptionTests
             }
             else Require(false, "a preset with Depth boost able to run");
             Require(ProfileValidation.Validate(three, msaa).Count(i => i.Code == "dcs-msaa") == 1, "one warning, not one per feature");
+            // The symbols of the generated frames: their light is read in the same tone-map draw, which MSAA refuses.
+            var symbols = bare with { FrameGen = FrameGeneration.Nvidia };
+            Require(symbols.UsesHelmetSymbology && Msg(symbols) == "Helmet symbols don't work with MSAA. In DCS, set Anti-aliasing to DLAA, DLSS or off." && Warned(symbols, msaa), "Helmet symbols alone: " + Msg(symbols));
+            var hud = symbols with { FrameGenHudSymbology = true };
+            Require(Msg(hud).StartsWith("Helmet symbols and Sharp HUD don't work with MSAA.", StringComparison.Ordinal), "with Sharp HUD: " + Msg(hud));
+            Require(Msg(hud with { FrameGenHelmetSymbols = HelmetSymbols.Off }).StartsWith("Sharp HUD doesn't work with MSAA.", StringComparison.Ordinal), "Sharp HUD alone: " + Msg(hud with { FrameGenHelmetSymbols = HelmetSymbols.Off }));
+            Require(Msg(symbols with { FarDepth = true }).StartsWith("Far depth and Helmet symbols don't work with MSAA.", StringComparison.Ordinal), "beside another: " + Msg(symbols with { FarDepth = true }));
+            foreach (var none in new[] { symbols with { FrameGenHelmetSymbols = HelmetSymbols.Off }, symbols with { FrameGenHelmetSymbologyOff = true }, hud with { FrameGen = FrameGeneration.Off }, hud with { Desktop = true } })
+                Require(ProfileValidation.MsaaWarning(none) is null, "neither runs: " + Msg(none));
+            // DCS's Color Grading stops them as well, which the app does not read: said above the two options.
+            Require(File.ReadAllText(Path.Combine(workspace, "src/DcsVr.App/ui/catalog.js")).Contains("Helmet symbols and Sharp HUD need Color Grading and MSAA off in DCS.", StringComparison.Ordinal), "the page says what both need");
         });
         Test("Far depth and Periphery stability run only with the bundled Quad Views provider, never an alternative one", () =>
         {
