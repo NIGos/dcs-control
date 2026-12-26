@@ -190,7 +190,13 @@ public static class EngineOptimizations
         if (lines.LastOrDefault(l => l.Contains("symbology: record render point ", StringComparison.Ordinal)) is { } hud && hud.Contains("NOT hooked", StringComparison.Ordinal))
             Version("Sharp HUD is off: it does not support this DCS version. Frame generation still runs.");
         foreach (var (even, changedDcs) in EvenLightsWarnings(lines)) { if (changedDcs) Version(even); else warnings.Add(even); }
-        if (Has("ERROR: Scene.dll exports not found"))
+        // Without its collect hook the module runs no engine optimization in this session (worker.inc): the one thing to say.
+        if (Has("engine: the collect hook is not installed"))
+        {
+            if (Has("ERROR: Scene.dll exports not found") || Has("; refusing to patch")) { warnings.Clear(); version.Clear(); Version(AllOffOnThisBuild); }
+            else warnings.Add("All engine optimizations are off: a check on DCS's code failed. DCS runs its own code; the other features still run.");
+        }
+        else if (Has("ERROR: Scene.dll exports not found"))
             Version("Culling partition boost is off: it does not support this DCS version. The other optimizations still run.");
         // A suite is running from its start line until its report line (statistics keep arriving after both).
         var started = lines.FindLastIndex(l => l.Contains("==== DcsQvCull test suite", StringComparison.Ordinal));
@@ -349,6 +355,9 @@ public static class EngineOptimizations
             return new(name, "off", "could not switch on. See DcsCpuOpt.log.");
         return new(name, "on", null);
     }
+
+    /// <summary>Said alone when the module's one hook that every engine optimization needs found no place in this DCS version.</summary>
+    internal const string AllOffOnThisBuild = "All engine optimizations are off: they do not support this DCS version. DCS runs its own code; the other features still run.";
 
     /// <summary>The reason said when the module's line names none (GitHub #67: the fallback).</summary>
     internal const string SafetyChecksFailed = "one of its safety checks failed";

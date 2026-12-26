@@ -35,5 +35,16 @@ static class DcsUpdateTests
             Require(status.Warnings.SequenceEqual(status.VersionWarnings), "nothing said twice or with another reason: " + string.Join(" | ", status.Warnings));
             Require(DcsCompatibility.Assess(Build, Build, Build, status, true) is { Count: 7 } line && line.Text.StartsWith("DCS 2.9.35 detected. 7 engine optimizations could not find their code"), "Home counts them");
         });
+        Test("After a DCS update that breaks the module's collect hook, the app says that all engine optimizations are off", () =>
+        {
+            const string AllOff = "21:40:34.000 engine: the collect hook is not installed; engine optimizations OFF for this session (the other features keep running)";
+            foreach (var (name, error) in new[] { ("exports", "ERROR: Scene.dll exports not found (vtable=0000 collect=0000); DCS version changed?"), ("slot", "ERROR: vtable slot 3 is 00007FF8, expected 00007FF9; refusing to patch") })
+            {
+                var status = Engine("collect-hook/" + name, "21:40:33.000 " + error, AllOff);
+                Require(status.Warnings.Single().StartsWith("All engine optimizations are off: they do not support this DCS version.") && status.VersionWarnings.Count == 1, name + ": " + string.Join(" | ", status.Warnings));
+                Require(DcsCompatibility.Assess(Build, Build, Build, status, true)?.Text == "DCS 2.9.35 detected. The engine optimizations could not find their code and are off; everything else works.", name + ": Home");
+            }
+            Require(Engine("collect-hook/other", AllOff) is { VersionWarnings.Count: 0, Warnings: [var other] } && other.StartsWith("All engine optimizations are off: a check"), "without a word on the build");
+        });
     }
 }
