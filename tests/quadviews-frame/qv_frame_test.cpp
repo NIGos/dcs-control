@@ -10,7 +10,7 @@
 // (patch 0055): what is submitted must be the eye's view of that frame. With two layers the runtime reads each by its
 // swapchain's format, Pimax's the stored bytes: the focus must show the scene's colours on both. And each thing the layer
 // makes on the device for its first frame failing once: the frame after it must be the right one. And how often the layer
-// reads the band match's state back from the device.
+// reads the band match's state back from the device, and how much it writes to its log when every frame fails.
 // Usage: qv_frame_test <layer.dll> <empty folder>          every case, key 0 and key 1, each in a process of its own
 //        qv_frame_test <layer.dll> <folder> <case> <file>  one of them (settings.cfg in <folder>), its result to <file>
 #include "../quadviews-locate/pretend_runtime.h"
@@ -59,7 +59,7 @@ namespace {
         const char* application = "DCS";
         Lenses lenses = Lenses::Still;
         const char* runtime = "Test runtime";
-        enum Kind { Pictures, Failures, Band } kind = Pictures;
+        enum Kind { Pictures, Failures, Band, Errors } kind = Pictures;
     };
     constexpr const char* Pimax = "Pimax OpenXR";
     constexpr Case Special(const wchar_t* name, const char* settings, Case::Kind kind) {
@@ -117,6 +117,7 @@ namespace {
         Special(L"failures-shared", EVERYTHING "dcsvr_shared_sharpening=1\n", Case::Failures),
         Special(L"failures-two-layers", EVERYTHING "dcsvr_two_layers=2\ndcsvr_two_layers_alpha=3\n", Case::Failures),
 #define BAND COMMON "focus_view_shape=2\ndcsvr_two_layers=2\ndcsvr_two_layers_alpha=3\ndcsvr_band_match=1\n"
+        Special(L"errors", COMMON, Case::Errors),
         Special(L"band", BAND, Case::Band), Special(L"band-stats", BAND "dcsvr_band_stats=1\n", Case::Band),
     };
     constexpr int Frames = 9;
@@ -229,7 +230,10 @@ namespace {
     // Two layers: a swapchain the runtime refuses means one composed picture for the rest of the session, by design. So
     // the runtime's own images do not fail there.
     bool g_twoLayers = false;
+    bool g_refuseChains = false;
+
     XrResult XRAPI_CALL MakeChain(XrSession, const XrSwapchainCreateInfo* info, XrSwapchain* chain) {
+        if (g_refuseChains) return XR_ERROR_LIMIT_REACHED;
         g_making = g_twoLayers;
         const auto done = MakeAtEnd([] { g_making = false; });
         auto made = std::make_unique<Chain>();
@@ -559,7 +563,8 @@ namespace {
         };
         // With Failures every two frames are a session of their own. In the first one the next creation fails.
         const bool failures = test->kind == Case::Failures, band = test->kind == Case::Band;
-        const int frames = band ? 90 : Frames;
+        const int frames = band ? 90 : test->kind == Case::Errors ? 200 : Frames;
+        g_refuseChains = test->kind == Case::Errors;
         g_countReads = band;
         if (failures) CountCreations(std::make_integer_sequence<int, 25>{});
         g_twoLayers = strstr(test->settings, "dcsvr_two_layers=2") != nullptr;
@@ -626,6 +631,10 @@ namespace {
                 else if ((!ended || g_out != right) && !wrong++) firstWrong = f / 2;
                 continue;
             }
+            if (test->kind == Case::Errors) {
+                Need(xrEndFrame(session, &end) != XR_SUCCESS, "the frame ends in the error");
+                continue;
+            }
             g_ending = band;
             Need(xrEndFrame(session, &end) == XR_SUCCESS, "the frame is submitted");
             g_ending = false;
@@ -638,6 +647,13 @@ namespace {
                      refused, wrong, wrong ? ", the first time after creation " : "", wrong ? std::to_string(firstWrong).c_str() : "");
             std::ofstream(argv[4], std::ios::binary) << text;
             return g_failAt > 20 && refused < g_failAt - 1 && !wrong && !right.empty() ? 0 : 1;
+        }
+        if (test->kind == Case::Errors) {
+            std::ifstream log((std::wstring(argv[2]) + L"\\Quad-Views-Foveated\\Quad-Views-Foveated.log").c_str());
+            int lines = 0;
+            for (std::string line; std::getline(log, line);) lines += line.find("xrEndFrame") != std::string::npos;
+            std::ofstream(argv[4], std::ios::binary) << lines << " lines in the log for " << frames << " frames that failed";
+            return lines > 0 && lines <= 100 ? 0 : 1;
         }
         Need(g_submitted == frames, "every frame reached the runtime");
         if (band) {

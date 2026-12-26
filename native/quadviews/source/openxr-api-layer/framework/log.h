@@ -57,7 +57,7 @@ namespace openxr_api_layer::log {
     // Error logging function. Goes silent after too many errors.
     void ErrorLog(const char* fmt, ...);
     static inline void ErrorLog(const std::string_view& str) {
-        Log(str.data());
+        ErrorLog("%s", std::string(str).c_str());
     }
 
     // DCSVR log text (0042): text that is not a format (a settings.cfg value, a runtime, system or application name,
@@ -66,7 +66,7 @@ namespace openxr_api_layer::log {
         Log("%s", std::string(str).c_str());
     }
     static inline void ErrorLogText(const std::string_view& str) {
-        Log("%s", std::string(str).c_str());  // as ErrorLog(std::string_view) above: not counted
+        ErrorLog(str);
     }
 
 } // namespace openxr_api_layer::log
