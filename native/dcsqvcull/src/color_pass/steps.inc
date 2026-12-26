@@ -48,6 +48,7 @@ inline void ReadbackStep(ID3D11DeviceContext* c, Objects* o) {
     if (c->Map(o->stStage[g_rt.rbPending], 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &m) == S_OK) {
       const float* f = static_cast<const float*>(m.pData);
       g_rbAdapted = f[0], g_rbDcs = f[2], g_rbTarget = f[3], g_rbPeri = f[4], g_rbFocus = f[5], g_rbEc = f[11];
+      g_rbValid = static_cast<const uint32_t*>(m.pData)[kStValid / 4], g_rbWaited = f[kStWaited / 4];
       g_rbStamp[0] = f[kStStamp / 4], g_rbStamp[1] = f[kStStamp / 4 + 1];
       g_rbFxLum = f[vrfx::kStFxLum / 4];
       for (int v = 0; v < 4; ++v) {  // logical P[r][c] at raw [c * 4 + r] (column-major cbuffer packing)
@@ -107,9 +108,10 @@ inline void ResetLogStep(ID3D11DeviceContext* c, Objects* o) {
     else
       g_log("colour: adaptation reset (%s; mode %d -> %d, gap %.2f s, frame %u): adapted %.5f (valid %u) -> %.5f "
             "(valid %u) at the next frame, target %.5f (DCS's %.5f, log-avg periphery %.5f focus %.5f), after / target "
-            "%.4f",
+            "%.4f%s",
             why, L.fromMode, L.toMode, L.gapSec, g_rt.frame, L.before, L.validBefore, L.after, L.validAfter, L.target,
-            L.dcs, L.peri, L.focus, L.target > 0 ? L.after / L.target : 0.0f);
+            L.dcs, L.peri, L.focus, L.target > 0 ? L.after / L.target : 0.0f,
+            L.validAfter == 1 ? "" : "; DCS's value is used until it has settled");
   }
   g_resetLogged.fetch_add(1, std::memory_order_release);
 }

@@ -337,7 +337,19 @@ void main(uint3 gt : SV_GroupThreadID, uint gi : SV_GroupIndex) {
 )";
 
 // The adaptation step (once per frame, view 0): eye-like time constants on top of DCS's adapted luminance.
+// After a reset it first waits for DCS's value (valid is not 1: the pixel shader uses DCS's own). DCS starts a mission
+// with a luminance that is still far off: too low for a moment, or a huge one (its first frames; over 1e6 at times)
+// that then falls by about 4 per second. Taken as our value it faded away with our own time constants, seconds after
+// DCS's picture was right (about 1 restart in 30: too dark).
 inline const char kAdaptHlsl[] = R"(
+#define QV_CALM_RATE 0.3     // settled: DCS's value changes by less than this per second (ln; 0.3: 8 % from its goal) ...
+#define QV_CALM_FRAMES 3     // ... over so many frames in a row
+#define QV_FAR_LOW 0.5       // not taken below this x the periphery's log average (1.3 .. 4.5 by day, up to 150 at night)
+#define QV_FAR_HIGH 16.0     // nor above this x it, for a value over QV_FAR_LUM (DCS's settled values are below that)
+#define QV_FAR_LUM 1.0
+#define QV_WAIT_MAX 15.0     // s of usable values after which it is taken as it is
+#define QV_SNAP_MAX 0.25     // s: a longer wait goes on from the picture as shown (DCS's value), no step
+#define QV_NO_WAIT 0x80000000u  // the calm word: nothing to wait for
 StructuredBuffer<float2> avgLuminance : register(t1);
 RWByteAddressBuffer st : register(u0);
 cbuffer cbQvColor : register(b0) {
@@ -360,7 +372,15 @@ void main() {
   // this dispatch, so what it holds now is from a frame before the reset (before Mode 0, a gap, a mission event).
   // R77 snapped onto a target built with it (x (old focus / new periphery)^MeterFocus: 0.42 ln off at a x4 pitch
   // change) and blended from there with the eye-like time constants: the R80 live ramps of 2-3.5 s.
+  // The wait for DCS's value starts anew too (DCS's previous value, the seconds waited, the calm frames). qReset 2: the
+  // scene goes on (a mode switch, changed parameters), nothing to wait for, unless the wait is still on.
   if (qReset != 0) {
+    if (qReset < 2) {
+      st.Store(8, 0u);
+      st.Store2(24, uint2(0, 0));
+    } else if (st.Load(4) == 1) {
+      st.Store2(24, uint2(0, QV_NO_WAIT));
+    }
     st.Store(4, 0u);
     st.Store(20, 0u);
   }
@@ -388,6 +408,19 @@ void main() {
   if (valid != 1 && qMeterFocus > 0 && qQuad > 0 && !(foc > 0)) {
     uint waited = valid >= 2 ? valid - 1 : 0;
     nextValid = waited + 1 >= 8 ? 1u : waited + 2;
+  }
+  // And only once DCS's value has settled; the word stays at 8 (the focus meter is here, or no longer waited for).
+  if (valid != 1) {
+    float last = asfloat(st.Load(8));
+    float waitedSec = asfloat(st.Load(24)) + (qReset != 0 ? 0 : qDt);
+    uint calm = st.Load(28);
+    if (calm != QV_NO_WAIT) calm = last > 0 && abs(log(dcs / last)) < QV_CALM_RATE * qDt ? calm + 1 : 0;
+    float meter = qMeterFocus > 0 ? peri : 0;  // written each frame only with MeterFocus
+    bool farOff = dcs < QV_FAR_LOW * meter || dcs > max(QV_FAR_HIGH * meter, QV_FAR_LUM);
+    bool settled = calm == QV_NO_WAIT || (calm >= QV_CALM_FRAMES && !farOff) || waitedSec >= QV_WAIT_MAX;
+    if (nextValid == 1 && !settled) nextValid = 8;
+    if (nextValid == 1 && waitedSec > QV_SNAP_MAX) o = dcs;
+    st.Store2(24, uint2(asuint(waitedSec), calm));
   }
   st.Store(0, asuint(o));
   st.Store(4, nextValid);

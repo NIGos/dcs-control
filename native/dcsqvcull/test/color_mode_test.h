@@ -1060,7 +1060,8 @@ inline void R81LiveSequence(Rig& r) {
   };
   const uint32_t logged0 = cpass::g_resetLogged.load();
   const Run up = offOn(false, false);
-  // the reset log line of (a): reason gap (Mode 0 was never seen by the render thread), adapted X -> Y at the snap
+  // the reset log line of (a): reason gap (Mode 0 was never seen by the render thread), adapted X -> Y at the snap; valid
+  // 8: after a gap the state waits a few frames for DCS's value (adapt_restart_test.h)
   const cpass::ResetLog upLog = cpass::g_resetLog;
   const bool upLogged = cpass::g_resetLogged.load() == logged0 + 1;
   const Run down = offOn(true, false), upCalls = offOn(false, true);
@@ -1108,7 +1109,7 @@ inline void R81LiveSequence(Rig& r) {
   auto lnNear = [](double a, double b) { return a > 0 && b > 0 && std::fabs(std::log(a / b)) < 0.01; };
   const bool logOk = upLogged && (upLog.why & cpass::kRsGap) && upLog.gapSec > 11 && upLog.toMode == 2 &&
                      lnNear(upLog.before, settledX) && lnNear(upLog.after, settledY) && lnNear(upLog.after, upLog.target) &&
-                     upLog.validBefore == 1 && upLog.validAfter == 1 && upLog.focus > 0 && shortLogged &&
+                     upLog.validBefore == 1 && upLog.validAfter == 8 && upLog.focus > 0 && shortLogged && shortLog.validAfter == 1 &&
                      (shortLog.why & cpass::kRsMode) && shortLog.fromMode == 0 && !(shortLog.why & cpass::kRsGap) && lnNear(shortLog.after, settledY);
   const bool normalOk = normal.f2 > 0.9 * stepLn && movedFrac > 0.35 && movedFrac < 0.7;
   printf("     (R81 |ln(adapted/settled)| frame 1 / 2 / worst 2..27: off-on brighter %.3f/%.3f/%.3f, darker %.3f/%.3f/%.3f, "
@@ -1225,7 +1226,7 @@ inline void GpuTests() {
     Compare(r, g, &cb, 0, 0.05f, std::fabs(s[cpass::kStEcRow / 4]) > 0 ? s[cpass::kStEcRow / 4 + 3] : 0.861f, &worst, &w1);
     Check(act == 1 && worst <= 2 && w1 > 0.995, "colour pass: Enhanced on WARP = CPU reference (> 99.5 % within 1 code)");
     // R81: with focus views (four learnt) the reset frame's state waits for view 2's focus meter (valid 2: the pixel
-    // shader uses DCS's adapted luminance); the next frame's dispatch makes it valid
+    // shader uses DCS's adapted luminance), then for DCS's value to stay as it is over three frames
     Check(std::fabs(s[0] - 0.05f) < 1e-6f && reinterpret_cast<const uint32_t*>(s.data())[1] == 2u,
           "colour pass: adaptation state starts at DCS's adapted luminance (reset; R81: valid after view 2's focus meter)");
     {
@@ -1258,8 +1259,10 @@ inline void GpuTests() {
     // Brighter step (x4) after 0.25 s: the fast time constant (0.4 s); then darker: the slow one (1.5 s).
     LARGE_INTEGER f;
     QueryPerformanceFrequency(&f);
-    DrawView(r, 2);  // R81: the rest of the reset frame (focus meter), then the next frame: the state valid from here
-    DrawView(r, 0);
+    for (int k = 0; k < 3; ++k) {
+      DrawView(r, 2);  // R81: the rest of the reset frame (focus meter), then the next frames: the state valid from here
+      DrawView(r, 0);
+    }
     s = ReadState(r);
     const double start = s[0];
     const bool validNext = reinterpret_cast<const uint32_t*>(s.data())[1] == 1u;
@@ -1323,6 +1326,7 @@ inline void GpuTests() {
     adaptedNow(0.0f);  // DCS's luminance unusable on the reset frame
     const float a4 = adaptedNow(0.6f);
     const bool badLum = std::fabs(a4 / targetNow() - 1) < 1e-5f;
+    for (int k = 0; k < 3; ++k) adaptedNow(0.6f);  // DCS's value settles: valid
     const float a5 = adaptedNow(0.05f);  // no reset: blends again
     const bool blends = a5 > 0.06f;
     Check(offOn && mission && midFrame && badLum && blends,

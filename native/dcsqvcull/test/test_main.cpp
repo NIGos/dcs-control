@@ -403,6 +403,7 @@ struct NgBuildPin {
 #include "night_tone_test.h"  // R37: [Night] opt-in night darkening through DCS's tone mapper (pure parts, hook, build checks)
 #include "color_grade_test.h"  // [Color] pure parts: the R41 probes (R40 grading removed in R107)
 #include "color_mode_test.h"  // R42 [Color] Mode: Fix / Enhanced (pure parts and the pass on WARP)
+#include "adapt_restart_test.h"  // Enhanced's eye adaptation after a restart: DCS's value until it has settled (the shader on WARP)
 #include "vrfx_test.h"  // R51 [VrFx] GazeDof / GVision (keys, physiology, state machines, the pass on WARP)
 #include "thread_place_test.h"  // R39: [Threads] census and worker placement (mask rule, queries, round trip)
 #include "frame_timeline_test.h"  // R52: per-frame timeline, pose probe, event log (keys default 0); placement re-check
@@ -2551,6 +2552,7 @@ int main(int argc, char** argv) {
     cmtest::Run(cmtest::kFunctional);
     r111test::Run();  // R111: PanelGamut (after the R42 tests: same WARP rig helpers)
   }
+  if (QvGroup("adaptrestart")) adaptrestart::Run();
   if (QvGroup("r122test")) r122test::Run();  // R122: per-view DLSS preset ([DLSS] keys; fake NGX core and NvAPI, no driver call)
   if (QvTimingGroup("r126test")) r126test::Run();  // R126: lossless overhead speed-ups (cost scopes on the TSC, MatchWorld)
   if (QvTimingGroup("ohtest")) ohtest::Run();  // overhead audit 2026-12-08: [Log] CostTiming gates (default off)

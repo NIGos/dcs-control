@@ -111,6 +111,8 @@ inline int ToneDrawPre(ID3D11DeviceContext* c, int v) {
                                                 g_sunY.load(std::memory_order_relaxed), g_rt.frame, dt, g_rt.resetNext,
                                                 g_rt.ldrW[2] != 0 || g_rt.ldrW[3] != 0)
                               : vrfx::StockCb(g_rt.frame);  // R51: Mode 0 + effects = DCS's tone map
+    // A reset without a new scene (a mode switch, changed parameters) does not wait for DCS's luminance (kAdaptHlsl).
+    if (cb.reset > 0 && !(g_rt.resetWhy & (kRsStart | kRsGap | kRsMission))) cb.reset = 2.0f;
     if (g_glareDebug.load(std::memory_order_relaxed)) cb.debug = 1.0f;  // tests / preview (the ini: GlareDebug)
     g_rt.auxOn = cgrade::UsesAux(cb);
     g_rt.glareOn = cb.glareOn > 0;

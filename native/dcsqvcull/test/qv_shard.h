@@ -31,7 +31,7 @@ const Cost kCosts[] = {
     {"lptest", 1500}, {"fnvtest", 0}, {"iktest", 2300}, {"scdtest", 29}, {"r142test", 1500}, {"frustum", 0}, {"frame heap", 120},
     {"allocator slabs", 39}, {"saccade", 0}, {"scene dll", 0}, {"shadow tex pure", 11}, {"gbbtest build", 15},
     {"shadow tex ngmodel", 11}, {"sitest 1", 73000}, {"sitest cache", 212000}, {"sitest prewarm", 125000}, {"sttest", 16000}, {"sbtest", 15},
-    {"audiotest", 26000}, {"audiotest stress", 11000}, {"benchmark", 13000}, {"cktest", 18000}, {"cmtest", 21000}, {"r97test", 12000},
+    {"audiotest", 26000}, {"audiotest stress", 11000}, {"benchmark", 13000}, {"cktest", 18000}, {"cmtest", 21000}, {"adaptrestart", 4000}, {"r97test", 12000},
     {"vbsptest", 610}, {"gbbtest", 33}, {"ctxguardtest", 520}, {"d2933test", 97}, {"rstest", 3100}, {"rs1test", 540},
     {"rs2test", 920}, {"s3test", 100}, {"rs45test", 200}, {"rw1btest", 240}, {"rw2test", 260}, {"rs6test", 740}, {"rs7test", 1800},
     {"rreport", 59}, {"swtest", 240}, {"plodtest", 29}, {"rbtest", 3500}, {"govtest", 630},

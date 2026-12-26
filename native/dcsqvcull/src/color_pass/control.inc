@@ -162,8 +162,9 @@ inline void Tick(const Cfg& cfg, bool sunValid, float sunY) {
           static_cast<unsigned long long>(pend), sunValid ? "" : "unknown ", sunValid ? sunY : 0.0f);
   if (g_rbFresh.exchange(false) && g_log && cfg.mode)
     g_log("colour: exposure state: adapted %.5f (ours) / %.5f (DCS's, t1[1]) target %.5f, log-avg periphery %.5f focus "
-          "%.5f, EC used %+.3f EV",
-          g_rbAdapted.load(), g_rbDcs.load(), g_rbTarget.load(), g_rbPeri.load(), g_rbFocus.load(), g_rbEc.load());
+          "%.5f, EC used %+.3f EV; valid %u, DCS's value waited for %.2f s after the last reset",
+          g_rbAdapted.load(), g_rbDcs.load(), g_rbTarget.load(), g_rbPeri.load(), g_rbFocus.load(), g_rbEc.load(),
+          g_rbValid.load(), g_rbWaited.load());
   {  // R50: glare / night-vision state (only when something used it)
     uint64_t runs[2], cp[4], cm[4];
     for (int e = 0; e < 2; ++e) runs[e] = g_glareRuns[e].exchange(0);

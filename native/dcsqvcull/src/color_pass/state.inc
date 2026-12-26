@@ -85,7 +85,8 @@ inline std::atomic<uint64_t> g_missWhy[kMissWhyCount] = {}, g_missPending{0};
 // log time can already be the next mode).
 inline std::atomic<int> g_missMode{0};
 inline std::atomic<double> g_gpuUs{0.0}, g_gpuViewUs[4] = {};
-inline std::atomic<float> g_rbAdapted{0}, g_rbDcs{0}, g_rbTarget{0}, g_rbPeri{0}, g_rbFocus{0}, g_rbEc{0};
+inline std::atomic<float> g_rbAdapted{0}, g_rbDcs{0}, g_rbTarget{0}, g_rbPeri{0}, g_rbFocus{0}, g_rbEc{0}, g_rbWaited{0};
+inline std::atomic<uint32_t> g_rbValid{0};
 // R50: glare / night-vision low-pass runs per eye, skips (periphery too large for the allocation), projection
 // copies per view (copied from VS / PS b7, or missing: zeros written, the view gets no glare); the read-back
 // projections (P00, P11, ox, oy) and eye stamps for the 10 s log; debug output (dev / tests / preview).
