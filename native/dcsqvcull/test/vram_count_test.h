@@ -206,6 +206,39 @@ void G4Pure() {
   Check(unchanged && vramc::g_loadQpc.load() > before, "vram count G4: only a mission load begin is marked");
 }
 
+// GitHub #92: the recorders' small buffers on emulated command lists, by number (a card gives each one memory of its own).
+void OwnSmallBuffers() {
+  ID3D11Device* dev = nullptr;
+  ID3D11DeviceContext *ctx = nullptr, *dc = nullptr;
+  D3D_FEATURE_LEVEL fl = D3D_FEATURE_LEVEL_11_0;
+  if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, &fl, 1, D3D11_SDK_VERSION, &dev, nullptr, &ctx)) ||
+      FAILED(dev->CreateDeferredContext(0, &dc))) {
+    Check(false, "vram count: a WARP device with a deferred context");
+    return;
+  }
+  auto own = [](uint64_t* bytes) {
+    uint32_t n = 0;
+    *bytes = 0;
+    for (const vramc::OwnRow& r : vramc::OwnCensus()) n += r.objects, *bytes += r.bytes;
+    return n;
+  };
+  uint64_t b0 = 0, b1 = 0, b2 = 0;
+  const uint32_t n0 = own(&b0);
+  defrec::CbConfig cc;
+  cc.mode = defrec::CbMode::kUpdatePlain;
+  cc.plainReserve = 64;
+  defrec::CbRing ring;
+  const bool ok = ring.Init(dev, dc, defrec::QueryCaps(dev), cc);
+  const uint32_t n1 = own(&b1);
+  ring.Release();
+  const uint32_t n2 = own(&b2);
+  Check(ok && n1 == n0 + 64 && b1 == b0 + 64 * 512 && n2 == n0 && b2 == b0,
+        "vram count: DcsQvCull's own buffers include the small ones of emulated command lists, by number and bytes");
+  dc->Release();
+  ctx->Release();
+  dev->Release();
+}
+
 // G4 on a real device: sentinels count the phase's destructions by category, with their bytes; a texture kept alive
 // by a view is freed when the view goes; a resource still alive is not freed; a sentinel of an older phase and frees
 // after the phase are not counted.
@@ -292,6 +325,7 @@ void G4Device() {
 void Run() {
   Pure();
   Device();
+  OwnSmallBuffers();
   G4Pure();
   G4Device();
 }

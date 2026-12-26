@@ -677,6 +677,9 @@ std::vector<OwnRow> OwnCensus() {
       for (int k = 0; k < 3; ++k)
         if (s.ours[st][k]) b += BufBytes(s.ours[st][k]), ++n;
   rows.push_back({"g-buffer recorder: late-copied context CBs (DEFAULT)", b, n, "per execution slot"});
+  n = defrec::PlainBuffers::Total();
+  rows.push_back({"both recorders: small buffers of emulated command lists (DEFAULT, 512 bytes)", uint64_t{n} * defrec::PlainBuffers::kBytes, n,
+                  "a card gives each memory of its own: 16 KB on a Radeon"});
   b = 0, n = 0;
   if (shadowbatch::g_buf) b += BufBytes(shadowbatch::g_buf), ++n;
   if (gbbatch::g_buf) b += BufBytes(gbbatch::g_buf), ++n;
