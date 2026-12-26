@@ -105,7 +105,10 @@ window.runWebSmoke = async function(userGuide) {
     return missing.length || extra.length || twice.length || expected.length !== actual.length ? ` (missing: ${missing.join(', ') || 'none'}; extra: ${extra.join(', ') || 'none'}${twice.length ? '; twice: '+twice.join(', ') : ''})` : ''; };
   function edit(path,value) { const f = ui.fields.find(x => x.path === path); if(f.type === 'toggle') f.input.checked = value; else f.input.value = value; f.input.dispatchEvent(new Event(f.type === 'toggle' || f.type === 'select' || f.type === 'hotkey' ? 'change' : 'input',{bubbles:true})); }
   // A key pressed while a capture field records: the page listens on window in the capture phase.
-  const press = (keyCode,mods = '') => window.dispatchEvent(new KeyboardEvent('keydown',{keyCode,ctrlKey:mods.includes('c'),altKey:mods.includes('a'),shiftKey:mods.includes('s'),metaKey:mods.includes('w'),bubbles:true,cancelable:true}));
+  // The modifiers: c Ctrl, a Alt, s Shift, w Windows, g AltGraph (what is left of AltGr with a key that types).
+  const press = (keyCode,mods = '',code = '') => window.dispatchEvent(new KeyboardEvent('keydown',{keyCode,code,ctrlKey:mods.includes('c'),altKey:mods.includes('a'),shiftKey:mods.includes('s'),metaKey:mods.includes('w'),modifierAltGraph:mods.includes('g'),bubbles:true,cancelable:true}));
+  // AltGr down, as Windows sends it: a Left Ctrl of its own, then Right Alt.
+  const pressAltGr = () => { press(17,'c','ControlLeft'); press(18,'ca','AltRight'); };
   const sleep = ms => new Promise(r => setTimeout(r,ms));
   // The right panel's checklist, profile name and setup buttons fit without scrolling at the 1320 × 920 verification size.
   const panelFits = () => { const t = document.querySelector('.top'); return t.scrollWidth <= t.clientWidth && $('launch').getBoundingClientRect().right <= document.querySelector('.window-controls').getBoundingClientRect().left; };
@@ -720,9 +723,14 @@ window.runWebSmoke = async function(userGuide) {
       press(75,'cw'); check('Any combination with the Windows key is refused',nrKey.classList.contains('capturing') && $('keynote-neuralToggleKey').textContent.includes('Windows key cannot') && ui.profile.neuralToggleKey === before);
       for (const code of [0,255,229]) { press(code,'c'); check('A key without a usable key code is refused ('+code+')',nrKey.classList.contains('capturing') && $('keynote-neuralToggleKey').textContent.includes('no usable key code') && ui.profile.neuralToggleKey === before); }
       press(27); check('Esc cancels and keeps the key',!nrKey.classList.contains('capturing') && ui.profile.neuralToggleKey === before);
-      nrKey.click(); press(75,'ca'); check('Ctrl+Alt+K is recorded as virtual-key:modifiers',!nrKey.classList.contains('capturing') && ui.profile.neuralToggleKey === '75:3' && nrKey.textContent === 'Ctrl+Alt+K' && $('keynote-neuralToggleKey').textContent === '');
+      nrKey.click(); press(75,'ca'); check('Ctrl+Alt+K is recorded as virtual-key:modifiers',!nrKey.classList.contains('capturing') && ui.profile.neuralToggleKey === '75:3' && nrKey.textContent === 'Ctrl+Alt+K' && $('keynote-neuralToggleKey').textContent === 'Works while DCS is in front.');
       diagKey.click(); press(75,'ca');
       check('The other in-flight key cannot take the same combination',diagKey.classList.contains('capturing') && $('keynote-diagnosticOverlayKey').textContent.includes('already the DLSS 5 key') && ui.profile.diagnosticOverlayKey !== '75:3');
+      pressAltGr(); const altGrShown = diagKey.textContent; press(75,'g');
+      check('AltGr shows as Alt, and is refused beside a key saved with Ctrl+Alt, which it works too',altGrShown === 'Alt+…' && diagKey.classList.contains('capturing') && $('keynote-diagnosticOverlayKey').textContent.includes('Ctrl+Alt+K is already the DLSS 5 key'),altGrShown);
+      press(27);
+      nrKey.click(); pressAltGr(); press(120,'ca'); check('AltGr is recorded as Alt, with an F-key too',ui.profile.neuralToggleKey === '120:2' && nrKey.textContent === 'Alt+F9',ui.profile.neuralToggleKey);
+      nrKey.click(); press(17,'c','ControlLeft'); press(18,'ca','AltLeft'); press(120,'ca'); check('Ctrl+Alt with F9 stays reserved',nrKey.classList.contains('capturing') && $('keynote-neuralToggleKey').textContent.includes('reserved by Engine Optimizations') && ui.profile.neuralToggleKey === '120:2');
       press(27);
       nrKey.click(); press(76,'c'); check('A DCS default binding is accepted with a note',ui.profile.neuralToggleKey === '76:1' && $('keynote-neuralToggleKey').classList.contains('warn') && $('keynote-neuralToggleKey').textContent.includes('DCS also uses Ctrl+L'));
       nrKey.click(); press(8); check('Backspace clears the key (Off)',ui.profile.neuralToggleKey === 'Off' && nrKey.textContent === 'Off');
