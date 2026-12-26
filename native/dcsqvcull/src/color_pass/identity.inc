@@ -6,7 +6,7 @@
 // all the same tone map with the effects or the HUD export added) only for a DCS shader object whose output was
 // proven equal to the replica's. At the first draw of each DCS shader object both are drawn on DCS's own
 // bound state (constants b0 / b8, t1, samplers) with t0 replaced by a synthetic HDR image (1e-3 .. 1e3, a hue
-// sweep) and no bloom (t2) into two private 64 x 64 float targets, read back without waiting; until the verdict, and for ever after a
+// sweep) into two private 64 x 64 float targets, read back without waiting; until the verdict, and for ever after a
 // mismatch, DCS draws its own tone map (no effects, no HUD export in Mode 0). An ED change to the tone map can no
 // longer be replaced silently by a replica of the old one. Mode 1 / 2 (Fix, Enhanced) build on the same tone map: they
 // are checked too. They keep their swap until the verdict, and end only after three checks in a row that differ.
@@ -21,6 +21,7 @@ struct IdEntry {
   int state = kIdNone;
   uint32_t frame = 0;
   int differed = 0;
+  bool noBloom = false;  // a colour mode's check: made without DCS's bloom, no proof for Mode 0
 };
 constexpr int kIdEntries = 8;
 inline IdEntry g_id[kIdEntries];
@@ -49,9 +50,10 @@ inline bool IdCompare(const float* a, const float* b, size_t n, float* maxDiff) 
   *maxDiff = worst;
   return ok;
 }
-// The two draws (render thread, inside DCS's draw hook, DCS's tone-map state bound; v: the view's constants).
+// The two draws (render thread, inside DCS's draw hook, DCS's tone-map state bound; v: the view's constants; noBloom: a
+// colour mode's check).
 inline void IdIssue(ID3D11DeviceContext* c, Objects* o, ID3D11PixelShader* dcsPs, ID3D11ClassInstance* const* inst,
-                    UINT instN, int v) {
+                    UINT instN, int v, bool noBloom) {
   // Save what the draws change.
   ID3D11RenderTargetView* rtv[8] = {};
   ID3D11DepthStencilView* dsv = nullptr;
@@ -108,10 +110,11 @@ inline void IdIssue(ID3D11DeviceContext* c, Objects* o, ID3D11PixelShader* dcsPs
   c->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
   c->IASetInputLayout(nullptr);
   c->PSSetShaderResources(0, 1, &o->idSrv);
-  // No bloom: DCS's shader takes its place in it from its own vertex shader (projPos.zw), which idVs does not give, so with
-  // DCS's Bloom on the two would read different texels. Its lens dirt is multiplied by the bloom: 0 too.
-  ID3D11ShaderResourceView* const noBloom = nullptr;
-  c->PSSetShaderResources(2, 1, &noBloom);
+  // DCS's shader samples its bloom at projPos.zw, which idVs does not give, and adds lens dirt times the bloom; the replica
+  // loads one texel and has no dirt. So with DCS's Bloom on the two differ. Fix and Enhanced accept that and are checked
+  // without it; Mode 0 must give DCS's own picture, and with that bloom the replica does not.
+  ID3D11ShaderResourceView* const none = nullptr;
+  if (noBloom) c->PSSetShaderResources(2, 1, &none);
   const DrawFn draw = g_drawOrig ? g_drawOrig() : nullptr;
   auto drawIt = [&] {
     if (draw) draw(c, 3, 0);
@@ -191,6 +194,8 @@ inline int IdVerdict(ID3D11DeviceContext* c, Objects* o, int v, bool colourMode 
     if (x.ps == ps) e = &x;
   // Mode 0's refusal comes from one check: a colour mode makes its own three.
   if (e && e->state == kIdDiffers && colourMode && e->differed < kIdTries) e->state = kIdAgain;
+  // ... and a colour mode's check without the bloom proves nothing for Mode 0.
+  if (e && e->state == kIdSame && e->noBloom && !colourMode) e->state = kIdAgain;
   if (e && e->state == kIdAgain && g_rt.frame - e->frame < kIdAgainFrames) return done(kIdIssued);
   if (!e || e->state == kIdAgain) {
     // C2: one check at a time (one pair of idRt / idStage): a pending check's read-back is not overwritten.
@@ -208,7 +213,8 @@ inline int IdVerdict(ID3D11DeviceContext* c, Objects* o, int v, bool colourMode 
     }
     e->state = kIdIssued;
     e->frame = g_rt.frame;
-    IdIssue(c, o, ps, inst, instN, v);
+    e->noBloom = colourMode;
+    IdIssue(c, o, ps, inst, instN, v, colourMode);
     g_idPendingDraws++;
     return done(kIdIssued);
   }
@@ -236,6 +242,10 @@ inline int IdVerdict(ID3D11DeviceContext* c, Objects* o, int v, bool colourMode 
   if (!same && colourMode && ++e->differed < kIdTries) {
     e->state = kIdAgain;
     e->frame = g_rt.frame;
+    return done(kIdIssued);
+  }
+  if (same && e->noBloom && !colourMode) {  // the mode went to Mode 0 meanwhile
+    e->state = kIdAgain;
     return done(kIdIssued);
   }
   e->state = same ? kIdSame : kIdDiffers;

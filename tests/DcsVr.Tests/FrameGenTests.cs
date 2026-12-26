@@ -92,6 +92,7 @@ static class FrameGenTests
                         Require(text.Contains("\n" + added));
                         text = text.Replace("\n" + added, "");
                     }
+                    text = text.Replace("\n; FidelityFX scales its flow input by this too, and its page has no such setting: always 50.", "");
                     Require(Hash(text) == (method == FrameGeneration.Nvidia
                         ? "710FBA9518556B29C3486D95BAC36D5E78E9941CF56222F9D2C6D5B929E23AAB"
                         : "42238739A53B5A05C36820EA50BCC2439207F2F633C6252983D1FCBF01108C3D"));

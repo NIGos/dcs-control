@@ -867,7 +867,8 @@ void ColorIdentity() {
   };
   const int modeDiff = built ? inMode(diff) : -2, modeSame = built ? inMode(same) : -2;
   // DCS's own shader reads the bloom at projPos.zw, which the check's vertex shader does not give: with a bloom that is not
-  // even, the same tone map stays the same one, in a colour mode and in Mode 0, and the bloom is bound again.
+  // even, the same tone map stays the same one in a colour mode, and the bloom is bound again. Mode 0 must give DCS's own
+  // pixels: with that bloom the replica does not, also right after a colour mode accepted the shader.
   std::string dcsBloom(cpass::kPsHlsl);
   const std::string load = "bloomTexture.Load(int3(min(px * uint2(bw, bh) / max(uint2(tw, th), uint2(1, 1)), uint2(bw - 1, bh - 1)), 0)).rgb";
   const size_t at = dcsBloom.find(load);
@@ -886,7 +887,7 @@ void ColorIdentity() {
     if (SUCCEEDED(dev->CreateTexture2D(&td, &sd, &bloomTex))) dev->CreateShaderResourceView(bloomTex, nullptr, &bloomSrv);
   }
   const bool bloomMade = bloomPs && bloomSrv;
-  int bloomMode = -2, bloomOff = -1, bloomFirst = -1;
+  int bloomMode = -2, bloomOff = -1, bloomAfter = -1, bloomFirst = -1;
   bool bloomBack = false;
   if (bloomMade) {
     cpass::IdReset();
@@ -896,11 +897,14 @@ void ColorIdentity() {
     c->PSGetShaderResources(2, 1, &t2);
     bloomBack = t2 == bloomSrv;
     if (t2) t2->Release();
+    cpass::g_rt.frame += cpass::kIdAgainFrames;
+    bloomAfter = verdict(bloomPs, &bloomFirst);
     cpass::IdReset();
     bloomOff = verdict(bloomPs, &bloomFirst);
   }
-  Check(bloomMade && bloomMode == -1 && bloomOff == cpass::kIdSame && bloomBack,
-        "F3: DCS's Bloom does not make its tone map another one: Fix, Enhanced and Mode 0's effects stay on");
+  Check(bloomMade && bloomMode == -1 && bloomBack, "F3: DCS's Bloom does not end Fix and Enhanced");
+  Check(bloomMade && bloomOff == cpass::kIdDiffers && bloomAfter == cpass::kIdDiffers,
+        "F3: with a bloom the replica does not give, Mode 0 leaves DCS's tone map alone, also after a colour mode");
   // One differing check in Mode 0 is not a colour mode's verdict: that one still makes three of its own.
   cpass::IdReset();
   int offFirst = -1;
