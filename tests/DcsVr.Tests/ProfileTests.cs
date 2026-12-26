@@ -14,6 +14,17 @@ static class ProfileTests
         Test("Unknown profile schema and invalid numbers rejected", () => { var p = new VrProfile { SchemaVersion = 99, FoveaWidth = double.NaN, NeuralIntensity = 2 }; Require(ProfileValidation.Validate(p).Count(i => i.Severity == IssueSeverity.Error) == 3); });
         Test("Profile JSON roundtrip", () => Require(JsonData.Deserialize<VrProfile>(JsonData.Serialize(ProfilePresets.All[1])) == ProfilePresets.All[1]));
         Test("Unknown JSON settings rejected", () => Throws<System.Text.Json.JsonException>(() => JsonData.Deserialize<VrProfile>("{\"fakeSetting\":1}")));
+        Test("A profile and a draft saved by 0.5.8, with its derived usesDepthGrid, still load", () =>
+        {
+            var saved = new VrProfile { QuadViews = QuadProvider.QuadViewsFoveated, FoveaWidth = .41 };
+            var profile = System.Text.Json.Nodes.JsonNode.Parse(JsonData.Serialize(saved))!.AsObject(); profile["usesDepthGrid"] = false;
+            Require(JsonData.Deserialize<VrProfile>(profile.ToJsonString()) == saved, "the profile");
+            var state = Path.Combine(root, "profile-058"); Directory.CreateDirectory(state); var drafts = new DraftStore(state);
+            drafts.Save(saved, null, null);
+            var draft = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(drafts.Path))!.AsObject(); draft["profile"]!["usesDepthGrid"] = true;
+            File.WriteAllText(drafts.Path, draft.ToJsonString());
+            Require(drafts.Load()?.Profile.FoveaWidth == .41 && Directory.GetFiles(state, "draft.unreadable-*").Length == 0, "the draft");
+        });
         Test("Importing a profile in the interface drops Developer options and the developer paths; the CLI keeps them", () =>
         {
             var dev = new VrProfile { DeveloperOptions = true, EngineOptimizations = true, EngineDevMode = true, EngineDevPayloadPath = @"\\server\share\payload.dll", EngineDevIniPath = @"C:\dev\DcsQvCull.ini" };
