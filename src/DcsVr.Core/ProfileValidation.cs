@@ -124,7 +124,8 @@ public static class ProfileValidation
         if (!Enum.IsDefined(profile.NeuralDepth)) Error("neural-depth", "Select game, normal, or reversed depth.");
         if (!VrProfile.FocusDlssPresets.Contains(profile.FocusDlssPreset)) Error("focus-preset", "Select DCS's own preset or E, K, L or M for the focus DLSS preset.");
         if (!VrProfile.NeuralAreas.Contains(profile.NeuralFocusArea)) Error("neural-area", "DLSS 5 area must be the whole focus area or its central 90%, 80%, 70% or 50%.");
-        // Optical flow is NVIDIA frame generation's only: with FidelityFX or Off its fold is hidden and OFXR ignores it.
+        // Optical flow's settings are NVIDIA frame generation's only: with FidelityFX or Off their fold is hidden and the
+        // written scale is the default (ConfigurationWriters.Ofxr).
         if (profile.FrameGen == FrameGeneration.Nvidia)
         {
             if (profile.NvidiaFlowScale is not (50 or 75 or 100)) Error("flow-scale", "Motion resolution must be 50%, 75%, or 100%.");

@@ -515,12 +515,13 @@ static class LiveComponentTests
 
             var g = E2e("live-07-panel"); var ffx = LiveCheekyDraft() with { FrameGen = FrameGeneration.FidelityFx }; g.Service.SyncApplied(ffx, E2eInventory(g));
             var ofxr = LiveEntry(g, LiveSettings.FlowFile).Path;
-            var panel = WhileDcsRuns(g, () => g.Service.ApplyLive(ffx with { ShowOverlay = !ffx.ShowOverlay, DiagnosticVram = !ffx.DiagnosticVram, HeadsetPanelPosition = PanelPosition.LowerLeft }, E2eInventory(g)));
+            var shown = ffx with { ShowOverlay = !ffx.ShowOverlay, DiagnosticVram = !ffx.DiagnosticVram, HeadsetPanelPosition = PanelPosition.LowerLeft };
+            var panel = WhileDcsRuns(g, () => g.Service.ApplyLive(shown, E2eInventory(g)));
             Require(panel.Written.SequenceEqual([ofxr]) && panel.Waiting.Count == 0 && panel.Applied.Order(StringComparer.Ordinal).SequenceEqual(new[] { "diagnosticVram", "headsetPanelPosition", "showOverlay" }), panel.Message);
             var ini = IniFile.Parse(IniFile.Decode(File.ReadAllBytes(ofxr)));
             Require(ini["overlay.panel_position"] == "lower_left" && ini["ofxr.diag_vram"] == (ffx.DiagnosticVram ? "0" : "1"), "panel values");
-            // The flow keys still wait with FidelityFX, and so does the smooth cursor.
-            var flow = WhileDcsRuns(g, () => g.Service.ApplyLive(ffx with { NvidiaFlowScale = 75 }, E2eInventory(g)));
+            // NVIDIA's flow scale changes nothing with FidelityFX; the smooth cursor waits.
+            var flow = WhileDcsRuns(g, () => g.Service.ApplyLive(shown with { NvidiaFlowScale = 75 }, E2eInventory(g)));
             Require(flow.Written.Count == 0, flow.Message);
             var cursor = WhileDcsRuns(g, () => g.Service.ApplyLive(ffx with { SmoothCursor = !ffx.SmoothCursor }, E2eInventory(g)));
             Require(cursor.Written.Count == 0 && cursor.Waiting.Contains("smoothCursor"), cursor.Message);

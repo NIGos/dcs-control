@@ -638,7 +638,8 @@ public static class ConfigurationWriters
         d3d11_bridge={(p.FrameGen == FrameGeneration.Off ? 0 : 1)}{FrameGenConstants(p)}
         backend={(p.FrameGen == FrameGeneration.FidelityFx ? "fidelityfx" : "nvidia")}
         nvidia_preset={p.FlowPreset.ToString().ToLowerInvariant()}
-        nvidia_input_scale={Int(p.NvidiaFlowScale)}
+        ; FidelityFX scales its flow input by this too, and its page has no such setting: always 50.
+        nvidia_input_scale={Int(p.FrameGen == FrameGeneration.FidelityFx ? 50 : p.NvidiaFlowScale)}
         nvidia_bidirectional={(p.BidirectionalFlow ? 1 : 0)}
         ; Moving edges: the flow endpoint solved per pixel (level 1). Measured better with the Medium preset and one-way
         ; flow, the defaults; other combinations keep the plain sample (0).
