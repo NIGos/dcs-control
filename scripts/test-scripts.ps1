@@ -31,6 +31,7 @@ $excluded = [ordered]@{
     'tools/fgpace/test_callreplay_min_frames.py' = 'needs callreplay.exe built against the OFXR fork (argument 1)'
     'tools/fgpace/test_callreplay_own_wait.py' = 'needs callreplay.exe built against the OFXR fork (argument 1)'
     'tools/vram/test_vramhog.ps1' = 'needs vramhog.exe and the GPU'
+    'tools/runtime-probe/test-edge-probe.ps1' = 'needs the probe built (a compiler, the OFXR checkout''s OpenXR headers): by hand after a change to it'
     'tools/live/rig/test-background.ps1' = 'mutes a program in Windows'' sound mixer and opens a second desktop: by hand'
     'tools/live/rig/flights/test-night-1215.ps1' = 'plays whole nights in real time, a quarter of an hour: by hand after a change to its script'
     'tools/live/rig/flights/archive/test_preflight_cum2.ps1' = 'archived with its flight'

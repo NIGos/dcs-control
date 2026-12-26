@@ -114,6 +114,8 @@ Rules for keeping it current:
 - [tools/runtime-probe/CHAIN.md](../tools/runtime-probe/CHAIN.md): the probe's chain mode, the whole layer chain without
   DCS.
 - [tools/runtime-probe/REPLAY.md](../tools/runtime-probe/REPLAY.md): the foveated replay tool.
+- [tools/runtime-probe/EDGE.md](../tools/runtime-probe/EDGE.md): the edge probe: whether the compositor takes a picture
+  that is wider than the display and turned.
 - [tools/listening-test/README.md](../tools/listening-test/README.md) and
   [RATING_SHEET.md](../tools/listening-test/RATING_SHEET.md): the blind cockpit space listening test.
 - `tools/fgpace`, `tools/bench`, `tools/abtest`, `tools/etw`, `tools/vram`, `tools/shaders`, `tools/symbols`: measurement
