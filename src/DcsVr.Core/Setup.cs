@@ -81,7 +81,7 @@ public static class Readiness
         {
             if (!profile.BinauralHrtf.Equals(Binaural.DefaultHrtf, StringComparison.OrdinalIgnoreCase) && Binaural.IsValidHrtfName(profile.BinauralHrtf) && !service.Hrtf.Contains(profile.BinauralHrtf))
                 Add("audio-hrtf-missing", CheckState.Warning, "3D headphone audio", $"Your ear profile \"{profile.BinauralHrtf}\" is missing, so the generic one is used. Import the SOFA file again under Sound, or choose Generic.");
-            if (profile.UsesHeadPosePublish && !File.Exists(Path.Combine(service.DistributionRoot, "components/pupilshift/XR_APILAYER_DCSVR_pupil_shift.dll")))
+            if (profile.UsesHeadPosePublish && !service.PerceptionLayerPresent)
                 Add("audio-head-pose", CheckState.Manual, "3D headphone audio", "Head tracking between frames is not available in this version of DCS Control. Sounds follow DCS's own head position.");
             // Only about a DCS start that had it on (the applied profile's), never one from before it was turned on.
             if (inventory.OptionsPath is { } audioOptions && File.Exists(audioOptions) && service.ReadAppliedProfile()?.Profile.ForLaunch().UsesBinauralAudio == true
