@@ -90,6 +90,7 @@ struct Config {
   bool gapDev = false;                   // [GapDev] Enable: DEVELOPMENT ONLY (gap_ablate.h / gap_run.h: draw classes and ablation by gap_plan.txt), default 0
   std::wstring dlssPeripheryPreset;      // [DLSS] PeripheryPreset (dlss_views.h, R122: LOSSY opt-in; "" / 0 = off, nothing installed; A-F, J-M or the NGX number)
   std::wstring dlssFocusPreset;          // [DLSS] FocusPreset (R122: 0 = the focus keeps DCS's / the driver's preset; with or without PeripheryPreset)
+  double dlssDcsPixelDensity = 1;        // [DLSS] DcsPixelDensity (DCS's own VR.pixel_density: its DLSS sizes are Quad Views' times it; 1 = as they are)
   bool dlssIgnoreDriverPreset = false;   // [DLSS] IgnoreDriverPreset (R122: hide the driver profile's forced preset from DLSS; only before NGX starts)
   bool dlssReplayLegacy = false;         // [DLSS] ReplayLegacy (perf-ground 2026-12-03, dev: the DLSS mask replays as before R1-R2, for A/Bs)
   bool dlssReplayVerify = false;         // [DLSS] ReplayVerify (dev, live: the mask replays' reused state, RtLeanOff 8192, checked against fresh reads; differences counted, one line per 10 s)
@@ -941,6 +942,7 @@ Config PerceptionOnlyConfig(const Config& c) {
   // the per-view presets, the edge repair and the injection's keys, auto exposure, the idle-set release, Instrument.
   p.dlssPeripheryPreset = c.dlssPeripheryPreset;
   p.dlssFocusPreset = c.dlssFocusPreset;
+  p.dlssDcsPixelDensity = c.dlssDcsPixelDensity;
   p.dlssIgnoreDriverPreset = c.dlssIgnoreDriverPreset;
   p.dlssInstrument = c.dlssInstrument;
   p.dlssReplayLegacy = c.dlssReplayLegacy;

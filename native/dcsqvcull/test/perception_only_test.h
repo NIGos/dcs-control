@@ -611,12 +611,12 @@ void Run() {
     d.dlssPeripheryPreset = L"E";
     d.dlssFocusPreset = L"K";
     d.dlssIgnoreDriverPreset = d.dlssInstrument = d.dlssReleaseIdleSets = d.dlssForceAutoExposure = true;
-    d.dlssReleaseAfterEvals = 500;
+    d.dlssReleaseAfterEvals = 500, d.dlssDcsPixelDensity = 0.9;
     d.dlss.Set(dkeys::kEdgeRepair, 1).Set(dkeys::kEdgeRepairLightMotion, 1).Set(dkeys::kEdgeRepairParticles, 25).Set(dkeys::kEdgeRepairGlass, 10);
     const Config r = PerceptionOnlyConfig(d);
     Check(!(d.dlss == Config{}.dlss) && r.dlss == d.dlss && r.dlssPeripheryPreset == L"E" && r.dlssFocusPreset == L"K" &&
               r.dlssIgnoreDriverPreset && r.dlssInstrument && r.dlssReleaseIdleSets && r.dlssForceAutoExposure &&
-              r.dlssReleaseAfterEvals == 500,
+              r.dlssReleaseAfterEvals == 500 && r.dlssDcsPixelDensity == 0.9,
           "perception only: every [DLSS] key kept (presets, edge repair, light / effect / glass motion, auto exposure, idle "
           "sets, Instrument)");
   }

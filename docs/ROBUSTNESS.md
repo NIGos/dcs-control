@@ -6,9 +6,10 @@ the builds it knows. This file explains each way the levers find DCS and lists e
 address or a stamp, with a plan for each. Every lever's method is in its row of [LEVERS.md](LEVERS.md) (column
 "Finds DCS").
 
-State: `feat/view-angles` (e64b0773), 2026-12-24, DCS 2.9.34.31370. S7 is merged (48387e98). Since S7 no engine-module lever or
-counter finds DCS by a fixed address or a PE stamp; the open list below is empty. Outside the engine module, dcs-cpu-opt
-still also accepts 2.9.32 builds by PE identity as a fast path (section 5); on any other build its content checks decide.
+State: `feat/view-angles` (e64b0773), 2026-12-24, DCS 2.9.34.31370. S7 is merged (48387e98). One shipped lever of the
+engine module looks for DCS's classes at fixed addresses: Leave out empty terrain items (the open list below). Outside
+the engine module, dcs-cpu-opt still also accepts 2.9.32 builds by PE identity as a fast path (section 5); on any other
+build its content checks decide.
 On 2.9.33 the S7 resolution rests on the offline resolver tests: the only live resolve log on 2.9.33 (verify r12) was
 taken on trial-r12 bc02bccf, before S7; the re-read on the final package (cand-r12d) passed on 2026-12-12
 ([MEASUREMENTS.md, r12 verify](MEASUREMENTS.md#r12-verify-2-9-33)).
@@ -193,7 +194,7 @@ hashed-byte changes, shifted fields, the zone refusal, the write ledger, the loa
 | Item | Keys | How it finds DCS now (manifest lever) |
 |---|---|---|
 | Task timing | `[General] Diagnostics` (ttiming) | `TaskTiming`: Scene's seven `collectSceneObjectsInFrustum2<N>` task vtables by RTTI, each `_Do_call` (slot 2, timed) by masked hash; the group pointer (+0x10) learnt from 14 uses. |
-| Upload slot of the empty items guard | `[D3D] EmptyItemSkip` | `DirectUploadCount` (`upload_resolve.h`): StructBufferManager slot 8 hashed, page fields (used, data, GPU buffer, stride) and the update slot learnt; DX11StructuredBuffer Map (slot 3) hashed with its buffer fields learnt, Unmap (slot 4) exact; the learnt page layout is required. |
+| Upload slot of the empty items guard | `[D3D] EmptyItemSkip` | `DirectUploadCount` (`upload_resolve.h`): StructBufferManager slot 8 hashed, page fields (used, data, GPU buffer, stride) and the update slot learnt; DX11StructuredBuffer Map (slot 3) hashed with its buffer fields learnt, Unmap (slot 4) exact; the learnt page layout is required. The lever's class tables are not found this way (open list below). |
 | FX apply counter | `[Suite] FxApplyCount` | `FxApplyCount`: SPassBlock vtable by RTTI, Apply = vt[13] hashed; ApplyPassBlock, ApplyRenderStateBlock and ApplyShaderBlock by call and hash. |
 | Renderer fields of the G-buffer batching and its counter | `[Model] GBufferBatching`, `[Suite] GBufferRecCount` | `ForwardRenderer`: DX11Renderer vt[54] / vt[40] exact, +0xd4 / +0x2120 learnt from drawIndirect. |
 | G-buffer batching, recorder collection check, G-buffer counter | `[Model] GBufferBatching`, `[Model] GBufferRecorder`, `[Suite] GBufferRecCount` | Found by the S7 sweep (not on the old list). `GBufferBatch`: NGModel draw callees by call and hash, the renderer's `pRenderApi` import slot, DX11Shader vt[27] and the FX SetResource leaf, ModelDesc's five property classes by RTTI with their evaluators; the recorder's collection check uses S3's `GBufferCollections`; the counters share `gbbatch::RendererIn`. |
@@ -235,8 +236,22 @@ virtual calls matter:
 
 ## Open list: items that are not robust yet
 
-Empty since S7. The S7 sweep of `native/dcsqvcull/src` found no remaining code check at a constant RVA or stamp gate
-outside resolver dependencies. What remains is not build detection:
+**Leave out empty terrain items** (`[D3D] EmptyItemSkip`). It looks for 13 vtables at 2.9.33's addresses and checks each by
+its RTTI name; if one has moved, the lever stays off, DCS draws as usual and the app says so. The module's test `eiskiptest`
+(`OnDcs`) shows it on the installed DCS before a release.
+
+- Nine in `terrain_plan.h` `InitEnv`: MetaMaterial, MetaMaterial_Instancer2, the geometry, sub-geometry, material and
+  material-params-array binders (edterrainGraphics41), StaticBinder (metaShader), DX11Renderer and DX11Texture (dx11backend).
+- Four in `empty_item_skip.h` `Classes`: InstanceManager2, MetaMaterial_VertInstancer2, MetaMaterial_Compute2 and
+  MetaMaterial_Instancer21 (edterrainGraphics41).
+
+Plan: a manifest lever of its own. Eleven of the 13 are in the manifest already; MetaMaterial_Compute2 and
+MetaMaterial_Instancer21 are missing. Swapping the addresses for RTTI alone is not enough: the lever also relies on the layout of
+`MetaShaderImpl2` (its binders at +0x3c8), and today the fixed addresses keep it off on a DCS where that may have changed. The
+manifest lever must name `MS_setupParams` and `MS_render` with their hashes too.
+
+The S7 sweep of `native/dcsqvcull/src`, before this lever came, found no code check at a constant RVA or stamp gate outside
+resolver dependencies. What remains besides is not build detection:
 
 - `prefetch_fix.h` compares a patched module's stamp and size only to see that the module was not swapped (unload
   safety), after finding its sites by content.

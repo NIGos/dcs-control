@@ -33,6 +33,10 @@ inline void LogParams(int mode, const cgrade::ModeParams& p) {
 
 // Publishes the configuration and the sun, compiles and creates when wanted, logs every 10 s.
 inline void Tick(const Cfg& cfg, bool sunValid, float sunY) {
+  if (static bool said = false; !said && g_log && g_fault.load(std::memory_order_relaxed)) {  // the handlers that set it log nothing
+    said = true;
+    g_log("colour: a fault in our part of the tone map: colour modes and effects are off until DCS is started again (DCS's own picture)");
+  }
   static int lastMode = -1, lastTiming = -1;
   static cgrade::ModeParams lastFix{}, lastEnh{};
   static bool first = true;
@@ -219,8 +223,8 @@ inline void Tick(const Cfg& cfg, bool sunValid, float sunY) {
 inline void Shutdown() {
   {  // small exact 2: the verdict cache's references on DCS's views
     g_cbOn = false;
-    std::lock_guard<std::mutex> lock(g_cbMu);
-    CbDropAll();
+    const std::unique_lock<std::mutex> lock(g_cbMu, std::try_to_lock);
+    if (lock) CbDropAll();  // taken: left as they are, a leak
   }
   g_symPsReady = 0;  // R95
   g_obj.store(nullptr);

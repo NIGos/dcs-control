@@ -308,6 +308,60 @@ void CheckBoundCacheTests() {
     Check(kept && dropped && Refs(r.rtv) == rtv0,
           "small exact 2: the worker keeps the entries while tone maps come and drops them after 2 s without one");
   }
+  // The cache's lock taken and never given back, as a fault below a __except leaves it (/EHsc runs no destructor there):
+  // nobody waits for it, neither DCS's render thread nor the worker.
+  {
+    // f on a thread of its own while this one has the lock: did it come back in time (then the lock is let go)?
+    const auto comesBack = [](auto f) {
+      std::atomic<bool> done{false};
+      std::thread t([&] { f(), done = true; });
+      for (int i = 0; i < 200 && !done; ++i) Sleep(10);
+      const bool ok = done;
+      g_cbMu.unlock();
+      t.join();
+      return ok;
+    };
+    ID3D11RenderTargetView* rtv = r.rtv;
+    c->OMSetRenderTargets(1, &rtv, nullptr);
+    Bound a, b;
+    const int ra = CheckBound(c, 0, a);
+    int rb = -1;
+    g_cbMu.lock();
+    const bool draw = comesBack([&] { rb = CheckBoundCached(c, 0, b); });
+    const bool same = ra == rb && a.rtv == b.rtv && a.rtRes == b.rtRes && a.t0Res == b.t0Res;
+    a.Release(), b.Release();
+    g_cbLastUse = GetTickCount64() - 3000;
+    g_cbMu.lock();
+    const bool worker = comesBack([] { CbTick(true, 0); });
+    g_cbMu.lock();
+    const bool stop = comesBack([] { CbTick(false, 0); });
+    CbTick(true, 0);  // the lock free again: what the draw above may have kept goes
+    Check(draw && same && worker && stop,
+          "small exact 2: the tone-map check cache's lock is taken: the draw gets the full check's answer, the worker comes back later");
+    // The real way there: the first call into the context faults inside the cached check.
+    void* noVtbl[256] = {};
+    void* dead[1] = {noVtbl};
+    static Objects none;
+    Objects* const obj0 = cpass::g_obj.load();
+    ID3D11DeviceContext* const ctx0 = fixdepth::g_s.ctx;
+    const auto log0 = cpass::g_log;
+    cpass::g_obj = &none, fixdepth::g_s.ctx = reinterpret_cast<ID3D11DeviceContext*>(dead), g_cbOn = true, cpass::g_fault = false, cpass::g_log = &Log;
+    const int act = fixdepth::ColorPreSeh(0);
+    const bool faulted = cpass::g_fault.load();
+    g_cbLastUse = GetTickCount64() - 3000;
+    (void)g_cbMu.try_lock();  // this thread's either way: the fault left it taken
+    const bool after = comesBack([] { CbTick(true, 0); });
+    StartReportCapture();
+    cpass::Tick(cpass::Cfg{}, false, 0);
+    cpass::Tick(cpass::Cfg{}, false, 0);
+    const std::string said = StopReportCapture();
+    const size_t line = said.find("colour: a fault in our part of the tone map");
+    cpass::g_obj = obj0, fixdepth::g_s.ctx = ctx0, cpass::g_fault = false, cpass::g_log = log0;
+    Check(act == 0 && faulted && after && line != std::string::npos && said.find("a fault in our part", line + 30) == std::string::npos,
+          "colour: a fault inside the tone map's check: the worker goes on, and the log says it once");
+    ID3D11RenderTargetView* noRtv = nullptr;
+    c->OMSetRenderTargets(1, &noRtv, nullptr);
+  }
   g_cbOn = false;
   g_cbVerify = 0;
   g_cbLastUse = 0;

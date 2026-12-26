@@ -319,8 +319,12 @@ the flags, the Quad Views exports and the rejection codes.
    one slot, a frame whose copy was made but whose push was not accepted releases Quad Views' references at its end,
    so no latch points at a copy with newer bytes.
 5. Never push a view whose identity is uncertain: no learned CopyToHMDPass ordinal, a MatchFov mismatch, a missed arm,
-   the size-rank fallback, or MSAA. Not pushing skips the frame for both eyes: Quad Views bridges up to 2 such frames
-   with its held fields, so an occasional skip does not show. MSAA depth (GitHub #53) is not copied either, but the
+   the size-rank fallback, or MSAA. A mismatch counts only when DCS did not locate this view with that field of view
+   itself (its last xrLocateViews calls): the newest GazeOut record can belong to the next frame, and in a fast head
+   turn the right view then fits the other focus view. Without a record of those calls (no frame generation) a mismatch
+   with the other focus view counts from the third frame in a row. Not pushing skips the frame for both eyes: Quad
+   Views bridges up to 2 such frames with its held fields, so an occasional skip does not show, a longer gap does (the
+   extra depth goes to 0). MSAA depth (GitHub #53) is not copied either, but the
    view is pushed as a notice: `sampleCount` DCS's (> 1), `texture` DCS's own depth. Quad Views answers 4 (MSAA)
    from `sampleCount` before it reads, holds or AddRefs anything, and sets bit 6 of its extended status until the next
    accepted focus push (or the session end).

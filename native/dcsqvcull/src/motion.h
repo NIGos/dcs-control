@@ -65,7 +65,7 @@ void Start(double tscHz) {
   _wfopen_s(&g_csv, (g_dir + name).c_str(), L"w");
   if (g_csv)
     fprintf(g_csv, "t_s,deg_per_s,frame_ms,culling_ms,passes_ms,rt_cpu_ms,periph,focus,shadow,tex_req,tex_orig,"
-                   "alloc_kb,drain_ms,drain_calls,lin_m_per_s,terrain_spatial_ms,terrain_objects_ms\n");
+                   "alloc_kb,drain_ms,drain_calls,lin_m_per_s,terrain_spatial_ms\n");
   g_recording = true;
 }
 
@@ -123,7 +123,7 @@ void OnFrame(const std::vector<ViewInfo>& views, int64_t qpcNow, uint64_t collec
     b.linSpeed += lin;
     if (g_csv) {
       if (!g_csvT0) g_csvT0 = qpcNow;
-      fprintf(g_csv, "%.3f,%.1f,%.3f,%.3f,%.3f,%.3f,%llu,%llu,%llu,%llu,%llu,%.0f,%.3f,%llu,%.1f,%.3f,%.3f\n",
+      fprintf(g_csv, "%.3f,%.1f,%.3f,%.3f,%.3f,%.3f,%llu,%llu,%llu,%llu,%llu,%.0f,%.3f,%llu,%.1f,%.3f\n",
               (qpcNow - g_csvT0) * g_qpcToUs / 1e6, ang, dt * 1000.0, collectUs / 1000.0,
               (passUs - g_prevPassUs) / 1000.0, (cyc - g_prevRtCycles) / g_tscHz * 1000.0,
               static_cast<unsigned long long>(periph), static_cast<unsigned long long>(focus),
@@ -132,8 +132,7 @@ void OnFrame(const std::vector<ViewInfo>& views, int64_t qpcNow, uint64_t collec
               (al.bytes - g_prevAlloc.bytes) / 1024.0,
               (pr.cycles[0] - g_prevProbe.cycles[0]) / g_tscHz * 1000.0,
               static_cast<unsigned long long>(pr.calls[0] - g_prevProbe.calls[0]), lin,
-              (pr.cycles[2] - g_prevProbe.cycles[2]) / g_tscHz * 1000.0,
-              (pr.cycles[3] - g_prevProbe.cycles[3]) / g_tscHz * 1000.0);
+              (pr.cycles[2] - g_prevProbe.cycles[2]) / g_tscHz * 1000.0);
     }
     for (int i = 0; i < mprobe::kProbes; ++i) {
       b.probeCalls[i] += static_cast<double>(pr.calls[i] - g_prevProbe.calls[i]);
