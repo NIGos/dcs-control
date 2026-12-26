@@ -260,7 +260,7 @@ public sealed partial record PupilShiftStatus(string State, string Summary, bool
                 warnings.Add("Your headset software already corrects for pupil movement. Turn Pupil shift off, and please send a diagnostic package.");
             var (state, summary) = last switch
             {
-                _ when !pupilEnabled => ("disabled", "Pupil shift is off. Depth boost still runs."),
+                _ when !pupilEnabled => ("disabled", depthEnabled ? "Pupil shift is off. Depth boost still runs." : "Pupil shift is off."),
                 null => ("waiting", "Loaded by DCS; no statistics yet."),
                 // After the flight, the whole flight counts: its last second (leaving VR, the switch pressed) says little.
                 _ when !live && withGaze > 0 && restored != 0 => ("working", string.Create(CultureInfo.InvariantCulture, $"Worked: each eye followed its pupil for {withGaze} of {seconds} seconds, up to {maxShift:0.0} mm.")),

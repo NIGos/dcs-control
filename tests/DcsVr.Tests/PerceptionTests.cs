@@ -138,6 +138,18 @@ static class PerceptionTests
             Require(Path.GetFullPath(PupilShiftStatus.LogFile(folder)) == Path.GetFullPath(Path.Combine(folder, PupilShiftStatus.LogName)), "an older pid log is not");
             Require(PupilShiftStatus.LogFile(Path.Combine(root, "pupil-ipd/missing")) == Path.Combine(root, "pupil-ipd/missing", PupilShiftStatus.LogName), "no folder: the usual name");
         });
+        Test("Pupil shift's status names Depth boost only when it is on (the layer also runs for 3D audio and the DLSS presets)", () =>
+        {
+            Make("pupil-off/" + PupilShiftStatus.LayerDll, "layer");
+            string Summary(int depth)
+            {
+                Make("pupil-off/" + PupilShiftStatus.LogName, "10:00:00.100 settings: enabled=0 eye_radius=10.5mm virtual_image=1.50m max_gaze=35deg simulate=0 (0.0, 0.0) toggle=121:5 ipd=64.0mm\n"
+                    + "10:00:00.100 depth settings: enabled=" + depth + " max_scale=1.40 near=1.50m up=5.0mm/s down=40.0mm/s saccade_step=4.0mm recover=800ms hold=500ms key=121:6\n");
+                return PupilShiftStatus.Read(Path.Combine(root, "pupil-off"), false).Summary;
+            }
+            Require(Summary(1).EndsWith("Pupil shift is off. Depth boost still runs."), Summary(1));
+            Require(Summary(0).EndsWith("Pupil shift is off."), Summary(0));
+        });
         Test("Depth boost deploys the pupil shift layer on its own, with its section, its switch and DCS's custom IPD taken over", () =>
         {
             var exe = Make("depth/game/bin/DCS.exe", "fixture"); var runtime = Make("depth/runtime.json", "{\"runtime\":{\"library_path\":\"runtime.dll\"}}"); Make("depth/runtime.dll", "fixture");
