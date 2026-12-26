@@ -25,9 +25,10 @@ function Get-QuadViewsLayer {
     $root = Split-Path -Parent $PSScriptRoot
     $own = [ordered]@{}
     foreach ($name in 'dcsvr_gaze.h', 'dcsvr_focus_area.h', 'dcsvr_headtrack.h', 'dcsvr_perception.h', 'dcsvr_temporal_cs.hlsl', 'dcsvr_depthwarp.h', 'dcsvr_depthwarp_cs.hlsl', 'dcsvr_coverage_cs.hlsl',
-        'dcsvr_depthwarp_ps.hlsli', 'dcsvr_depth_import.h', 'dcsvr_depth_export.h', 'dcsvr_live.h', 'dcsvr_edge_lead.h', 'dcsvr_twolayer_ps.hlsl', 'dcsvr_threeviews.h', 'dcsvr_bandmatch.h', 'dcsvr_bandmatch_cs.hlsl', 'dcsvr_paths.h') {
+        'dcsvr_depthwarp_ps.hlsli', 'dcsvr_depth_import.h', 'dcsvr_depth_export.h', 'dcsvr_live.h', 'dcsvr_twolayer_ps.hlsl', 'dcsvr_threeviews.h', 'dcsvr_bandmatch.h', 'dcsvr_bandmatch_cs.hlsl', 'dcsvr_paths.h') {
         $own["openxr-api-layer/$name"] = Join-Path $root "native/quadviews/$name"
     }
+    foreach ($name in 'dcsvr_edge_lead.h', 'dcsvr_edge_gaze.h') { $own["openxr-api-layer/$name"] = Join-Path $root "native/quadviews/$name" }
     [pscustomobject]@{
         Name = 'Quad Views'; Function = 'Get-QuadViewsLayer'; Pin = '957ff0327185ea29acc41fc86c4cdc3caf428fb9'  # tag 1.1.3
         Source = Join-Path $root 'native/quadviews/source'; Checkout = Join-Path $root 'external/quadviews'

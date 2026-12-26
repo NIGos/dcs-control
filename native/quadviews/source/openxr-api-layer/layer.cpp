@@ -35,6 +35,7 @@
 
 #include "views.h"
 #include "dcsvr_gaze.h"
+#include "dcsvr_edge_gaze.h"
 #include "dcsvr_focus_area.h"
 #include "dcsvr_perception.h"
 #include "dcsvr_depthwarp.h"
@@ -236,6 +237,11 @@ namespace openxr_api_layer {
             // DCSVR focus area (0054): DCS calls itself "DCS".
             m_needFocusFovCorrectionQuirk = GetApplicationName() == "DCS" || GetApplicationName() == "DCS World" ||
                                             GetApplicationExecutableName() == "DCS.exe";
+
+            // DCSVR clear edges: the turns OFXR gives the views. Without the block nothing was turned.
+            wchar_t suffix[64]{};
+            const DWORD suffixLength = GetEnvironmentVariableW(dcsvr::PerceptionShmSuffixVariable, suffix, (DWORD)std::size(suffix));
+            m_dcsvrEdgeTurns.open(suffixLength < std::size(suffix) ? suffix : L"");
 
             return XR_SUCCESS;
         }
@@ -1200,6 +1206,10 @@ namespace openxr_api_layer {
                                         isGazeValid = getEyeGaze(
                                             viewLocateInfo->displayTime, false /* getStateOnly */, gazeUnitVector);
                                     }
+                                    // DCSVR clear edges: whether these views were turned. The gaze is in the head the
+                                    // runtime gave, and so is all that is made of it up to the focus's place.
+                                    dcsvr_edge_lead::Entry dcsvrTurned;
+                                    const bool dcsvrIsTurned = dcsvr_edge_lead::find(m_dcsvrEdgeTurns.get(), viewLocateInfo->displayTime, dcsvrTurned);
                                     // DCSVR saccade: gaze speed once per located frame, statistics every 30 s.
                                     if (isGazeValid)
                                         m_dcsvrFilter.UpdateSpeed(viewLocateInfo->displayTime, gazeUnitVector.x, gazeUnitVector.y, gazeUnitVector.z, m_dcsvrGaze);
@@ -1224,6 +1234,11 @@ namespace openxr_api_layer {
                                                 {m_cachedEyePoses[1].orientation.x, m_cachedEyePoses[1].orientation.y,
                                                  m_cachedEyePoses[1].orientation.z, m_cachedEyePoses[1].orientation.w}};
                                             sample.SetEyes(eyeInView);
+                                            // The eyes' own axes are the exported ones. Where the gaze lies on the picture is
+                                            // a place on the drawn view.
+                                            if (dcsvrIsTurned) {
+                                                dcsvr_edge_lead::in_head_to_drawn(dcsvrTurned, sample.dir);
+                                            }
                                         }
                                         m_dcsvrGazeHistory.Record(sample);
                                     }
@@ -1282,8 +1297,8 @@ namespace openxr_api_layer {
                                             const dcsvr::GazeVec2 fixedCentre{
                                                 (std::tan(ff.angleLeft) + std::tan(ff.angleRight) - sl - sr) / (sr - sl) - offset.x,
                                                 (std::tan(ff.angleDown) + std::tan(ff.angleUp) - sd - su) / (su - sd) - offset.y};
-                                            const dcsvr::GazeVec2 lastGaze{m_eyeGaze[stereoViewIndex].x - offset.x,
-                                                                           m_eyeGaze[stereoViewIndex].y - offset.y};
+                                            const dcsvr::GazeVec2 lastGaze{m_dcsvrGivenGaze[stereoViewIndex].x - offset.x,
+                                                                           m_dcsvrGivenGaze[stereoViewIndex].y - offset.y};
                                             dcsvr::GazeVec2 eased{};
                                             if (sr > sl && su > sd &&
                                                 m_dcsvrFilter.Ease((int)stereoViewIndex, viewLocateInfo->displayTime, lastGaze, fixedCentre, m_dcsvrGaze, eased,
@@ -1319,10 +1334,21 @@ namespace openxr_api_layer {
                                                     dcsvr::GazeFilter::NdcPerDegree(std::tan(eyeFov.angleDown), std::tan(eyeFov.angleUp)), m_dcsvrGaze);
                                                 projectedGaze = {gazed.x, gazed.y};
                                             }
-                                            m_eyeGaze[stereoViewIndex] = projectedGaze;
-                                            m_eyeGaze[stereoViewIndex] =
-                                                m_eyeGaze[stereoViewIndex] +
+                                            const XrVector2f dcsvrFocusOffset =
                                                 dcsvrOffset(stereoViewIndex, m_horizontalFocusOffset, m_verticalFocusOffset);
+                                            m_dcsvrGivenGaze[stereoViewIndex] = projectedGaze + dcsvrFocusOffset;
+                                            if (dcsvrIsTurned) {
+                                                // DCSVR clear edges: the same point of the world on the view DCS draws. A
+                                                // focus on its way to the fixed one, which is fixed on the drawn view, lets
+                                                // go of that point as it goes.
+                                                const XrFovf& eyeFov = viewForGazeProjection.fov;
+                                                const dcsvr::GazeVec2 drawn = dcsvr::EdgeToDrawn(
+                                                    dcsvrTurned, stereoViewIndex,
+                                                    {std::tan(eyeFov.angleLeft), std::tan(eyeFov.angleRight), std::tan(eyeFov.angleDown), std::tan(eyeFov.angleUp)},
+                                                    {projectedGaze.x, projectedGaze.y}, 1.f - dcsvrEaseProgress);
+                                                projectedGaze = {drawn.x, drawn.y};
+                                            }
+                                            m_eyeGaze[stereoViewIndex] = projectedGaze + dcsvrFocusOffset;
                                             // DCSVR uneven eyes (0050): the way from the resting gaze, the sections and
                                             // the offsets in the unit both eyes share (dcsvrMeasureEyes).
                                             // DCSVR right eye's offset (0051): across, the gaze's own way, without the
@@ -2680,6 +2706,8 @@ namespace openxr_api_layer {
 
                 unitVector = Normalize(
                     {gazeProjectedPoint.m128_f32[0], gazeProjectedPoint.m128_f32[1], gazeProjectedPoint.m128_f32[2]});
+                // DCSVR clear edges: located in VIEW, so seen from the turned head. (xrGetEyeGazesFB's is not.)
+                m_dcsvrRuntimeGaze.Take(m_dcsvrEdgeTurns.get(), time, &unitVector.x);
             }
 
             return true;
@@ -5122,6 +5150,7 @@ namespace openxr_api_layer {
                 ProjectPoint(view[eye], {0.f, 0.f, -1.f}, m_dcsvrGaze.focusDistance, dcsvrEyeShift(eye), projectedGaze);
                 m_eyeGaze[eye] = m_centerOfFov[eye] = projectedGaze;
                 m_eyeGaze[eye] = m_eyeGaze[eye] + dcsvrOffset(eye, m_horizontalFixedOffset, m_verticalFixedOffset);
+                m_dcsvrGivenGaze[eye] = m_eyeGaze[eye];
 
                 // Populate the FOV for the focus view (when no eye tracking is used).
                 const XrVector2f section{m_dcsvrUnit[eye].x * m_horizontalFovSection[0],
@@ -6130,6 +6159,11 @@ namespace openxr_api_layer {
         XrVector2f m_centerOfFov[xr::StereoView::Count]{};
         XrVector2f m_dcsvrUnit[xr::StereoView::Count]{{1.f, 1.f}, {1.f, 1.f}};  // DCSVR uneven eyes (dcsvrMeasureEyes)
         XrVector2f m_eyeGaze[xr::StereoView::Count]{};
+        // DCSVR clear edges (dcsvr_edge_gaze.h): the turns of the views, the gaze as the runtime's head sees it, and where
+        // m_eyeGaze lies on the views the runtime gave (the same without a turn).
+        dcsvr_edge_lead::Mapping m_dcsvrEdgeTurns;
+        dcsvr::RuntimeGaze m_dcsvrRuntimeGaze;
+        XrVector2f m_dcsvrGivenGaze[xr::StereoView::Count]{};
         // DCSVR eye views (0055): the ones above are xrLocateViews' own; xrEndFrame takes its frame's from the history.
         static constexpr uint32_t MeasureTries = 100;
         uint32_t m_dcsvrMeasureTries{0};  // xrLocateViews has yet to ask where the eyes are, at most this often
@@ -6266,7 +6300,8 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD ul_reason_for_call, LPVOID lpReserv
 
 // DCSVR gaze export: the gaze Quad Views used for a display time, for DCS Control's pupil shift layer (found with
 // GetModuleHandle/GetProcAddress). Flags: 1 a sample, 2 a real gaze (not the fixed focus), 4 a saccade; left and right
-// receive the one combined gaze as a unit vector in each eye's view frame. See dcsvr_perception.h.
+// receive the one combined gaze as a unit vector in each eye's view frame, of the head as the runtime gave it (also while
+// "Clear edges" turns the views DCS draws). See dcsvr_perception.h.
 // The periphery stability's state for DCS Control's in-headset panel (OFXR): see dcsvr::PeripheryStatus.
 extern "C" __declspec(dllexport) uint64_t DcsVr_QuadViewsPeripheryStatus() noexcept {
     return dcsvr::PeripheryStatus().load(std::memory_order_relaxed);
