@@ -2381,6 +2381,7 @@ void TestPipeline() {
   bool ownOn = false;      // the ownship test's items in every HMD view's world G-buffer / decal / transparent vector
   bool ownDecoy = false;   // ... plus a decoy instance nearer the eyes than the ownship
   bool ownAbsent = false;  // ... the ownship's items missing (another view of the scene)
+  bool ownJumped = false;  // ... the pilot sits in the other aircraft now, the old one stands 30 m ahead
   HName hNames[2];
   strcpy_s(hNames[0].s, "//models/pilot_ah64_helmet.edm");
   strcpy_s(hNames[1].s, "//models/cockpit_test.edm");
@@ -2497,7 +2498,8 @@ void TestPipeline() {
     fv[0] = helmetFwd ? hList : nullptr;
     fv[1] = fv[2] = helmetFwd ? hList + kHItems : nullptr;
     {
-      const double oo[kOItems][3] = {{0, -0.5, 1.2}, {2.5, -0.6, 3.2}, {4.0, 0.0, 8.0}, {0.0, -0.1, 0.8}};  // right, up, fwd
+      double oo[kOItems][3] = {{0, -0.5, 1.2}, {2.5, -0.6, 3.2}, {4.0, 0.0, 8.0}, {0.0, -0.1, 0.8}};  // right, up, fwd
+      if (ownJumped) oo[0][2] += 30, oo[1][2] += 30, oo[2][0] = 0, oo[2][2] = 1.0;
       for (int k = 0; k < kOItems; ++k) {
         float* e = hElems + (kHItems + k) * 24;
         for (int r = 0; r < 3; ++r)
@@ -5032,6 +5034,30 @@ void TestPipeline() {
                          static_cast<unsigned long long>(ck::g_ownCutUnlocks.load() - cu0), (int)ck::g_ownLocked.load());
       Check(cutOk, "cockpit ipd ownship: after a gap / jump scene cut a missing instance is unlocked within "
                    "kOwnRecheckFrames lock steps; seen again at once, the cut is forgotten; a turn cut changes nothing");
+      // A jump cut into another aircraft beside the old one, which stays in view: the lock moves to the new one, and back.
+      {
+        const void* old = ck::g_own.key;
+        scenecut::g_cutsByReason[scenecut::kJump]++;
+        ownJumped = true;
+        int movedAt = -1;
+        for (int i = 0; i < ck::kOwnLockFrames + 5 && movedAt < 0; ++i) {
+          frame();
+          if (ck::g_ownLocked.load() && ck::g_own.key != old) movedAt = i;
+        }
+        const bool there = ck::g_own.key == *reinterpret_cast<void* const*>(oItems[2].b + 0x18);
+        clearSeen();
+        frame();
+        frame();
+        const bool drawn = itemsAt({2}, true, true) && itemsAt({0, 1}, false, true);
+        scenecut::g_cutsByReason[scenecut::kJump]++;
+        ownJumped = false;
+        for (int i = 0; i < ck::kOwnLockFrames + 2; ++i) frame();
+        const bool back = ck::g_own.key == old;
+        if (!there || !drawn || !back) printf("     (ownship jump: moved at %d, there %d, drawn %d, back %d)\n", movedAt, there, drawn, back);
+        Check(old && movedAt == ck::kOwnLockFrames - 1 && there && drawn && back,
+              "cockpit ipd ownship: after a jump into another aircraft with the old one still in view the lock moves to "
+              "the aircraft around the pilot");
+      }
       // Stage 2 with the recorder on: the passes move the instance only once its key is published to the recorder's
       // jobs (the frame that locks moves nothing anywhere: no job dropped for its key); stage 1 needs no key.
       {

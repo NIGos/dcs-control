@@ -21,7 +21,9 @@
 //    kept the old aircraft's instance, a pointer DCS frees with its mission, locked for the 900 frames after each
 //    load: live 2026-10-14, the new aircraft locked ~10 s late), and after a gap or jump scene cut it must be seen
 //    again within kOwnRecheckFrames lock steps (kOwnRecheckWindow), else it is unlocked; a turn cut (a head turn
-//    over a frame hitch) changes nothing. Lock steps run only in frames whose view 0 drew its cockpit.
+//    over a frame hitch) changes nothing. Seen again but farther than kOwnLockDist (the pilot jumped into another
+//    aircraft beside it), the lock moves to the instance that meets the rule above. Lock steps run only in frames
+//    whose view 0 drew its cockpit.
 //  - Switch: a pass of a moved view (Dw != 0, or the previous frame's ownship Dp: the tail) hands DCS's loop a list
 //    with a switch entry before and after each run of the locked instance's items (as the helmet switch); in: the
 //    pass's own cPerView buffer gets DCS's bytes of this pass patched by the view's Dw / Dp (RawUpload, past our
@@ -494,51 +496,13 @@ void OwnNearCountGuarded(uint8_t** b, uint8_t** e, const void* srVt) {
     ownattach::PublishRigid(nullptr, nullptr, 0);
   }
 }
-// Lock step (view 0's world G-buffer vector, once per frame). Pure in its inputs except the globals it updates.
-void OwnLockStepRaw(void** vec) {
-  auto** b = static_cast<uint8_t**>(vec[0]);
-  auto** e = static_cast<uint8_t**>(vec[1]);
-  if (!b || e < b) return;
-  const void* srVt = SrVtbl();
-  if (!srVt) return;
-  double mid[3];
-  for (int k = 0; k < 3; ++k) mid[k] = 0.5 * (g_dcsEye[0][k] + g_dcsEye[1][k]);
-  if (g_own.key) {  // locked: whether it is still there, then the other model instances near the eyes
-    bool seen = false;
-    for (uint8_t** p = b; p < e && !seen; ++p) {
-      const uint8_t* r = *p;
-      if (!r || IsSwitchEntry(r) || *reinterpret_cast<void* const*>(r) != srVt) continue;
-      const uint8_t* item = *reinterpret_cast<const uint8_t* const*>(r + 0x10);
-      seen = item && *reinterpret_cast<void* const*>(item + 0x18) == g_own.key;
-    }
-    g_own.absent = seen ? 0 : g_own.absent + 1;
-    const bool recheck = g_ownRecheck > 0;
-    if (seen) {
-      g_ownRecheck = 0;  // seen again after the cut: the same aircraft
-    } else if (recheck) {
-      --g_ownRecheck;
-    }
-    const int limit = recheck ? kOwnRecheckFrames : kOwnLostFrames;
-    if (g_own.absent >= limit) {
-      Log("cockpit ipd: ownship: instance %p (%s) absent for %d frames%s; unlocked", g_own.key, g_own.path, limit,
-          recheck ? " after a scene cut" : "");
-      g_own = OwnLock{};
-      g_ownLocked = false;
-      g_ownRecheck = 0;
-      RigidReset();
-      g_ownUnlocks++;
-      if (recheck) g_ownCutUnlocks++;
-    }
-    if (g_own.key) OwnNearCountGuarded(b, e, srVt);
-    return;
-  }
-  // Nearest item origin per instance.
-  struct Near {
-    const void* key;
-    double d;
-    const uint8_t* mat;
-  };
-  Near best{nullptr, 1e9, nullptr}, second{nullptr, 1e9, nullptr};
+// The nearest item origin to mid of each instance: the nearest instance and the next (d 1e9: none).
+struct OwnNear {
+  const void* key = nullptr;
+  double d = 1e9;
+  const uint8_t* mat = nullptr;
+};
+void OwnFindNear(uint8_t** b, uint8_t** e, const void* srVt, const double mid[3], OwnNear& best, OwnNear& second) {
   const void* lastMat = nullptr;
   bool lastOk = false;
   for (uint8_t** p = b; p < e; ++p) {
@@ -565,24 +529,78 @@ void OwnLockStepRaw(void** vec) {
       if (d < best.d) best.d = d;
     } else if (d < best.d) {
       if (best.key) second = best;
-      best = Near{key, d, mat};
+      best = OwnNear{key, d, mat};
     } else if (key == second.key) {
       if (d < second.d) second.d = d;
     } else if (d < second.d) {
-      second = Near{key, d, mat};
+      second = OwnNear{key, d, mat};
     }
   }
-  const bool ok = best.key && best.d <= kOwnLockDist && second.d >= best.d + kOwnLockMargin;
-  if (!ok) {
-    g_own.cand = nullptr;
-    g_own.candN = 0;
-    return;
-  }
-  if (best.key != g_own.cand) {
-    g_own.cand = best.key;
+}
+// The lock rule: this step's candidate (nullptr: none); true once it has been the same for kOwnLockFrames steps.
+bool OwnCandidate(const void* key) {
+  if (key != g_own.cand) {
+    g_own.cand = key;
     g_own.candN = 0;
   }
-  if (++g_own.candN < kOwnLockFrames) return;
+  return key && ++g_own.candN >= kOwnLockFrames;
+}
+// Lock step (view 0's world G-buffer vector, once per frame). Pure in its inputs except the globals it updates.
+void OwnLockStepRaw(void** vec) {
+  auto** b = static_cast<uint8_t**>(vec[0]);
+  auto** e = static_cast<uint8_t**>(vec[1]);
+  if (!b || e < b) return;
+  const void* srVt = SrVtbl();
+  if (!srVt) return;
+  double mid[3];
+  for (int k = 0; k < 3; ++k) mid[k] = 0.5 * (g_dcsEye[0][k] + g_dcsEye[1][k]);
+  OwnNear best, second;
+  bool moved = false;
+  if (g_own.key) {  // locked: whether it is still there, then the other model instances near the eyes
+    bool seen = false;
+    for (uint8_t** p = b; p < e && !seen; ++p) {
+      const uint8_t* r = *p;
+      if (!r || IsSwitchEntry(r) || *reinterpret_cast<void* const*>(r) != srVt) continue;
+      const uint8_t* item = *reinterpret_cast<const uint8_t* const*>(r + 0x10);
+      seen = item && *reinterpret_cast<void* const*>(item + 0x18) == g_own.key;
+    }
+    g_own.absent = seen ? 0 : g_own.absent + 1;
+    const bool recheck = g_ownRecheck > 0;
+    if (recheck) {
+      --g_ownRecheck;
+      if (seen) {
+        OwnFindNear(b, e, srVt, mid, best, second);
+        const bool other = best.key && best.key != g_own.key && best.d <= kOwnLockDist && second.d >= best.d + kOwnLockMargin;
+        moved = OwnCandidate(other ? best.key : nullptr);
+        // Seen again beside the eyes after the cut: the same aircraft.
+        if (!other && ((best.key == g_own.key && best.d <= kOwnLockDist) || (second.key == g_own.key && second.d <= kOwnLockDist)))
+          g_ownRecheck = 0;
+      }
+    }
+    const int limit = recheck ? kOwnRecheckFrames : kOwnLostFrames;
+    if (g_own.absent >= limit) {
+      Log("cockpit ipd: ownship: instance %p (%s) absent for %d frames%s; unlocked", g_own.key, g_own.path, limit,
+          recheck ? " after a scene cut" : "");
+      g_own = OwnLock{};
+      g_ownLocked = false;
+      g_ownRecheck = 0;
+      RigidReset();
+      g_ownUnlocks++;
+      if (recheck) g_ownCutUnlocks++;
+    }
+    if (!moved) {
+      if (g_own.key) OwnNearCountGuarded(b, e, srVt);
+      return;
+    }
+    Log("cockpit ipd: ownship: instance %p (%s) left behind after a scene cut; unlocked", g_own.key, g_own.path);
+    g_ownUnlocks++;
+    g_ownCutUnlocks++;
+    g_ownRecheck = 0;
+  } else {
+    OwnFindNear(b, e, srVt, mid, best, second);
+    const bool ok = best.key && best.d <= kOwnLockDist && second.d >= best.d + kOwnLockMargin;
+    if (!OwnCandidate(ok ? best.key : nullptr)) return;
+  }
   RigidReset();  // a new airframe: its stores are learned again
   g_own.key = best.key;
   g_own.dist = best.d;
