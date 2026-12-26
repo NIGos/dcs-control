@@ -48,6 +48,10 @@ internal sealed partial class WebBridge
     /// <summary>The DCS processes the stuck state is about, sent with it: the page sends them back with End DCS, which ends
     /// only those (review 07). The offline host has one made-up DCS, replaced when its smoke test says DCS restarted.</summary>
     private IReadOnlyList<DcsInstance>? DcsStuckIds(string? stuck) => stuck is null ? null : _stuck is null ? _offlineInstances : _stuck.Judged;
+    /// <summary>When the running DCS started, exact: the page tells by it a DCS that was closed and started again between two
+    /// polls. Text: a JavaScript number has too few digits. Null when Windows does not say.</summary>
+    private string? DcsStarted() =>
+        (offline ? _offlineInstances : DcsProcess.Instances()).Select(i => i.StartTicks).DefaultIfEmpty().Max() is > 0 and var ticks ? ticks.ToString(System.Globalization.CultureInfo.InvariantCulture) : null;
     /// <summary>A DCS the offline verification's smoke test says is running (never set outside that host).</summary>
     private volatile bool _offlineDcs;
     private (DateTime At, string Key, object Reply)? _boostCache;
@@ -122,7 +126,7 @@ internal sealed partial class WebBridge
             await RereadDcsSettings();
             // The census's line too, which lands after the scan that started it and goes once its programs are closed.
             if (!runningNow && !offline) _vramCache.RefreshWhileShown();
-            return Reply(id, new { dcsRunning = runningNow, dcsStuck = stuckFor, dcsStuckIds = DcsStuckIds(stuckFor), vramLine = runningNow ? null : _vramLine, launchNotice = LaunchNoticeNow(runningNow), dcsSettings = capture is null ? _inventory.DcsSettings : null });
+            return Reply(id, new { dcsRunning = runningNow, dcsStarted = runningNow ? DcsStarted() : null, dcsStuck = stuckFor, dcsStuckIds = DcsStuckIds(stuckFor), vramLine = runningNow ? null : _vramLine, launchNotice = LaunchNoticeNow(runningNow), dcsSettings = capture is null ? _inventory.DcsSettings : null });
         }
         catch (Exception e) { return JsonData.Serialize(new { id, ok = false, error = e.Message }); }
     }

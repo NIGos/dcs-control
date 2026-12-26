@@ -1462,6 +1462,14 @@ window.runWebSmoke = async function(userGuide) {
       button().click(); const asked = button()?.textContent === 'End DCS? Click again' && ui.state.dcsRunning;
       await command(() => button().click());
       check('A DCS with no window is offered to be ended; the second click ends it and the app is free again',offered && asked && !ui.state.dcsRunning && !button() && !(await ui.request('dcsStatus',{})).dcsRunning); }
+    // DCS closed and started again between two polls: the flight before ends, with its list, and a new one starts.
+    { const applied = ui.state.appliedDraft, before = ui.flightLog; ui.state.appliedDraft = ui.draft().profile; ui.flightLog = null;
+      await ui.request('dcsStatus',{simulate:true}); await ui.pollDcs(); const log = ui.flightLog, first = log?.open && ui.state.dcsRunning;
+      if (log) log.entries.push({id:'restart',key:'engineBeeps',at:Date.now(),from:{},to:{}});
+      await ui.pollDcs(); const same = ui.flightLog === log;
+      await ui.request('dcsStatus',{restart:true}); await ui.pollDcs();
+      check('A DCS closed and started again between two polls starts a new flight with an empty list',first && same && log.open === false && ui.flightLog !== log && ui.flightLog.open && !ui.flightLog.entries.length && ui.state.dcsRunning);
+      await ui.request('dcsStatus',{simulate:false}); await ui.pollDcs(); ui.state.appliedDraft = applied; ui.flightLog = before; }
     // A DCS started without Launch DCS (GitHub #78): Home, its rows and the DLSS 5 card say it, and it goes with the notice.
     { ui.navigate('home'); const before = ui.draft().profile;
       const poll = async data => { const r = await ui.request('dcsStatus',data); ui.state.dcsRunning = r.dcsRunning; ui.state.launchNotice = r.launchNotice ?? null; ui.showLaunchNotice(); return r.launchNotice; };

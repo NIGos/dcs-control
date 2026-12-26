@@ -110,9 +110,13 @@ function takeDcsSettings(values) {
  *  stays, and the last flight, what ran and the notices are read again. */
 function dcsSwitched() { liveOn = true; liveBase = null; liveWaits = new Set(); liveStatus = ''; loadFlight(state.dcsRunning ? 0 : 3000); rereadRan(state.dcsRunning ? 0 : 3000); loadNotices(); }
 // DCS can start or close outside the app: Launch and Restore lock while it runs.
+let dcsStarted = null; // when the running DCS started (WebBridge.DcsStarted), as the last poll said
 async function pollDcs() {
   if (!state || busy || document.hidden) return;
-  try { const {dcsRunning, dcsStuck, dcsStuckIds, vramLine, launchNotice, dcsSettings} = await request('dcsStatus');
+  try { const {dcsRunning, dcsStarted:started, dcsStuck, dcsStuckIds, vramLine, launchNotice, dcsSettings} = await request('dcsStatus');
+    // Closed and started again since the last poll: the flight before ends first, then the new one starts below.
+    if (state?.dcsRunning && started && dcsStarted && started !== dcsStarted) { state.dcsRunning = false; dcsSwitched(); followFlight(); }
+    if (started || !dcsRunning) dcsStarted = started ?? null;
     takeDcsSettings(dcsSettings);
     if (state && JSON.stringify(launchNotice ?? null) !== JSON.stringify(state.launchNotice ?? null)) { state.launchNotice = launchNotice ?? null; showLaunchNotice(); }
     // The video memory census lands after the scan that started it: its line appears with the next poll.
