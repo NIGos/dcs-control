@@ -2,6 +2,7 @@
 // previous session log kept. Built and run by build_test.bat with
 // qv_fake_payload.dll next to it.
 #include "../src/loader.cpp"
+#include <thread>
 
 namespace {
 int g_fail = 0;
@@ -113,7 +114,7 @@ int main() {
     const std::string log = Logged(g_dir, [&] { r = LoadPayload(fake); });
     g_startResult = 0;
     Check(r == kLoadFailed && g_stopActive == nullptr && g_quiesceActive.load() == nullptr &&
-              g_missionActive.load() == nullptr && log.find("loader: starting payload") == std::string::npos &&
+              g_mission.active.load() == nullptr && log.find("loader: starting payload") == std::string::npos &&
               log.find("loader: payload start reported an error (1)") != std::string::npos,
           "R62 loader: a payload whose Start fails is neither logged as started nor kept as the active payload");
     Sleep(50);
@@ -377,6 +378,35 @@ int main() {
       printf("     Visualizer.dll: scene +0x%llx, path +0x%x, %s\n", okR ? static_cast<unsigned long long>(reinterpret_cast<uint8_t*>(r.scene) - reinterpret_cast<uint8_t*>(m)) : 0ull, r.path, why);
       Check(okR, "menu hangar: found in the installed Visualizer.dll");
     }
+  }
+
+  // A mission event that comes before a payload runs (DCS started straight into a mission).
+  {
+    static std::vector<uint32_t> got;
+    MissionRelay r;
+    const MissionRelay::Fn take = [](uint32_t e) { got.push_back(e); };
+    r.Event(2);
+    const bool told = r.Set(take) && got == std::vector<uint32_t>{2};
+    r.Event(1), r.Event(3);
+    const bool straight = got == std::vector<uint32_t>{2, 1, 3};
+    r.Set(nullptr), r.Event(2), r.Event(1);  // during a payload swap: the newest one counts
+    const bool newest = r.Set(take) && got.size() == 4 && got.back() == 1;
+    r.Set(nullptr);
+    const bool once = !r.Set(take) && got.size() == 4;
+    // The event and the start at the same moment: told exactly once.
+    static std::atomic<int> told2{0};
+    int lost = 0;
+    for (int i = 0; i < 2000; ++i) {
+      MissionRelay q;
+      told2 = 0;
+      std::atomic<bool> go{false};
+      std::thread dcs([&] { while (!go.load()) {} q.Event(2); });
+      go = true;
+      q.Set([](uint32_t) { told2.fetch_add(1); });
+      dcs.join();
+      lost += told2.load() != 1;
+    }
+    Check(told && straight && newest && once && !lost, "mission events: one that came before the payload is told to it once, also when both come together");
   }
 
   printf("%d failure(s)\n", g_fail);

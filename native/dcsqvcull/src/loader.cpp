@@ -19,6 +19,7 @@
 #include "loader_api.h"
 #include "log_utf8.h"
 #include "menu_scene.h"
+#include "mission_relay.h"
 #include "module_pin.h"
 #include "status_word.h"  // qvstatus::OffPartName for DcsQvCull_OffPartName (GitHub #73)
 
@@ -218,7 +219,7 @@ DcsQvLoaderApi g_api;
 DcsQvPayloadStopFn g_stopActive = nullptr;
 // The active payload's optional exit/mission exports (null for older payloads).
 std::atomic<DcsQvPayloadQuiesceFn> g_quiesceActive{nullptr};
-std::atomic<DcsQvPayloadMissionEventFn> g_missionActive{nullptr};
+MissionRelay g_mission;
 std::atomic<DcsQvPayloadGLoadFn> g_gloadActive{nullptr};  // R51
 std::atomic<DcsQvPayloadGLoadWantedFn> g_gloadWantedActive{nullptr};  // R90
 std::atomic<DcsQvPayloadAudioWantedFn> g_audioWantedActive{nullptr};      // cockpit space
@@ -289,7 +290,7 @@ LoadResult LoadPayload(const std::wstring& src) {
     return kLoadFailed;
   }
   g_quiesceActive.store(nullptr);
-  g_missionActive.store(nullptr);
+  g_mission.Set(nullptr);
   g_gloadActive.store(nullptr);
   g_gloadWantedActive.store(nullptr);
   g_audioWantedActive.store(nullptr);
@@ -342,7 +343,7 @@ LoadResult LoadPayload(const std::wstring& src) {
   Logf("loader: starting payload %ls (generation %u)", name, g_generation);
   g_stopActive = stop;
   g_quiesceActive.store(quiesce);
-  g_missionActive.store(mission);
+  if (g_mission.Set(mission)) Logf("loader: the payload was told of the mission event that came before it");
   g_gloadActive.store(gload);
   g_gloadWantedActive.store(gloadWanted);
   g_audioWantedActive.store(audioWanted);
@@ -469,17 +470,17 @@ extern "C" __declspec(dllexport) int DcsQvCull_Shutdown(void* /*lua_State*/) {
 // onSimulationStop / onMissionLoadBegin callbacks. DCS is about to free the
 // mission's objects; the payload drops recorder jobs in flight.
 extern "C" __declspec(dllexport) int DcsQvCull_SimulationStop(void* /*lua_State*/) {
-  if (DcsQvPayloadMissionEventFn f = g_missionActive.load()) f(1);
+  g_mission.Event(1);
   return 0;
 }
 extern "C" __declspec(dllexport) int DcsQvCull_MissionLoadBegin(void* /*lua_State*/) {
-  if (DcsQvPayloadMissionEventFn f = g_missionActive.load()) f(2);
+  g_mission.Event(2);
   return 0;
 }
 // The local player changed slot (onPlayerChangeSlot for our own id): DCS
 // frees the previous unit's objects (0.5.5 field report, crash 1).
 extern "C" __declspec(dllexport) int DcsQvCull_SlotChange(void* /*lua_State*/) {
-  if (DcsQvPayloadMissionEventFn f = g_missionActive.load()) f(3);
+  g_mission.Event(3);
   return 0;
 }
 
