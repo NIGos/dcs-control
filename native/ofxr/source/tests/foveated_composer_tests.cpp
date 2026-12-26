@@ -628,10 +628,13 @@ int run_bench() {
     struct Size {
         std::uint32_t w, h;
         const char* name;
+        double rim{}; // degrees, of "Fast head-turn compensation"
     };
-    for (const Size size : {Size{5424, 5356, "100 % (runtime recommended)"}, Size{4068, 4017, "75 %"},
+    check(composer.prepare_rim(DXGI_FORMAT_R8G8B8A8_TYPELESS), "the rim");
+    for (const Size size : {Size{5424, 5356, "100 % (runtime recommended)"}, Size{5424, 5356, "100 % with a rim of 2 degrees", 2.0}, Size{4068, 4017, "75 %"},
              Size{3840, 3792, "Crystal Super panel"}, Size{2712, 2678, "50 %"}}) {
-        auto target = make_texture(gpu, size.w, size.h, 2, DXGI_FORMAT_R8G8B8A8_TYPELESS);
+        const auto rim = xrfg::edge_rim::pixels({-1.6f, 1.6f, 1.6f, -1.6f}, size.w, size.rim);
+        auto target = make_texture(gpu, size.w + rim.both(), size.h, 2, DXGI_FORMAT_R8G8B8A8_TYPELESS);
         // Quad Views' geometry: the periphery's field of view, the focus a part of it (density 0.198 vs 1.2).
         std::array<xrfg::D3D12FoveatedComposeView, 2> views{};
         for (std::uint32_t eye = 0; eye < 2; ++eye) {
@@ -640,6 +643,7 @@ int run_bench() {
             views[eye].periphery.tangents = {-1.6f, 1.6f, 1.6f, -1.6f};
             const float half = 3.2f * (fw / 1.2f) / (pw / 0.198f) / 2;
             views[eye].focus.tangents = {-half, half, half, -half};
+            views[eye].rim = rim;
         }
         std::vector<double> times;
         double cpu_us = 0;
@@ -717,6 +721,8 @@ bool composed_size_checks() {
     return ok;
 }
 
+#include "edge_rim.inc"
+
 // DCS Control (0271): each source named in the state it is really in (a
 // periphery at rest in COMMON, as a texture of the layer's or a private
 // swapchain under a synthesis queue; a focus in RENDER_TARGET), two frames in a
@@ -756,6 +762,16 @@ bool source_state_checks() {
         check(composer.compose(gpu.queue.Get(), {target.Get(), ow, oh}, views), "compose, two states");
     }
     check(composer.wait_idle(), "wait");
+    { // and with the soft edge of "Fast head-turn compensation", whose pass has a texture of its own
+        auto wide = make_texture(gpu, ow + 24, oh, 2, DXGI_FORMAT_R8G8B8A8_TYPELESS);
+        check(composer.prepare_rim(DXGI_FORMAT_R8G8B8A8_TYPELESS), "the rim");
+        auto with_rim = views;
+        for (auto& view : with_rim) view.rim = {14, 10};
+        for (int frame = 0; frame < 10; ++frame) {
+            check(composer.compose(gpu.queue.Get(), {wide.Get(), ow, oh}, with_rim), "compose with a rim");
+        }
+        check(composer.wait_idle(), "wait");
+    }
     bool ok = true;
     for (UINT64 i = 0; i < messages->GetNumStoredMessages(); ++i) {
         SIZE_T size = 0;
@@ -785,8 +801,9 @@ int main() {
         if (want_bench) return run_bench();
         const bool sizes = composed_size_checks();
         const int composition = run_tests();
+        const bool rim = rim_checks();
         const bool states = source_state_checks(); // DCS Control (0271)
-        return sizes && states ? composition : 1;
+        return sizes && states && rim ? composition : 1;
     } catch (const std::exception& error) {
         std::printf("error: %s\n", error.what());
         return 2;

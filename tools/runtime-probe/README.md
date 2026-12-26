@@ -26,6 +26,11 @@ measures the compositor mirrors for a flickering focus disc. See `REPLAY.md`.
 frame-generation layer) itself and submits one projection layer with four views. See `CHAIN.md` and
 `tools/runtime-probe/run-chain-probe.ps1`. Everything below describes the direct mode, which is unchanged.
 
+## Edge probe
+
+`probe_run --edge` asks whether the compositor takes a picture that is wider than the display and handed over turned, for
+"Fast head-turn compensation". `run-edge-probe.ps1` runs it, reads it and prints PASS or FAIL. See `EDGE.md`.
+
 ## Requirements
 
 - Pimax headset on its stand **in a lit room**. While the headset is not tracked the Pimax compositor shows no
@@ -64,7 +69,7 @@ layer (unpremultiplied, premultiplied in linear light, premultiplied on the enco
 ## Exit codes of `probe_run`
 
 0 done, 2 session failure, 3 headset not tracked, 4 no mirror image, 5 the runtime refused the session (right after a
-headset restart; start it again, the runner does).
+headset restart; start it again, the runner does), 6 the headset's display sleeps (edge probe only).
 
 ## Limits
 

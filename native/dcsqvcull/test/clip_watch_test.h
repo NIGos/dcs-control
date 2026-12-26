@@ -40,7 +40,11 @@ void Run() {
   c->UpdateSubresource(other, 0, &b, ones.data(), 4096, 0);
   Check(wrote() == 5 + 256 && clipwatch::g_a[0].updates == 1 && clipwatch::g_a[0].copies == 2, "clip watch: other textures do not count");
 
-  // the scan's cross-check: a write past the watch (its hook out for one call) is a tile with data nobody explains
+  // DCS uploads its slices whole while the terrain loads (round 20261224-0539: 12 uploads, every tile marked): a count from the creation on can never show a missed write
+  const std::vector<uint8_t> none(16u << 20, 0);
+  c->UpdateSubresource(a, 5, nullptr, none.data(), 16384, 0);
+  Check(wrote() == 5 + 512 && clipwatch::Wrote(0, 5 * 256 + 4 * 16 + 2), "clip watch: a slice uploaded whole marks all its tiles");
+  // the scan's cross-check, from its first look on: a write past the watch (its hook out for one call) into such a slice is data nobody explains
   ID3D11ShaderResourceView* v = nullptr;
   dev->CreateShaderResourceView(a, nullptr, &v);
   c->CSSetShaderResources(0, 1, &v);
@@ -51,7 +55,12 @@ void Run() {
     for (int i = 0; i < 3000 && (zerotiles::g_res.empty() || zerotiles::g_res[0].scans < n); ++i) zerotiles::Frame(c), zerotiles::OnDispatch(c, 0), Sleep(1);
     return !zerotiles::g_res.empty() && zerotiles::g_res[0].scans >= n;
   };
-  Check(scan(1) && zerotiles::g_res[0].watch == 0 && zerotiles::g_res[0].unexplained == 0, "clip watch: every tile with data is explained by a write");
+  Check(scan(1) && zerotiles::g_res[0].watch == 0 && zerotiles::g_res[0].unexplained == 0, "clip watch: what the first scan finds needs no write");
+  Check(wrote() == 0 && clipwatch::g_a[0].updates == 0 && clipwatch::g_a[0].copies == 0, "clip watch: the count starts afresh at the first scan");
+  eswatch::Check(c), eswatch::Check(c);  // the scan makes d3d11 change its entries on WARP: the second look finds them put back
+  b = {0, 0, 0, 256, 256, 1};
+  c->UpdateSubresource(a, 4, &b, ones.data(), 4096, 0);
+  Check(wrote() == 1 && clipwatch::g_a[0].updates == 1, "clip watch: a write behind the first scan counts");
   eswatch::g_onTexture = nullptr;
   b = {1024, 1024, 0, 1028, 1028, 1};
   c->UpdateSubresource(a, 5, &b, ones.data(), 4096, 0);

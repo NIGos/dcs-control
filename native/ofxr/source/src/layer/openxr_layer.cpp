@@ -16,6 +16,7 @@
 #include "xrfg/free_cadence.hpp" // DCS Control (0160)
 #include "xrfg/free_slots.hpp" // DCS Control (0210)
 #include "xrfg/frame_contract_reader.hpp" // DCS Control (0190)
+#include "xrfg/edge_lead_layer.hpp"
 #include "xrfg/embedded_control.hpp"
 #include "xrfg/control_retry.hpp" // DCS Control (0232)
 #include "xrfg/provider_api.hpp"
@@ -2194,8 +2195,9 @@ struct SessionState {
     XrSwapchain composed_swapchain{XR_NULL_HANDLE};
     std::vector<XrSwapchain> retired_composed_swapchains;
     std::vector<ID3D12Resource*> composed_images;
-    std::uint32_t composed_width{};
+    std::uint32_t composed_width{}; // the picture's; the images are wider by its rim
     std::uint32_t composed_height{};
+    std::array<xrfg::edge_rim::Pixels, 2> composed_rims{}; // of "Fast head-turn compensation", per eye; both add up to the same
     std::uint32_t composed_array_size{};
     std::int64_t composed_format{};
     // The last foveated_mode result=4 record: a | b << 8 (UINT32_MAX: none).
@@ -8096,6 +8098,11 @@ XrResult layer_get_instance_proc_addr_impl(
             function);
     }
 
+    if (const PFN_xrVoidFunction edge_lead = xrfg::edge_lead::layer::intercept(name)) {
+        *function = edge_lead;
+        return XR_SUCCESS;
+    }
+
     // Vulkan negotiation: recorded, then forwarded unchanged. Only offered
     // where the runtime has the function, so the application sees exactly
     // the extensions it would without the layer.
@@ -8215,41 +8222,38 @@ XrResult layer_create_api_layer_instance_impl(
             }
             return offered_listed && lists_extension(offered_extensions, name);
         };
-        if (asked_d3d11 && !asked_d3d12 && bridge_requested_by_ini) {
-            const bool runtime_has_d3d12 = offered("XR_KHR_D3D12_enable");
-            if (runtime_has_d3d12) {
+        // One of the layer's own beside the application's, if the runtime lists it.
+        const auto add = [&](const char* name) {
+            if (!offered(name)) {
+                return false;
+            }
+            if (forwarded_create_info == create_info) {
                 bridged_extensions.assign(
                     create_info->enabledExtensionNames,
                     create_info->enabledExtensionNames + create_info->enabledExtensionCount);
-                bridged_extensions.push_back("XR_KHR_D3D12_enable");
                 bridged_create_info = *create_info;
-                bridged_create_info.enabledExtensionNames = bridged_extensions.data();
-                bridged_create_info.enabledExtensionCount =
-                    static_cast<std::uint32_t>(bridged_extensions.size());
-                forwarded_create_info = &bridged_create_info;
-                bridge_extension_added = true;
             }
+            bridged_extensions.push_back(name);
+            bridged_create_info.enabledExtensionNames = bridged_extensions.data();
+            bridged_create_info.enabledExtensionCount = static_cast<std::uint32_t>(bridged_extensions.size());
+            forwarded_create_info = &bridged_create_info;
+            return true;
+        };
+        if (asked_d3d11 && !asked_d3d12 && bridge_requested_by_ini) {
+            bridge_extension_added = add("XR_KHR_D3D12_enable");
         }
         // DCS VR Control (0008): the runtime's visibility mask, for the
         // generated frames' final draw, when it lists the extension and the
         // ini leaves it on (`[ofxr] visibility_mask`).
         if (!asked_visibility_mask && visibility_mask_enabled) {
-            const bool runtime_has_mask = offered("XR_KHR_visibility_mask");
-            if (runtime_has_mask) {
-                if (forwarded_create_info == create_info) {
-                    bridged_extensions.assign(
-                        create_info->enabledExtensionNames,
-                        create_info->enabledExtensionNames +
-                            create_info->enabledExtensionCount);
-                    bridged_create_info = *create_info;
-                }
-                bridged_extensions.push_back("XR_KHR_visibility_mask");
-                bridged_create_info.enabledExtensionNames = bridged_extensions.data();
-                bridged_create_info.enabledExtensionCount =
-                    static_cast<std::uint32_t>(bridged_extensions.size());
-                forwarded_create_info = &bridged_create_info;
-                visibility_mask_added = true;
-            }
+            visibility_mask_added = add("XR_KHR_visibility_mask");
+        }
+        // "Fast head-turn compensation" asks the runtime for its time. Switched on later, without this, it estimates it.
+        constexpr const char* kRuntimeClock = "XR_KHR_win32_convert_performance_counter_time";
+        if (xrfg::embedded::read_edge_lead(current_layer_directory() / L"ofxr_bridge.ini").mode != 0 &&
+            std::none_of(create_info->enabledExtensionNames, create_info->enabledExtensionNames + create_info->enabledExtensionCount,
+                [&](const char* name) { return name != nullptr && std::string_view(name) == kRuntimeClock; })) {
+            static_cast<void>(add(kRuntimeClock));
         }
     } catch (...) {
         forwarded_create_info = create_info;
@@ -8326,6 +8330,8 @@ XrResult layer_create_api_layer_instance_impl(
         }
         return XR_ERROR_INITIALIZATION_FAILED;
     }
+
+    xrfg::edge_lead::layer::attach(created_instance, next_get_instance_proc_addr);
 
     // DCS VR Control (0008): see Dispatch::get_visibility_mask.
     if (visibility_mask_enabled && (visibility_mask_added || asked_visibility_mask)) {
@@ -8453,6 +8459,7 @@ XrResult layer_destroy_instance_impl(XrInstance instance) {
     for (const auto& session_state : find_sessions(dispatch)) {
         stop_continuous_presenter(session_state);
         session_state->fps_overlay.reset();
+        xrfg::edge_lead::layer::destroy_session(session_state->handle);
     }
     // DCS Control (0285): a session not destroyed before its instance ends
     // here; the watcher would keep the layer loaded and awake for good.
@@ -9375,6 +9382,7 @@ XrResult layer_destroy_session_impl(XrSession session) {
     state->composed_swapchain = XR_NULL_HANDLE;
     state->composed_images.clear();
 
+    xrfg::edge_lead::layer::destroy_session(session);
     const XrResult result = state->dispatch->destroy_session(session);
     if (XR_SUCCEEDED(result)) {
         std::scoped_lock lock(g_state_mutex);
@@ -12509,7 +12517,7 @@ void note_single_layer(SessionState& session, std::uint32_t state, std::uint32_t
 // left to the session's end, a repeat may still name it).
 [[nodiscard]] bool ensure_composed_swapchain(
     SessionState& session, std::int64_t format, std::uint32_t array_size,
-    std::uint32_t width, std::uint32_t height) noexcept {
+    std::uint32_t width, std::uint32_t height, std::array<xrfg::edge_rim::Pixels, 2> rims) noexcept {
     try {
         if (session.composed_swapchain != XR_NULL_HANDLE && session.composed_format == format &&
             session.composed_array_size == array_size) {
@@ -12523,16 +12531,25 @@ void note_single_layer(SessionState& session, std::uint32_t state, std::uint32_t
         info.usageFlags = XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT | XR_SWAPCHAIN_USAGE_SAMPLED_BIT;
         info.format = format;
         info.sampleCount = 1;
-        info.width = width;
+        if (rims[0].both() != 0 && FAILED(session.foveated_composer->prepare_rim(static_cast<DXGI_FORMAT>(format)))) {
+            rims = {};
+        }
+        info.width = width + rims[0].both();
         info.height = height;
         info.faceCount = 1;
         info.arraySize = array_size;
         info.mipCount = 1;
         XrSwapchain handle = XR_NULL_HANDLE;
         const xrfg::vram::Scope vram_scope(xrfg::vram::Category::composite); // DCS Control (0180)
-        const XrResult result = with_runtime_entry(&session, [&] {
-            return dispatch->create_swapchain(session.handle, &info, &handle);
-        });
+        const auto create = [&] {
+            return with_runtime_entry(&session, [&] { return dispatch->create_swapchain(session.handle, &info, &handle); });
+        };
+        XrResult result = create();
+        if (XR_FAILED(result) && rims[0].both() != 0) { // too wide for this runtime: the picture without a rim
+            rims = {};
+            info.width = width;
+            result = create();
+        }
         if (XR_FAILED(result) || handle == XR_NULL_HANDLE) {
             xrfg::bridge_flight_logger().event(xrfg::BridgeFlightOperation::foveated_mode, 5, 0,
                 static_cast<std::uint64_t>(static_cast<std::int64_t>(result)), 0);
@@ -12565,6 +12582,7 @@ void note_single_layer(SessionState& session, std::uint32_t state, std::uint32_t
         }
         session.composed_width = width;
         session.composed_height = height;
+        session.composed_rims = rims;
         session.composed_array_size = array_size;
         session.composed_format = format;
         // DCS Control (0182): `[ofxr] residency_priority`.
@@ -12574,8 +12592,12 @@ void note_single_layer(SessionState& session, std::uint32_t state, std::uint32_t
         }
         note_private_image(handle, 0, true); // the submission log's image table
         xrfg::bridge_flight_logger().event(xrfg::BridgeFlightOperation::foveated_mode, 5,
-            static_cast<std::uint64_t>(format), (static_cast<std::uint64_t>(width) << 32) | height,
+            static_cast<std::uint64_t>(format), (static_cast<std::uint64_t>(info.width) << 32) | height,
             (static_cast<std::uint64_t>(array_size) << 32) | images.size());
+        if (rims[0].both() != 0) {
+            xrfg::bridge_flight_logger().event(xrfg::BridgeFlightOperation::edge_lead, 9,
+                (static_cast<std::uint64_t>(rims[0].right) << 32) | rims[0].left, (static_cast<std::uint64_t>(height) << 32) | width, 0);
+        }
         return true;
     } catch (...) {
         return false;
@@ -12602,6 +12624,29 @@ void note_single_layer(SessionState& session, std::uint32_t state, std::uint32_t
     // DCS Control (0103): a field of view that is not finite gives the periphery image's size (foveated_composed_side).
     return {xrfg::foveated_composed_side(px, fx, focus.subImage.imageRect.extent.width, periphery.subImage.imageRect.extent.width, scale),
         xrfg::foveated_composed_side(py, fy, focus.subImage.imageRect.extent.height, periphery.subImage.imageRect.extent.height, scale)};
+}
+
+// The rim of "Fast head-turn compensation" for composed images `width` pixels wide, none while it is off. Decided when the images are made: they
+// keep their size, so a session that began without it gets none. The eyes share a texture size, so the smaller rim is filled up.
+[[nodiscard]] std::array<xrfg::edge_rim::Pixels, 2> composed_rims(
+    const SessionState& session, std::span<const xrfg::D3D12FoveatedComposeView> views, std::uint32_t width) noexcept {
+    const double degrees = xrfg::edge_lead::layer::rim(session.handle);
+    std::array<xrfg::edge_rim::Pixels, 2> rims{};
+    std::uint32_t both = 0;
+    for (std::size_t v = 0; v < views.size(); ++v) {
+        rims[v] = xrfg::edge_rim::pixels(views[v].periphery.tangents, width, degrees);
+        if (rims[v].both() == 0) {
+            return {};
+        }
+        both = std::max(both, rims[v].both());
+    }
+    if (width + both > 8192) {
+        return {};
+    }
+    for (auto& rim : rims) {
+        rim.right = both - rim.left;
+    }
+    return rims;
 }
 
 [[nodiscard]] bool compose_foveated_single_layer(
@@ -12727,10 +12772,17 @@ void note_single_layer(SessionState& session, std::uint32_t state, std::uint32_t
         const auto [width, height] = xrfg::foveated_shared_size(std::span(eye_sizes).first(view_count));
         if (!ensure_composed_swapchain(session, format, static_cast<std::uint32_t>(view_count),
                 session.composed_swapchain != XR_NULL_HANDLE ? session.composed_width : width,
-                session.composed_swapchain != XR_NULL_HANDLE ? session.composed_height : height)) {
+                session.composed_swapchain != XR_NULL_HANDLE ? session.composed_height : height,
+                session.composed_swapchain != XR_NULL_HANDLE ? session.composed_rims
+                                                             : composed_rims(session, std::span(views).first(view_count), width))) {
             session.foveated_composer_failed = true;
             note_single_layer(session, 2, 3);
             return false;
+        }
+        if (session.composed_rims[0].both() != 0 && xrfg::edge_lead::layer::rim(session.handle) != 0) {
+            for (std::size_t v = 0; v < view_count; ++v) {
+                views[v].rim = session.composed_rims[v];
+            }
         }
         const auto& dispatch = session.dispatch;
         const XrSwapchain composed = session.composed_swapchain;
@@ -12829,9 +12881,15 @@ void note_single_layer(SessionState& session, std::uint32_t state, std::uint32_t
         for (std::size_t v = 0; v < view_count; ++v) {
             XrSwapchainSubImage& sub_image = periphery.views[v].subImage;
             sub_image.swapchain = composed;
+            const xrfg::edge_rim::Pixels& rim = views[v].rim;
             sub_image.imageRect = {{0, 0},
-                {static_cast<std::int32_t>(session.composed_width), static_cast<std::int32_t>(session.composed_height)}};
+                {static_cast<std::int32_t>(session.composed_width + rim.both()), static_cast<std::int32_t>(session.composed_height)}};
             sub_image.imageArrayIndex = static_cast<std::uint32_t>(v);
+            if (rim.both() != 0) {
+                const auto wide = xrfg::edge_rim::widened(views[v].periphery.tangents, session.composed_width, rim);
+                periphery.views[v].fov.angleLeft = std::atan(wide[0]);
+                periphery.views[v].fov.angleRight = std::atan(wide[1]);
+            }
         }
         const std::uint32_t focus_layer_index = frame.projections[focus_index].layer_index;
         std::vector<const XrCompositionLayerBaseHeader*> pointers;
@@ -16143,6 +16201,7 @@ void continuous_presenter_main(
                 *state, submitted.displayTime,
                 source != nullptr ? source->displayTime : submitted.displayTime,
                 fresh_synthetic ? request->owned_frame->helmet_periods_before : 0U);
+            const std::int64_t edge_lead_at = xrfg::edge_lead::layer::handing_over();
             end_result = with_runtime_entry(state, [&] {
                 return state->fps_overlay
                     // No request is the presenter repeating what it already
@@ -16155,6 +16214,9 @@ void continuous_presenter_main(
             });
             state->presenter_last_end_returned_at =
                 std::chrono::steady_clock::now();
+            xrfg::edge_lead::layer::handed_over(state->handle,
+                {edge_lead_at, source != nullptr ? source->displayTime : submitted.displayTime, submitted.displayTime,
+                 request != nullptr && !fresh_synthetic}, end_result);
             // DCS Control (0078): a first synthetic went down unwritten.
             // Whether the runtime kept the call until its output was
             // written, and for how long, is judged with the next wait
@@ -21387,11 +21449,14 @@ struct InternalCycleResult {
         *state, downstream, current_end_info.displayTime, synthetic ? 'S' : 'R');
     note_helmet_shown( // DCS Control (0230): the 3X second synthetic is a refresh before its real frame
         *state, submitted.displayTime, current_end_info.displayTime, synthetic ? 1U : 0U);
+    const std::int64_t edge_lead_at = xrfg::edge_lead::layer::handing_over();
     const XrResult end_result = with_runtime_entry(state, [&] {
         return state->fps_overlay
             ? state->fps_overlay->end_frame(downstream, synthetic)
             : state->dispatch->end_frame(state->handle, downstream);
     });
+    xrfg::edge_lead::layer::handed_over(
+        state->handle, {edge_lead_at, current_end_info.displayTime, submitted.displayTime, !synthetic}, end_result);
     if (log_end_images) {
         log_runtime_end_frame_images(
             downstream, std::chrono::steady_clock::now() - runtime_end_started, 0);
@@ -23911,6 +23976,7 @@ XrResult layer_end_frame_impl(
     if (!state || state->dispatch->end_frame == nullptr) {
         return XR_ERROR_HANDLE_INVALID;
     }
+    xrfg::edge_lead::layer::submitted(session, end_info);
     // DCS Control (0092): the submission trace's switch, on this thread only
     // (the presenter's never reads the file).
     trace_runtime_submission(nullptr, 'R', 0, false);
@@ -24387,6 +24453,7 @@ XrResult layer_end_frame_impl(
                 note_helmet_shown( // DCS Control (0230): a real frame, for the stall test
                     *state, downstream != nullptr ? downstream->displayTime : 0, 0, 0U);
             }
+            const std::int64_t edge_lead_at = xrfg::edge_lead::layer::handing_over();
             const XrResult end_result = use_continuous_presenter
                 ? submit_borrowed_to_presenter()
                 : with_runtime_entry(state, [&] {
@@ -24394,6 +24461,10 @@ XrResult layer_end_frame_impl(
                           ? state->fps_overlay->end_frame(downstream, false)
                           : state->dispatch->end_frame(session, downstream);
                   });
+            if (!use_continuous_presenter && end_info != nullptr) {
+                xrfg::edge_lead::layer::handed_over(
+                    session, {edge_lead_at, end_info->displayTime, end_info->displayTime, true}, end_result);
+            }
             if (log_end_images) {
                 log_runtime_end_frame_images(
                     downstream, std::chrono::steady_clock::now() - runtime_end_started, 1);
@@ -25386,11 +25457,16 @@ XrResult layer_end_frame_impl(
             *state, downstream != nullptr ? downstream->displayTime : 0,
             end_info != nullptr ? end_info->displayTime : 0,
             pair_ready ? first_generated.helmet_periods_before : 0U);
+        const std::int64_t edge_lead_at = xrfg::edge_lead::layer::handing_over();
         result = with_runtime_entry(state, [&] {
             return state->fps_overlay
                 ? state->fps_overlay->end_frame(downstream, pair_ready)
                 : state->dispatch->end_frame(session, downstream);
         });
+        if (end_info != nullptr && downstream != nullptr) {
+            xrfg::edge_lead::layer::handed_over(
+                session, {edge_lead_at, end_info->displayTime, downstream->displayTime, !pair_ready}, result);
+        }
         if (log_end_images) {
             log_runtime_end_frame_images(
                 downstream, std::chrono::steady_clock::now() - runtime_end_started, 1);
@@ -25788,6 +25864,9 @@ XRAPI_ATTR XrResult XRAPI_CALL layer_wait_frame(
     const XrResult result = guard_c_api_boundary([&] {
         return layer_wait_frame_impl(session, wait_info, frame_state);
     });
+    if (frame_state != nullptr && XR_SUCCEEDED(result)) {
+        xrfg::edge_lead::layer::waited(session, *frame_state);
+    }
     xrfg::bridge_flight_logger().end(
         token,
         xrfg::BridgeFlightOperation::application_wait_frame,
@@ -25860,6 +25939,7 @@ XRAPI_ATTR XrResult XRAPI_CALL layer_destroy_space(XrSpace space) {
         if (!dispatch || dispatch->destroy_space == nullptr) {
             return XR_ERROR_FUNCTION_UNSUPPORTED;
         }
+        xrfg::edge_lead::layer::destroy_space(space);
         std::sort(sessions.begin(), sessions.end(), [](const auto& a, const auto& b) {
             return handle_value(a->handle) < handle_value(b->handle);
         });
@@ -25920,6 +26000,7 @@ XRAPI_ATTR XrResult XRAPI_CALL layer_poll_event(
             event_data->type == XR_TYPE_EVENT_DATA_REFERENCE_SPACE_CHANGE_PENDING) {
             const auto* changed =
                 reinterpret_cast<const XrEventDataReferenceSpaceChangePending*>(event_data);
+            xrfg::edge_lead::layer::recentred(changed->session, changed->changeTime);
             if (const auto session_state = find_session(changed->session)) {
                 reset_helmet_shown(*session_state);
                 // DCS Control (0234): and the generation pairs no frame

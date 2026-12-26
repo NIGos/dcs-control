@@ -17,10 +17,12 @@ City lights, stars and sun glare fixed with Quad Views, a faster DLSS 5, and the
   default, under Flight helpers.
 - **Unload the menu hangar:** removes DCS's VR menu hangar while you fly and brings it back after the mission. No DCS file is
   changed. Off by default, under Flight helpers.
+- **Fast head-turn compensation:** fewer black edges when you turn your head quickly. Under Picture, off by default.
 - **Move focus with head angle:** the fixed focus area shifts as you turn or tilt your head. For Meta Quest and SteamVR
   headsets, off by default, under Quad Views, Advanced (GitHub #84).
 - **From Pimax Play** also takes over the position of your focus area: Vertical Offset, and Fine (Detail) sliders that differ
   from side to side.
+- **Digitally signed setup:** Windows shows who made it instead of an unknown publisher.
 - **User manual in the app:** open it on the Help page, or click the **?** next to a page's title to read about that page.
 - **Checks** warns about three Pimax settings: GPU upscaling on top of DLSS, Center Rendering on top of Quad Views in SteamVR,
   and the half refresh rate lock.
@@ -39,6 +41,8 @@ City lights, stars and sun glare fixed with Quad Views, a faster DLSS 5, and the
   and Sharp HUD in the wrong place.
 - After a hitch, the world could stay slightly ahead of or behind your head for up to 30 seconds, mostly on **Auto** with
   a Pimax.
+- With **Helmet symbols** on **Best**, symbols were doubled away from the middle of very large focus images, mostly with
+  Pimax native Quad Views.
 - The black rim of the AH-64D's monocle broke into blocks when you turned your head.
 - Changing a setting in flight turned off some picture improvements until DCS was restarted.
 - Changing **Motion resolution** or **Motion in both directions** in flight could freeze the picture.
@@ -62,6 +66,7 @@ City lights, stars and sun glare fixed with Quad Views, a faster DLSS 5, and the
 - With Quad Views, DLSS 5 paused while the SteamVR dashboard or a headset menu was open.
 - Bright colors lost their hue: the sky turned pale and greenish, and green HUD symbols turned white.
 - The picture was less steady at dusk and at night.
+- Without Quad Views, the sharp area stopped following your eyes from the second mission on, until DCS was closed.
 - Without Quad Views, changes made in flight were shown as applied but did nothing. The DLSS 5 key and **Match brightness** now
   work there too.
 

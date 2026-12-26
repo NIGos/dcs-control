@@ -85,7 +85,7 @@ static partial class SettingsMatrixTests
         Component("cheeky-focus/dxgi.dll", "MZ matrix focus loader (fixture, never loaded)");
         Component("cheeky-focus/CheekyFoveatedDLSS/CheekyFoveatedDLSSHost.dll", "MZ focus host (fixture)");
         Component("cheeky-focus/CheekyFoveatedDLSS/CheekyFoveatedDLSSRuntime.dll", "MZ focus runtime (fixture)" + (live ? " DCS Control live reload NrGameExposure" : ""));
-        Component("CheekyOpenXRLayer.dll", "MZ cheeky layer (fixture)"); Component("ofxr/XR_APILAYER_XRFrameBridge_diagnostic.dll", "MZ ofxr fork (fixture)" + (live ? $" {LiveSettings.FgModeMarker} {LiveSettings.FgNativeMarker} {LiveSettings.FgLiveContractMarker}{LiveSettings.FgLiveContract}" : ""));
+        Component("CheekyOpenXRLayer.dll", "MZ cheeky layer (fixture)"); Component("ofxr/XR_APILAYER_XRFrameBridge_diagnostic.dll", "MZ ofxr fork (fixture)" + (live ? $" {LiveSettings.FgModeMarker} {LiveSettings.FgNativeMarker} {LiveSettings.FgLiveContractMarker}{LiveSettings.FgLiveContract} " + string.Concat("edge_lead".Select(c => c + "\0")) : ""));
         Component("dcsqvcull/DcsQvCull.dll", "MZ engine loader (fixture)"); Component("dcsqvcull/DcsQvCull.lua", "-- engine hook (fixture)");
         Component("dcsqvcull/" + "dcs_cpu_opt.dll", "MZ cpu opt (fixture)");
         { var payload = Make(root, name + "/dist/components/dcsqvcull/DcsQvCullPayload.dll", ""); File.WriteAllBytes(payload, [.. PayloadWithHrtf(), .. live ? Encoding.Unicode.GetBytes("EdgeRepairLightMotion toggle_dlss.flag LampLight CockpitSpaceFamily") : []]); AtomicFile.WriteText(payload + ".sha256", Hashing.FileSha256(payload)); }
@@ -500,7 +500,7 @@ static partial class SettingsMatrixTests
         void Present(string file, bool expected) { if (byName.ContainsKey(file) != expected) problem($"{what}: {file} {(expected ? "missing" : "written although nothing reads it")}"); }
         Present("CheekyFoveatedDLSS.ini", launch.UsesCheeky);
         Present("settings.cfg", launch.UsesBundledQuadViews);
-        Present("ofxr_bridge.ini", launch.FrameGen != FrameGeneration.Off || launch.UsesHeadsetPanel);
+        Present("ofxr_bridge.ini", launch.FrameGen != FrameGeneration.Off || launch.UsesHeadsetPanel || launch.UsesHeadTurnCompensation);
         Present("PupilShift.ini", launch.UsesPerceptionLayer);
         Present("DcsQvCull.ini", launch.UsesEngineModule);
         Present("DcsCpuOpt.ini", launch.UsesCpuOpt && launch.UsesEngineModule);
@@ -519,6 +519,7 @@ static partial class SettingsMatrixTests
             Expect(quad, "exe:DCS.dcsvr_two_layers", launch.UsesFoveatedFrameGen ? "2" : "0");
             Expect(quad, "exe:DCS.dcsvr_far_depth", launch.UsesFarDepth ? "1" : "0");
             Expect(quad, "exe:DCS.turbo_mode", launch.UsesQuadTurbo ? "1" : "0");
+            if (quad.GetValueOrDefault("exe:DCS.dcsvr_edge_rim") != (launch.HeadTurnCompensation && launch.FrameGen == FrameGeneration.Off ? "2" : null)) problem($"{what}: Quad Views' soft edge does not follow Fast head-turn compensation without frame generation");
             if (engine is not null) Expect(engine, "Perception.FarDepthExport", quad.GetValueOrDefault("exe:DCS.dcsvr_far_depth") ?? "");
         }
         if (ofxr is not null)
@@ -526,6 +527,9 @@ static partial class SettingsMatrixTests
             Expect(ofxr, "ofxr.enabled", launch.FrameGen == FrameGeneration.Off ? "0" : "1");
             Expect(ofxr, "ofxr.foveated_layers", launch.UsesFoveatedFrameGen ? "1" : "0");
             Expect(ofxr, "ofxr.hud_symbology", launch.UsesSymbologyLayer ? "1" : "0");
+            if (ofxr.GetValueOrDefault("ofxr.edge_lead") != (launch.HeadTurnCompensation ? "1" : null)
+                || ofxr.GetValueOrDefault("ofxr.edge_rim") != (launch.HeadTurnCompensation && (launch.UsesFoveatedFrameGen || quad?.ContainsKey("exe:DCS.dcsvr_edge_rim") == true) ? "2" : null))
+                problem($"{what}: OFXR's Fast head-turn compensation keys do not follow the option");
             var helmet = launch.UsesSymbologyLayer ? launch.FrameGenHelmetSymbols : HelmetSymbols.Off;
             if (ofxr.GetValueOrDefault("ofxr.hud_helmet_whole") != (helmet == HelmetSymbols.Off ? null : helmet == HelmetSymbols.Best ? "1" : "0")
                 || ofxr.GetValueOrDefault("ofxr.hud_helmet_pair_relative") != (helmet == HelmetSymbols.Off ? null : "1"))
@@ -585,7 +589,7 @@ static partial class SettingsMatrixTests
         var problems = new List<string>(); var applied = 0; var waited = 0; var written = 0;
         for (var routeIndex = 0; routeIndex < Routes.Length; routeIndex++)
         {
-            var pc = MakePc(workspace, Path.Combine(root, "settings-matrix-live"), "route" + routeIndex);
+            var pc = MakePc(workspace, Path.Combine(root, "settings-matrix-live"), "route" + routeIndex, live: true);
             // Every component that reads a live file: frame generation, the engine module, the pupil shift layer, Visual
             // realism, 3D audio and (with Quad Views) DLSS 5 on the focus area.
             var basis = ProfileValidation.ResolveFeatures(Routes[routeIndex].Apply(ProfilePresets.All[5] with
@@ -621,6 +625,8 @@ static partial class SettingsMatrixTests
                     if (planned is null) { problems.Add($"{what}: Live mode wrote {Path.GetFileName(path)}, which a full apply does not write"); continue; }
                     var want = IniFile.Parse(IniFile.Decode(planned.Content)); var have = IniFile.Parse(IniFile.Decode(File.ReadAllBytes(path)));
                     var keys = LiveSettings.SelfWritten(Path.GetFileName(path)) ? (IEnumerable<string>)(planned.IniValues ?? want).Keys : want.Keys.Union(have.Keys, StringComparer.OrdinalIgnoreCase);
+                    // The soft edge of Fast head-turn compensation comes with the next start (LiveSettings.PartlyFields).
+                    if (field.Name == "headTurnCompensation" && LiveSettings.PartlyFields(basis).Contains(field.Name)) keys = keys.Where(k => !k.EndsWith("edge_rim", StringComparison.Ordinal));
                     var differ = keys.Where(k => want.GetValueOrDefault(k) != have.GetValueOrDefault(k)).Take(5).ToArray();
                     if (differ.Length > 0) problems.Add($"{what}: {Path.GetFileName(path)} after Live mode differs from a full apply: " + string.Join(", ", differ.Select(k => $"{k}={have.GetValueOrDefault(k) ?? "absent"} (apply: {want.GetValueOrDefault(k) ?? "absent"})")));
                 }

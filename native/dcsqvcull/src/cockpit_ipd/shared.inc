@@ -154,6 +154,9 @@ struct Stats {
   // Frame pairing ambiguous across a scale step (Matcher::kAmbH): frames, then views 1-3 on the record
   // |C1 - C0| verified, or not decisive (views 1-3 keep view 0's smallest shift).
   std::atomic<uint64_t> pairAmb{0}, pairAmbVerified{0}, pairAmbUnverified{0};
+  // "Fast head-turn compensation": frames with a line from the layer; another record's taken at the latch (measured before the frame
+  // renders) and only at view 1 (view 0 had the wrong one).
+  std::atomic<uint64_t> lineFrames{0}, linePicked{0}, lineLate{0};
   // gPrevFrameViewProj (R6): the camera of its eye (d_t common to the views), the store, the gate.
   std::atomic<uint64_t> relRef{0}, relOk{0}, relBad{0}, relNoStore{0}, relNoCentre{0}, storeMis{0}, prevGate{0},
       offPrevRel{0}, xfStd{0}, xfOther{0}, xfAlt{0}, capOnly{0};

@@ -28,14 +28,19 @@ inline Wide Wanted(unsigned flags, unsigned views, const Learn* learn, uint32_t 
   if (flags & (kWhole | kArmed | kReserve)) {
     for (int v = 2; v < 4; ++v) {
       if (!(views & (1u << v))) continue;
-      const uint32_t side = std::max(learn[v].bw, learn[v].bh);
-      if (side > normal && side <= kMaxWide) {
+      const uint32_t view = std::max(learn[v].bw, learn[v].bh), side = view > kMaxWide ? kWideCut : view;
+      if (side > normal) {
         w.side = std::max(w.side, side);
         w.eyes |= 1u << (v - 2);
       }
     }
   }
   return w;
+}
+// The side a view's window may have when it is not the whole view: the standard one, or in a focus view too wide for a
+// whole window what the atlas gives it (kWideCut once built).
+inline uint32_t CutCap(int v, const Learn& l, uint32_t normal, uint32_t cap) {
+  return v >= 2 && std::max(l.bw, l.bh) > kMaxWide ? std::max(normal, cap) : normal;
 }
 // Keep using the previous valid atlas throughout the asynchronous build.
 // Pre-warm only for an explicitly bound comparison, retain until mission reset.

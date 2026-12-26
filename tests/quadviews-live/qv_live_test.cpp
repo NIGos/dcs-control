@@ -343,6 +343,18 @@ int main() {
         Check(!dcsvr::live::SameGaze(distance("-1").gaze, distance("1").gaze) && !(distance("0") == distance("1")) &&
                   dcsvr::live::Changes(distance("-1"), distance("1.5")) == "dcsvr_focus_distance -1 -> 1.5" && dcsvr::live::IsLiveKey("dcsvr_focus_distance"),
               "focus distance: a reload's change, handed on with the gaze settings and named in the log");
+        // The soft edge of "Fast head-turn compensation": off by default, 0 to 4 degrees, off and on again while DCS runs.
+        const auto rim = [](const char* value) {
+            Values v;
+            dcsvr::live::ApplyKey("dcsvr_edge_rim", value, v);
+            return v;
+        };
+        Check(Values{}.edgeRim == 0.f && Near(rim("2").edgeRim, 2.f) && rim("-1").edgeRim == 0.f && Near(rim("9").edgeRim, 4.f) &&
+                  rim("x").edgeRim == 0.f && dcsvr::live::EdgeRim(std::nanf("")) == 0.f,
+              "soft edge: off by default, 0 to 4 degrees, off for what is no number");
+        Check(!(rim("2") == Values{}) && dcsvr::live::Changes(rim("2"), Values{}) == "dcsvr_edge_rim 2.0 -> 0.0" &&
+                  dcsvr::live::IsLiveKey("dcsvr_edge_rim"),
+              "soft edge: a reload's change, named in the log");
         Values fade, fadeHigh;
         const bool fadeParsed = dcsvr::live::ApplyKey("dcsvr_focus_fade_in", "2", fade);
         dcsvr::live::ApplyKey("dcsvr_focus_fade_in", "9", fadeHigh);

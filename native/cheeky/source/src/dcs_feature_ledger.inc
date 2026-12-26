@@ -236,6 +236,15 @@ void dcs_release_views(const void* const current, const bool superseded) noexcep
     for (const auto& view : idle) {
         const auto before = dcs_vram_sample();
         auto* const handle = static_cast<const NgxHandle*>(view.handle);
+        // The eye calibration keeps its two views until they are released, which DCS never does: with the finished
+        // mission's pair still there, the next mission's views got no eye until DCS closed (flight 2026-12-26), and the
+        // sharp area of Foveated SR alone no longer followed the eyes. An evaluation registers a view again.
+        const auto view_id = static_cast<DlssViewId>(reinterpret_cast<std::uintptr_t>(handle));
+        if (stereo_view_generation(view_id) != 0U) {
+            unregister_stereo_view(view_id);
+            forget_gaze_view(view_id);
+            trace_event("FEATURE_IDLE eye calibration no longer waits for handle=%p", view.handle);
+        }
         // Bounded GPU wait on DCS's render thread: a view whose private work has not
         // completed is kept and retried at the next create or first evaluation.
         bool dcs_released{};

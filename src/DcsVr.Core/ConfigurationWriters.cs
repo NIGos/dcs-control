@@ -671,7 +671,7 @@ public static class ConfigurationWriters
         visibility_mask={(p.FrameGen == FrameGeneration.Off ? 0 : 1)}
         smooth_cursor={(p.SmoothCursor ? 1 : 0)}
         cursor_follow_mouse={(p.SmoothCursor ? 1 : 0)}
-        cursor_templates={cursorTemplates ?? ""}
+        cursor_templates={cursorTemplates ?? ""}{EdgeLead.OfxrLines(p, p.UsesHeadTurnCompensation)}
 
         [diagnostics]
         logging_enabled={(p.DiagnosticRecorder && p.FrameGen != FrameGeneration.Off ? 1 : 0)}
@@ -804,7 +804,7 @@ public static class ConfigurationWriters
         dcsvr_band_match_color={(p.QuadHideFocusEdge && p.QuadBandMatchColor && p.QuadBandMatch > 0 ? 1 : 0)}
         dcsvr_far_depth={(p.UsesFarDepth ? 1 : 0)}
         dcsvr_far_depth_preset={p.FarDepthPreset.ToString().ToLowerInvariant()}
-        dcsvr_far_depth_toggle={(p.UsesFarDepth ? NeuralHotkeys.Environment(p.FarDepthToggleKey, NeuralHotkeys.FarDepthDefault) : "0:0")}
+        dcsvr_far_depth_toggle={(p.UsesFarDepth ? NeuralHotkeys.Environment(p.FarDepthToggleKey, NeuralHotkeys.FarDepthDefault) : "0:0")}{EdgeLead.QuadLines(p, p.UsesHeadTurnCompensation)}
 
         """;
 

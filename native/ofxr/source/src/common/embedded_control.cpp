@@ -228,6 +228,19 @@ namespace {
 std::atomic<int> g_live_free_cadence{-1};
 }
 int live_free_cadence() noexcept { return g_live_free_cadence.load(std::memory_order_acquire); }
+namespace {
+std::atomic<EdgeLeadKeys> g_live_edge_lead{};
+static_assert(std::atomic<EdgeLeadKeys>::is_always_lock_free);
+}
+EdgeLeadKeys read_edge_lead(const std::filesystem::path& ini) noexcept {
+    // GetPrivateProfileIntW's result is unsigned, and the light time may be negative.
+    const auto number = [&](const wchar_t* key) { return static_cast<int>(GetPrivateProfileIntW(L"ofxr", key, 0, ini.c_str())); };
+    const int mode = number(L"edge_lead");
+    return {static_cast<std::uint8_t>(mode == 1 || mode == 2 ? mode : 0),
+            static_cast<std::uint8_t>(std::clamp(number(L"edge_rim"), 0, 4)),
+            static_cast<std::int16_t>(std::clamp(number(L"edge_lead_light_ms"), -30, 60))};
+}
+EdgeLeadKeys live_edge_lead() noexcept { return g_live_edge_lead.load(std::memory_order_relaxed); }
 std::atomic<int> g_live_presenter_priority{-1}; // DCS Control (0262)
 int live_presenter_priority() noexcept { return g_live_presenter_priority.load(std::memory_order_acquire); } // 0262
 
@@ -332,6 +345,7 @@ struct LiveIniWatcher::Impl {
                 overlay.known = false;
                 publish_live_multiplier(nullptr); // DCS Control (0157)
                 g_live_free_cadence.store(-1, std::memory_order_release); // DCS Control (0220)
+                g_live_edge_lead.store({}, std::memory_order_relaxed);
             }
         } catch (...) {
         }
@@ -521,6 +535,7 @@ struct LiveIniWatcher::Impl {
                         static_cast<std::uint64_t>(free_bits), static_cast<std::uint64_t>(free_bits_before), 0);
                 }
             }
+            g_live_edge_lead.store(read_edge_lead(ini), std::memory_order_relaxed); // edge_lead result=1 tells when it is followed
             // DCS Control (0262): presenter_priority. live_settings result=262:
             // a= the new value, b= the old; none for the first read.
             {

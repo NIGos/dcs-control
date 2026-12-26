@@ -363,6 +363,22 @@ inline WinOut HelmetClipWindow(const Box& hel, uint32_t outW, uint32_t outH, uin
   return o;
 }
 
+// The window grown evenly to `side` px on each axis, moved to stay inside the view: the larger cut window (kWideCut) is
+// always used whole, so that a glance quicker than the learning finds the symbols inside.
+inline WinOut SpreadWindow(WinOut w, uint32_t outW, uint32_t outH, uint32_t side) {
+  if (!w.any || w.overflow) return w;
+  auto axis = [side](uint32_t& at, uint32_t& len, uint32_t lim) {
+    const uint32_t full = std::min(side, lim);
+    if (len >= full) return;
+    const uint32_t low = (full - len) / 2;
+    at = std::min(at > low ? at - low : 0u, lim - full);
+    len = full;
+  };
+  axis(w.x, w.w, outW);
+  axis(w.y, w.h, outH);
+  return w;
+}
+
 // R2 #3: the head's forward direction in the tracking space from the two eyes' (periphery) poses: the mean of their
 // forward axes (a canted headset's eyes look outward by the cant; the head between them). False: no usable pose.
 inline bool HeadDir(const Pose& a, const Pose& b, double d[3]) {
@@ -510,6 +526,29 @@ inline int AlphaViewVerdict(uint32_t changed, uint32_t bad, uint32_t core) {
   return ok ? 1 : -1;
 }
 
+// A box as the tangents of its edges in the view it was seen in (x right, y up), and back to pixels of a view with
+// another FOV of the same eye. Not ok once a box came without a pose.
+struct TanBox {
+  bool ok = false, bad = false;
+  double x0 = 0, x1 = 0, y0 = 0, y1 = 0;  // left, right, lower, upper
+  void Add(const Box& b, const Pose& p, uint32_t W, uint32_t H) {
+    if (!p.ok || !W || !H) {
+      bad = true;
+      return;
+    }
+    const double sx = (double(p.tan[1]) - p.tan[0]) / W, sy = (double(p.tan[2]) - p.tan[3]) / H;
+    const double l = p.tan[0] + b.x0 * sx, r = p.tan[0] + b.x1 * sx, u = p.tan[2] - b.y0 * sy, d = p.tan[2] - b.y1 * sy;
+    x0 = ok ? std::min(x0, l) : l, x1 = ok ? std::max(x1, r) : r;
+    y0 = ok ? std::min(y0, d) : d, y1 = ok ? std::max(y1, u) : u;
+    ok = true;
+  }
+  Box In(const Pose& p, uint32_t W, uint32_t H) const {
+    if (!ok || bad || !p.ok || !W || !H) return Box{};
+    const double sx = W / (double(p.tan[1]) - p.tan[0]), sy = H / (double(p.tan[2]) - p.tan[3]);
+    auto px = [](double v) { return static_cast<int>(std::lround(std::clamp(v, -1e7, 1e7))); };
+    return {true, px((x0 - p.tan[0]) * sx), px((p.tan[2] - y1) * sy), px((x1 - p.tan[0]) * sx), px((p.tan[2] - y0) * sy)};
+  }
+};
 // What a view learnt (kept across frames; pure, offline tested and replayed): the collimated field, the helmet's decaying
 // view-pixel extent, the margin's extra, the scans, the window's stability and the HUD-only fallback.
 // R101: a cone's projection with the frame's pose, cached (a still head repeats it): the outline (rebuilt when the cone
@@ -540,6 +579,7 @@ struct Field {
   SideVis visL;          // R101: the long field's sides this frame
   Box helB[kHelBuckets];
   uint64_t helK[kHelBuckets] = {};  // the bucket index (frame / kHelBucket) + 1 of each box (0: empty)
+  TanBox helT[kHelBuckets];         // the same boxes in the eye's own directions (HelmetPlaced)
   int extra = 0;
   uint64_t lastEdge = 0, lastScan = 0;
   int emptyScans = 0;   // #64 R2 #1: scans in a row that found nothing (ScanRetryEvery)
@@ -575,15 +615,32 @@ inline Box HelmetExtent(const Field& L, uint64_t frame) {
     if (L.helK[i] && L.helK[i] + kHelBuckets > cur) u = Union(u, L.helB[i]);
   return u;
 }
-inline void NoteHelmet(Field& L, const Box& b, uint64_t frame) {
+// p, W, H (optional): the pose with its FOV and the size of the view the box was seen in.
+inline void NoteHelmet(Field& L, const Box& b, uint64_t frame, const Pose& p = {}, uint32_t W = 0, uint32_t H = 0) {
   if (!b.ok) return;
   const uint64_t k = frame / kHelBucket + 1;
   const int i = static_cast<int>(k % kHelBuckets);
-  if (L.helK[i] != k) L.helK[i] = k, L.helB[i] = Box{};
+  if (L.helK[i] != k) L.helK[i] = k, L.helB[i] = Box{}, L.helT[i] = TanBox{};
   L.helB[i] = Union(L.helB[i], b);
+  L.helT[i].Add(b, p, W, H);
+}
+// The helmet's extent where the frame's own FOV puts it. The symbols keep their place before the eye while a focus view
+// follows the gaze over them, so in view pixels they move with every glance: HelmetExtent joins all those places (too
+// large for a window soon) and learns a new one frames later. As directions they are one place. HelmetExtent's box when
+// a pose is missing.
+inline Box HelmetPlaced(const Field& L, uint64_t frame, const Pose& p, uint32_t W, uint32_t H) {
+  const uint64_t cur = frame / kHelBucket + 1;
+  Box u;
+  for (int i = 0; i < kHelBuckets; ++i) {
+    if (!L.helK[i] || L.helK[i] + kHelBuckets <= cur) continue;
+    const Box b = L.helT[i].In(p, W, H);
+    if (!b.ok) return HelmetExtent(L, frame);
+    u = Union(u, b);
+  }
+  return Clip(u, static_cast<int>(W), static_cast<int>(H));
 }
 inline void ForgetHelmet(Field& L) {
-  for (int i = 0; i < kHelBuckets; ++i) L.helK[i] = 0, L.helB[i] = Box{};
+  for (int i = 0; i < kHelBuckets; ++i) L.helK[i] = 0, L.helB[i] = Box{}, L.helT[i] = TanBox{};
 }
 // R97: the frame's window of a view from what it learnt: the collimated field projected with the frame's pose (clipped
 // to the view), united with the helmet's extent unless the union overflows and the HUD alone fits (then hudOnly: the
@@ -678,10 +735,11 @@ inline bool ScanDue(const Field& L, uint64_t frame, int v, bool learnt) {
          (learnt && (L.recent || L.hold.over || L.helClip || L.helFirst) && (frame + static_cast<uint64_t>(v) * 2) % kScanFallback == 0);
 }
 // head (optional): the cut window's centre direction in the tracking space (WindowCentreDir: the head's forward
-// direction, HeadDir (R2 #3), or in a focus view with eye tracking the gaze, REVIEW_R3 #1).
+// direction, HeadDir (R2 #3), or in a focus view with eye tracking the gaze, REVIEW_R3 #1). placed: HelmetPlaced
+// instead of HelmetExtent (the larger cut window, kWideCut).
 std::atomic<bool> g_helmetFirst{true};  // #64 R2 #4 (tests of R97 / R101's HUD-only logic switch it off)
 inline WinOut DecideWindow(Field& L, const Pose& pose, uint32_t W, uint32_t H, uint32_t cap, uint64_t frame,
-                           const double* head = nullptr, bool noHelmet = false) {
+                           const double* head = nullptr, bool noHelmet = false, bool placed = false) {
   L.obsWinL = L.obsViewL = L.obsWinR = L.obsViewR = 0;
   L.helClip = false;
   Box col;
@@ -700,7 +758,7 @@ inline WinOut DecideWindow(Field& L, const Pose& pose, uint32_t W, uint32_t H, u
   } else {
     L.visL = SideVis{};
   }
-  const Box hel = noHelmet ? Box{} : HelmetExtent(L, frame);
+  const Box hel = noHelmet ? Box{} : placed ? HelmetPlaced(L, frame, pose, W, H) : HelmetExtent(L, frame);
   if (!col.ok && !hel.ok) {
     L.hold = Hold{};
     L.hudOnly = false, L.helFit = 0;
@@ -859,7 +917,7 @@ inline int LearnStats(Field& L, const StatMeta& m, const uint32_t* s, LearnCount
   }
   for (int k : {kStBox2, kStScan2}) {
     const Box b = DecodeBox(s + k);
-    if (b.ok) NoteHelmet(L, b, m.frame), ++n.hel;
+    if (b.ok) NoteHelmet(L, b, m.frame, m.pose, m.W, m.H), ++n.hel;
   }
   if (m.scan) {  // #64 R2 #1: the retry's back-off
     const bool found = DecodeBox(s + kStScan1).ok || DecodeBox(s + kStScan2).ok || DecodeBox(s + kStBox1).ok ||

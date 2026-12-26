@@ -20,7 +20,7 @@ const ICONS = {
   help:'M12 3.5a8.5 8.5 0 1 0 0 17 8.5 8.5 0 0 0 0-17Z M9.6 9.4a2.5 2.5 0 1 1 3.4 2.3c-.6.3-1 .8-1 1.5v.6 M12 16.4v.2',
   warn:'M12 4 2.8 19.5h18.4Z M12 10v4.5 M12 17v.3', check:'M5 12.5l4.5 4.5L19 7.5', down:'M5 9l7 7 7-7'
 };
-const GROUP_ICONS = {engine:'performance', boost:'boost', quad:'picture', stability:'picture', framegen:'framegen', dlss:'dlss', dlss5:'dlss', color:'vision', far:'depth', depthboost:'depth', audio:'sound'};
+const GROUP_ICONS = {engine:'performance', boost:'boost', quad:'picture', stability:'picture', framegen:'framegen', edges:'picture', dlss:'dlss', dlss5:'dlss', color:'vision', far:'depth', depthboost:'depth', audio:'sound'};
 const icon = (id, extra = '') => `<svg class="ic${extra}" viewBox="0 0 24 24" aria-hidden="true"><path d="${ICONS[id]}"/></svg>`;
 
 // ---- Sections and tabs ---------------------------------------------------------------------------------------------
@@ -336,7 +336,7 @@ const LIVE_TABS = {
   color:['Color and night', () => ['colorMode', ...(profile.colorMode === 'Off' ? [] : [`color${profile.colorMode}ExposureEv`,`color${profile.colorMode}NightEv`,`color${profile.colorMode}Saturation`]),'nightVision','glare','evenLightsCity','evenLightsStars','evenLightsSun']],
   depth:['Depth', () => ['farDepth','farDepthPreset','depthBoost',profile.depthBoostMode === 'Enhanced' ? 'depthBoostMax' : 'depthBoostRealisticMax','gVision','gazeDof']],
   sharp:['Sharpness', () => ['quadSharpening','peripheryStability','peripheryStabilityStrength','dlssImprovements']],
-  smooth:['Smoothness', () => ['frameGenFactor','frameGenAdaptiveCadence','frameGen']]
+  smooth:['Smoothness', () => ['frameGenFactor','frameGenAdaptiveCadence','frameGen','headTurnCompensation']]
 };
 let liveTab = 'color';
 /** A tab's settings on this route, and the tabs that have one: on a monitor the VR pages are hidden, and so are their rows here. */

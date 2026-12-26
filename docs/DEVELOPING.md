@@ -341,6 +341,11 @@ next to a page's title opens. `UI.manual` in `catalog.js` names the section of e
 - A build without `-Sign` (or with `-LocalOnly`) is never signed, also when the signing key is here; it writes
   `DcsControl-<version>-build.json` next to the files, and `upload-release.ps1` uploads only the files of a `-Sign`
   build.
+- `-Sign` also needs the code signing certificate (Windows' digital signature, `scripts/windows-signature.ps1`): sign in to
+  SimplySign Desktop with the phone app's code just before; it stays signed in for about two hours. The programs in the ZIP
+  are signed first, then the uninstaller and the setup, and last the release key signs the finished files. The preflight
+  says at once when the certificate is missing. `-NoWindowsSignature "<why>"` (recorded) builds without: then the README
+  and the guide must not say that the setup is signed.
 - Make the sources ZIP after the signed build and before the release test: `py -3 scripts/package-sources.py`. The
   release test with `-Publish` fails without it, and the upload refuses a release without it.
 - Test a release to publish with `scripts/test-release.ps1 -Publish`: it fails on an unsigned setup or ZIP, and it

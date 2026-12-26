@@ -77,3 +77,21 @@ if(LAYER_CHAIN_OLD_PUPIL_DLL AND LAYER_CHAIN_OLD_QUADVIEWS_DLL)
         ${CMAKE_CURRENT_BINARY_DIR}/test-run/layer_chain_old --expect-null-call)
     set_tests_properties(layer_chain_old_dlls PROPERTIES SKIP_RETURN_CODE 2)
 endif()
+# "Fast head-turn compensation": the built layer under a runtime whose views are turned ahead, against the same flight without
+# (edge_views_test.cpp).
+add_executable(edge_views_test edge_views_test.cpp)
+target_include_directories(edge_views_test PRIVATE ${OPENXR_INCLUDE} ${CMAKE_CURRENT_SOURCE_DIR})
+add_dependencies(edge_views_test pupil_shift fake_quadviews fake_pvr)
+add_test(NAME edge_views COMMAND edge_views_test $<TARGET_FILE:pupil_shift> ${CMAKE_CURRENT_BINARY_DIR}/test-run/edge_views
+    $<TARGET_FILE:fake_quadviews> $<TARGET_FILE:fake_pvr>)
+# And with the built Quad Views and OFXR below it, all three as DCS loads them (tests/edge-lead/chain_test.cpp). OFXR_DLL is
+# the one scripts/build-ofxr-djules75.ps1 builds; without one of the two, or with one from before the option: a skip.
+if(NOT OFXR_DLL)
+    set(OFXR_DLL ${CMAKE_CURRENT_SOURCE_DIR}/../../artifacts/native/ofxr-djules75/XR_APILAYER_XRFrameBridge_diagnostic.dll)
+endif()
+add_executable(edge_chain_test ../../tests/edge-lead/chain_test.cpp)
+target_include_directories(edge_chain_test PRIVATE ${OPENXR_INCLUDE})
+target_link_libraries(edge_chain_test PRIVATE d3d11)
+add_dependencies(edge_chain_test pupil_shift)
+add_test(NAME edge_chain COMMAND edge_chain_test $<TARGET_FILE:pupil_shift> ${QUADVIEWS_DLL} ${OFXR_DLL} ${CMAKE_CURRENT_BINARY_DIR}/test-run/edge_chain)
+set_tests_properties(edge_chain PROPERTIES SKIP_RETURN_CODE 2 TIMEOUT 600)

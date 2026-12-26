@@ -3,7 +3,10 @@
 // saccade tail and lost-gaze ease (GitHub PR #26), checked against the filter before them when switched off.
 // And dcsvr_focus_area.h: which focus area a frame was drawn with, given what DCS hands back, and the log's line on it;
 // and which eyes' views a frame has when the runtime gives others in flight.
+// And dcsvr_edge_gaze.h: a gaze seen from a head turned ahead ("Fast head-turn compensation") is the runtime's again, a repeated sample stays
+// a repeated one, and a point of the eye's view moves with the turn.
 // Built and run by scripts/build-quadviews.ps1.
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <limits>
@@ -11,6 +14,7 @@
 #include <random>
 #include <string>
 
+#include "dcsvr_edge_gaze.h"
 #include "dcsvr_focus_area.h"
 #include "dcsvr_gaze.h"
 #include "dcsvr_headtrack.h"
@@ -819,6 +823,59 @@ int main() {
                   dcsvr::Usable(dcsvr::FocusTurn{0.f, 0.f, 0.f, -1.f}) && !dcsvr::Usable(dcsvr::FocusTurn{0.f, 0.f, 0.f, 0.f}) &&
                   !dcsvr::Usable(dcsvr::FocusTurn{none, 0.f, 0.f, 1.f}),
               "eye views: an empty field of view, a rotation that is none and what is not finite are refused");
+    }
+    {
+        namespace lead = dcsvr_edge_lead;
+        lead::Block block{};
+        lead::start_session(&block, 1, lead::modes::on);
+        // Turned about the head's vertical axis (positive: to the left); the eyes look straight ahead.
+        const auto turn = [&](int64_t time, float deg) {
+            lead::Entry e{};
+            e.displayTime = time;
+            e.degrees = std::fabs(deg);
+            const float half = deg * Rad * 0.5f, q[4]{0.f, std::sin(half), 0.f, std::cos(half)};
+            for (int i = 0; i < 4; ++i) e.turn[i] = e.eyeTurn[0][i] = e.eyeTurn[1][i] = q[i];
+            lead::publish(&block, e);
+            return e;
+        };
+        const lead::Entry five = turn(1000, 5.f);
+        turn(2000, 3.f);
+        const auto seen = [](const lead::Entry& e, float v[3]) { lead::in_head_to_drawn(e, v); };
+        dcsvr::RuntimeGaze gaze;
+        const float given[3]{0.1f, -0.2f, -std::sqrt(0.95f)};
+        float first[3]{given[0], given[1], given[2]}, again[3]{given[0], given[1], given[2]}, plain[3]{given[0], given[1], given[2]};
+        seen(five, first);
+        const float moved = std::fabs(first[0] - given[0]) / Rad;
+        gaze.Take(&block, 1000, first);
+        float off = 0.f;
+        for (int i = 0; i < 3; ++i) off = (std::max)(off, std::fabs(first[i] - given[i]));
+        Check(moved > 4.f && off < 1e-6f, "head-turn compensation: a gaze seen from the turned head is the runtime's again");
+        lead::Entry three{};
+        const bool found = lead::find(&block, 2000, three);
+        seen(three, again);
+        gaze.Take(&block, 2000, again);
+        Check(found && again[0] == first[0] && again[1] == first[1] && again[2] == first[2],
+              "head-turn compensation: the tracker's last sample seen from another turned head has the last one's bits");
+        gaze.Take(&block, 3000, plain);
+        Check(plain[0] == first[0] && plain[1] == first[1] && plain[2] == first[2], "head-turn compensation: and from the first head that is not turned any more");
+        float a[3]{given[0], given[1], given[2]}, b[3]{given[0] + 3e-6f, given[1], given[2]};
+        const float kept = b[0];
+        dcsvr::RuntimeGaze never;
+        never.Take(&block, 9000, a);
+        never.Take(nullptr, 9001, b);
+        Check(a[0] == given[0] && b[0] == kept, "head-turn compensation: without a turn a gaze passes to the bit, however near the last one");
+
+        const dcsvr::EdgeView view{-HalfTan, HalfTan, -HalfTan, HalfTan};
+        const dcsvr::GazeVec2 to = dcsvr::EdgeToDrawn(five, 0, view, {0.f, 0.f});
+        const dcsvr::GazeVec2 half = dcsvr::EdgeToDrawn(five, 1, view, {0.f, 0.f}, 0.5f);
+        const dcsvr::GazeVec2 none = dcsvr::EdgeToDrawn(five, 0, view, {0.3f, 0.2f}, 0.f);
+        Check(std::fabs(to.x - std::tan(5.f * Rad) / HalfTan) < 1e-5f && std::fabs(to.y) < 1e-6f && std::fabs(half.x - to.x * 0.5f) < 1e-6f &&
+                  none.x == 0.3f && none.y == 0.2f,
+              "head-turn compensation: with the view turned 5 degrees left what was ahead is 5 degrees right in it, half way for half a share");
+        lead::Entry away = five;
+        away.eyeTurn[0][1] = std::sin(60.f * Rad), away.eyeTurn[0][3] = std::cos(60.f * Rad);  // 120 degrees
+        const dcsvr::GazeVec2 behind = dcsvr::EdgeToDrawn(away, 0, view, {0.f, 0.f});
+        Check(behind.x == 0.f && behind.y == 0.f, "head-turn compensation: a point that would lie behind the view stays where it was");
     }
     std::printf("%d failure(s)\n", failures);
     return failures == 0 ? 0 : 1;

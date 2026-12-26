@@ -631,8 +631,8 @@ public sealed class DeploymentPlanner(ComponentLocations components)
         || LoadsPerceptionLayer(profile, perceptionLayerPresent)
         || !profile.Desktop && profile.KeepsVectorXr && HandTrackingLayer.PlanFor(inventory, VectorXr.LayerName).Load is not null;
 
-    /// <summary>OFXR is loaded: frame generation, or the headset panel without it.</summary>
-    internal static bool LoadsOfxr(VrProfile profile) => profile.FrameGen != FrameGeneration.Off || profile.UsesHeadsetPanel;
+    /// <summary>OFXR is loaded: frame generation, or the headset panel or Fast head-turn compensation without it.</summary>
+    internal static bool LoadsOfxr(VrProfile profile) => profile.FrameGen != FrameGeneration.Off || profile.UsesHeadsetPanel || profile.UsesHeadTurnCompensation;
 
     /// <summary>The pupil shift layer is loaded: a feature needs it, or 3D audio's head pose and the component is there.</summary>
     internal static bool LoadsPerceptionLayer(VrProfile profile, bool componentPresent) =>

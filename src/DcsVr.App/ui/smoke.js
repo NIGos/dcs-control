@@ -71,7 +71,7 @@ window.runWebSmoke = async function(userGuide) {
     'focusDlssPreset','peripheryDlssPreset','dlssImprovements','dlssEdgeRepair','dlssLightMotion','dlssEdgeRepairEffects','dlssEdgeRepairGlass','dlssAutoExposure','dlssEdgeRepairLight','foveatedDlss','foveatedDlssCenterPreset','foveatedDlssPeripheryPreset','foveatedDlssPeripheralScale','foveaWidth','foveaHeight','neuralLocalTone','neuralLocalStructure','neuralSkinStructure','neuralAutomaticMask','neuralUiCorrection','neuralColorStrength',
     'neuralTransferStrength','neuralPaperWhiteScale','neuralBrightnessMatch','neuralDepth','neuralMotionScaleX','neuralMotionScaleY',
     'frameGen','frameGenFactor','frameGenAdaptiveCadence','frameGenFoveated','frameGenPassThrough','frameGenDeepPipeline','frameGenTripleDepthKeep','frameGenParallelEyes','fpsLimit','renderedFpsCap','refreshFromHeadset','headsetRefreshHz','disableDcsVSync',
-    'frameGenHelmetSymbols','frameGenHudSymbology','smoothCursor','frameGenSkyOcclusion','frameGenCover','frameGenHudGuard','frameGenEdgeChoice','frameGenMaskBand','nvidiaFlowScale','flowPreset','bidirectionalFlow','showOverlay','diagnosticRecorder','diagnosticFrameRecords','frameGenAsyncArm',
+    'headTurnCompensation','frameGenHelmetSymbols','frameGenHudSymbology','smoothCursor','frameGenSkyOcclusion','frameGenCover','frameGenHudGuard','frameGenEdgeChoice','frameGenMaskBand','nvidiaFlowScale','flowPreset','bidirectionalFlow','showOverlay','diagnosticRecorder','diagnosticFrameRecords','frameGenAsyncArm',
     'cpuBoost','boostDcsPriority','boostMoveVrRuntime','boostMoveBackgroundApps','boostBackgroundApps','boostElevated','freeVram','freeVramApps','freeVramReopen',
     'freeVramForce','frameGenLowMemory','pauseTobiiDesktop','smallDcsWindow','unloadMenuHangar','lowerMonitor','flightDisplayMode',
     'engineOptimizations','engineRecordersEmulatedLists','engineGBufferRecorder','engineModelAllocator','engineShaderTimeCache','engineTaskQueueClock','boostPrefetch','engineShadowRecorder',
@@ -461,6 +461,7 @@ window.runWebSmoke = async function(userGuide) {
     edit('foveaWidth','1.1'); check('Out-of-range numeric entry blocks save',$('saveProfile').disabled);
     edit('foveaWidth','0.612345678901234'); check('Exact numeric value preserved',ui.profile.foveaWidth === .612345678901234 && !ui.invalid.size);
     $('searchOpen').click(); $('searchInput').value = 'pimax play focus'; $('searchInput').dispatchEvent(new Event('input')); check('Search finds the Pimax Play focus values',[...$('searchResults').querySelectorAll('b')].some(b => b.textContent === 'Focus area settings'));
+    $('searchInput').value = 'black strip head turn'; $('searchInput').dispatchEvent(new Event('input')); check('Search finds Fast head-turn compensation by what a pilot sees',$('searchResults').querySelector('b')?.textContent === 'Fast head-turn compensation');
     $('searchInput').value = 'happens at launch'; $('searchInput').dispatchEvent(new Event('input')); check('Search finds the CPU Boost plan',[...$('searchResults').querySelectorAll('b')].some(b => b.textContent === 'CPU Boost at launch'));
     $('searchInput').value = 'paper white'; $('searchInput').dispatchEvent(new Event('input')); check('Search filters settings',$('searchResults').querySelectorAll('button').length === 1); $('searchResults').querySelector('button').click(); check('Search opens a folded DLSS 5 setting',page === 'dlss5' && $('more-dlss5').open);
     $('more-dlss5').open = false;
@@ -799,6 +800,15 @@ window.runWebSmoke = async function(userGuide) {
       // Pimax native needs DLSS 5 and Foveated DLSS off (they force the bundled provider).
       edit('neuralRendering',false); edit('foveatedDlss',false); edit('quadViews','PimaxNative'); check('With Pimax native Quad Views the page says it needs the bundled ones',need('stability').startsWith('Needs the bundled Quad Views.'));
       edit('quadViews',was.quadViews); edit('neuralRendering',was.neural); edit('foveatedDlss',was.foveated); edit('peripheryStabilityStrength',String(was.strength)); edit('peripheryStability',was.on); ui.navigate('foveation'); }
+    // Fast head-turn compensation: one switch on a tab of its own, off by default, with nothing to turn on first; hidden with Optimizations only.
+    { ui.navigate('edges'); const f = ui.fields.find(x => x.path === 'headTurnCompensation'), g = $('group-edges'), shown = () => $('tab-edges').hidden === false, usable = () => !f.element.classList.contains('inactive') && !f.input.disabled;
+      check('Fast head-turn compensation is one switch on its own tab of Picture, off by default, and says what it does in one line',page === 'edges' && !$('page-picture').hidden && $('tab-edges').textContent.trim() === 'Fast head-turn compensation' && ui.profile.headTurnCompensation === false && f.type === 'toggle' && g.textContent.includes('Reduces the black edges you see when you turn your head quickly.') && ui.fields.filter(x => g.contains(x.element)).length === 1);
+      const was = {frameGen:ui.profile.frameGen, quadViews:ui.profile.quadViews}, everywhere = [['Off','None'],['Nvidia','QuadViewsFoveated'],['FidelityFx','None']].every(([fg,quad]) => { edit('frameGen',fg); edit('quadViews',quad); return shown() && usable() && !need('edges'); });
+      edit('frameGen',was.frameGen); edit('quadViews',was.quadViews);
+      check('Fast head-turn compensation works with and without frame generation and Quad Views',everywhere);
+      edit('headTurnCompensation',true); check('Fast head-turn compensation on lights its tab',ui.profile.headTurnCompensation === true && $('tab-edges').classList.contains('on')); edit('headTurnCompensation',false);
+      const flat = ui.profile.desktop; ui.profile.desktop = true; ui.invalidate(); ui.showProfile(); const hidden = $('tab-edges').hidden && $('group-edges').hidden; ui.profile.desktop = flat; ui.invalidate(); ui.showProfile();
+      check('Fast head-turn compensation is not offered with Optimizations only',hidden && shown()); }
     // Depth boost: a card of its own on the Perception page, off by default, with its own switch; it needs the same gaze.
     { const was = {pupilShift:ui.profile.pupilShift, depthBoost:ui.profile.depthBoost, quadViews:ui.profile.quadViews, gaze:ui.profile.gaze, engine:ui.profile.engineOptimizations};
       check('Depth boost is off by default and its settings wait for it',ui.profile.depthBoost === false && ui.profile.depthBoostMax === 1.4 && ui.profile.depthBoostMode === 'Realistic' && ui.profile.depthBoostRealisticMax === 1.25 && $('input-depthBoostMax').disabled && $('setting-depthBoostMax').classList.contains('inactive') && $('input-depthBoostMode').disabled);
@@ -1150,6 +1160,10 @@ window.runWebSmoke = async function(userGuide) {
       check('Live: while DCS runs the Live switch is on and each setting says whether it changes at once',!$('liveSwitch').hidden && $('liveToggle').checked && document.body.classList.contains('live-mode')
         && $('setting-engineBeeps').classList.contains('live-field') && liveTag('engineBeeps') === 'Live' && $('setting-quadSharpening').classList.contains('live-field') && liveTag('quadSharpening') === 'Live'
         && liveTag('engineDiagnosticHooks') === 'Live' && !$('setting-quadTurbo').classList.contains('live-field') && liveTag('quadTurbo') === 'Next launch' && liveTag('foveaWidth') === 'Next launch');
+      { // The soft edge of Fast head-turn compensation comes with the next start when DCS started without it: the mark says so.
+        const was = [ui.state.liveFields, ui.state.livePartly], waits = liveTag('headTurnCompensation'); ui.state.liveFields = [...was[0].filter(x => x !== 'headTurnCompensation'),'headTurnCompensation']; ui.state.livePartly = ['headTurnCompensation']; ui.refreshWorkflow(); const partly = liveTag('headTurnCompensation');
+        ui.state.livePartly = []; ui.refreshWorkflow(); const whole = liveTag('headTurnCompensation'); [ui.state.liveFields, ui.state.livePartly] = was; ui.refreshWorkflow();
+        check('Live: the mark of Fast head-turn compensation is Next launch without its layer, Partly live while its soft edge waits, and Live otherwise',[waits,partly,whole].join() === 'Next launch,Partly live,Live',[waits,partly,whole].join()); }
       const beeps = ui.profile.engineBeeps, turbo = ui.profile.quadTurbo, sharpening = ui.profile.quadSharpening, appliedAt = ui.state.originals.lastActionAt;
       edit('engineBeeps',!beeps); await ui.applyLive();
       check('Live: a live setting edited while DCS runs is applied live at once',ui.liveStatus === 'Applied live: '+title('engineBeeps')+'.' && $('status').textContent === ui.liveStatus && $('statusTitle').textContent === 'DCS is running');

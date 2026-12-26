@@ -14,14 +14,14 @@
 #   and never pushes a branch.
 # -Notes <file>: the text of the GitHub release (default artifacts/release/<number>-release-body.md).
 # -WhatIf: prints every step still open and what it would run. Nothing runs and nothing is written.
-# The other switches go to the scripts as they are: -Priority, -ForceTests, -AcceptDcsSkips and -AcceptOfxrRetries
-#   (build-release.ps1), -NeuralRuntime (test-release.ps1), -AcceptOpenBlockers, -MatrixResults, -MatrixWaiver and
+# The other switches go to the scripts as they are: -Priority, -ForceTests, -AcceptDcsSkips, -AcceptOfxrRetries and
+#   -NoWindowsSignature (build-release.ps1), -NeuralRuntime (test-release.ps1), -AcceptOpenBlockers, -MatrixResults, -MatrixWaiver and
 #   -TestWaiver (upload-release.ps1). They count for this run and are not remembered.
 # Exit code: 0 the draft is complete, 1 a step failed, 2 it waits for a person. The output of each step is also in
 # artifacts/release/release-<step>.log. Tests: scripts/test-release-command.ps1.
 param([switch]$Status, [switch]$WhatIf, [switch]$Sign, [switch]$Draft, [string]$Notes,
     [ValidateSet('', 'Normal', 'BelowNormal')][string]$Priority = '', [switch]$ForceTests, [string]$AcceptDcsSkips,
-    [string]$AcceptOfxrRetries, [string]$NeuralRuntime, [string]$AcceptOpenBlockers, [string]$MatrixResults, [string]$MatrixWaiver, [string]$TestWaiver)
+    [string]$AcceptOfxrRetries, [string]$NoWindowsSignature, [string]$NeuralRuntime, [string]$AcceptOpenBlockers, [string]$MatrixResults, [string]$MatrixWaiver, [string]$TestWaiver)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 . (Join-Path $PSScriptRoot 'python.ps1')         # Get-PythonCommand
@@ -80,7 +80,7 @@ $steps = [ordered]@{
     scripts = @{ Title = 'Script tests'; Run = { Invoke-Script 'test-scripts.ps1' @('-Cached') } }
     # Not DcsControl-<version>-build.json: the upload writes its waivers into it.
     build = @{ Title = 'Signed build'; Files = { $package }; Word = 'Sign'; Why = 'The next step builds the release and signs it with the release key.'
-        Run = { Invoke-Script 'build-release.ps1' (@('-Sign') + @(if ($ForceTests) { '-ForceTests' }) + @(Get-Given 'Priority', 'AcceptDcsSkips', 'AcceptOfxrRetries')) } }
+        Run = { Invoke-Script 'build-release.ps1' (@('-Sign') + @(if ($ForceTests) { '-ForceTests' }) + @(Get-Given 'Priority', 'AcceptDcsSkips', 'AcceptOfxrRetries', 'NoWindowsSignature')) } }
     sources = @{ Title = 'Sources ZIP'; Files = { "DcsControl-$version-sources.zip", "DcsControl-$version-sources.zip.sha256" }; Run = { Invoke-Script 'package-sources.py' } }
     test = @{ Title = 'Release test'; Files = { "DcsControl-$version-release-test.json" }
         Run = { Invoke-Script 'release-preflight.ps1' @('-Stage', 'Test'); Invoke-Script 'test-release.ps1' (@('-Publish') + @(Get-Given 'NeuralRuntime')) } }

@@ -6,7 +6,7 @@ namespace DcsVr.Core;
 /// applied profile that only exist in the environment Launch DCS gives DCS (its OpenXR layers and variables) and so are not
 /// in that flight. Shown only when dcs.log and app.log prove it; whatever cannot be told apart gives nothing.</summary>
 /// <param name="Running">That DCS still runs; otherwise it was the last flight.</param>
-/// <param name="Keys">The named parts, as the page knows them: quad, dlss, framegen, pupil, depth, panel.</param>
+/// <param name="Keys">The named parts, as the page knows them: quad, dlss, framegen, edges, pupil, depth, panel.</param>
 public sealed partial record LaunchNotice(bool Running, string Text, string Todo, IReadOnlyList<string> Keys)
 {
     /// <summary>DCS ran with quad views all the same: Pimax's own or the pilot's own install, not this profile's.</summary>
@@ -32,6 +32,7 @@ public sealed partial record LaunchNotice(bool Running, string Text, string Todo
             (p.QuadViews == QuadProvider.QuadViewsFoveated, "quad", "Quad Views"),
             (p.NeuralRendering && p.UsesQuadFocus, "dlss", "DLSS 5"),
             (p.FrameGen != FrameGeneration.Off, "framegen", "frame generation"),
+            (p.UsesHeadTurnCompensation, "edges", "Fast head-turn compensation"),
             (p.UsesPupilShift, "pupil", "Pupil shift"),
             (p.UsesDepthBoost, "depth", "Depth boost"),
             (p.HeadsetPanel && (p.DiagnosticOverlayAtStart || NeuralHotkeys.Bound(p.DiagnosticOverlayKey, NeuralHotkeys.DiagnosticDefault)), "panel", "the headset panel"),

@@ -150,6 +150,57 @@ static class ReleaseTests
                 Require(process.ExitCode == 1 && text.Contains(line) && text.Contains(Unchanged) == !failed && text.Contains(Mixed) == failed, name + ": " + text);
             }
         });
+        TestAlone("Setup: Windows' digital signature behind the package: the setup still finds it, and the uninstaller keeps its own", () =>
+        {
+            var stub = Path.Combine(workspace, "artifacts", "native", "setup", "DcsControlSetup.exe");
+            if (!File.Exists(stub) || File.GetLastWriteTimeUtc(stub) < File.GetLastWriteTimeUtc(Path.Combine(workspace, "native", "setup", "setup.cpp")))
+            { Skip("the setup is not built from this setup.cpp (scripts/build-setup.ps1)"); return; }
+            var folder = Path.Combine(root, "setup-signed"); var temp = Path.Combine(folder, "temp"); Directory.CreateDirectory(temp);
+            // Signing, as signtool does it: the certificate table behind everything, on a multiple of eight bytes, named in the header
+            // together with a checksum. What is in it does not matter to the setup.
+            static byte[] Sign(byte[] file, byte fill)
+            {
+                var at = (file.Length + 7) & ~7; var table = new byte[1408]; Array.Fill(table, fill); BitConverter.TryWriteBytes(table, table.Length);
+                byte[] done = [.. file, .. new byte[at - file.Length], .. table]; var pe = BitConverter.ToInt32(done, 0x3C);
+                BitConverter.TryWriteBytes(done.AsSpan(pe + 24 + 64), 0x12345678u); BitConverter.TryWriteBytes(done.AsSpan(pe + 168), at); BitConverter.TryWriteBytes(done.AsSpan(pe + 172), table.Length);
+                return done;
+            }
+            static byte[] Header(byte[] file, bool entry) // without the checksum, and without the entry that names the table
+            {
+                var copy = (byte[])file.Clone(); var pe = BitConverter.ToInt32(copy, 0x3C); copy.AsSpan(pe + 24 + 64, 4).Clear(); if (entry) copy.AsSpan(pe + 168, 8).Clear();
+                return copy;
+            }
+            const string Uninstall = @"Software\DcsControlTests\signed";
+            try
+            {
+                foreach (var (name, extra, inner, outer) in new[] { ("plain", 0, false, false), ("signed", 3, true, true), ("signed-even", 0, true, true), ("only-outside", 5, false, true) })
+                {
+                    var destination = Path.Combine(folder, name + "-installed"); Directory.CreateDirectory(destination);
+                    var release = Path.Combine(folder, name, "DcsControl"); Directory.CreateDirectory(Path.Combine(release, "files", "scripts"));
+                    File.WriteAllText(Path.Combine(release, "release-manifest.json"), "{}"); File.WriteAllText(Path.Combine(release, "files", "scripts", "installer.ps1"), "Write-Output 'unpacked: " + name + "'\r\nexit 0\r\n");
+                    var zip = Path.Combine(folder, name + ".zip"); File.Delete(zip); System.IO.Compression.ZipFile.CreateFromDirectory(Path.Combine(folder, name), zip);
+                    // The trailer is 56 bytes, the program a multiple of eight: the ZIP's length decides how many zeros lie before the signature.
+                    using (var file = System.IO.Compression.ZipFile.Open(zip, System.IO.Compression.ZipArchiveMode.Update)) file.Comment = new string('x', 8);
+                    var bytes = new FileInfo(zip).Length; var wanted = (int)((extra - bytes % 8 + 8) % 8);
+                    using (var file = System.IO.Compression.ZipFile.Open(zip, System.IO.Compression.ZipArchiveMode.Update)) file.Comment = new string('x', 8 + wanted);
+                    var package = File.ReadAllBytes(zip); Require(package.Length % 8 == extra, "the fixture's length");
+                    var alone = File.ReadAllBytes(stub); var program = inner ? Header(Sign(alone, 0x11), true) : alone;
+                    byte[] setup = [.. program, .. package, .. System.Security.Cryptography.SHA256.HashData(package), .. BitConverter.GetBytes((ulong)program.Length), .. BitConverter.GetBytes((ulong)package.Length), .. Encoding.ASCII.GetBytes("DCSCSFX1")];
+                    var exe = Path.Combine(folder, name + ".exe"); File.WriteAllBytes(exe, outer ? Sign(setup, 0x22) : setup);
+                    var log = Path.Combine(temp, "DcsControl-Setup.log"); File.Delete(log);
+                    var start = new ProcessStartInfo(exe) { UseShellExecute = false, CreateNoWindow = true }; start.Environment["TMP"] = temp; start.Environment["TEMP"] = temp;
+                    foreach (var argument in new[] { "--quiet", "--no-launch", "--skip-prerequisites", "--destination", destination, "--start-menu", temp, "--desktop", temp, "--uninstall-key", @"HKCU:\" + Uninstall }) start.ArgumentList.Add(argument);
+                    using var process = Process.Start(start)!; if (!process.WaitForExit(120000)) { process.Kill(true); throw new Exception("the setup timed out"); }
+                    var text = File.Exists(log) ? File.ReadAllText(log) : "no setup log";
+                    if (text.Contains("run the setup again")) { Skip("DCS or DCS Control runs on this PC, so the setup stops first"); return; }
+                    Require(process.ExitCode == 0 && text.Contains("unpacked: " + name), name + ": exit " + process.ExitCode + ": " + text);
+                    var uninstaller = File.ReadAllBytes(Path.Combine(destination, "Uninstall DCS Control.exe"));
+                    var expected = inner ? Header(Sign(alone, 0x11), false) : alone;
+                    Require(uninstaller.AsSpan().SequenceEqual(expected), $"{name}: the uninstaller is the program with its own signature or none ({uninstaller.Length} of {expected.Length} bytes)");
+                }
+            }
+            finally { Microsoft.Win32.Registry.CurrentUser.DeleteSubKeyTree(Uninstall, false); }
+        });
         Test("Setup: deleting the settings needs Back to stock first; DCS's updater and server matter only when DCS is restored", () =>
         {
             var setup = File.ReadAllText(Path.Combine(workspace, "native", "setup", "setup.cpp")).Replace("\r\n", "\n");

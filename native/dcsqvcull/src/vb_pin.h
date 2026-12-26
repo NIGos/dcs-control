@@ -45,7 +45,7 @@
 // Cost: per start about 6-7 ms once, in that first draw; per checked VB about 0.5 us, at most kCheckPerDraw in one draw while
 // the world is drawn; every other CreateBuffer one description test. Nothing per draw call.
 // NVAPI is bound on the worker, not while a mission is known to load (MayBind; not known: DCS started with a mission, whose
-// load begins before the payload, 0.5-1.4 s in two starts read 2026-12-16: the loader does not pass that on; R53: NVAPI object creation during a load hung
+// load begins before the payload, 0.5-1.4 s in two starts read 2026-12-16: the loader hands it over, mission_relay.h; R53: NVAPI object creation during a load hung
 // DCS once): at payload start (AtStart, from LoadConfig(true) before its Apply chain), else once world frames move. The
 // parked buffers are not released during a load either (g_releaseOwed). BSOD 2026-12-16: artifacts\bsod-2026-12-16\PIN-FIX.md;
 // one log line per second with creates or checks says what was done and when (ActivityLine).

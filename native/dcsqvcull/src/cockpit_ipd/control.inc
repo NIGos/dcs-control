@@ -341,6 +341,10 @@ void LogStats() {
       u(g_ambCullUndecided), u(g_pickMeas), u(g_pickChanged), u(g_pickNone), g_cullDevEma * 1e3, g_cullDevMax * 1e3,
       static_cast<unsigned long long>(m.early),
       static_cast<unsigned long long>(m.resyncs), u(g_st.offTail));
+  if (g_st.lineFrames.load())
+    Log("cockpit ipd: head-turn compensation: frames with the eye line from the layer %llu, another record's taken before the "
+        "frame %llu, only at view 1 %llu (records behind %d); culling line vs C1 - C0 %.3f deg",
+        u(g_st.lineFrames), u(g_st.linePicked), u(g_st.lineLate), g_lineBehind, g_cullLineEma * 57.29577951308232);
   Log("cockpit ipd: G-buffer execs %llu (cockpit %llu, not HMD %llu, other tag %llu, no identity %llu) passes "
       "gb/fwd %llu/%llu (forward passes %llu, not armed %llu, nested %llu, handed over %llu) uploads %llu patched %llu observed %llu tail %llu "
       "restored %llu; skipped: partialBox %llu sub %llu big %llu unknown %llu selfchk %llu (camera far %llu) no "

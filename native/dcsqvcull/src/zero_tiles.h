@@ -77,7 +77,8 @@ struct Res {
   std::set<int> kinds;
   std::string name;
   int usage = 0, watch = -1;  // clip_watch.h's number of the array, seen since its creation
-  uint32_t unexplained = 0;    // the most tiles in one scan that hold data although no write since the creation was seen
+  bool counted = false;        // that count began afresh at this run's first scan
+  uint32_t unexplained = 0;    // tiles that went from zero to data with no write seen by that watch since the first scan
   std::vector<uint8_t> wrote, since, zeroBefore;  // per tile: written in this run; since the last scan's copies; zero in the last result
   uint32_t writes = 0, clears = 0, clearsZero = 0, depthDraws = 0, uavs = 0, unseen = 0;
   uint32_t frame = ~0u, frameTiles = 0, frameCalls = 0, mostTiles = 0, mostCalls = 0, framesWritten = 0;  // fresh tiles (not written before in this run) and calls a frame
@@ -112,6 +113,7 @@ struct Read {
   uint32_t id = 0;  // the resource; ~0u: hdr
   uint64_t no = 0;  // its place in the order of the copies: results are taken in that order (a newer scan judged first counts writes as unseen)
   std::vector<uint8_t> judge;  // the resource's tiles written between the scan before and this one
+  std::vector<uint8_t> watched;  // clip_watch.h: its tiles written between the first scan and this one
 } g_read[kReadRing];
 uint64_t g_readNo = 0;
 int g_level = 0, g_tier = -1;  // what a tiled lever would have to work with
@@ -316,6 +318,15 @@ inline bool Scan(Ctx* c, uint32_t id, ID3D11Resource* src) {
   c->CopyResource(to->b, g_out);
   to->busy = true, to->id = id, to->no = ++g_readNo;
   to->judge.swap(r.since), r.since.assign(r.tiles, 0);
+  if (r.watch >= 0) {
+    if (!r.counted) {
+      const clipwatch::Before b = clipwatch::Restart(r.watch);
+      r.counted = true;
+      Log("terrain tiles watch: counted from the first scan: #%d, before it %zu of %zu tiles written in %llu writes, gaps %llu", r.watch, b.tiles, b.all,
+          static_cast<unsigned long long>(b.writes), static_cast<unsigned long long>(b.gaps));
+    }
+    to->watched = clipwatch::Written(r.watch);
+  }
   ++g_scans;
   return true;
 }
@@ -332,17 +343,14 @@ inline void Take(const Read& rd, const uint32_t* v) {
   Res& r = g_res[rd.id];
   std::vector<uint32_t> z(r.buffer ? 1 : r.arr, 0);
   r.zeroNow = 0;
-  uint32_t lost = 0;
   for (const Part& p : r.parts)
     for (UINT i = p.first; i < p.first + p.tx * p.ty; ++i)
       if (v[i]) {
-        if (r.scans && r.zeroBefore[i] && !rd.judge[i]) ++r.unseen;
+        if (r.scans && r.zeroBefore[i]) r.unseen += !rd.judge[i], r.unexplained += r.watch >= 0 && !rd.watched[i];
         r.ever[i] = 1, r.zeroBefore[i] = 0;
-        lost += r.watch >= 0 && !clipwatch::Wrote(r.watch, i);
       } else {
         ++z[p.slice], ++r.zeroNow, r.zeroBefore[i] = 1;
       }
-  r.unexplained = (std::max)(r.unexplained, lost);
   if (!r.scans++) r.firstZero = z;
   r.lastZero = z;
 }

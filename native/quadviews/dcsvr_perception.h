@@ -221,7 +221,7 @@ struct GazeSample {
     int64_t time{0};
     bool valid{false};
     bool inSaccade{false};
-    float dir[3]{0.f, 0.f, -1.f};
+    float dir[3]{0.f, 0.f, -1.f};  // after SetEyes the layer turns it into the head DCS draws with: a place on the picture
     bool located{false};
     float eye[2][3]{{0.f, 0.f, -1.f}, {0.f, 0.f, -1.f}};
 
@@ -278,7 +278,8 @@ class GazeHistory {
 // for DCS Control's pupil shift layer, which sits above it and calls it from its own xrLocateViews, after Quad Views
 // has located that display time. Without a gaze Quad Views places the focus views at a fixed spot (the resting gaze
 // plus a per-eye horizontal offset), which a reader of the focus views would take for a real gaze; this says which it
-// is. Returns GazeExport flags; left and right receive the gaze as a unit vector in each eye's view frame (-Z forward).
+// is. Returns GazeExport flags; left and right receive the gaze as a unit vector in each eye's view frame (-Z forward),
+// the frame of the view the runtime gave, not of the one "Fast head-turn compensation" turned for DCS (docs/EDGE_LEAD.md).
 // Quad Views has one combined gaze, so both are the same direction, each expressed in its own (canted) eye's frame.
 // Without a valid gaze they hold straight ahead (0, 0, -1): only the flags decide.
 enum GazeExport : uint32_t {

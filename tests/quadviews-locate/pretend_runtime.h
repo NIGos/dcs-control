@@ -42,6 +42,9 @@ namespace {
     // A display time's views were asked for in both spaces. A layer below Quad Views that keeps the views of each display
     // time (Cheeky's) would take the ones in the head's frame for DCS's.
     bool g_bothSpaces = false;
+    // One more extension the runtime offers, and functions a test answers itself, asked before the ones here (qv_edge_test).
+    const char* g_moreExtension = nullptr;
+    PFN_xrVoidFunction (*g_moreFunctions)(const char* name) = nullptr;
 
     XrVector3f Turn(const XrQuaternionf& q, const XrVector3f& v) {
         const XrVector3f t{2 * (q.y * v.z - q.z * v.y), 2 * (q.z * v.x - q.x * v.z), 2 * (q.x * v.y - q.y * v.x)};
@@ -77,8 +80,12 @@ namespace {
         return XR_SUCCESS;
     }
     XrResult XRAPI_CALL EnumerateExtensions(const char*, uint32_t capacity, uint32_t* count, XrExtensionProperties* extensions) {
-        *count = g_tracker ? 1 : 0;
-        if (g_tracker && capacity) strcpy_s(extensions[0].extensionName, XR_FB_EYE_TRACKING_SOCIAL_EXTENSION_NAME);
+        *count = 0;
+        for (const char* name : {g_tracker ? XR_FB_EYE_TRACKING_SOCIAL_EXTENSION_NAME : nullptr, g_moreExtension}) {
+            if (!name) continue;
+            if (*count < capacity) strcpy_s(extensions[*count].extensionName, name);
+            ++*count;
+        }
         return XR_SUCCESS;
     }
     XrResult XRAPI_CALL GetSystem(XrInstance, const XrSystemGetInfo*, XrSystemId* id) {
@@ -92,6 +99,8 @@ namespace {
         for (auto* next = static_cast<XrBaseOutStructure*>(p->next); next; next = next->next)
             if (next->type == XR_TYPE_SYSTEM_EYE_TRACKING_PROPERTIES_FB)
                 reinterpret_cast<XrSystemEyeTrackingPropertiesFB*>(next)->supportsEyeTracking = g_tracker;
+            else if (next->type == XR_TYPE_SYSTEM_EYE_GAZE_INTERACTION_PROPERTIES_EXT)
+                reinterpret_cast<XrSystemEyeGazeInteractionPropertiesEXT*>(next)->supportsEyeGazeInteraction = XR_TRUE;
         return XR_SUCCESS;
     }
     XrResult XRAPI_CALL EnumerateViews(XrInstance, XrSystemId, XrViewConfigurationType, uint32_t capacity, uint32_t* count,
@@ -168,6 +177,9 @@ namespace {
     XrResult XRAPI_CALL RuntimeProc(XrInstance, const char* name, PFN_xrVoidFunction* function) {
 #define FN(n, f) \
     if (!strcmp(name, n)) return *function = reinterpret_cast<PFN_xrVoidFunction>(f), XR_SUCCESS;
+        if (g_moreFunctions) {
+            if (const PFN_xrVoidFunction more = g_moreFunctions(name)) return *function = more, XR_SUCCESS;
+        }
         FN("xrGetInstanceProperties", GetInstanceProperties)
         FN("xrEnumerateInstanceExtensionProperties", EnumerateExtensions)
         FN("xrGetSystem", GetSystem)

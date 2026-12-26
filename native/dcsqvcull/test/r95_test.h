@@ -77,15 +77,17 @@ void TestContract() {
             d.x[3] == 1536,
         "R95 contract: the writer's packing is the contract's (v0 (0,0), v1 (0,512), v2 (512,0), v3 (1536,0), atlas "
         "2560 x 1024 without an unused texel); no two windows overlap for other capacities either");
-  // An eye without Quad Views is one large view (5424 x 5356 on a Crystal Super); the whole-view window stays at 4096.
+  // An eye without Quad Views is one large view (5424 x 5356 on a Crystal Super) and gets no larger window. A focus view
+  // of that size gets the larger cut window, not a whole one (r64_test.h); one that fits keeps its whole window.
   {
     using namespace cmask::sym;
     Learn big[kViews] = {};
-    big[2].bw = 5424, big[2].bh = 5356, big[3].bw = 4000, big[3].bh = 3900;
-    const Wide w = Wanted(kWhole, 12, big, 1024);
+    big[0].bw = big[1].bw = big[2].bw = 5424, big[0].bh = big[1].bh = big[2].bh = 5356, big[3].bw = 4000, big[3].bh = 3900;
+    const Wide w = Wanted(kWhole, 12, big, 1024), eyes = Wanted(kWhole, 3, big, 1024);
     Check(ViewFits(5424, 5356) && ViewFits(8192, 8192) && !ViewFits(8200, 4000) && !ViewFits(0, 10) &&
-              SigTiles(5424) == 704 && SigTiles(1928) == 256 && w.side == 4000 && w.eyes == 2,
-          "a large eye without Quad Views is covered by the scans; the whole-view window does not grow past 4096 px");
+              SigTiles(5424) == 704 && SigTiles(1928) == 256 && w.side == 4000 && w.eyes == 3 &&
+              eyes.side == 0 && eyes.eyes == 0 && !WholeView(kWhole, 12, 2, big[2], w.side),
+          "a large eye without Quad Views is covered by the scans; it gets no larger window, nor a focus view over 4096 px a whole one");
   }
   // Seqlock and heartbeat on the block.
   Header w{}, r{};

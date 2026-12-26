@@ -7,7 +7,7 @@
       "copies": [
         "native/pupil_shift/perception_shm.h"
       ],
-      "sha256": "E26004131F1ACCB1062FFAA47E9AC3710BA7D704D6489BF22EFC4E0B896D7BAE"
+      "sha256": "9B4019D7803B9EEF14F16DFFEFE05978A50638AA72D49DF48890412B17737BE7"
     },
     {
       "name": "dcsvr_keys.h",
@@ -68,6 +68,15 @@
         "native/dcsqvcull/src/dcsvr_depth_export.h"
       ],
       "sha256": "945479B3DAA54BA2202BC796D51E554918F6D1D9974463710D44D9029CEEFACD"
+    },
+    {
+      "name": "dcsvr_edge_lead.h",
+      "canonical": "native/ofxr/source/include/xrfg/dcsvr_edge_lead.h",
+      "copies": [
+        "native/pupil_shift/dcsvr_edge_lead.h",
+        "native/quadviews/dcsvr_edge_lead.h"
+      ],
+      "sha256": "F65D23E0701FEFC6EE99858BF1F45AAA57CD38CD08B806320C65905E0BD3FB23"
     },
     {
       "name": "dcsvr_frame_contract.h",

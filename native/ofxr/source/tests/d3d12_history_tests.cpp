@@ -5,6 +5,7 @@
 #include <fstream>
 #include <iterator>
 #include "xrfg/d3d12_frame_synthesizer.hpp"
+#include "xrfg/edge_lead.hpp"
 #include "xrfg/smooth_cursor_templates.hpp"
 
 #include <windows.h>
@@ -7233,6 +7234,7 @@ void bench_foveated_layers() {
 // Foveated layers: the quality of generated frames per view against composed,
 // each against the true frame between (XRFG_TEST_FOVEATED_QUALITY=1).
 #include "foveated_quality.inc"
+#include "edge_lead_frames.inc"
 
 // DCS Control (0033): whether a hardware NVIDIA adapter is present (the
 // NVIDIA-only tests need the optical-flow engine).
@@ -7311,6 +7313,10 @@ int main() {
         // the true frame between (tests/foveated_quality.inc).
         if (GetEnvironmentVariableA("XRFG_TEST_FOVEATED_QUALITY", nullptr, 0)) {
             bench_foveated_quality();
+            return 0;
+        }
+        if (GetEnvironmentVariableA("XRFG_TEST_EDGE_LEAD_FRAMES", nullptr, 0)) {
+            edge_lead_frames::run();
             return 0;
         }
         if (GetEnvironmentVariableA("XRFG_TEST_NVIDIA_QUALITY", nullptr, 0)) {

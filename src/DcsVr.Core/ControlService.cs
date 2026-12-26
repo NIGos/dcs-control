@@ -278,8 +278,8 @@ public sealed partial class ControlService(string distributionRoot, string state
                 }
             }
             string? ofxrLayer = null;
-            // OFXR for frame generation, or for the in-headset panel alone (the fork draws it; the upstream package has none).
-            if (profile.FrameGen != FrameGeneration.Off || profile.UsesHeadsetPanel)
+            // OFXR for frame generation, or for the in-headset panel or Fast head-turn compensation alone (the fork does both; the upstream package neither).
+            if (DeploymentPlanner.LoadsOfxr(profile))
             {
                 // OFXR from the djules75 fork (DCS-compatible); see ComponentLocations.
                 ofxrLayer = Path.Combine(DistributionRoot, "components/ofxr/XR_APILAYER_XRFrameBridge_diagnostic.dll");

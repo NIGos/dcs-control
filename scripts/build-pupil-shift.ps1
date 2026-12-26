@@ -32,6 +32,9 @@ $testSources = @((Join-Path $workspaceRoot 'native/pupil_shift'))  # its CMakeLi
 # The layer chain test (GitHub #43) runs against the Quad Views DLL this checkout built: a new one runs the tests again.
 $quadViewsDll = Join-Path $workspaceRoot 'external/quadviews/bin/x64/Release/XR_APILAYER_MBUCCHIA_quad_views_foveated.dll'
 if (Test-Path -LiteralPath $quadViewsDll) { $testSources += $quadViewsDll }
+# The Fast head-turn compensation chain test (edge_chain) runs against that one and the OFXR DLL this checkout built.
+$ofxrDll = Join-Path $workspaceRoot 'artifacts/native/ofxr-djules75/XR_APILAYER_XRFrameBridge_diagnostic.dll'
+if (Test-Path -LiteralPath $ofxrDll) { $testSources += $ofxrDll }
 $testFingerprint = Get-NativeTestFingerprint $build $testSources -NoDcs -Machine
 if (-not (Test-NativeTestsCurrent $build $testFingerprint)) {
     Clear-NativeTestsPassed $build
