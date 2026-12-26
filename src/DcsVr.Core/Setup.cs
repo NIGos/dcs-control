@@ -111,7 +111,7 @@ public static class Readiness
             Add("layers-changed", inventory.DcsRunning ? CheckState.Warning : CheckState.Manual, "OpenXR layers changed", layersChanged);
         // Other programs' layers by name (OtherLayers): known harmless ones get a short line, OpenXR Toolkit and motion
         // compensation their own, any other the general warning. None is turned off here.
-        var foreign = inventory.Layers.Where(l => l.Enabled && !GazeBridge.IsManaged(l, profile) && !VectorXr.Is(l)
+        var foreign = inventory.Layers.Where(l => l.Enabled && !GazeBridge.IsManaged(l, profile) && !GazeBridge.IsGazeLayer(l) && !VectorXr.Is(l)
             && !(handsMoved && string.Equals(l.Name, HandTrackingLayer.LayerName, StringComparison.OrdinalIgnoreCase))).ToArray();
         checks.AddRange(OtherLayers.Checks(profile, foreign, OtherLayers.QuadViewsInDcs(profile, inventory, service.PerceptionLayerPresent)));
         var manifest = HeadsetRoute.Manifest(profile, inventory);
