@@ -204,9 +204,21 @@ public static partial class Diagnostics
 
     /// <summary>The applied profile against the logs of the last DCS start, one row per part. Every input is optional:
     /// a part without its log says so.</summary>
+    /// <param name="appliedAt">When the profile was applied. After the DCS start the flight never had it: a row says so and
+    /// no difference counts as a mismatch.</param>
     /// <param name="panelLayer">Whether dcs.log lists the headset panel's layer (<see cref="PanelLayerListed"/>).</param>
     public static IReadOnlyList<RanRow> ConfiguredVsRan(VrProfile? applied, FlightSummary? flight, EngineStatus? engine, PupilShiftStatus? pupil,
-        QuadViewsRun? quadViews, LaunchEvidence? launch, string? appliedAppVersion = null, bool? panelLayer = null)
+        QuadViewsRun? quadViews, LaunchEvidence? launch, string? appliedAppVersion = null, bool? panelLayer = null, DateTimeOffset? appliedAt = null)
+    {
+        var rows = RanRows(applied, flight, engine, pupil, quadViews, launch, appliedAppVersion, panelLayer);
+        if (applied is null || appliedAt is not { } at || (flight?.Start ?? launch?.SessionStart) is not { } began || at <= began) return rows;
+        var time = LogClock.Minutes(at.LocalDateTime);
+        // The files installed now are no matter of that flight: their row stays as it is.
+        return [new("Settings", $"applied {time}, after this DCS start", "not used yet: they start with the next DCS start", false) { Set = "Applied " + time + ", after this start", Said = "Not used yet: they start with the next launch" },
+            .. rows.Select(r => r.Part == "Installed files" ? r : r with { Mismatch = false })];
+    }
+    private static List<RanRow> RanRows(VrProfile? applied, FlightSummary? flight, EngineStatus? engine, PupilShiftStatus? pupil,
+        QuadViewsRun? quadViews, LaunchEvidence? launch, string? appliedAppVersion, bool? panelLayer)
     {
         var rows = new List<RanRow>();
         var p = applied?.ForLaunch();

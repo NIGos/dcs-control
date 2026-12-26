@@ -605,6 +605,19 @@ static class FlightLogTests
             var offRow = Diagnostics.ConfiguredVsRan(profile with { DlssImprovements = false }, null, null, null, null, null).Single(r => r.Part == "DLSS improvements");
             Require(offRow is { Configured: "off", Mismatch: false }, offRow.ToString());
         });
+        Test("Configured vs ran: settings applied after the flight are named, and none of them counts as not having run", () =>
+        {
+            var start = new DateTimeOffset(2026, 12, 1, 10, 0, 0, TimeSpan.Zero);
+            var profile = ProfilePresets.All[1] with { QuadViews = QuadProvider.QuadViewsFoveated, QuadViewsLayerDirectory = null, FrameGen = FrameGeneration.Nvidia, DiagnosticRecorder = true, NeuralRendering = true, HeadsetPanel = true, Desktop = false };
+            var flight = new FlightSummary(start, start.AddMinutes(30), true, 1, null, null, null, null, null, null);
+            IReadOnlyList<RanRow> Rows(DateTimeOffset? appliedAt, string? installed = null) => Diagnostics.ConfiguredVsRan(profile, flight, null, null, new QuadViewsRun("no-log", null, null, null, null), new LaunchEvidence("launch-dcs", start, start), installed, panelLayer: false, appliedAt: appliedAt);
+            var before = Rows(start.AddMinutes(-1)); var after = Rows(start.AddMinutes(40));
+            Require(before.Where(r => r.Mismatch).Select(r => r.Part).ToArray() is var marked && new[] { "Quad Views", "Frame generation (OFXR)", "Headset panel", "DLSS 5 / Foveated SR (Cheeky)" }.All(marked.Contains), "applied before: " + string.Join(", ", marked));
+            Require(before.SequenceEqual(Rows(null)) && !before.Any(r => r.Part == "Settings"), "without the time, or applied before, the rows as they were");
+            Require(after.All(r => !r.Mismatch) && after[0].Part == "Settings" && after[0].Configured.Contains("after this DCS start", StringComparison.Ordinal) && after.Skip(1).Select(r => (r.Part, r.Configured, r.Ran)).SequenceEqual(before.Select(r => (r.Part, r.Configured, r.Ran))), "applied after: " + string.Join(" | ", after));
+            Require(Rows(start.AddMinutes(40), "0.7.5-preview").Single(r => r.Mismatch).Part == "Installed files", "an older version's files are still named");
+            Require(SourceOf("DcsVr.App", "WebBridge").Contains("Diagnostics.PanelLayerListed(sources.DcsLog), applied?.Journal.CreatedAt)", StringComparison.Ordinal), "the page and the package give the time");
+        });
         Test("Configured vs ran after Launch in 2D: the VR layers were not expected to run, nothing else changes", () =>
         {
             var zone = TimeZoneInfo.CreateCustomTimeZone("test+1", TimeSpan.FromHours(1), "test+1", "test+1");
