@@ -7,8 +7,8 @@
 // Why any list may take any buffer: a list writes each of its buffers (UpdateSubresource, the whole buffer) before the
 // draws that read it, and the lists run one after another on the immediate context. So a buffer another list used, run
 // already or not, holds this list's bytes when this list reads it. (One worker's lists of one job always shared theirs.)
-// A worker still keeps what its last job used, and what goes back is taken again last: a buffer is written about once a
-// frame, as before.
+// So a worker gives all of its buffers back after each job, its lists run or not. What goes back is taken again last: a
+// buffer is written about once a frame, or less often.
 //
 // How many, so that no list has to make one (CreateBuffer: about 5 us, and threads that make them at once wait for each
 // other):
@@ -163,6 +163,8 @@ class PlainBuffers {
     toppingUp_ = false;
     return n;
   }
+  // No more tries after jobs, for good: TopUp faulted. False: so it was already.
+  bool StopTopUps() { return !failed_.exchange(true); }
 
   UINT Ready() {  // without a CreateBuffer in a list
     AcquireSRWLockShared(&lock_);
@@ -171,6 +173,7 @@ class PlainBuffers {
     return n;
   }
   UINT Made() const { return made_.load(); }
+  UINT Wanted() const { return target_.load(); }  // TopUp makes them until so many are there
   UINT MadeInLists() const { return madeInLists_.load(); }
 
   // The buffers there are now, over every device.

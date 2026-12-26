@@ -1047,6 +1047,7 @@ struct SmallCreates {
   inline static Fn orig = nullptr;
   inline static Pool* pools[2] = {};
   inline static std::atomic<int> inJob{0}, afterJob{0}, elsewhere{0};
+  inline static std::atomic<bool> faultAfterJob{false};  // a call after a job raises an exception (a driver's fault)
   void** slot;
   static void Write(void** at, void* v) {
     DWORD old = 0;
@@ -1061,6 +1062,7 @@ struct SmallCreates {
         for (int w = 0; p && w < p->Workers(); ++w)
           if (GetThreadId(p->At(w).thread) == GetCurrentThreadId()) n = p->Status(w) == kRunning ? &inJob : &afterJob;
       ++*n;
+      if (n == &afterJob && faultAfterJob) RaiseException(0xE0000092, 0, 0, nullptr);
     }
     return orig(d, b, i, o);
   }
@@ -1070,10 +1072,28 @@ struct SmallCreates {
     orig = reinterpret_cast<Fn>(*slot);
     Write(slot, reinterpret_cast<void*>(&Hook));
   }
-  ~SmallCreates() { Write(slot, reinterpret_cast<void*>(orig)), pools[0] = pools[1] = nullptr; }
+  ~SmallCreates() { Write(slot, reinterpret_cast<void*>(orig)), pools[0] = pools[1] = nullptr, faultAfterJob = false; }
   static void Zero() { inJob = afterJob = elsewhere = 0; }
 };
 bool NoJob(Worker&, void*) { return true; }
+// A test's look at a device's stock, one user more while it lives.
+struct StockView {
+  PlainBuffers* const p;
+  explicit StockView(ID3D11Device* dev) : p(PlainBuffers::Open(dev)) {}
+  ~StockView() {
+    if (p) p->Close();
+  }
+  bool AllBack() const { return p && p->Ready() == p->Made(); }
+  // ... and as many as wanted: with no job at work nothing is being made, whatever the PC is busy with.
+  bool AtRest() const { return AllBack() && p->Made() >= p->Wanted(); }
+};
+// Until `ok()` holds, however busy the PC is; false after kLongWaitMs.
+template <class Ok>
+bool WaitFor(const Ok& ok) {
+  for (const ULONGLONG t0 = GetTickCount64(); !ok(); Sleep(1))
+    if (GetTickCount64() - t0 > kLongWaitMs) return false;
+  return true;
+}
 
 // Both recorders' pools on one device, WARP (emulated lists) or the real card (the same ring mode on its own lists).
 void RunSharedBuffers(bool hw) {
@@ -1115,7 +1135,7 @@ void RunSharedBuffers(bool hw) {
     Clear(s, 0);
     return p.ExecuteAll(s.imm) == 1 && Diff(Read(s, 0), ref) == 0;
   };
-  // Two jobs without draws: when the second has run, what follows the first is done and the worker holds no buffer.
+  // Two jobs without draws: when the second has run, what follows the first is done (and what follows a list before them).
   auto settle = [&](Pool& p, int w) {
     bool ok = true;
     for (int i = 0; i < 2; ++i) {
@@ -1143,6 +1163,45 @@ void RunSharedBuffers(bool hw) {
           "a pool's start line says how many were made, and DCS's video memory before and after");
     ok = run(a, 3, 0, 700, ref700) && run(b, 12, 0, kDraws, refAll);
     check(ok && n.inJob == 0, "lists of 700 and 2000 draws, one worker each: bit for bit, no buffer made inside them");
+    {
+      // A busy flight: the long list is another worker's each time, and most workers have none for a while.
+      const StockView stock(s.dev);
+      bool back = WaitFor([&] { return stock.AllBack(); });
+      const struct { int draws; const std::vector<uint32_t>& ref; } lists[] = {
+          {2000, refAll}, {1700, ref1700}, {1000, ref1000}, {2000, refAll}, {480, ref480}, {1700, ref1700}, {2000, refAll}, {700, ref700}};
+      ok = true;
+      for (int i = 0; i < 16; ++i) {
+        ok = run(*pools[i & 1], (i * 3) & 15, 0, lists[i & 7].draws, lists[i & 7].ref) && ok;
+        back = back && WaitFor([&] { return stock.AllBack(); });  // not once more after the first time in vain
+      }
+      check(back, "after a job its worker holds no buffer: all are back in the stock");
+      check(ok && n.inJob == 0 && n.afterJob == 0 && PlainBuffers::Total() == 2 * 16 * 256,
+            "16 uneven lists, each on another worker: bit for bit, none made, the stock stays at 8192");
+      size_t bad = 0;
+      for (int f = 0; ok && f < 6; ++f) {  // whole frames: the draws cut at random into 32 lists, side by side
+        int cut[33] = {0};
+        for (int k = 1; k < 32; ++k) cut[k] = static_cast<int>(Rnd(0, kDraws));
+        cut[32] = kDraws;
+        std::sort(cut, cut + 33);
+        JobArgs args[32];
+        for (int k = 0; k < 32; ++k) {
+          args[k] = {&s, cut[k], cut[k + 1], true};
+          ok = pools[k & 1]->Submit(k >> 1, &RecordJob, &args[k], &ps) && ok;
+        }
+        ok = a.Wait(kLongWaitMs) && b.Wait(kLongWaitMs) && ok;
+        Clear(s, 0);
+        for (int k = 0; k < 32; ++k) {
+          ID3D11CommandList* l = pools[k & 1]->TakeList(k >> 1);
+          ok = ok && l;
+          if (l) s.imm->ExecuteCommandList(l, TRUE);
+          Rel(l);
+        }
+        bad += Diff(Read(s, 0), refAll);
+      }
+      check(ok && bad == 0 && n.inJob == 0 && n.afterJob == 0 && PlainBuffers::Total() == 2 * 16 * 256,
+            "6 frames of 32 uneven lists: bit for bit, none made, the stock stays at 8192");
+      printf("     uneven lists: %d made inside lists, %d after jobs, %u there now\n", n.inJob.load(), n.afterJob.load(), PlainBuffers::Total());
+    }
     ok = a.Stop() && b.Stop();
     SettleGpu(s.dev, s.imm);
     check(ok && PlainBuffers::Total() == 0 && RefCount(s.dev) == refs0, "all given back when both pools stop");
@@ -1157,10 +1216,14 @@ void RunSharedBuffers(bool hw) {
     pc.cb.plainReserve = 64;
     pc.name = "small buffers test";
     bool ok = a.Start(s.dev, pc) && b.Start(s.dev, pc);
-    ok = run(a, 0, 0, 480, ref480) && settle(a, 0) && ok;
+    const StockView stock(s.dev);
+    ok = run(a, 0, 0, 480, ref480) && ok;
+    // No next job before they are there: it would end the top-up, at once on a busy PC.
+    const int perJob = static_cast<int>(PlainBuffers::kPerJob);
+    const bool topped = WaitFor([&] { return n.afterJob >= perJob; });
+    ok = settle(a, 0) && ok;
     check(ok && n.inJob == 0, "one worker's list takes what the others leave (480 draws, 64 per worker): none made inside it");
-    check(n.afterJob > 0 && n.afterJob <= 3 * static_cast<int>(PlainBuffers::kPerJob),
-          "a stock that runs low is topped up after the jobs, a few at a time");
+    check(topped && n.afterJob <= 3 * perJob, "a stock that runs low is topped up after the jobs, a few at a time");
     // Two lists with the same buffers, both recorded before either runs.
     JobArgs l1{&s, 0, 500, true}, l2{&s, 500, 1000, true};
     ok = record(a, 1, &l1);
@@ -1181,14 +1244,16 @@ void RunSharedBuffers(bool hw) {
     check(ok && demand > 0, "a list longer than the stock makes the rest itself: bit for bit");
     ok = run(b, 3, 0, 700, ref700) && settle(b, 3);
     check(ok && n.inJob == demand, "the next list as long makes none, whichever worker of whichever recorder records it");
-    // Jobs until the stock has not grown for a round of every worker (a worker with a next job makes none).
+    // Jobs until the stock is at rest (a worker with a next job makes none), then a round of every worker more.
+    auto round = [&] {
+      for (int i = 0; ok && i < 8; ++i) ok = settle(*pools[i & 1], i >> 1), Sleep(1);
+    };
     auto grow = [&] {
-      UINT was = 0;
-      for (int k = 0; ok && k < 4000 && was != PlainBuffers::Total(); ++k) {
-        was = PlainBuffers::Total();
-        for (int i = 0; ok && i < 8; ++i) ok = settle(*pools[i & 1], i >> 1), Sleep(1);
-      }
-      return PlainBuffers::Total();
+      ok = WaitFor([&] { return !ok || stock.AtRest() || (round(), false); }) && ok;
+      const UINT there = PlainBuffers::Total();
+      round();
+      ok = ok && PlainBuffers::Total() == there;
+      return there;
     };
     const UINT total = grow();
     printf("     a stock of 512: %d made inside lists, %d after jobs, %u there now\n", n.inJob.load(), n.afterJob.load(), total);
@@ -1230,14 +1295,39 @@ void RunSharedBuffers(bool hw) {
       bad += Diff(Read(s, 0), refAll);
     }
     check(ok && frames == 12 && bad == 0, "12 frames of eight lists cut at random, both pools at work: bit for bit");
-    // One pool stops while the other keeps on.
-    for (int w = 0; ok && w < 4; ++w) ok = settle(b, w);
+    // One pool stops while the other keeps on (at rest: a buffer b's last job is still adding would count).
+    grow();
     ok = a.Stop() && ok;
     check(ok && PlainBuffers::Total() == 4 * 64 && run(b, 0, 0, 700, ref700), "a pool that stops gives its share back; the other goes on");
     ok = b.Stop();
+    check(ok && PlainBuffers::Total() == 0, "after both stops every buffer is gone");
+  }
+  {  // A driver that faults in what follows a job.
+    SmallCreates n(s.dev, &a, &b);
+    PoolConfig pc;
+    pc.workers = 2;
+    pc.cb.mode = CbMode::kUpdatePlain;
+    pc.cb.plainReserve = 256;
+    pc.name = "small buffers test";
+    bool ok = a.Start(s.dev, pc);
+    n.faultAfterJob = true;
+    StartReportCapture();
+    g_reportThread = GetThreadId(a.At(0).thread);  // the worker's own line
+    ok = run(a, 0, 0, 480, ref480) && ok;
+    ok = WaitFor([&] { return n.afterJob > 0; }) && ok;
+    ok = settle(a, 0) && ok;
+    for (int i = 0; i < 6; ++i) ok = run(a, i & 1, 0, i & 2 ? 480 : 700, i & 2 ? ref480 : ref700) && settle(a, i & 1) && ok;
+    const std::string log = StopReportCapture();
+    const size_t line = log.find("exception 0xe0000092");
+    check(ok && !a.Disabled() && n.afterJob == 1, "a fault after a job: the pool records on, bit for bit, and nothing is made after a job again");
+    check(line != std::string::npos && log.find("exception 0xe0000092", line + 1) == std::string::npos &&
+              log.find("small constant buffers") != std::string::npos,
+          "... and the log has the reason, once");
+    printf("%s", log.c_str());
+    ok = a.Stop();
     Release(ps);
     SettleGpu(s.dev, s.imm);
-    check(ok && PlainBuffers::Total() == 0 && RefCount(s.dev) == refs0, "after both stops every buffer and device reference is gone");
+    check(ok && PlainBuffers::Total() == 0 && RefCount(s.dev) == refs0, "after the stops every buffer and device reference is gone");
   }
   s.imm->ClearState();
   Destroy(s);

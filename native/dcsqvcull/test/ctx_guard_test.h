@@ -1109,6 +1109,134 @@ void WaterBlocks(void* p) {
     d3ds::EntryFromD3d11(r.c, r.s[4].slot);
   }
 }
+// A mod that keeps its hooks in DCS's context table: from inside its own hook of OMSetRenderTargets, so at every target change, and at every present it
+// hooks each of its slots again that does not show its hook, and takes what it finds there as the original. Ours over it is such a find: from then on each
+// has the other as its original. Its functions are C++ in this image, but the table gets jumps to them from outside it: another program's to the module.
+struct Rehooker {
+  static constexpr int kN = 3;
+  inline static const char* const kNames[kN] = {"OMSetRenderTargets", "PSSetShaderResources", "PSSetShader"};
+  inline static void** vt = nullptr;
+  inline static int slot[kN] = {}, runs[kN] = {}, taken = 0;  // taken: hooks of the module's taken as an original
+  inline static void *entry[kN] = {}, *orig[kN] = {};
+  inline static bool early = false;       // hooks again before its call goes on, not after
+  inline static uintptr_t deepest = 0;    // the lowest stack address any of its hooks ran at
+  static void Install() {
+    for (int k = 0; k < kN; ++k) {
+      if (vt[slot[k]] == entry[k]) continue;
+      orig[k] = vt[slot[k]];
+      taken += d3ds::InPayload(orig[k]);
+      d3ds::WriteTablePointer(&vt[slot[k]], entry[k]);
+    }
+  }
+  static void Ran(int k) {
+    ++runs[k];
+    const uintptr_t here = reinterpret_cast<uintptr_t>(_AddressOfReturnAddress());
+    if (here < deepest) deepest = here;
+  }
+  static void STDMETHODCALLTYPE Om(ID3D11DeviceContext* c, UINT n, ID3D11RenderTargetView* const* r, ID3D11DepthStencilView* d) {
+    Ran(0);
+    if (early) Install();
+    reinterpret_cast<decltype(&Om)>(orig[0])(c, n, r, d);
+    if (!early) Install();
+  }
+  static void STDMETHODCALLTYPE Srv(ID3D11DeviceContext* c, UINT s, UINT n, ID3D11ShaderResourceView* const* v) {
+    Ran(1);
+    reinterpret_cast<decltype(&Srv)>(orig[1])(c, s, n, v);
+  }
+  static void STDMETHODCALLTYPE Ps(ID3D11DeviceContext* c, ID3D11PixelShader* s, ID3D11ClassInstance* const* i, UINT n) {
+    Ran(2);
+    reinterpret_cast<decltype(&Ps)>(orig[2])(c, s, i, n);
+  }
+  static void Make(uint8_t* at) {  // jmp [rip+0]; the function's address
+    static const uint8_t jmp[6] = {0xFF, 0x25, 0, 0, 0, 0};
+    void* const to[kN] = {reinterpret_cast<void*>(&Om), reinterpret_cast<void*>(&Srv), reinterpret_cast<void*>(&Ps)};
+    for (int k = 0; k < kN; ++k, at += 16) memcpy(at, jmp, sizeof(jmp)), memcpy(at + 6, &to[k], 8), entry[k] = at, slot[k] = DcsQv_ContextSlot(kNames[k]);
+  }
+};
+struct RehookRig {
+  PassRig* r = nullptr;
+  ID3D11RenderTargetView* rtv[2] = {};
+  ID3D11ShaderResourceView* srv[2] = {};
+  ID3D11PixelShader* ps[2] = {};
+  sf::Ctx* c1 = nullptr;
+  ID3DDeviceContextState* st = nullptr;
+  bool first = false;  // the mod was there before our first pass
+  bool ok = false;     // every pass armed, every binding the one just set
+  int frames = 0, most = 0;
+  uint64_t draws = 0, drawn = 0;
+  size_t stack = 0;
+};
+// Frames as DCS makes them with the overlay arm: four views, each a pass of two targets with their shader, texture and draw, a target change between two
+// passes; now and then d3d11 writes its table again (a middleware's state swap) before the mod's present.
+void RehookFrames(void* p) {
+  auto& x = *static_cast<RehookRig*>(p);
+  namespace fd = fixdepth;
+  ID3D11DeviceContext* const c = x.r->c;
+  void** const vt = x.r->Vt();
+  ptiming::g_topTid = GetCurrentThreadId();
+  Rehooker::vt = vt, Rehooker::taken = 0;
+  x.ok = true;
+  const auto target = [&](int k) {
+    memset(Rehooker::runs, 0, sizeof(Rehooker::runs));
+    const uintptr_t here = Rehooker::deepest = reinterpret_cast<uintptr_t>(_AddressOfReturnAddress());
+    c->OMSetRenderTargets(1, &x.rtv[k], nullptr);
+    ID3D11RenderTargetView* t = nullptr;
+    c->OMGetRenderTargets(1, &t, nullptr);
+    if (t) t->Release();
+    if (vt[sf::g_slot[sf::kPS]] != sf::kHooks[sf::kPS]) sf::Lost();  // the filter's next site finds it so
+    c->PSSetShader(x.ps[k], nullptr, 0);
+    ID3D11PixelShader* s = nullptr;
+    c->PSGetShader(&s, nullptr, nullptr);
+    if (s) s->Release();
+    c->PSSetShaderResources(0, 1, &x.srv[k]);
+    ID3D11ShaderResourceView* v = nullptr;
+    c->PSGetShaderResources(0, 1, &v);
+    if (v) v->Release();
+    c->Draw(3, 0);
+    ++x.draws;
+    if (t != x.rtv[k] || s != x.ps[k] || v != x.srv[k]) {
+      if (x.ok) printf("     frame %d target %d: target %d shader %d texture %d\n", x.frames, k, t == x.rtv[k], s == x.ps[k], v == x.srv[k]);
+      x.ok = false;
+    }
+    for (int n : Rehooker::runs) x.most = (std::max)(x.most, n);
+    x.stack = (std::max)(x.stack, static_cast<size_t>(here - Rehooker::deepest));
+  };
+  const auto frame = [&](bool swap) {
+    c->ClearState();
+    c->VSSetShader(x.r->vs, nullptr, 0);
+    c->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    const D3D11_VIEWPORT vp{0, 0, 8, 8, 0, 1};
+    c->RSSetViewports(1, &vp);
+    c->Begin(x.r->stats);
+    for (int view = 0; view < 4; ++view) {
+      if (!fd::ArmOm(true)) x.ok = false;
+      fd::ArmDraws();
+      if (!fd::g_drawArmed) x.ok = false;
+      if (view & 1) fd::ArmTpExtendedD3d11Only(vt);  // as the colour pass's arm
+      target(0), target(1);
+      fd::DisarmOm();
+      target(view & 1);
+    }
+    c->End(x.r->stats);
+    D3D11_QUERY_DATA_PIPELINE_STATISTICS n{};
+    for (int i = 0; i < 30000 && c->GetData(x.r->stats, &n, sizeof(n), 0) == S_FALSE; ++i) Sleep(1);
+    x.drawn += n.IAVertices;
+    if (swap) {
+      ID3DDeviceContextState* was = nullptr;
+      x.c1->SwapDeviceContextState(x.st, &was);
+      x.c1->SwapDeviceContextState(was, nullptr);
+      if (was) was->Release();
+    }
+    ++x.frames;
+  };
+  PassForget();
+  if (x.first) Rehooker::Install();
+  if (!sf::HookTable()) x.ok = false;
+  if (!x.first) frame(false);
+  for (int f = 0; f < 40; ++f) Rehooker::Install(), frame(f % 4 == 3);
+  sf::UnhookTable();
+  d3ds::HaveTableWritten(c, true);  // d3d11's table again, the mod is gone
+}
 void InPassForeignTests() {
   namespace fd = fixdepth;
   PassRig r;
@@ -1159,9 +1287,56 @@ void InPassForeignTests() {
   Check(!cyc && r.ok, "#62: another program's hook goes in over the in-pass arms' and stays: every call reaches d3d11 once, in and between the passes");
   Check(r.goOn, "#62: ... and the in-pass hooks go on");
   Check(r.ends, "#62: ... but where d3d11's own entry is nowhere to be had: the calls end, the in-pass hooks stay out");
+  fd::g_cycleLatched = false;
+  if (cyc) return;  // the thread and what it held are lost
+
+  RehookRig x;
+  x.r = &r;
+  for (int k = 0; k < 2; ++k) {
+    td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+    ID3D11Texture2D* tex[2] = {};
+    if (SUCCEEDED(r.dev->CreateTexture2D(&td, nullptr, &tex[0]))) r.dev->CreateRenderTargetView(tex[0], nullptr, &x.rtv[k]), tex[0]->Release();
+    if (SUCCEEDED(r.dev->CreateTexture2D(&td, nullptr, &tex[1]))) r.dev->CreateShaderResourceView(tex[1], nullptr, &x.srv[k]), tex[1]->Release();
+    const char* const psrc = k ? "float4 main() : SV_Target { return 1; }" : "float4 main() : SV_Target { return 0; }";
+    if (compile && SUCCEEDED(compile(psrc, strlen(psrc), nullptr, nullptr, nullptr, "main", "ps_5_0", 0, 0, &code, nullptr)))
+      r.dev->CreatePixelShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, &x.ps[k]), code->Release();
+  }
+  r.c->QueryInterface(__uuidof(ID3D11DeviceContext1), reinterpret_cast<void**>(&x.c1));
+  ID3D11Device1* d1 = nullptr;
+  if (SUCCEEDED(r.dev->QueryInterface(__uuidof(ID3D11Device1), reinterpret_cast<void**>(&d1))))
+    d1->CreateDeviceContextState(0, &fl, 1, D3D11_SDK_VERSION, __uuidof(ID3D11Device1), nullptr, &x.st), d1->Release();
+  const bool made = x.rtv[0] && x.rtv[1] && x.srv[0] && x.srv[1] && x.ps[0] && x.ps[1] && x.c1 && x.st;
+  Check(made, "#62 a mod that hooks again at every target change: test objects");
+  if (made) {
+    sf::Ctx* const sfCtxWas = sf::g_ctx.load();
+    const uint32_t activeWas = sf::g_active;
+    const uint64_t omLostWas = fd::fdexport::g_omLost.load(), breaksWas = fd::g_cycleBreaks.load();
+    ResetGuard();
+    for (int i = 0; i < sf::kHookCount; ++i) sf::g_slot[i] = DcsQv_ContextSlot(sf::kSlotNames[i]);
+    sf::g_ctx = x.c1, sf::g_active = sf::kDefaultOps;
+    Rehooker::Make(stubs + 64 * kStubs);
+    for (int run = 0; run < 4 && !cyc; ++run) {
+      x.first = run & 1, Rehooker::early = run >= 2;
+      x.ok = false, x.frames = x.most = 0, x.draws = x.drawn = 0, x.stack = 0;
+      cyc = sftest::R48Cycles(&RehookFrames, &x);
+      const std::string who = std::string("#62 a mod that hooks again at every target change, ") + (Rehooker::early ? "before" : "after") +
+                              " its own call, there " + (x.first ? "first" : "after our first passes") + ": ";
+      printf("     %d frames, %d of our hooks taken as its original, at most %d runs of a hook of its own for a call, %zu bytes of stack\n", x.frames, Rehooker::taken, x.most, x.stack);
+      Check(!cyc && x.ok && Rehooker::taken > 0 && x.frames == (x.first ? 40 : 41), (who + "every pass armed, every binding right").c_str());
+      Check(!cyc && x.draws && x.drawn == 3 * x.draws, (who + "every draw reached d3d11 once").c_str());
+      Check(!cyc && x.stack < 16 * 1024 && !fd::g_cycleLatched.load() && fd::g_cycleBreaks.load() == breaksWas, (who + "little stack used, no call cut off").c_str());
+    }
+    if (!cyc) ResetGuard();
+    sf::g_ctx = sfCtxWas, sf::g_active = activeWas;
+    fd::fdexport::g_omLost = omLostWas;
+  }
   fd::g_s.dev = devWas, fd::g_s.ctx = ctxWas, fd::g_s.ctx1 = ctx1Was;
   fd::g_cycleLatched = false, fd::g_fault = faultWas;
-  if (cyc) return;  // the thread and what it held are lost
+  if (cyc) return;
+  r.c->ClearState();
+  IUnknown* const own[] = {x.rtv[0], x.rtv[1], x.srv[0], x.srv[1], x.ps[0], x.ps[1], x.c1, x.st};
+  for (IUnknown* o : own)
+    if (o) o->Release();
 
   ID3D11Device* const instWas = shadowinst::g_device;
   bool (*const standsWas)() = ptiming::g_classStands;

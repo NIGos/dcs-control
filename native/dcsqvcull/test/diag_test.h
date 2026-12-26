@@ -598,7 +598,20 @@ void ItemsViewMap() {
   const bool wrong = q7.Learn(cut, wn, 4) && !narrow(1628, 1628, 1452, 1452, 10, true, q7) && q7.Learn(cut, wn, 4) && q7.Lookup(pL) == 2;
   const int back = narrow(1628, 1628, 1452, 1452, 200, true, q7);
   const bool righted = back > 10 && !q7.Learn(cut, wn, 4) && q7.Lookup(pL) == 0 && q7.Lookup(fR) == 3 && q7.learns == 2;
+  // The same with a cut frame now and then, many in all: they never make the wrong order final. Nor do they turn a wide one round.
+  ViewMap q8, q9;
+  bool stays = q9.Learn(f1, whole, 4);
+  q8.Learn(cut, wn, 4);
+  for (int i = 0; i < 50; ++i) {
+    narrow(1628, 1628, 1452, 1452, 9, true, q8);
+    ++g_quadFrame, q8.Learn(cut, wn, 4);
+    for (int k = 0; k < 9; ++k) ++g_quadFrame, stays = !q9.Learn(cut, wc, 4) && stays;
+    ++g_quadFrame, stays = q9.Learn(f1, whole, 4) && stays;
+  }
+  const bool contested = narrow(1628, 1628, 1452, 1452, 200, true, q8) > 0 && q8.Lookup(pL) == 0 && q8.Lookup(fR) == 3;
+  stays = stays && q9.learns == 1 && q9.Lookup(pL) == 0 && q9.Lookup(fR) == 3;
   g_quadFrame = quad0;
+  Check(contested && stays, "diag: B1 views by depth texture identity: cut frames now and then, many in all, make no wrong order final and turn no right one round");
   Check(at > 10 && roles && uneven && refused && stereo && few && kept,
         "diag: B1 views by depth texture identity: focus views narrower than the periphery are learnt after some Quad Views "
         "frames in the same order; four equal widths and stereo are not, and a frame cut between its views changes nothing");

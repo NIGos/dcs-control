@@ -64,7 +64,7 @@ struct ViewMap {
   const void* tex[4] = {};
   uint32_t w[4] = {};
   bool learnt = false;
-  int agreed = 0;  // frames that showed the learnt order again: kNarrowFrames of them make it final
+  int agreed = 0;  // frames that showed the learnt order again, none its pairs exchanged between them: kNarrowFrames make it final
   uint64_t learns = 0;
   // the textures of a frame that proves nothing alone, the frames that showed them in this order, and g_quadFrame at the
   // last of them
@@ -105,6 +105,7 @@ struct ViewMap {
     const bool exchanged = Exchanged(t, wd);
     if (exchanged && agreed == kNarrowFrames) return false;
     if (shape < 0 || exchanged) {
+      if (exchanged) agreed = 0;
       const uint64_t quad = g_quadFrame.load(std::memory_order_relaxed);
       if (!std::equal(t, t + 4, next)) std::copy(t, t + 4, next), nextSeen = 0;
       else if (quad != nextQuad) ++nextSeen;
