@@ -27,6 +27,8 @@ public static class OtherLayers
         ("OpenKneeboard", "OpenKneeboard"),
         ("OBSMirror", "OBS Mirror"),
         ("HandTrackedCockpitClicking", "Hand Tracked Cockpit Clicking"),
+        // Registered by Virtual Desktop Streamer itself: part of the headset's software, not an add-on of the pilot's.
+        ("VIRTUALDESKTOP_oculus_compatibility", "Virtual Desktop"),
     ];
 
     /// <summary>OpenXR Toolkit's layer name (its manifest XR_APILAYER_MBUCCHIA_toolkit.json).</summary>
