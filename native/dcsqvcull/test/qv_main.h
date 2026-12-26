@@ -111,6 +111,13 @@ int Run(int argc, char** argv, const Part& p) {
     PrintSummary();
     return g_fail ? 1 : 0;
   }
+  // Another part's switch: without this the whole part would run, and pass, in place of what was asked for.
+  if (const std::string other = qvshard::Subset(false); !other.empty()) {
+    printf("FAIL switch: %s is not one of %s (look for it in test/part_*.cpp): nothing ran\n", other.c_str(), ExeNameA().c_str());
+    ++g_fail;
+    PrintSummary();
+    return 1;
+  }
   // The cache prewarm compiles on the workers whenever they idle: off for the suite (counts of D3DCompile calls
   // would depend on timing); "sitest prewarm" turns it on for its own worker.
   shadowinst::g_prewarmOn = false;

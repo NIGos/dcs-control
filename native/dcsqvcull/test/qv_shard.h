@@ -17,7 +17,7 @@
 // QV_GROUP_TIMES=1 prints each group's wall time (the costs below were measured that way); a split prints it always.
 // The switches that run a part of the suite and return (QV_*_ONLY, QV_*_PERF ...; Subset() below) are for runs by hand:
 // with --shard on the command line they fail the run, and a run they shorten says so in its last lines, never
-// "N of M groups ran".
+// "N of M groups ran". Each belongs to one part (its Switches()); another part refuses it and runs nothing (qv_main.h).
 namespace qvshard {
 enum Kind { kAny = 0, kTiming = 1, kGpu = 2, kSources = 3 };
 struct Cost {
@@ -45,9 +45,11 @@ uint64_t NameHash(const char* s) {
   for (; *s; ++s) h = (h ^ static_cast<uint8_t>(*s)) * 1099511628211ull;
   return h;
 }
-// The first variable in the environment that makes main() run a part of the suite and return, or "".
-std::string Subset() {
-  static const char* const kOthers[] = {"QV_SF_STRESS", "QV_DEFREC_BENCH", "QV_RESOLVE_REPORT"};
+// The first variable in the environment that makes main() run a part of the suite and return, or "". addOns: also those that
+// only change what one group does.
+std::string Subset(bool addOns = true) {
+  static const char* const kOthers[] = {"QV_SF_STRESS", "QV_DEFREC_BENCH", "QV_RESOLVE_REPORT", "QV_TCULL_GPU", "QV_TCULL_REAL", "QV_EIF_BENCH", "QV_DLSS_INJECT_CAND"};
+  static const char* const kAddOns[] = {"QV_MASK_HANDLES_PERF", "QV_VBSP_FAST_PERF"};
   std::string found;
   wchar_t* all = GetEnvironmentStringsW();
   for (const wchar_t* p = all; p && *p && found.empty(); p += wcslen(p) + 1) {
@@ -59,6 +61,8 @@ std::string Subset() {
     if (name.compare(0, 3, "QV_") == 0 && (ends("_ONLY") || ends("_PERF"))) found = name;
     for (const char* o : kOthers)
       if (name == o) found = name;
+    for (const char* o : kAddOns)
+      if (!addOns && name == o) found.clear();
   }
   if (all) FreeEnvironmentStringsW(all);
   return found;

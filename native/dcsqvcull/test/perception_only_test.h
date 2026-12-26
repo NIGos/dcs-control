@@ -328,6 +328,7 @@ void Collect() {
 bool g_earlyTickDone = false;
 void EarlyFixationTick() {
   namespace ck = fixdepth::ckipd;
+  if (qvshard::g_list) return;  // --list only names the groups: no ini written, nothing checked
   if (GetModuleHandleW(L"GraphicsCore.dll") || fixdepth::g_installed.load()) return;  // Perception() then SKIPs
   const Config saved = g_cfg;
   const std::wstring dir0 = g_dir;
