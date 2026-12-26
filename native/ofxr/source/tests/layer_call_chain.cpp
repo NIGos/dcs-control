@@ -468,6 +468,13 @@ std::atomic<std::uint32_t> g_off_thread_frame_calls{0};
 bool g_swapchain_budget_mode = false;
 std::atomic<std::uint32_t> g_budget_live_privates{0};
 std::atomic<std::uint32_t> g_budget_refusals{0};
+// dcs-arm-refused: two layers and four private swapchains allowed. Generation
+// runs on the first layer alone, then the second comes and is refused its own
+// while the runtime keeps that frame in xrEndFrame: the layer cannot stop the
+// presenter to hand the four back. They must have gone back once the runtime
+// answers again, long before the session ends.
+bool g_arm_refused_mode = false;
+bool g_arm_refused_both = false;
 
 // dcs: DCS World's frame loop on a throttling SteamVR. One thread calls
 // xrWaitFrame and keeps two waits in flight - the next is issued before the
@@ -2280,7 +2287,7 @@ XRAPI_ATTR XrResult XRAPI_CALL fake_end_frame(
         std::scoped_lock lock(g_end_records_mutex);
         g_end_records.push_back(record);
     }
-    if (record.target == SubmittedTarget::current &&
+    if ((record.target == SubmittedTarget::current || g_arm_refused_mode) &&
         GetCurrentThreadId() != g_test_application_thread_id) {
         if (const int stall = g_presenter_stall_end_ms.exchange(0); stall > 0) {
             std::this_thread::sleep_for(std::chrono::milliseconds(stall));
@@ -2476,6 +2483,11 @@ XRAPI_ATTR XrResult XRAPI_CALL fake_create_swapchain(
         if ((create_info->usageFlags & XR_SWAPCHAIN_USAGE_TRANSFER_DST_BIT) == 0) {
             *swapchain = side == 1U ? g_application_swapchain_right : g_application_swapchain;
             return XR_SUCCESS;
+        }
+        if (g_arm_refused_mode && g_budget_live_privates.fetch_add(1) >= 4) {
+            g_budget_live_privates.fetch_sub(1);
+            g_budget_refusals.fetch_add(1);
+            return XR_ERROR_LIMIT_REACHED;
         }
         if (g_two_layer_remake_refuse_ms != 0 && g_two_layer_given_back.load()) { // DCS Control (0280)
             const std::int64_t now = std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -2738,7 +2750,7 @@ XRAPI_ATTR XrResult XRAPI_CALL fake_destroy_swapchain(XrSwapchain swapchain) {
     }
     g_swapchain_destroyed.store(true, std::memory_order_release);
     g_destroy_swapchain_calls.fetch_add(1, std::memory_order_relaxed);
-    if (g_swapchain_budget_mode &&
+    if ((g_swapchain_budget_mode || g_arm_refused_mode) &&
         (is_current_swapchain(swapchain) || is_synthetic_swapchain(swapchain)) &&
         g_budget_live_privates.load(std::memory_order_acquire) > 0) {
         g_budget_live_privates.fetch_sub(1, std::memory_order_acq_rel);
@@ -4716,6 +4728,10 @@ int main(int argc, char** argv) {
             }
         }
     }
+    if (argc == 4 && std::strcmp(argv[3], "dcs-arm-refused") == 0) {
+        g_two_layer_mode = true;
+        return call_chain_main(argc, argv);
+    }
     const int result = call_chain_main(argc, argv);
     if (!g_two_layer_mode) {
         return result;
@@ -5062,7 +5078,9 @@ int call_chain_main(int argc, char** argv) {
             g_unused_swapchain_mode = true;
         }
         g_deep_hold_mode = g_deep_hold_mode || g_release_offset_mode;
-        g_async_arm_mode = argc == 4 && std::strcmp(argv[3], "dcs-async-arm") == 0;
+        g_arm_refused_mode = argc == 4 && std::strcmp(argv[3], "dcs-arm-refused") == 0;
+        g_async_arm_mode = g_arm_refused_mode ||
+            (argc == 4 && std::strcmp(argv[3], "dcs-async-arm") == 0);
         g_slow_private_create_ms = g_async_arm_mode ? 80 : 0;
         // Bugfix round: or as the test asks.
         {
@@ -6187,9 +6205,10 @@ int call_chain_main(int argc, char** argv) {
         // frame's views; in "two:dcs" its alpha written), then both layers.
         // Bugfix round: once, while the runtime is making private
         // swapchains, the first layer alone (see g_two_layer_single).
-        const bool two_layer_single_now = g_two_layer_mode && g_two_layer_single &&
+        const bool two_layer_single_now = (g_arm_refused_mode && !g_arm_refused_both) ||
+            (g_two_layer_mode && g_two_layer_single &&
             !g_submit_no_layers && g_two_layer_single_submitted.load(std::memory_order_acquire) == 0 &&
-            g_two_layer_creating.load(std::memory_order_acquire) > 0;
+            g_two_layer_creating.load(std::memory_order_acquire) > 0);
         if (two_layer_single_now) {
             g_two_layer_single_submitted.fetch_add(1, std::memory_order_acq_rel);
         }
@@ -8534,6 +8553,21 @@ int call_chain_main(int argc, char** argv) {
                 sequence_succeeded = false;
             }
         }
+        std::uint32_t arm_refused_left = 0;
+        if (g_arm_refused_mode) {
+            for (int index = 0; sequence_succeeded && index < 150; ++index) {
+                sequence_succeeded = run_frame(true);
+            }
+            sequence_succeeded = sequence_succeeded && g_budget_live_privates.load() == 4;
+            g_presenter_stall_end_ms = kPresenterStallMs;
+            g_arm_refused_both = true;
+            const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(15);
+            while (sequence_succeeded && std::chrono::steady_clock::now() < until &&
+                   (g_budget_refusals.load() == 0 || g_budget_live_privates.load() != 0)) {
+                sequence_succeeded = run_frame(true);
+            }
+            arm_refused_left = g_budget_live_privates.load();
+        } else
         // dcs-async-arm (0050): long enough for generation to start after
         // the slow arming, and to run for a while.
         if (g_async_arm_mode) {
@@ -8643,6 +8677,18 @@ int call_chain_main(int argc, char** argv) {
                       << (adaptive_downshift_seen ? "3X -> 2X" : "held 3X") << " after "
                       << throughput_frames << " frames\n";
             return EXIT_SUCCESS;
+        }
+        if (g_arm_refused_mode) {
+            const std::uint32_t refusals = g_budget_refusals.load();
+            valid = sequence_succeeded && teardown_succeeded && presenter_seen &&
+                violations == 0 && refusals != 0 && arm_refused_left == 0;
+            (valid ? std::cout : std::cerr)
+                << "OpenXR DCS refused arming test " << (valid ? "passed" : "failed")
+                << ": sequence=" << sequence_succeeded << " teardown=" << teardown_succeeded
+                << " promoted=" << presenter_seen << " violations=" << violations
+                << " refusals=" << refusals << ", private swapchains still held in the session "
+                << arm_refused_left << '\n';
+            return valid ? EXIT_SUCCESS : EXIT_FAILURE;
         }
         if (g_deep_hold_mode || g_async_arm_mode) {
             // DCS Control (0050): from the presenter on, no submission

@@ -1769,6 +1769,19 @@ if(WIN32 AND XRFG_BUILD_LAYER)
                     -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/layer_pipelined_deep_hold.cmake")
             set_tests_properties(xrfg_layer_${deep_hold_case} PROPERTIES TIMEOUT 180)
         endforeach()
+        # A second layer refused its private swapchains while the runtime keeps
+        # the frame: the first one's go back once the runtime answers.
+        add_test(
+            NAME xrfg_layer_arm_refused_stalled
+            COMMAND "${CMAKE_COMMAND}"
+                "-DLAYER_DLL=$<TARGET_FILE:XR_APILAYER_XRFrameBridge_diagnostic>"
+                "-DCALL_CHAIN=$<TARGET_FILE:xrfg_layer_call_chain>"
+                "-DPIPELINE_INI=${CMAKE_CURRENT_SOURCE_DIR}/tests/ofxr_bridge_pipelined_deep_hold.ini"
+                "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/arm-refused-stalled"
+                "-DMODE=dcs-arm-refused"
+                "-DEXPECT_FLIGHT=op=presenter_transition result=950 "
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/layer_call_chain_depth.cmake")
+        set_tests_properties(xrfg_layer_arm_refused_stalled PROPERTIES TIMEOUT 120)
         # Start-up stall (foveated round 5): `[ofxr] warm_private_images` on
         # and off, on the scenario whose first frames pass through and prime
         # (pacing tests: "async_arm" in their names puts them in that group)
@@ -3115,6 +3128,7 @@ set(XRFG_DCS_ALONE_ONLY_TESTS
         xrfg_layer_async_arm_off
         xrfg_layer_async_arm_warm_private_images
         xrfg_layer_async_arm_warm_private_images_off
+        xrfg_layer_arm_refused_stalled
         xrfg_layer_two_layers_deep_hold_off
         xrfg_layer_two_layers_deep_hold_plain
         xrfg_layer_two_layers_deep_hold_plain_twin

@@ -1666,6 +1666,9 @@ struct SessionState {
     // cannot finish creating its swapchains has no way to recover, while one
     // that merely loses generation carries on.
     std::atomic<bool> generation_budget_exhausted{false};
+    // What was made before that refusal could not go back yet: the presenter
+    // did not stop in time. The application's xrEndFrame thread only.
+    bool generation_budget_release_owed{};
     // DCS Control (0042): generation was turned on in a session that has no
     // D3D12 device for it (started panel only): refused, restart needed.
     std::atomic<bool> generation_restart_needed{false};
@@ -24119,6 +24122,15 @@ XrResult layer_end_frame_impl(
         return timed(XR_SUCCESS);
     };
 
+    // Once the runtime answers again (until then every frame would wait).
+    if (state->generation_budget_release_owed && !state->generation_stalled &&
+        enter_presenter_exclusive() == XR_SUCCESS) {
+        state->generation_budget_release_owed = false;
+        release_session_generation_budget(state);
+        if (presenter_content_lock.owns_lock()) {
+            presenter_content_lock.unlock();
+        }
+    }
     apply_scene_change(state); // DCS VR Control (0009)
     apply_live_frame_multiplier(state, use_continuous_presenter);
     apply_embedded_control(state);
@@ -24548,9 +24560,12 @@ XrResult layer_end_frame_impl(
                 return exclusive_result;
             }
             // DCS Control (0029): not drained (a stalled presenter): nothing
-            // is destroyed under it; the next refusal tries again.
+            // is destroyed under it. No refusal follows, as no more is asked
+            // for: a later frame hands it back.
             if (exclusive_result == XR_SUCCESS) {
                 release_session_generation_budget(state);
+            } else {
+                state->generation_budget_release_owed = true;
             }
         }
         return passthrough_result;
