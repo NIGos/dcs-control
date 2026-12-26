@@ -113,7 +113,8 @@ text the branch changed and names it: put the new text into a copy of the list.
   (`Get-ChildItem -Recurse -Force -Attributes ReparsePoint`) and remove each with `cmd /c rmdir <link>` (the link
   only), then check none is left.
   `scripts/prune-worktrees.ps1 -Integ <branch>` lists every worktree whose branch that integration branch holds,
-  `-Apply` removes them; it leaves worktrees with uncommitted files or with any link in them.
+  `-Apply` removes them; it leaves worktrees with uncommitted files or with any link in them, and says the command that
+  takes the link away.
 - **Retest queue numbers are given at merge.** A branch adds its queue row as `Q?` (anchor `q-new-<branch>`); whoever
   merges it into the integration branch gives it the next free number and fixes the links. Two agents working in
   parallel otherwise take the same number.
