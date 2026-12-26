@@ -1370,11 +1370,11 @@ void test_bare_views(D3D12WarpFixture& fixture,
         require(counters->focus_band_eyes.load() != 0, "bare views: no focus edge to look for");
         counters->focus_band_eyes = 0;
         for (const bool focus : {false, true}) {
-            require(run(depth, false, true, focus) == expected,
-                depth ? "bare views: a view reads the other eye's cockpit depth"
-                      : "bare views: a view reads the other eye's cockpit mask");
+            const StereoPattern made = run(depth, false, true, focus);
+            require(counters->focus_band_eyes.load() == 0, "bare views: a focus edge is looked for inside a bare image");
+            require(made == expected, depth ? "bare views: a view reads the other eye's cockpit depth"
+                                            : "bare views: a view reads the other eye's cockpit mask");
         }
-        require(counters->focus_band_eyes.load() == 0, "bare views: a focus edge is looked for inside a bare image");
     }
     std::cout << "bare views (" << (backend == xrfg::D3D12OpticalFlowBackend::nvidia ? "NVIDIA" : "FidelityFX")
               << "): each its own eye's cockpit mask and depth, no focus edge inside\n";
