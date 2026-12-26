@@ -28,7 +28,7 @@ public static class FlightFeatures
             off.RemoveAll(w => w.StartsWith("Own aircraft at true depth", StringComparison.Ordinal) || w.StartsWith("Some frame timing helpers", StringComparison.Ordinal));
             if (off.Count > 0) ran["engineOptimizations"] = new("stopped", string.Join(" ", off));
         }
-        if (flight.Boost is { State: "restored" or "running" }) ran["cpuBoost"] = new("ran");
+        if (flight.Boost is { State: "restored" or "active", CpuBoost: not false }) ran["cpuBoost"] = new("ran");
         // The layer's log is written anew at each start of an OpenXR program: only one written during this flight counts.
         if (quad is { State: "ran", LogTime: { } written } && During(flight, written)) ran["quadViews"] = new("ran");
         if (flight.Framegen is not null) ran["frameGen"] = new("ran");

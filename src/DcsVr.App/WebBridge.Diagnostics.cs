@@ -90,6 +90,9 @@ internal sealed partial class WebBridge
     {
         var applied = service.ReadAppliedProfile();
         var dlss = applied is null ? null : ProfileValidation.DcsUsesDlss(applied.Profile.ForLaunch(), CurrentInventory);
+        // Other features applied since the flight: its log, without the settings of now.
+        if (Diagnostics.FlownProfile(applied?.Folder, DcsLogPath(applied?.OptionsPath ?? _options ?? CurrentInventory.OptionsPath)) is { } flown && Diagnostics.ReadOfxrSession(flown) is { } session)
+            return Diagnostics.FormatOfxrSession(session, null, null);
         return Diagnostics.FormatOfxrSession(Diagnostics.ReadOfxrSession(applied?.Folder), applied?.Profile, dlss);
     }
     /// <summary>Saved Games\DCS\Logs\dcs.log next to the selected options.lua (Saved Games\DCS\Config\options.lua).</summary>

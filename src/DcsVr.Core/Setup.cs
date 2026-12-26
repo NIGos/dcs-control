@@ -111,7 +111,7 @@ public static class Readiness
             Add("layers-changed", inventory.DcsRunning ? CheckState.Warning : CheckState.Manual, "OpenXR layers changed", layersChanged);
         // Other programs' layers by name (OtherLayers): known harmless ones get a short line, OpenXR Toolkit and motion
         // compensation their own, any other the general warning. None is turned off here.
-        var foreign = inventory.Layers.Where(l => l.Enabled && !GazeBridge.IsManaged(l, profile) && !VectorXr.Is(l)
+        var foreign = inventory.Layers.Where(l => l.Enabled && !GazeBridge.IsManaged(l, profile) && !GazeBridge.IsGazeLayer(l) && !VectorXr.Is(l)
             && !(handsMoved && string.Equals(l.Name, HandTrackingLayer.LayerName, StringComparison.OrdinalIgnoreCase))).ToArray();
         checks.AddRange(OtherLayers.Checks(profile, foreign, OtherLayers.QuadViewsInDcs(profile, inventory, service.PerceptionLayerPresent)));
         var manifest = HeadsetRoute.Manifest(profile, inventory);
@@ -134,7 +134,7 @@ public static class Readiness
         var vcVersion = vcInfo is null ? null : $"{vcInfo.FileMajorPart}.{vcInfo.FileMinorPart}.{vcInfo.FileBuildPart}.{vcInfo.FilePrivatePart}";
         var currentVc = Version.TryParse(vcVersion, out var parsedVc) && parsedVc >= new Version(14, 50);
         Add("vc-runtime", missingVc.Length == 0 && currentVc ? CheckState.Pass : CheckState.Error, "Microsoft C++ x64 runtime",
-            missingVc.Length == 0 && currentVc ? "Required x64 C++ runtime libraries are present. Version: " + vcVersion : "Install Microsoft C++ x64 runtime 14.50 or newer. Missing libraries: " + string.Join(", ", missingVc), "vcredist");
+            missingVc.Length == 0 && currentVc ? "Required x64 C++ runtime libraries are present. Version: " + vcVersion : VcRuntimeProblem(missingVc, vcVersion), "vcredist");
         if (profile.FrameGen == FrameGeneration.Nvidia)
             Add("optical-flow-driver", NativeBinary.IsX64(Path.Combine(Environment.SystemDirectory, "nvofapi64.dll")) ? CheckState.Pass : CheckState.Error,
                 "NVIDIA optical-flow driver", "NVIDIA Optical Flow frame generation needs NVIDIA's optical-flow driver, part of the NVIDIA graphics driver for RTX cards. Update the NVIDIA driver, or choose FidelityFX under Frame generation: it runs on any graphics card.", "nvidia");
@@ -173,8 +173,12 @@ public static class Readiness
         Add("headset", CheckState.Manual, "Headset and tracking", "Connect the Quest in Virtual Desktop and check its refresh rate and resolution there. Keep Synchronous Spacewarp off: it halves the frame rate.", HeadsetRoute.HeadsetGuide(profile.Runtime));
         else
         Add("headset", CheckState.Manual, "Headset and tracking", "Connect your headset. Before launching DCS, check the image, eye distance, tracking and resolution in Pimax Play (or SteamVR).", HeadsetRoute.HeadsetGuide(profile.Runtime));
-        if (profile.Gaze == GazeMode.EyeTracked && profile.QuadViews != QuadProvider.None)
-            if (profile.OnMetaLink)
+        // Also for DLSS 5 and Foveated Super Resolution without Quad Views, whose focus area follows the eyes too. Cheeky reads
+        // no XR_FB_eye_tracking_social, the only gaze Link gives (docs/HEADSETS.md).
+        if (!profile.Desktop && profile.Gaze == GazeMode.EyeTracked && (profile.QuadViews != QuadProvider.None || profile.UsesCheeky))
+            if (profile.OnMetaLink && profile.QuadViews == QuadProvider.None)
+                Add("gaze-live", CheckState.Manual, "Eye tracking needs Quad Views", "Over Link, the focus area follows your eyes only with Quad Views on. Without Quad Views it stays in the center: turn on Quad Views, or set Focus movement to Fixed.", "eyetracking");
+            else if (profile.OnMetaLink)
                 Add("gaze-live", CheckState.Manual, "Eye tracking calibration", "Only a Quest Pro sends eye tracking over Link, with a developer account: in Meta Horizon Link, turn on Developer runtime features and Eye tracking over Link. Then check in the headset that the focus area follows your eyes. Without it, the focus area stays in the center.", "eyetracking");
             else if (profile.OnSteamVrHeadset)
                 Add("gaze-live", CheckState.Manual, "Eye tracking calibration", "Turn on and calibrate eye tracking in your headset's software, and turn it on in SteamVR. Then check in the headset that the focus area follows your eyes. If the headset sends SteamVR no eye tracking, the focus area stays in the center.", "eyetracking");
@@ -207,6 +211,11 @@ public static class Readiness
         }
         catch (Exception e) when (e is ArgumentException or IOException) { return true; }
     }
+
+    /// <summary>What is wrong with the Microsoft C++ runtime: the missing files, or the older version that is installed.</summary>
+    internal static string VcRuntimeProblem(IReadOnlyCollection<string> missing, string? version) =>
+        missing.Count > 0 ? "Install Microsoft C++ x64 runtime 14.50 or newer. Missing libraries: " + string.Join(", ", missing)
+        : $"Version {version ?? "unknown"} is installed. Install Microsoft C++ x64 runtime 14.50 or newer.";
 
     /// <summary>The dxgi.dll the profile's loader would set aside or chain (<paramref name="dxgi"/>) and ReShade or
     /// another graphics proxy in bin (<paramref name="addon"/>, GitHub #50: said whatever the profile). When the add-on

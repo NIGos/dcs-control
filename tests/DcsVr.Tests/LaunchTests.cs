@@ -288,6 +288,9 @@ static class LaunchTests
                 Require(Note(p, withToolkit, HandTrackingLayer.LayerName) == (moved ? "Loaded below Quad Views, so DCS keeps its quad views." : "Loads as in other games."), $"{name}: Ultraleap: {Note(p, withToolkit, HandTrackingLayer.LayerName)}");
                 Require(Note(p, withToolkit, OtherLayers.ToolkitLayer).StartsWith(quads ? "Does not work with Quad Views." : "Can clash with these add-ons.", StringComparison.Ordinal), $"{name}: OpenXR Toolkit: {Note(p, withToolkit, OtherLayers.ToolkitLayer)}");
                 var said = PageChecks(p, withToolkit);
+                const string Bridge = "XR_APILAYER_MBUCCHIA_eye_trackers";
+                Require(Note(p, withToolkit, Bridge) == (moved ? "Loaded where eye tracking needs it." : "Loads as in other games."), $"{name}: eye-tracker bridge: {Note(p, withToolkit, Bridge)}");
+                Require(!said.Any(c => c.Id == "implicit-layers" && c.Detail.Contains(Bridge)), $"{name}: Checks does not call the bridge unknown");
                 Require(said.Any(c => c.Id == "hand-tracking") == moved, $"{name}: Checks, Ultraleap");
                 Require(p.Desktop ? !said.Any(c => c.Id == "layer-openxr-toolkit") : said.Single(c => c.Id == "layer-openxr-toolkit").Detail.Contains("does not work with Quad Views") == quads, $"{name}: Checks, OpenXR Toolkit");
             }

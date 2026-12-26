@@ -109,6 +109,10 @@ public static class EngineOptimizations
             if (failed is not null) return new("failed", "DCS could not load the module: " + failed, [failed], false, false, false, false, module, null, report, reportAt, null, noLists);
             return new("installed", dcsRunning ? "Installed. DCS loads it when its interface starts." : "Installed. DCS loads it at its next start.", [], false, false, false, false, module, null, report, reportAt, null, noLists);
         }
+        // A start that could not load the module writes nothing to its log: the log left is of an earlier start then, and only
+        // dcs.log, written since, tells.
+        if (dcsLog is not null && File.GetLastWriteTimeUtc(dcsLog) > File.GetLastWriteTimeUtc(log).AddSeconds(5) && LoadFailure(dcsLog, installedUtc) is { } notLoaded)
+            return new("failed", "DCS could not load the module: " + notLoaded, [notLoaded], false, false, false, false, module, null, report, reportAt, null, noLists);
         bool Has(string text) => lines.Any(l => l.Contains(text, StringComparison.Ordinal));
         // The loader's last outcome counts: a payload that failed to start after an earlier one ran is a failure now.
         var payloadStart = lines.FindLastIndex(l => l.Contains("loader: starting payload", StringComparison.Ordinal));
@@ -133,7 +137,7 @@ public static class EngineOptimizations
         var devIni = settings is not null && settings.Contains("dev mode, settings from ", StringComparison.Ordinal)
             ? settings[(settings.IndexOf("dev mode, settings from ", StringComparison.Ordinal) + 24)..].Trim() : null;
         var version = new List<string>();
-        void Version(string warning) { warnings.Add(warning); version.Add(warning); }
+        void Version(string warning) { if (version.Contains(warning)) return; warnings.Add(warning); version.Add(warning); }
         if (Has("partition boost: unexpected scene layout"))
             Version("Culling partition boost is off: it does not support this DCS version. The other optimizations still run.");
         // A graphics driver without D3D11 command lists (common on AMD) cannot run the multi-threaded recorders: not an
@@ -153,12 +157,13 @@ public static class EngineOptimizations
         // a build-match line (the code they patch does not look as on the analysed build) is a DCS version problem for
         // the Checks page; a safety check that latched, a contained exception or a failed allocation is said on the
         // Engine page only.
+        var refusedLevers = lines.Select(RefusedLever).OfType<string>().Select(l => LeverNames.FirstOrDefault(n => l.StartsWith(n.Lever, StringComparison.Ordinal)).Name).OfType<string>().ToHashSet(StringComparer.Ordinal);
         foreach (var (prefix, name) in new[] { ("model allocator:", "Model data allocator"), ("triangle counter:", "Lock-free statistics counter"),
                      ("constant buffer skip:", "Skip duplicate effect data"), ("texture binds:", "Skip duplicate texture requests"), ("partition weights:", "Balance culling by object cost"), ("frame heap:", "Frame memory per thread"), ("task-queue clock:", "Task queue clock cache"), ("shadow batching:", "Faster shadow drawing"), ("shadow inst:", "Faster shadow drawing"), ("big model pages:", "Faster shadow drawing"), ("split filter", "Redundant state filter"), ("shadow recorder", "Multi-threaded shadows"), ("gbuffer recorder", "Multi-threaded G-buffer"), ("cascade cache:", "Cache distant shadows") })
         {
             var off = lines.Where(l => l.Contains(prefix, StringComparison.Ordinal) && !l.Contains("not recordable", StringComparison.Ordinal) && !l.Contains("; phase skipped", StringComparison.Ordinal) && !l.Contains("texture classes the table refused", StringComparison.Ordinal) && !l.Contains("the driver lacks command lists", StringComparison.Ordinal) && !l.Contains("the D3D11 device lacks what the recorder needs", StringComparison.Ordinal) && !l.Contains("quad-view filter", StringComparison.Ordinal) && !l.Contains("execution identity", StringComparison.Ordinal) && (BuildMismatch(l) || l.Contains("unknown patch", StringComparison.Ordinal) || l.Contains("could not", StringComparison.Ordinal) || l.Contains("FAILED", StringComparison.Ordinal) || l.Contains("disabled for this session", StringComparison.Ordinal) || l.Contains("off for this session", StringComparison.Ordinal) || l.Contains("NOT SAFE", StringComparison.Ordinal) || l.Contains("latched", StringComparison.Ordinal) || (l.Contains("exception", StringComparison.OrdinalIgnoreCase) && l.Contains("contained", StringComparison.Ordinal)) || l.Contains("DISABLED", StringComparison.Ordinal) || l.EndsWith("; unavailable", StringComparison.Ordinal) || l.Contains("; jobs start at RenderGraph::render entry", StringComparison.Ordinal) || l.EndsWith("; off", StringComparison.Ordinal) || l.EndsWith("; skipped", StringComparison.Ordinal) || l.Contains("not installed", StringComparison.Ordinal) && !l.Contains("counters not installed", StringComparison.Ordinal))).ToList();
             var title = $"{char.ToUpperInvariant(name[0])}{name[1..]}";
-            if (off.Any(BuildMismatch)) Version($"{title} is off: it does not support this DCS version. The other optimizations still run.");
+            if (off.Any(BuildMismatch) || refusedLevers.Contains(name)) Version($"{title} is off: it does not support this DCS version. The other optimizations still run.");
             else if (off.Count > 0) warnings.Add($"{title} turned itself off: {OffReason(off, lines)}. The other optimizations still run.");
         }
         // The parts that find DCS's shaders by their output, and the water skip, write a status line when it changes
@@ -189,7 +194,13 @@ public static class EngineOptimizations
         if (lines.LastOrDefault(l => l.Contains("symbology: record render point ", StringComparison.Ordinal)) is { } hud && hud.Contains("NOT hooked", StringComparison.Ordinal))
             Version("Sharp HUD is off: it does not support this DCS version. Frame generation still runs.");
         foreach (var (even, changedDcs) in EvenLightsWarnings(lines)) { if (changedDcs) Version(even); else warnings.Add(even); }
-        if (Has("ERROR: Scene.dll exports not found"))
+        // Without its collect hook the module runs no engine optimization in this session (worker.inc): the one thing to say.
+        if (Has("engine: the collect hook is not installed"))
+        {
+            if (Has("ERROR: Scene.dll exports not found") || Has("; refusing to patch")) { warnings.Clear(); version.Clear(); Version(AllOffOnThisBuild); }
+            else warnings.Add("All engine optimizations are off: a check on DCS's code failed. DCS runs its own code; the other features still run.");
+        }
+        else if (Has("ERROR: Scene.dll exports not found"))
             Version("Culling partition boost is off: it does not support this DCS version. The other optimizations still run.");
         // A suite is running from its start line until its report line (statistics keep arriving after both).
         var started = lines.FindLastIndex(l => l.Contains("==== DcsQvCull test suite", StringComparison.Ordinal));
@@ -332,11 +343,16 @@ public static class EngineOptimizations
     internal static string CpuOptReason(string value) =>
         System.Text.RegularExpressions.Regex.Replace(value, @", thread_id=\d+, status=0x[0-9A-Fa-f]+(?=\)|$)", "");
 
+    /// <summary>A part that did not find its code as analysed (lib.rs: verify_function and the checks and pattern searches next
+    /// to it): another DCS build. A DLL not loaded yet, an import another program holds and a failed write are not.</summary>
+    private static bool CpuOptCodeDiffers(string value) => System.Text.RegularExpressions.Regex.IsMatch(value,
+        @"^skip\((?:(?:snd|update_source|source_worker|lookup|insert|route)_|ambiguous_snd_process_match|edCore_imports_missing|SND_process scan range|could not resolve |multiple .* matches|.* not found\)$)");
+
     private static CpuOptPart CpuOptState(string name, string value)
     {
         value = CpuOptReason(value);
         if (value == "deferred") return new(name, "waiting", "starts when DCS loads the part it speeds up");
-        if (value.StartsWith("skip(unverified", StringComparison.Ordinal)) return new(name, "off", "not checked on this DCS version", true);
+        if (value.StartsWith("skip(unverified", StringComparison.Ordinal) || CpuOptCodeDiffers(value)) return new(name, "off", "not checked on this DCS version", true);
         if (value == "no_monitorx") return new(name, "off", "needs an AMD CPU");
         if (value == "no_visualizer") return new(name, "off", "DCS's renderer was not loaded yet");
         if (value.Contains("refused", StringComparison.Ordinal))
@@ -348,6 +364,9 @@ public static class EngineOptimizations
             return new(name, "off", "could not switch on. See DcsCpuOpt.log.");
         return new(name, "on", null);
     }
+
+    /// <summary>Said alone when the module's one hook that every engine optimization needs found no place in this DCS version.</summary>
+    internal const string AllOffOnThisBuild = "All engine optimizations are off: they do not support this DCS version. DCS runs its own code; the other features still run.";
 
     /// <summary>The reason said when the module's line names none (GitHub #67: the fallback).</summary>
     internal const string SafetyChecksFailed = "one of its safety checks failed";
@@ -379,6 +398,7 @@ public static class EngineOptimizations
         // Whole words: "fault" is not in "default", "exception" not in "exceptional".
         bool Word(string words) => System.Text.RegularExpressions.Regex.IsMatch(text, @"(?<![A-Za-z])(?:" + words + @")(?![A-Za-z])",
             System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+        if (RefusedLever(line) is not null) return BuildNotRecognised;
         if (Any("unknown patch", "expected bytes changed")) return "another program had already changed DCS's code there";
         if (Any("not as analysed", "not the analysed build", "not an analysed build", "does not match", "do not match", "unexpected bytes",
                 "build mismatch", "unknown build", "unverified", "another build", "not the proven one"))
@@ -391,10 +411,23 @@ public static class EngineOptimizations
         return null;
     }
 
+    /// <summary>The lever a line of the module's resolver refuses: "resolve: &lt;lever&gt; off: &lt;dep&gt; changed: ... (Visualizer.dll 0x...)"
+    /// (resolver.h Lever), bare or after a module's own prefix. Null for any other line, and when the DLL was only not loaded
+    /// yet, which says nothing about the DCS version.</summary>
+    internal static string? RefusedLever(string line) =>
+        System.Text.RegularExpressions.Regex.Match(line, @"\bresolve: (?<lever>.+?) off: .*? (?:missing|ambiguous|changed|forbidden)\b") is { Success: true } m ? m.Groups["lever"].Value : null;
+
+    /// <summary>The resolver's levers (manifest_gen.h kLevers, by how their names start) that are one of the page's parts. Levers
+    /// of counters and other diagnostics are left out.</summary>
+    private static readonly (string Lever, string Name)[] LeverNames = [("model allocator slabs", "Model data allocator"), ("plain triangle counter", "Lock-free statistics counter"),
+        ("FX constant buffer skip", "Skip duplicate effect data"), ("partition weights", "Balance culling by object cost"), ("frame heap slabs", "Frame memory per thread"), ("task-queue clock", "Task queue clock cache"),
+        ("shadow batching (DX11Renderer)", "Faster shadow drawing"), ("shadow instancing", "Faster shadow drawing"), ("big model pages", "Faster shadow drawing"), ("split filter", "Redundant state filter"),
+        ("shadow recorder Scene sort sites", "Multi-threaded shadows"), ("cascade cache", "Cache distant shadows")];
+
     /// <summary>A module line that says the code a part patches does not look as on the DCS build it was analysed on (as
     /// opposed to a safety check that latched in flight): the Checks page's "DCS version" line.</summary>
     internal static bool BuildMismatch(string line) =>
-        line.Contains("does not match", StringComparison.Ordinal) || line.Contains("unexpected bytes", StringComparison.Ordinal)
+        RefusedLever(line) is not null || line.Contains("does not match", StringComparison.Ordinal) || line.Contains("unexpected bytes", StringComparison.Ordinal)
         || line.Contains("is not an analysed build", StringComparison.Ordinal) || line.Contains("is not the analysed build", StringComparison.Ordinal)
         || line.Contains("build mismatch", StringComparison.Ordinal)
         || line.Contains("NOT hooked", StringComparison.Ordinal) || line.Contains("exports not found", StringComparison.Ordinal);

@@ -139,6 +139,6 @@ internal sealed partial class WebBridge
         }
         catch (HrtfNameTakenException taken) { _pendingSofa = sofa; return Reply(id, new { needName = true, taken = taken.Name, suggested = taken.Suggested }); }
         catch (Exception e) when (e is HrtfConversionException or InvalidDataException or InvalidOperationException or IOException or UnauthorizedAccessException)
-        { _pendingSofa = null; AppLog.Info("HRTF import refused: " + e.Message); return Reply(id, new { refused = e.Message, hrtfSets = library.List() }); }
+        { _pendingSofa = null; AppLog.Info("HRTF import refused: " + e.Message.Replace(sofa, "the SOFA file", StringComparison.OrdinalIgnoreCase).Replace(Path.GetFileName(sofa), "the SOFA file", StringComparison.OrdinalIgnoreCase)); return Reply(id, new { refused = e.Message, hrtfSets = library.List() }); }
     }
 }

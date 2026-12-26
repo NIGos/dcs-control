@@ -199,7 +199,9 @@ function setFieldValue(f, value) {
   syncSegment(f); if (f.listSummary) renderListSummary(f);
 }
 function sync(next) {
-  state = next; if (next.version) $('appVersion').textContent = next.version.split('-')[0]; profile = clone(next.profile); dcs = next.dcs ?? ''; options = next.options ?? ''; plan = next.plan; invalid.clear();
+  const switched = state && Boolean(state.dcsRunning) !== Boolean(next.dcsRunning);
+  state = next; if (switched) dcsSwitched();
+  if (next.version) $('appVersion').textContent = next.version.split('-')[0]; profile = clone(next.profile); dcs = next.dcs ?? ''; options = next.options ?? ''; plan = next.plan; invalid.clear();
   rememberProvider(profile);
   if (profile.frameGen !== 'Off') lastFrameGen = profile.frameGen;
   renderHrtfOptions(); // the select must hold the profile's set before it takes its value

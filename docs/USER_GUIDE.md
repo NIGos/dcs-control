@@ -143,7 +143,7 @@ On the **Help** page, under **Updates and notices**, **Check for updates at star
 
 **Go back to the previous version**, on the same card, is for when an update gives you trouble. Close DCS first. DCS is put back to stock, the earlier version is installed again and DCS Control restarts. It goes one step back only, and not to versions before 0.6.3. The update you left is not offered again by itself; **Check now** shows it.
 
-An earlier version cannot open a profile, preset or exported file saved by a newer one. Go back takes care of this: the earlier version gets back the settings and presets you had in it, and your newer ones come back when you update again.
+An earlier version cannot open a profile, preset or exported file saved by a newer one. Go back takes care of this: the earlier version gets back the settings and presets you had in it. Your newer presets come back when you update again; settings changed since do not, so save them as a preset first if you want them back.
 
 **What's new** after an update: the first start of a new version shows once what it brings. **What's new** on the Help page shows its release notes at any time.
 

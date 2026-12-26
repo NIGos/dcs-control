@@ -95,6 +95,12 @@ public sealed partial class ControlService
                     content = IniFile.Encode(IniFile.Decode(content).Replace(plannedHead, liveHead), content);
             }
             if (name is LiveSettings.FlowFile or LiveSettings.QuadFile) content = EdgeLead.InFlight(content, name, applied.Profile.ForLaunch(), edges);
+            // The eye lead covers the delay of the frame generation that runs: while a change of it waits for the next launch,
+            // the lead stays the running one's.
+            if (name == LiveSettings.QuadFile && launchDraft with { FrameGen = effectLaunch.FrameGen, FrameGenFactor = fgMode ? launchDraft.FrameGenFactor : effectLaunch.FrameGenFactor } is var running
+                && running.QuadSaccadeLeadMs != launchDraft.QuadSaccadeLeadMs)
+                content = IniFile.Encode(IniFile.SetValues(IniFile.Decode(content), new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+                    { ["exe:DCS.dcsvr_saccade_lead_ms"] = running.QuadSaccadeLeadMs.ToString(System.Globalization.CultureInfo.InvariantCulture) }), content);
             // PupilShift.ini's Ipd is DCS's custom IPD, which the layer applies while DCS's own option is off. That option
             // (options.lua) changes only at the next launch: until then the layer keeps the eye distance in effect, so a
             // Pupil shift or Depth boost turned off in flight does not drop the pilot's custom IPD (the rest still applies).
@@ -129,6 +135,16 @@ public sealed partial class ControlService
             if (!selfWritten && name.Equals(LiveSettings.EngineFile, StringComparison.OrdinalIgnoreCase)
                 && IniFile.Parse(IniFile.Decode(bytes)) is var launched && launched.Keys.Any(k => k.StartsWith("DLSS.", StringComparison.OrdinalIgnoreCase)))
                 content = IniFile.Encode(ConfigurationWriters.WithDcsPixelDensity(IniFile.Decode(content), launched.GetValueOrDefault(ConfigurationWriters.DcsPixelDensityKey)), content);
+            // Quad Views and its focus movement change only at a launch: what the module runs for them (Depth boost's dual camera,
+            // the light fixes) keeps its installed value until then, when it would change for that reason alone.
+            if (!selfWritten && name.Equals(LiveSettings.EngineFile, StringComparison.OrdinalIgnoreCase) && (draft.Gaze != applied.Profile.Gaze || draft.QuadViews != applied.Profile.QuadViews))
+            {
+                var started = IniFile.Parse(ConfigurationWriters.DcsQvCull((draft with { Gaze = applied.Profile.Gaze, QuadViews = applied.Profile.QuadViews }).ForLaunch(), ShaderCacheDirectoryFor(inventory.OptionsPath),
+                    EngineOptimizations.EmulatedListsMatter(inventory.OptionsPath is null ? null : EngineOptimizations.ModuleDirectory(inventory.OptionsPath))));
+                var installed = IniFile.Parse(IniFile.Decode(bytes));
+                var held = IniFile.Parse(IniFile.Decode(content)).Where(p => installed.TryGetValue(p.Key, out var now) && now != p.Value && started.GetValueOrDefault(p.Key) == now).ToDictionary(p => p.Key, p => installed[p.Key], StringComparer.OrdinalIgnoreCase);
+                if (held.Count > 0) content = IniFile.Encode(IniFile.SetValues(IniFile.Decode(content), held), content);
+            }
             // [D3D] ComputeCull=2 counts only from DCS's start (LiveSettings.IsLiveKey): written now as 0, so it does not hold
             // back the file (State filter turned on again would bring it along); the setting waits for the next launch.
             if (!selfWritten && name.Equals(LiveSettings.EngineFile, StringComparison.OrdinalIgnoreCase) && IniFile.Parse(IniFile.Decode(content)).TryGetValue("D3D.ComputeCull", out var cull)
@@ -187,7 +203,11 @@ public sealed partial class ControlService
             var without = TryNonLiveSignature(Revert(liveDraft, applied.Profile, all), live, blocked, ignoreCap);
             if (without is null) fresh.Clear();
             else if (!InstalledComparison.SameSignature(without, planned))
-                fresh = [.. fresh.Where(p => TryNonLiveSignature(Revert(liveDraft, applied.Profile, all.Where(o => o != p)), live, blocked, ignoreCap) is { } one && InstalledComparison.SameSignature(one, without))];
+                fresh = [.. fresh.Where(p => TryNonLiveSignature(Revert(liveDraft, applied.Profile, all.Where(o => o != p)), live, blocked, ignoreCap) is { } one && InstalledComparison.SameSignature(Counted(p, one), Counted(p, without)))];
+            // Generated frames that OFXR switched live are in effect also while Quad Views' file waits for another setting: only
+            // the eye lead in it, which follows the mode, comes with that file.
+            Dictionary<string, string> Counted(string setting, Dictionary<string, string> signature) => setting == "frameGenFactor" && fgMode
+                ? signature.Where(p => !Path.GetFileName(p.Key).Equals(LiveSettings.QuadFile, StringComparison.OrdinalIgnoreCase)).ToDictionary() : signature;
         }
         var inEffect = fromApplied.Union(fromEffect).Where(p => already.Contains(p) || fresh.Contains(p)).ToArray();
         var waiting = fromEffect.Where(p => !fresh.Contains(p)).Union(dormant).ToArray();

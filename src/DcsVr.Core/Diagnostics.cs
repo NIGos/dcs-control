@@ -161,6 +161,24 @@ public static partial class Diagnostics
     [GeneratedRegex(@"^ofxr-bridge-flight-\d{8}-\d{6}-pid\d+(?:\.prev)?\.log$", RegexOptions.IgnoreCase)] private static partial Regex OfxrFlightLogRegex();
     internal static bool IsOfxrFlightLog(string name) => OfxrFlightLogRegex().IsMatch(name);
     /// <summary>The newest <paramref name="keep"/> OFXR flight logs of the applied profile, with their .prev segments.</summary>
+    /// <summary>The profile folder the last flight wrote its frame generation or pupil shift log in, when that is not
+    /// <paramref name="applied"/>: another set of features applied after the flight has a folder of its own. Null when the
+    /// applied one has the flight's logs, or no folder has a log of the session in dcs.log.</summary>
+    public static string? FlownProfile(string? applied, string? dcsLog)
+    {
+        try
+        {
+            if (applied is null || dcsLog is null || !File.Exists(dcsLog) || Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(applied)) is not { } profiles
+                || !Path.GetFileName(profiles).Equals("profiles", StringComparison.OrdinalIgnoreCase) || !Directory.Exists(profiles)) return null;
+            // Both logs are written until DCS closes, as dcs.log is.
+            var since = File.GetLastWriteTimeUtc(dcsLog).AddMinutes(-10);
+            DateTime Written(string folder) => OfxrFlightLogs(folder).Select(f => f.LastWriteTimeUtc)
+                .Append(File.GetLastWriteTimeUtc(PupilShiftStatus.LogFile(Path.Combine(folder, PupilShiftStatus.FolderName)))).Max();
+            if (Written(applied) >= since) return null;
+            return Directory.EnumerateDirectories(profiles).Select(d => (Folder: d, At: Written(d))).Where(x => x.At >= since).OrderByDescending(x => x.At).FirstOrDefault().Folder;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return null; }
+    }
     internal static HashSet<string> NewestOfxrLogs(string? profile, int keep)
     {
         var kept = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -262,12 +280,12 @@ public static partial class Diagnostics
             var roaming = sources.RoamingAppData ?? Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
             var savedGamesRoot = sources.OptionsPath is { } o ? Path.GetDirectoryName(Path.GetDirectoryName(Path.GetFullPath(o))) : null;
             var quadViewsLog = Path.Combine(local, "Quad-Views-Foveated", "Quad-Views-Foveated.log");
-            var pupilLog = sources.ManagedProfile is null ? null : Path.Combine(sources.ManagedProfile, PupilShiftStatus.FolderName, PupilShiftStatus.LogName);
+            var pupilLog = sources.ManagedProfile is null ? null : PupilShiftStatus.LogFile(Path.Combine(sources.ManagedProfile, PupilShiftStatus.FolderName));
             Text("summary.txt", "DCS Control", Summary(headset, ToggleLines(
             [
                 ("DcsQvCull.prev.log", savedGamesRoot is null ? null : Path.Combine(savedGamesRoot, "Scripts", "DcsQvCull", "DcsQvCull.prev.log")),
                 ("DcsQvCull.log", savedGamesRoot is null ? null : Path.Combine(savedGamesRoot, "Scripts", "DcsQvCull", "DcsQvCull.log")),
-                ("PupilShift.log", pupilLog),
+                (pupilLog is null ? PupilShiftStatus.LogName : Path.GetFileName(pupilLog), pupilLog),
                 ("Quad-Views-Foveated.log", quadViewsLog),
             ]), ranTable, ofxrSession));
 
@@ -281,7 +299,7 @@ public static partial class Diagnostics
                 File_("dcs/Scripts/DcsQvCull/DcsQvCull.log", Path.Combine(savedGamesRoot, "Scripts", "DcsQvCull", "DcsQvCull.log"), kind: "key");
             }
             if (sources.StateRoot is { } keyState) File_("dcs-control/app.log", Path.Combine(keyState, "app.log"), kind: "key");
-            File_("dcs-control/applied-profile/" + PupilShiftStatus.FolderName + "/" + PupilShiftStatus.LogName, pupilLog, kind: "key");
+            File_("dcs-control/applied-profile/" + PupilShiftStatus.FolderName + "/" + (pupilLog is null ? PupilShiftStatus.LogName : Path.GetFileName(pupilLog)), pupilLog, kind: "key");
             File_("quad-views/Quad-Views-Foveated.log", quadViewsLog, kind: "key");
             if (savedGamesRoot is not null) File_("dcs/" + Path.Combine(cpuOpt, ConfigurationWriters.CpuOptLog).Replace('\\', '/'), Path.Combine(savedGamesRoot, cpuOpt, ConfigurationWriters.CpuOptLog), kind: "key");
 
@@ -350,6 +368,14 @@ public static partial class Diagnostics
             if (!learning && sources.ManagedProfile is { } managedProfile)
                 foreach (var left in OlderOfxrLogs(managedProfile, ofxrKept))
                     entries.Add(new(EntryName("dcs-control/applied-profile/" + Path.GetRelativePath(managedProfile, left).Replace('\\', '/'), redactor) + " (left out: only the newest 2 OFXR flight logs go in)", redactor(left), 0, true));
+
+            // Another set of features applied after the flight: its logs are in the folder of the profile it was flown with.
+            if (FlownProfile(sources.ManagedProfile, savedGamesRoot is null ? null : Path.Combine(savedGamesRoot, "Logs", "dcs.log")) is { } flown)
+            {
+                var flownKept = NewestOfxrLogs(flown, 1);
+                Folder("dcs-control/flight-profile", flown, "*", 10, SearchOption.AllDirectories, kind: "profile",
+                    include: f => flownKept.Contains(f.FullName) || f.Name.Equals("profile.json", StringComparison.OrdinalIgnoreCase) || f.Name.StartsWith("PupilShift", StringComparison.OrdinalIgnoreCase));
+            }
 
             // The applied profile with every setting: profile.json leaves out what is at its default, and which value that
             // was depends on the version (the helmet symbols in GitHub #79).
@@ -456,7 +482,7 @@ public static partial class Diagnostics
             var log = EngineOptimizations.ModuleLog(Path.Combine(savedGamesRoot, "Scripts", EngineOptimizations.ModuleFolder));
             try
             {
-                var lines = File.Exists(log) ? LastFlight.ReadLines(log, 8L * 1024 * 1024, l => l.Contains("audio: ", StringComparison.Ordinal) || l.Contains("loader started", StringComparison.Ordinal)) : [];
+                var lines = File.Exists(log) ? LastFlight.ReadLines(log, Binaural.AudioLogWindow, l => l.Contains("audio: ", StringComparison.Ordinal) || l.Contains("loader started", StringComparison.Ordinal)) : [];
                 var start = lines.FindLastIndex(l => l.Contains("loader started", StringComparison.Ordinal));
                 var audio = lines.Skip(start + 1).ToList();
                 foreach (var line in audio.Take(40).Concat(audio.Count > 80 ? ["  …"] : []).Concat(audio.Skip(Math.Max(40, audio.Count - 40)))) text.Append("  ").Append(line.Trim()).Append('\n');
@@ -541,6 +567,7 @@ public static partial class Diagnostics
             text = HrtfQuotedNameRegex().Replace(text, m => m.Groups[1].Value + Label(m.Groups[2].Value) + m.Groups[3].Value);
             text = HrtfImportedRegex().Replace(text, m => m.Groups[1].Value + Label(m.Groups[2].Value));
             text = HrtfPathRegex().Replace(text, m => m.Groups[1].Value + Label(m.Groups[2].Value) + m.Groups[3].Value);
+            text = SofaPathRegex().Replace(text, "<SOFA file>");
             foreach (var (regex, label) in Words()) text = regex.Replace(text, label);
             return text;
         };
@@ -584,6 +611,8 @@ public static partial class Diagnostics
     [GeneratedRegex(@"(\bHRTF imported: )([^\r\n(]+?)(?= \(\d+ directions)")] private static partial Regex HrtfImportedRegex();
     // A set's file, in the library or next to the module: hrtf\My ears.dcshrtf (also / and JSON's \\).
     [GeneratedRegex(@"(\bhrtf(?:\\\\|[\\/]))([^\\/:*?""<>|\r\n]+?)(\.dcshrtf\b)", RegexOptions.IgnoreCase)] private static partial Regex HrtfPathRegex();
+    // Where a pilot's own SOFA file is ("The process cannot access the file 'D:\...\x.sofa' ..." in app.log of 0.8.1 and earlier).
+    [GeneratedRegex(@"(?:(?<![A-Za-z])[A-Za-z]:|\\)[\\/][^""<>|\r\n:*?]*?\.sofa\b", RegexOptions.IgnoreCase)] private static partial Regex SofaPathRegex();
 
     private static string Readme(IReadOnlyList<DiagnosticEntry> entries) =>
         $"DCS Control {ProductInfo.VersionAndCommit} diagnostic package, {DateTimeOffset.Now.ToString("yyyy-MM-dd HH:mm zzz", CultureInfo.InvariantCulture)}.\n"

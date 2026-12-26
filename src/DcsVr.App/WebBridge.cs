@@ -183,7 +183,7 @@ internal sealed partial class WebBridge(ControlService service, Window? owner = 
             case "pupilOpenLog":
                 EnsureInteractive();
                 var pupilLog = (await Task.Run(service.ReadAppliedProfile)) is { } applied && applied.Profile.ForLaunch().UsesPerceptionLayer
-                    ? Path.Combine(applied.PupilShiftFolder, PupilShiftStatus.LogName) : null;
+                    ? PupilShiftStatus.LogFile(applied.PupilShiftFolder) : null;
                 if (pupilLog is null || !File.Exists(pupilLog)) throw new InvalidOperationException("No log yet: the layer writes it when DCS starts VR.");
                 using (var process = FlightPriority.App.Start(new ProcessStartInfo(pupilLog) { UseShellExecute = true })) { } break;
             case "engineSuite":

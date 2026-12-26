@@ -328,7 +328,8 @@ public static partial class LastFlight
             var pid = r.TryGetProperty("dcsPid", out var p) && p.ValueKind == JsonValueKind.Number && p.TryGetInt32(out var number) ? number : (int?)null;
             // DCS's own priority and affinity are listed first as "DCS (PID n): …"; the rest are other processes moved.
             var moved = changed.Count(c => !c.StartsWith("DCS (PID", StringComparison.Ordinal));
-            return new(at, pid, new(state, moved, restored, List(r, "errors")));
+            bool? cpuBoost = r.TryGetProperty("cpuBoost", out var on) && on.ValueKind is JsonValueKind.True or JsonValueKind.False ? on.GetBoolean() : null;
+            return new(at, pid, new(state, moved, restored, List(r, "errors"), cpuBoost));
         }
         catch (Exception e) when (e is JsonException or InvalidOperationException or FormatException) { return null; }
     }

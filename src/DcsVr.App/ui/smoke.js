@@ -203,9 +203,9 @@ window.runWebSmoke = async function(userGuide) {
         await replaced('previous'); const back = ui.updates.rollback;
         check('Go back names the version this installation replaced',back.available && !button.disabled && back.version !== ui.state.version && Boolean(back.short) && button.textContent === `Go back to ${back.short}` && text.textContent.includes('put back'));
         button.click();
-        check('Go back asks once, in place, and says in a sentence what happens to DCS and to the settings',button.textContent === `Go back to ${back.short}? Click again` && text.textContent.includes('DCS goes back to stock') && text.textContent.includes('Settings and presets made since are kept and come back when you update again'));
+        check('Go back asks once, in place, and says in a sentence what happens to DCS and to the settings',button.textContent === `Go back to ${back.short}? Click again` && text.textContent.includes('DCS goes back to stock') && text.textContent.includes('Settings changed since stay with this version. Presets made since come back when you update again'));
         document.body.click();
-        check('A click anywhere else takes the question back',button.textContent === `Go back to ${back.short}` && !text.textContent.includes('kept'));
+        check('A click anywhere else takes the question back',button.textContent === `Go back to ${back.short}` && !text.textContent.includes('made since'));
         await ui.request('dcsStatus',{simulate:true}); button.click(); button.click();
         check('Go back is refused while DCS runs',await until(() => text.classList.contains('error') && !ui.updates.rollingBack) && text.textContent.includes('Close DCS'));
         await waitIdle(); await ui.request('dcsStatus',{simulate:false}); ui.state.dcsRunning = false; ui.refreshWorkflow();
@@ -1516,7 +1516,9 @@ window.runWebSmoke = async function(userGuide) {
         const held = ui.state.dcsStuck === 'NoWindow' && ui.state.dcsStuckIds?.length === 1 && ui.state.dcsRunning && home()?.textContent === 'End DCS? Click again';
         ui.setBusy(false); ui.navigate('support');
         check('End DCS confirmed while another command runs keeps the offer and its question',held && shown(end) && end.textContent === 'End DCS? Click again' && bar().startsWith('DCS has no window|') && (await ui.request('dcsStatus',{})).dcsRunning); }
+      ui.flight = {running:true};
       await command(() => end.click());
+      check('End DCS reads the last flight again',await until(() => ui.flight && !ui.flight.running,400));
       check('The second click in the top bar ends DCS and the top bar is free again',!ui.state.dcsRunning && end.hidden && !dot.classList.contains('stuck') && !bar().startsWith('DCS ') && !(await ui.request('dcsStatus',{})).dcsRunning);
       await poll({simulate:true, stuck:'NoWindow'}); const again = bar().startsWith('DCS has no window|') && shown(end);
       await poll({stuck:null}); const healthy = bar() === 'DCS is running|Changes apply at the next launch.' && end.hidden && dot.className === 'status-dot';
@@ -1535,6 +1537,11 @@ window.runWebSmoke = async function(userGuide) {
           setHidden(false); const resumed = await until(() => ui.statusTimers.includes(id));
           if (!(armed && stopped && still && resumed)) failed.push(`${id} (armed ${armed}, stopped ${stopped}, still ${still}, resumed ${resumed})`);
         }
+        // The page change reads the flight too: its answer first, then none until the window comes back.
+        ui.navigate('home'); await waitIdle(); await sleep(1000); ui.flight = null; setHidden(true); await sleep(300);
+        if (ui.flight) throw new Error('The last flight was read while the window was hidden');
+        setHidden(false);
+        check('Back from the taskbar, Home reads the last flight again',await until(() => ui.flight));
       } finally { delete document.hidden; }
       ui.navigate('home'); await waitIdle();
       check(`The Engine, Pupil and Audio pages stop their 5 s status timer while the window is hidden and resume when it is shown${failed.length ? ': '+failed.join('; ') : ''}`,!failed.length && pages.includes('engine')); }

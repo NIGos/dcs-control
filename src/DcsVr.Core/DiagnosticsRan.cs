@@ -267,7 +267,7 @@ public static partial class Diagnostics
         if (applied?.EngineNothingToRun == true)
             rows.Add(new("Engine Optimizations", "on, no part on", "nothing to run (installed as with them off)", false) { Said = "Nothing to run" });
         else rows.Add(new("Engine Optimizations", engineOn is null ? noProfile : OnOff(engineOn.Value), engineRan,
-            engineOn == true && (flight?.Engine is { On: 0 } || flight?.Engine is null && engine?.State is "not-installed" or "waiting")) { Said = engineSaid });
+            engineOn == true && (flight?.Engine is { On: 0 } || flight?.Engine is null && engine?.State is "not-installed" or "waiting" or "failed")) { Said = engineSaid });
 
         // CPU optimizations (DcsCpuOpt.log).
         var cpuWanted = p is null ? null : new[] { (p.EngineCpuOptInflate, "Faster asset decompression"), (p.EngineCpuOptTerrain, "Alternative terrain lookup"),

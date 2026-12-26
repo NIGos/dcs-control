@@ -35,6 +35,7 @@ public sealed record DcsCompatibility(string Kind, string Build, string Text, in
             if (parts.Count > 0)
             {
                 var v = new DcsCompatibility("refused", build, "", parts.Count, parts);
+                if (parts.Contains(EngineOptimizations.AllOffOnThisBuild)) return v with { Text = $"DCS {v.Short} detected. The engine optimizations could not find their code and are off; everything else works." };
                 return v with { Text = $"DCS {v.Short} detected. {parts.Count} engine optimization{(parts.Count == 1 ? " could not find its code and is" : "s could not find their code and are")} off; everything else works." };
             }
         }

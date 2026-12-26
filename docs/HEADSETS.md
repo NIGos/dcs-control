@@ -93,7 +93,7 @@ and other wired SteamVR headsets it only adds its own shader; for those the choi
 | Part | Needs | When it is missing |
 | --- | --- | --- |
 | Quad Views | Direct3D 11 and the two ordinary eye views | DCS starts in VR without Quad Views |
-| Focus that follows the eyes | `XR_EXT_eye_gaze_interaction` or `XR_FB_eye_tracking_social`, and a gaze | The focus stays in the center; Last flight says so |
+| Focus that follows the eyes | `XR_EXT_eye_gaze_interaction` or, with Quad Views only, `XR_FB_eye_tracking_social`, and a gaze | The focus stays in the center; with Quad Views, Last flight says so |
 | Frame generation | Direct3D 12 images from the runtime, or the inline way without them; a steady frame wait | DCS starts in VR without generated frames |
 | Hand-over on time in SteamVR | The compositor's frame timing | A fixed 3 ms before the refresh, as on the Sboys route |
 | DLSS 5 | NVIDIA RTX and the DLSS 5 file; nothing of the runtime | Stays off; Checks says why |

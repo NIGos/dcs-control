@@ -122,6 +122,9 @@ static class HardwareTests
             Require(One("implicit-layers") is { State: CheckState.Warning } other && other.Detail.Contains("XR_APILAYER_SOMEONE_overlay") && !other.Detail.Contains("OpenKneeboard") && !other.Detail.Contains("toolkit"), "unknown: today's warning, only those");
             Require(OtherLayers.Checks(qv, [Layer("XR_APILAYER_FREDEMMOTT_OpenKneeboard"), Layer("XR_APILAYER_NOVENDOR_OBSMirror")]).Single().Detail == "OpenKneeboard, OBS Mirror are on. They work alongside these settings.", "two harmless");
             Require(!OtherLayers.Checks(qv with { Desktop = true }, [Layer("XR_APILAYER_MBUCCHIA_toolkit")]).Any(), "Optimizations only: the pilot's own layers");
+            var streamer = Layer("XR_APILAYER_VIRTUALDESKTOP_oculus_compatibility", "openxr-oculus-compatibility.json"); var quest = qv with { Runtime = RuntimeKind.VirtualDesktop };
+            Require(OtherLayers.Checks(quest, [streamer]).Single() is { Id: "layer-known", State: CheckState.Pass } && OtherLayers.AddOns(quest, new InventorySnapshot { Layers = [streamer] }).Single() is { State: "ok", Title: "Virtual Desktop" },
+                "Virtual Desktop Streamer's own layer is no unknown add-on");
             Require(OtherLayers.Checks(qv with { QuadViews = QuadProvider.None }, [Layer("XR_APILAYER_MBUCCHIA_toolkit")]).Single().Detail.Contains("clash"), "stereo: the Toolkit can still clash");
             // Through the Checks: nothing is turned off for DCS (no disable variable in the plan's environment is asked for).
             var report = Readiness.Check(qv, new InventorySnapshot { Layers = [Layer("XR_APILAYER_FREDEMMOTT_OpenKneeboard"), Layer("XR_APILAYER_MBUCCHIA_toolkit")] }, new ControlService(root, Path.Combine(root, "layers-check/state")));

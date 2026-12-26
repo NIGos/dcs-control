@@ -27,6 +27,8 @@ public static class OtherLayers
         ("OpenKneeboard", "OpenKneeboard"),
         ("OBSMirror", "OBS Mirror"),
         ("HandTrackedCockpitClicking", "Hand Tracked Cockpit Clicking"),
+        // Registered by Virtual Desktop Streamer itself: part of the headset's software, not an add-on of the pilot's.
+        ("VIRTUALDESKTOP_oculus_compatibility", "Virtual Desktop"),
     ];
 
     /// <summary>OpenXR Toolkit's layer name (its manifest XR_APILAYER_MBUCCHIA_toolkit.json).</summary>
@@ -163,7 +165,8 @@ public static class OtherLayers
             else if (string.Equals(name, HandTrackingLayer.LayerName, StringComparison.OrdinalIgnoreCase) && layer.LibraryExists)
                 lines.Add(new(name, title, "Loads as in other games.", "ok", false));
             else if (GazeBridge.IsGazeLayer(layer))
-                lines.Add(new(name, title, "Loaded where eye tracking needs it.", "ok", false));
+                lines.Add(new(name, title, !profile.Desktop && DeploymentPlanner.RegisteredLayersLoaded(profile, inventory, perceptionLayerPresent).Contains(name, StringComparer.OrdinalIgnoreCase)
+                    ? "Loaded where eye tracking needs it." : "Loads as in other games.", "ok", false));
             else if (CheekyReplaced(layer, profile))
                 lines.Add(new(name, title, "Its own copy stays off for DCS: DCS Control loads its own.", "ok", false));
             // Every registration that loads: a second one without the variable would still run beside DCS Control's.
