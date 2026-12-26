@@ -146,6 +146,9 @@ public static class SetupDetection
             var same = route == profile.Runtime && active.MetaLink == profile.OnMetaLink;
             profile = profile with { Desktop = false, Runtime = route, SteamVrHeadset = active.SteamVrHeadset, MetaLink = active.MetaLink,
                 QuestPro = profile.QuestPro && route == RuntimeKind.VirtualDesktop && !active.MetaLink, RuntimeManifestPath = same ? profile.RuntimeManifestPath : null };
+            // PICO's own file, say, set by hand for its streaming software: kept (that may still be the one in use), but named.
+            if (route == RuntimeKind.VirtualDesktop && !active.MetaLink && OpenXrRuntimeNames.Name(profile.RuntimeManifestPath) is { } file && !WindowsInventory.IsVirtualDesktopRuntime(profile.RuntimeManifestPath))
+                notes.Add("DCS starts with the OpenXR runtime file set in this profile (" + file + "), not with Virtual Desktop's. To fly through Virtual Desktop, clear OpenXR runtime file under Setup.");
             Set("runtime", "Headset", RouteName(profile) +(current.Desktop ? " (instead of Optimizations only)" : ""), active.Summary);
         }
         else

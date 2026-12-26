@@ -599,6 +599,9 @@ static class HeadsetTests
             var fromPimax = SetupDetection.Detect(new VrProfile { QuadViews = QuadProvider.QuadViewsFoveated, HeadsetRefreshHz = 144 }, new InventorySnapshot { VirtualDesktopRuntime = Vdxr }, sources);
             Require(fromPimax.Profile.HeadsetRefreshHz == 120 && fromPimax.Detected.Any(d => d.Field == "headsetRefreshHz") && !ProfileValidation.Validate(fromPimax.Profile).Any(i => i.Code == "vd-refresh"), "144 Hz snapped to 120 Hz");
             Require(HeadsetRoute.NearestQuest3RefreshHz(85) == 80 && HeadsetRoute.NearestQuest3RefreshHz(60) == 72 && HeadsetRoute.NearestQuest3RefreshHz(100) == 90 && HeadsetRoute.NearestQuest3RefreshHz(90) == 90, "nearest Quest 3 rate (lower on a tie)");
+            // Another streaming program's runtime file, set by hand, stays and is named.
+            string[] Notes(string? file) => [.. SetupDetection.Detect(detected with { RuntimeManifestPath = file }, new InventorySnapshot { VirtualDesktopRuntime = Vdxr }, sources).Notes.Where(n => n.Contains("OpenXR runtime file"))];
+            Require(Notes(@"C:\Program Files\PICO Connect\pico_openxr.json") is [var pico] && pico.Contains("(PICO)") && Notes(null).Length == 0 && Notes(Vdxr).Length == 0, "PICO's runtime file is named");
             // Detecting again on a VD profile keeps the focus tuned in the headset; only the route change sets the starting values.
             var tuned = detected with { FoveaWidth = .62, FoveaHeight = .8, PeripheralScale = .35, HeadsetRefreshHz = 90 };
             var again = SetupDetection.Detect(tuned, new InventorySnapshot { VirtualDesktopRuntime = Vdxr }, sources).Profile;
