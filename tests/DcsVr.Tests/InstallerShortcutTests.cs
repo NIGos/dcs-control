@@ -23,7 +23,8 @@ static class InstallerShortcutTests
         public string MenuLink => Path.Combine(Menu, "DCS Control.lnk");
         public string DesktopLink => Path.Combine(Desktop, "DCS Control.lnk");
 
-        public Pc(string cli, string user)
+        /// <param name="below">More folders between the pilot's and the installation.</param>
+        public Pc(string cli, string user, string below = "")
         {
             _folder = Path.GetFullPath(Path.Combine(root, "installer-shortcuts", Guid.NewGuid().ToString("N")[..8]));
             var release = Path.Combine(_folder, "release"); var files = Path.Combine(release, "files");
@@ -35,7 +36,7 @@ static class InstallerShortcutTests
             var owned = new ReleaseFile("DcsControl.exe", Hashing.FileSha256(Path.Combine(release, "DcsControl.exe")), new FileInfo(Path.Combine(release, "DcsControl.exe")).Length);
             File.WriteAllText(Path.Combine(release, "release-manifest.json"), JsonData.Serialize(new ReleaseManifest(1, "DcsControl", "9.9.9", [owned])));
             var home = Path.Combine(_folder, user);
-            App = Path.Combine(home, "Programs", "DcsControl"); Menu = Path.Combine(home, "Start Menu"); Desktop = Path.Combine(home, "Desktop"); Temp = Path.Combine(home, "Temp");
+            App = Path.Combine(home, "Programs", below, "DcsControl"); Menu = Path.Combine(home, "Start Menu"); Desktop = Path.Combine(home, "Desktop"); Temp = Path.Combine(home, "Temp");
             Directory.CreateDirectory(Temp);
         }
 
@@ -53,6 +54,20 @@ static class InstallerShortcutTests
             using var process = Process.Start(start)!; var error = process.StandardError.ReadToEndAsync(); var output = process.StandardOutput.ReadToEndAsync();
             if (!process.WaitForExit(120000)) { process.Kill(true); throw new Exception("the installer script timed out"); }
             return (process.ExitCode, output.Result + error.Result);
+        }
+
+        /// <summary>The setup's uninstaller, without a window, on this installation. The release's program and script go
+        /// into it first: the fixture's package owns DcsControl.exe alone.</summary>
+        public (int Code, string Log) Uninstall(string setup)
+        {
+            foreach (var file in Directory.EnumerateFiles(Path.Combine(_folder, "release", "files"), "*", SearchOption.AllDirectories))
+            {
+                var copy = Path.Combine(App, Path.GetRelativePath(Path.Combine(_folder, "release"), file)); Directory.CreateDirectory(Path.GetDirectoryName(copy)!); File.Copy(file, copy, true);
+            }
+            var start = new ProcessStartInfo(setup) { UseShellExecute = false, CreateNoWindow = true }; start.Environment["TEMP"] = Temp; start.Environment["TMP"] = Temp;
+            foreach (var argument in new[] { "--uninstall", "--quiet", "--destination", App, "--start-menu", Menu, "--desktop", Desktop, "--uninstall-key", @"HKCU:\" + Key }) start.ArgumentList.Add(argument);
+            using var process = Process.Start(start)!; if (!process.WaitForExit(120000)) { process.Kill(true); throw new Exception("the uninstaller timed out"); }
+            return (process.ExitCode, File.ReadAllText(Path.Combine(Temp, "DcsControl-Uninstall.log")));
         }
 
         public string? Entry(string name) { using var key = Registry.CurrentUser.OpenSubKey(Key); return key?.GetValue(name) as string; }
@@ -89,6 +104,28 @@ static class InstallerShortcutTests
                 Require(run.Code == 0 && !File.Exists(pc.MenuLink) && File.Exists(pc.DesktopLink) && pc.Entry("InstallLocation") is null, $"{user}: uninstalled: {run.Output}");
             }
         });
+        Test("Installer script: an update keeps what the pilot set on a shortcut, and makes one that cannot be read again", () =>
+        {
+            if (Cli() is not { } cli || !File.Exists(cli) || !File.Exists(PowerShell)) { Skip("the CLI built with the tests or Windows PowerShell was not found"); return; }
+            using var pc = new Pc(cli, "Łukasz");
+            var run = pc.Run("Install", "-DesktopShortcut");
+            Require(run.Code == 0, $"exit {run.Code}: {run.Output}");
+            var set = new ShellLink.Settings("--from-shortcut", "My DCS Control", 0x0644 /* Ctrl+Alt+D */, 7 /* minimised */, Administrator: true);
+            // One as it was made, and one that a setup before this one wrote with similar letters: it opens nothing.
+            ShellLink.Set(pc.MenuLink, set); ShellLink.Set(pc.DesktopLink, set, pc.AppPath.Replace("Łukasz", "Lukasz"));
+            Require(ShellLink.Get(pc.MenuLink) == set && ShellLink.Get(pc.DesktopLink) == set, "the fixture");
+            run = pc.Run("Install", "-DesktopShortcut");
+            Require(run.Code == 0, $"updated, exit {run.Code}: {run.Output}");
+            foreach (var link in new[] { pc.MenuLink, pc.DesktopLink })
+            {
+                Require(ShellLink.Read(link) == (pc.AppPath, pc.App, pc.AppPath), $"it opens the app: {ShellLink.Read(link)}");
+                Require(ShellLink.Get(link) == set, $"{Path.GetFileName(Path.GetDirectoryName(link))} keeps the pilot's settings: {ShellLink.Get(link)}");
+            }
+            File.WriteAllText(pc.MenuLink, "not a shortcut");
+            run = pc.Run("Install", "-DesktopShortcut");
+            Require(run.Code == 0 && ShellLink.Read(pc.MenuLink) == (pc.AppPath, pc.App, pc.AppPath) && ShellLink.Get(pc.DesktopLink) == set, $"made again, exit {run.Code}: {run.Output}");
+            Require(!Directory.EnumerateFiles(pc.Temp, "*.lnk").Any(), "nothing is left in the temporary folder");
+        });
         Test("Installer script: a shortcut that cannot be made is said, and the installation has its Apps entry", () =>
         {
             if (Cli() is not { } cli || !File.Exists(cli) || !File.Exists(PowerShell)) { Skip("the CLI built with the tests or Windows PowerShell was not found"); return; }
@@ -101,6 +138,31 @@ static class InstallerShortcutTests
             // Nor does one that cannot be removed keep the entry of an application that is gone.
             using (new FileStream(pc.DesktopLink, FileMode.Open, FileAccess.Read, FileShare.ReadWrite)) run = pc.Run("Uninstall");
             Require(run.Code == 0 && pc.Entry("InstallLocation") is null && !File.Exists(pc.AppPath) && run.Output.Contains("The desktop shortcut could not be removed: "), $"uninstalled, exit {run.Code}: {run.Output}");
+            // A folder that no shortcut can name: the reason, not Explorer's bare error code.
+            using var deep = new Pc(cli, "Pilot", string.Join('\\', Enumerable.Repeat(new string('a', 60), 4)));
+            run = deep.Run("Install");
+            Require(run.Code == 0 && File.Exists(deep.AppPath) && !File.Exists(deep.MenuLink), $"a long folder, exit {run.Code}: {run.Output}");
+            Require(run.Output.Contains("The Start menu shortcut could not be made: the installation folder's path is too long for a Windows shortcut."), "the reason: " + run.Output);
+        });
+        // Alone: the setup runs once at a time on a PC.
+        TestAlone("Setup: the uninstaller's last page says that the shortcuts are gone, or which one is still there", () =>
+        {
+            if (Cli() is not { } cli || !File.Exists(cli) || !File.Exists(PowerShell)) { Skip("the CLI built with the tests or Windows PowerShell was not found"); return; }
+            var setup = Path.Combine(workspace, "artifacts", "native", "setup", "DcsControlSetup.exe");
+            if (!File.Exists(setup) || File.GetLastWriteTimeUtc(setup) < File.GetLastWriteTimeUtc(Path.Combine(workspace, "native", "setup", "setup.cpp")))
+            { Skip("the setup is not built from this setup.cpp (scripts/build-setup.ps1)"); return; }
+            foreach (var (held, says) in new[] { (0, "DCS Control's program files, its shortcuts and its entry in Settings → Apps are gone."),
+                         (1, "DCS Control's program files and its entry in Settings → Apps are gone. Its desktop shortcut could not be removed: delete it yourself."),
+                         (2, "DCS Control's program files and its entry in Settings → Apps are gone. Its Start menu and desktop shortcuts could not be removed: delete them yourself.") })
+            {
+                using var pc = new Pc(cli, "Pilot");
+                var run = pc.Run("Install", "-DesktopShortcut"); Require(run.Code == 0, $"exit {run.Code}: {run.Output}");
+                var open = new[] { pc.DesktopLink, pc.MenuLink }.Take(held).Select(link => new FileStream(link, FileMode.Open, FileAccess.Read, FileShare.ReadWrite)).ToArray();
+                (int Code, string Log) gone; try { gone = pc.Uninstall(setup); } finally { foreach (var link in open) link.Dispose(); }
+                if (gone.Log.Contains("then uninstall again")) { Skip("DCS or DCS Control runs on this PC, so the uninstaller stops first"); return; }
+                Require(gone.Code == 0 && !File.Exists(pc.AppPath) && File.Exists(pc.DesktopLink) == held > 0 && File.Exists(pc.MenuLink) == held > 1, $"{held} held, exit {gone.Code}: {gone.Log}");
+                Require(gone.Log.Split('\n').Any(line => line.TrimEnd('\r') == says), $"{held} held: {gone.Log}");
+            }
         });
     }
 
@@ -119,6 +181,25 @@ static class InstallerShortcutTests
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
             var link = (IShellLinkW)new CShellLink(); link.SetPath(target); ((System.Runtime.InteropServices.ComTypes.IPersistFile)link).Save(path, true); Marshal.FinalReleaseComObject(link);
         }
+        /// <summary>What a pilot sets on a shortcut in its Properties.</summary>
+        public sealed record Settings(string Arguments, string Comment, short Hotkey, int Window, bool Administrator);
+        public static Settings Get(string path)
+        {
+            var link = (IShellLinkW)new CShellLink(); ((System.Runtime.InteropServices.ComTypes.IPersistFile)link).Load(path, 0);
+            StringBuilder arguments = new(1024), comment = new(1024);
+            link.GetArguments(arguments, arguments.Capacity); link.GetDescription(comment, comment.Capacity); link.GetHotkey(out var key); link.GetShowCmd(out var window);
+            Marshal.FinalReleaseComObject(link); return new(arguments.ToString(), comment.ToString(), key, window, (File.ReadAllBytes(path)[AdministratorByte] & AdministratorBit) != 0);
+        }
+        public static void Set(string path, Settings settings, string? target = null)
+        {
+            var link = (IShellLinkW)new CShellLink(); var file = (System.Runtime.InteropServices.ComTypes.IPersistFile)link; file.Load(path, 2 /* STGM_READWRITE */);
+            link.SetArguments(settings.Arguments); link.SetDescription(settings.Comment); link.SetHotkey(settings.Hotkey); link.SetShowCmd(settings.Window);
+            if (target is not null) link.SetPath(target);
+            file.Save(path, true); Marshal.FinalReleaseComObject(link);
+            var bytes = File.ReadAllBytes(path); if (settings.Administrator) bytes[AdministratorByte] |= AdministratorBit; File.WriteAllBytes(path, bytes);
+        }
+        // "Run as administrator" is a flag of the file's header (SLDF_RUNAS_USER).
+        private const int AdministratorByte = 0x15; private const byte AdministratorBit = 0x20;
         [ComImport, Guid("00021401-0000-0000-C000-000000000046")] private class CShellLink;
         [ComImport, InterfaceType(ComInterfaceType.InterfaceIsIUnknown), Guid("000214F9-0000-0000-C000-000000000046")]
         private interface IShellLinkW

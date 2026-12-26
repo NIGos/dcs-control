@@ -180,17 +180,26 @@ function Get-ShellLink([string]$Path) {
 function Get-ShortcutTarget([string]$Path) {
     if (Test-Path -LiteralPath $Path) { try { (Get-ShellLink $Path).Path } catch { } }
 }
-# Made in the temporary folder and read back, then put into place: one that does not open the app never replaces one that does.
+# A shortcut file with these bytes (none: a new one) that opens the app, read back.
+function Set-AppLink([string]$Path, [byte[]]$Bytes) {
+    [IO.File]::WriteAllBytes($Path, $Bytes)
+    $link = Get-ShellLink $Path
+    $link.Path = $appPath
+    $link.WorkingDirectory = $installRoot
+    $link.SetIconLocation($appPath, 0)
+    $link.Save()
+    if (-not [string]::Equals((Get-ShortcutTarget $Path), $appPath, [StringComparison]::OrdinalIgnoreCase)) { throw "Windows did not keep the path $appPath." }
+}
+# Made in the temporary folder, then put into place: one that does not open the app never replaces one that does. A
+# shortcut that is there keeps what the pilot set on it (Run as administrator, a shortcut key, arguments); one that cannot
+# be read is made new.
 function New-AppShortcut([string]$Path) {
+    if ($appPath.Length -gt 259) { throw "the installation folder's path is too long for a Windows shortcut." }
     $draft = Join-Path ([IO.Path]::GetTempPath()) ('DcsControl-' + [Guid]::NewGuid().ToString('N') + '.lnk')
     try {
-        [IO.File]::WriteAllBytes($draft, [byte[]]@())
-        $link = Get-ShellLink $draft
-        $link.Path = $appPath
-        $link.WorkingDirectory = $installRoot
-        $link.SetIconLocation($appPath, 0)
-        $link.Save()
-        if (-not [string]::Equals((Get-ShortcutTarget $draft), $appPath, [StringComparison]::OrdinalIgnoreCase)) { throw "Windows did not keep the path $appPath." }
+        $kept = $false
+        if (Test-Path -LiteralPath $Path) { try { Set-AppLink $draft ([IO.File]::ReadAllBytes($Path)); $kept = $true } catch { } }
+        if (-not $kept) { Set-AppLink $draft @() }
         [IO.Directory]::CreateDirectory((Split-Path -Parent $Path)) | Out-Null
         [IO.File]::Copy($draft, $Path, $true)
     } finally { Remove-Item -LiteralPath $draft -Force -ErrorAction SilentlyContinue }
