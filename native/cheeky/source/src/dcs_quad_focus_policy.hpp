@@ -99,7 +99,7 @@ inline std::uint32_t dcs_quad_focus_snapshot_problems(const CheekyGazeSnapshotV1
     if (!s.predicted_display_time) problems |= dcs_snapshot_display_time;
     if (!frequency || !s.publication_qpc || now < s.publication_qpc) problems |= dcs_snapshot_future;
     // 250 ms: with frame generation and DCS near 30 FPS a snapshot published at xrEndFrame is often 40-80 ms old
-    // when DLSS evaluates; 50 ms made DLSS-NR skip focus frames intermittently. The session check still applies.
+    // when DLSS evaluates; 50 ms made DLSS-NR skip focus frames intermittently.
     else if (now - s.publication_qpc > frequency / 4) problems |= dcs_snapshot_stale;
     if ((s.status_flags & dcs_quad_focus_required_flags) != dcs_quad_focus_required_flags)
         problems |= dcs_snapshot_missing_flags;
