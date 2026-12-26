@@ -35,6 +35,15 @@ static class DcsUpdateTests
             Require(status.Warnings.SequenceEqual(status.VersionWarnings), "nothing said twice or with another reason: " + string.Join(" | ", status.Warnings));
             Require(DcsCompatibility.Assess(Build, Build, Build, status, true) is { Count: 7 } line && line.Text.StartsWith("DCS 2.9.35 detected. 7 engine optimizations could not find their code"), "Home counts them");
         });
+        Test("After a DCS update, a CPU optimization that no longer finds its code says it is not checked on this DCS version", () =>
+        {
+            CpuOptPart Part(string value) => EngineOptimizations.ParseCpuOptLog(["event=init version=0.1.0 sound=" + value + " pacer=disabled terrain=disabled route=disabled zlib=disabled"]).Single();
+            foreach (var reason in new[] { "snd_process_body_changed", "snd_process_pattern_not_found", "update_source_extent_0x1a0", "lookup_insert_call_moved", "route_constant_changed@0x1234", "ambiguous_snd_process_match",
+                         "edCore_imports_missing", "multiple edterrain4.dll lookup matches across sections", "edterrain4.dll lookup function not found", "SND_process export not found", "could not resolve frame_counter (ff 05) from SND_process" })
+                Require(Part("skip(" + reason + ")") is { State: "off", UnknownBuild: true, Reason: "not checked on this DCS version" }, reason);
+            foreach (var other in new[] { "skip(ed_sound.dll not loaded)", "skip(bad_pe_image)", "skip(iat_not_zlib1(already_hooked?))", "err(iat_write_failed)", "err(VirtualAlloc failed for the trampoline)" })
+                Require(Part(other) is { State: "off", UnknownBuild: false }, other);
+        });
         Test("After a DCS update that breaks the module's collect hook, the app says that all engine optimizations are off", () =>
         {
             const string AllOff = "21:40:34.000 engine: the collect hook is not installed; engine optimizations OFF for this session (the other features keep running)";

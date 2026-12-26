@@ -339,11 +339,16 @@ public static class EngineOptimizations
     internal static string CpuOptReason(string value) =>
         System.Text.RegularExpressions.Regex.Replace(value, @", thread_id=\d+, status=0x[0-9A-Fa-f]+(?=\)|$)", "");
 
+    /// <summary>A part that did not find its code as analysed (lib.rs: verify_function and the checks and pattern searches next
+    /// to it): another DCS build. A DLL not loaded yet, an import another program holds and a failed write are not.</summary>
+    private static bool CpuOptCodeDiffers(string value) => System.Text.RegularExpressions.Regex.IsMatch(value,
+        @"^skip\((?:(?:snd|update_source|source_worker|lookup|insert|route)_|ambiguous_snd_process_match|edCore_imports_missing|SND_process scan range|could not resolve |multiple .* matches|.* not found\)$)");
+
     private static CpuOptPart CpuOptState(string name, string value)
     {
         value = CpuOptReason(value);
         if (value == "deferred") return new(name, "waiting", "starts when DCS loads the part it speeds up");
-        if (value.StartsWith("skip(unverified", StringComparison.Ordinal)) return new(name, "off", "not checked on this DCS version", true);
+        if (value.StartsWith("skip(unverified", StringComparison.Ordinal) || CpuOptCodeDiffers(value)) return new(name, "off", "not checked on this DCS version", true);
         if (value == "no_monitorx") return new(name, "off", "needs an AMD CPU");
         if (value == "no_visualizer") return new(name, "off", "DCS's renderer was not loaded yet");
         if (value.Contains("refused", StringComparison.Ordinal))
