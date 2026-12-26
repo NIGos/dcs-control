@@ -179,6 +179,8 @@ static class DlssTests
             // Focus images Cheeky's layout check refuses (mip-mapped, array, rectangle outside the swapchain) name the Quad Views setup.
             var invalid = Diagnostics.DiagnoseDlssFocus([start, init, "22:30:14.011 [T10000] DCS quad focus: reject handle=0x247330A4030 count=1 reason=no-proof matches=0 exact=0 copy=0 size_route=layout-invalid ngx=(0,0 1520x1480) resource=0x248068BB780"]);
             Require(invalid.Reason == "no-proof/layout-invalid" && invalid.Explanation == "Another OpenXR layer changed the focus images, so DLSS 5 could not use them. Keep Bundled Quad Views as the only Quad Views layer and turn off layers that change the image.", invalid.Explanation ?? "");
+            // The focus area needs a headset that shows DCS, not eye tracking.
+            Require(Diagnostics.Explain("snapshot-not-ready", null, null) is var late && late.EndsWith("If it lasts, check that the headset is awake and shows DCS.") && !late.Contains("eye tracking"), "snapshot-not-ready");
             Require(Diagnostics.DiagnoseDlssFocus(["x DCS quad focus: reject handle=0x1 count=1 reason=snapshot-unavailable layer_module=missing abi_compatible=0"]).Reason == "snapshot-unavailable");
             Require(Diagnostics.DiagnoseDlssFocus(Path.Combine(root, "no-dcs-bin")).State == "no-session");
         });

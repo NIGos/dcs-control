@@ -56,7 +56,7 @@ internal static partial class WebVerification
             "14:31:24.334 [T26404] Cheeky 0.5.3 Standalone initializing; runtime remains resident until game exit",
             "14:35:40.836 [T31660] DLSS-NR runtime search path=bin\\CheekyFoveatedDLSS\\nvngx_dlssnr.dll error=0", "14:35:40.836 [T31660] DLSS-NR 310.8 feature-18 runtime initialized"]);
         File.WriteAllLines(host, ["11:02:11.000 Initializing standalone host", "11:20:00.000 DLSS-NR hotkey toggled enabled=no",
-            "14:31:24.332 Initializing standalone host", "14:31:25.729 Host ready; waiting for game graphics. F8 opens settings.", "14:52:56.971 DLSS-NR hotkey toggled enabled=no", "14:53:10.551 DLSS-NR hotkey toggled enabled=yes"]);
+            "14:31:24.332 Initializing standalone host", "14:31:25.729 Host ready; waiting for game graphics.", "14:52:56.971 DLSS-NR hotkey toggled enabled=no", "14:53:10.551 DLSS-NR hotkey toggled enabled=yes"]);
         foreach (var file in new[] { standalone, host }) File.SetLastWriteTimeUtc(file, end.AddSeconds(-30).UtcDateTime);
         return new(null, pimax, Path.Combine(root, "profiles"), boost, bin);
     }
