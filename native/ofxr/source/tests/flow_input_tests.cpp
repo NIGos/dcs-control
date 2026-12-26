@@ -428,7 +428,7 @@ struct FidelityFxRun {
             slots), "FidelityFX run: pair");
     }
     void finish(const char* what) {
-        require_hresult(synthesizer.wait_for_idle(), "FidelityFX run: idle");
+        require_hresult(drained(synthesizer), "FidelityFX run: idle");
         try {
             fixture.require_no_debug_errors();
         } catch (const std::exception& error) {
@@ -538,7 +538,7 @@ void test_fidelityfx_seed() {
     before = runs();
     run.prime();
     require(runs() - before == 6U, "seed: six after a missed capture");
-    require_hresult(run.synthesizer.wait_for_idle(), "seed: idle");
+    require_hresult(drained(run.synthesizer), "seed: idle");
     std::cout << "FidelityFX seed: ten primes in a row run the flow 15 times, six again after a break\n";
 }
 

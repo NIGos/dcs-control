@@ -3915,7 +3915,7 @@ template <typename Record>
     }
     bool completed = false;
     if (SUCCEEDED(fence->SetEventOnCompletion(1, event))) {
-        completed = WaitForSingleObject(event, 5000) == WAIT_OBJECT_0;
+        completed = WaitForSingleObject(event, 60000) == WAIT_OBJECT_0;
     }
     CloseHandle(event);
     if (!completed) {
@@ -4093,7 +4093,7 @@ void hold_panel_read(std::size_t kind) {
     }
     bool completed = false;
     if (SUCCEEDED(fence->SetEventOnCompletion(1, event))) {
-        completed = WaitForSingleObject(event, 5000) == WAIT_OBJECT_0;
+        completed = WaitForSingleObject(event, 60000) == WAIT_OBJECT_0;
     }
     CloseHandle(event);
     return completed;
@@ -4173,7 +4173,7 @@ void hold_panel_read(std::size_t kind) {
     }
     bool completed = false;
     if (SUCCEEDED(fence->SetEventOnCompletion(1, event))) {
-        completed = WaitForSingleObject(event, 5000) == WAIT_OBJECT_0;
+        completed = WaitForSingleObject(event, 60000) == WAIT_OBJECT_0;
     }
     CloseHandle(event);
     if (!completed) {
@@ -4574,7 +4574,7 @@ void two_layer_check(const XrFrameEndInfo* end_info) {
         }
         const HRESULT event_result = fence->SetEventOnCompletion(1, event);
         const DWORD wait_result = SUCCEEDED(event_result)
-            ? WaitForSingleObject(event, 5'000)
+            ? WaitForSingleObject(event, 60'000)
             : WAIT_FAILED;
         CloseHandle(event);
         return wait_result == WAIT_OBJECT_0 &&
@@ -4594,7 +4594,7 @@ void two_layer_check(const XrFrameEndInfo* end_info) {
     }
     const HRESULT event_result = fence->SetEventOnCompletion(1, event);
     const DWORD wait_result =
-        SUCCEEDED(event_result) ? WaitForSingleObject(event, 5'000) : WAIT_FAILED;
+        SUCCEEDED(event_result) ? WaitForSingleObject(event, 60'000) : WAIT_FAILED;
     CloseHandle(event);
     return wait_result == WAIT_OBJECT_0 && fence->GetCompletedValue() >= 1;
 }

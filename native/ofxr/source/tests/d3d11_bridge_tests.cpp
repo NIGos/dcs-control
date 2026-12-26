@@ -167,7 +167,7 @@ struct Devices {
     }
     bool completed = false;
     if (SUCCEEDED(fence->SetEventOnCompletion(1, event))) {
-        completed = WaitForSingleObject(event, 5000) == WAIT_OBJECT_0;
+        completed = WaitForSingleObject(event, 60000) == WAIT_OBJECT_0;
     }
     CloseHandle(event);
     if (!completed) {

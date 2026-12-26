@@ -2335,7 +2335,7 @@ void test_current_in_place(
                 "current in place: pair");
         }
         // Its outputs are the last pair's: busy until that is through.
-        require(operation_succeeded(synthesizer.wait_for_previous_submission(2000)), "current in place: the last pair");
+        require(operation_succeeded(synthesizer.wait_for_previous_submission(kTestGateMs)), "current in place: the last pair");
         require(operation_succeeded(synthesizer.submit_pair(capture, views, views, 2, 2, &ticket)),
             "current in place: a repeated capture");
         // The synthesis let go of source 0; the frame showing it has not.
@@ -2614,7 +2614,7 @@ void test_synthesis_on_a_dedicated_queue(D3D12WarpFixture& fixture) {
     // The prime is still queued; the pair tests the same submission slot, so
     // let it land first the way the frame-start poll does in the layer.
     require(
-        operation_succeeded(synthesizer.wait_for_previous_submission(500)),
+        operation_succeeded(synthesizer.wait_for_previous_submission(kTestGateMs)),
         "waiting out the dedicated-queue prime failed");
 
     xrfg::D3D12HistoryCaptureTicket capture_b{};
@@ -2751,7 +2751,7 @@ void test_reconfigure_keeps_fence_values_in_flight(D3D12WarpFixture& fixture) {
                 (ticket.synthetic_fence_value == 0 || ticket.synthetic_fence_value > last_value),
                 "the rebuilt synthesizer began its fence values again");
             last_value = ticket.fence_value;
-            require(operation_succeeded(synthesizer.wait_for_previous_submission(2000)),
+            require(operation_succeeded(synthesizer.wait_for_previous_submission(kTestGateMs)),
                 "reconfigure test submission");
         }
         // The change, the last pair's copy not flushed yet.
@@ -2978,7 +2978,7 @@ void test_rolling_frame_synthesizer(D3D12WarpFixture& fixture) {
     // nonblocking and cannot accumulate another complete transaction.
     require_hresult(gate->Signal(1), "ID3D12Fence::Signal(synthesis gate)");
     require(
-        operation_succeeded(synthesizer.wait_for_previous_submission(500)),
+        operation_succeeded(synthesizer.wait_for_previous_submission(kTestGateMs)),
         "frame-start synthesis gate did not settle the asynchronous prime");
 
     std::future<SynthesisOutcome> pair_future = std::async(
@@ -3012,7 +3012,7 @@ void test_rolling_frame_synthesizer(D3D12WarpFixture& fixture) {
         "A/B synthesis ticket is incorrect");
 
     require(
-        operation_succeeded(synthesizer.wait_for_previous_submission(500)),
+        operation_succeeded(synthesizer.wait_for_previous_submission(kTestGateMs)),
         "frame-start synthesis gate did not settle the A/B pair");
     xrfg::D3D12FrameSynthesisTicket repeated_pair{};
     const ReprojectionViews repeated_views = make_reprojection_views(0.025F);
@@ -6774,7 +6774,7 @@ EyeSwapchainRun run_eye_swapchains(D3D12WarpFixture& fixture, UINT width, UINT h
             if (fence->GetCompletedValue() < tickets[eye].fence_value) {
                 require_hresult(fence->SetEventOnCompletion(tickets[eye].fence_value, event),
                     "parallel eyes: completion event");
-                require(WaitForSingleObject(event, 5000) == WAIT_OBJECT_0, "parallel eyes: pair never completed");
+                require(WaitForSingleObject(event, 60000) == WAIT_OBJECT_0, "parallel eyes: pair never completed");
             }
         }
         if (frame > 0) {

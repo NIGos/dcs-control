@@ -178,7 +178,7 @@ void test_in_place_history_on_a_slow_queue(
                     fixture, synthetic[frame % kRing].Get(), D3D12_RESOURCE_STATE_RENDER_TARGET));
             }
         }
-        require(operation_succeeded(synthesizer.wait_for_idle()), "slow queue: the end");
+        require(operation_succeeded(drained(synthesizer)), "slow queue: the end");
     }
     require(behind == 2, "slow queue: the case did not come up once a round");
     require(pictures[0] == pictures[1], "slow queue: a picture differs from the one made without load");

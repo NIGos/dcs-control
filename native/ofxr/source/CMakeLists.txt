@@ -3228,8 +3228,12 @@ set(XRFG_DCS_ALONE_ONLY_TESTS
         xrfg_layer_async_arm_warm_private_images
         xrfg_layer_async_arm_warm_private_images_off
         xrfg_layer_arm_refused_stalled
-        # Its last refusal is a held slot's repeat, which a full processor may leave out.
+        # The scenario must show a held slot's repeat (in refused_frames as its last refusal), which a full processor may
+        # leave out.
         xrfg_layer_pipelined_deep_hold_refused_frames
+        xrfg_layer_two_layers_deep_hold_2x
+        xrfg_layer_two_layers_deep_hold_composed_2x
+        xrfg_layer_two_layers_deep_hold_composed_refused
         xrfg_layer_two_layers_deep_hold_3x
         xrfg_layer_two_layers_deep_hold_3x_twin
         xrfg_layer_two_layers_deep_hold_auto
@@ -3292,20 +3296,32 @@ if(TEST xrfg_layer_adaptive_cadence)
     set_property(TEST ${XRFG_DCS_PACING_TESTS} APPEND PROPERTY LABELS pacing alone)
     set_property(TEST ${XRFG_DCS_ALONE_ONLY_TESTS} APPEND PROPERTY LABELS alone)
     # The time limits of the others are only there for a hang: side by side on a full processor a scenario of 12 s took over
-    # two minutes, so they get four times the limit it has alone.
+    # two minutes, so they get four times the limit it has alone (ctest's 300 s where it has none), at most half an hour.
     get_property(XRFG_DCS_SHARED_TESTS DIRECTORY PROPERTY TESTS)
     list(REMOVE_ITEM XRFG_DCS_SHARED_TESTS ${XRFG_DCS_PACING_TESTS} ${XRFG_DCS_ALONE_ONLY_TESTS})
     foreach(XRFG_DCS_TEST IN LISTS XRFG_DCS_SHARED_TESTS)
         get_test_property(${XRFG_DCS_TEST} TIMEOUT XRFG_DCS_LIMIT)
-        if(XRFG_DCS_LIMIT AND XRFG_DCS_LIMIT LESS_EQUAL 300)
+        if(NOT XRFG_DCS_LIMIT)
+            set(XRFG_DCS_LIMIT 300)
+        endif()
+        if(XRFG_DCS_LIMIT LESS 1800) # the longest benches have more
             math(EXPR XRFG_DCS_LIMIT "${XRFG_DCS_LIMIT} * 4")
+            if(XRFG_DCS_LIMIT GREATER 1800)
+                set(XRFG_DCS_LIMIT 1800)
+            endif()
             set_tests_properties(${XRFG_DCS_TEST} PROPERTIES TIMEOUT ${XRFG_DCS_LIMIT})
         endif()
     endforeach()
-    # The long tests of the first phase on the real graphics card: two lanes, so that no more than two of them use it at
-    # once however many tests run, and first (COST), so that none of them is what the phase waits for at its end.
-    set(XRFG_DCS_GPU_LANE_1 xrfg_foveated_focus_tests xrfg_d3d12_dcs_motion xrfg_d3d12_edge_lead_frames)
-    set(XRFG_DCS_GPU_LANE_2 xrfg_foveated_focus_tests_fast xrfg_d3d12_history_tests xrfg_d3d12_fg_cover
+    # The long tests of the first phase start first (COST), so that none of them is what the phase waits for at its end:
+    # the two longest on WARP, and those on the real graphics card in two lanes, so that no more than two of them use it at
+    # once however many tests run.
+    foreach(XRFG_DCS_TEST IN ITEMS xrfg_d3d12_edge_lead_frames xrfg_d3d12_history_tests)
+        if(TEST ${XRFG_DCS_TEST})
+            set_tests_properties(${XRFG_DCS_TEST} PROPERTIES COST 1100)
+        endif()
+    endforeach()
+    set(XRFG_DCS_GPU_LANE_1 xrfg_foveated_focus_tests xrfg_d3d12_dcs_motion)
+    set(XRFG_DCS_GPU_LANE_2 xrfg_foveated_focus_tests_fast xrfg_d3d12_fg_cover
         xrfg_d3d12_fg_focus_motion xrfg_d3d12_parallel_eye_synthesis)
     foreach(XRFG_DCS_LANE RANGE 1 2)
         set(XRFG_DCS_COST 1000)

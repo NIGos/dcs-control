@@ -46,6 +46,15 @@ bool replace_file(const std::filesystem::path& temporary, const std::filesystem:
     return false;
 }
 
+// The same for taking the file away.
+bool remove_file(const std::filesystem::path& target) {
+    for (int attempt = 0; attempt < 50; ++attempt) {
+        if (DeleteFileW(target.c_str()) != FALSE) return true;
+        Sleep(20);
+    }
+    return false;
+}
+
 int main(int argc, char** argv) {
     if (argc != 3 && argc != 4) return 1;
     const std::string mode = argv[2];
@@ -380,7 +389,7 @@ int main(int argc, char** argv) {
                 replace("[diagnostics]\nlogging_enabled=1\n[overlay]\nposition=off\n");
                 require(reads(0), "live ini: a file without [ofxr] reads as not found (0157)");
                 // Gone: no reading (the poll reads the file itself, as before).
-                require(DeleteFileW((root / L"ofxr_bridge.ini").c_str()) != FALSE, "live ini: remove the ini");
+                require(remove_file(root / L"ofxr_bridge.ini"), "live ini: remove the ini");
                 require(reads(-1), "live ini: no file, no reading (0157)");
                 require(multiplier_poll() == 8,
                     "live ini: no reading, the poll reads the (missing) file itself (0157)");
@@ -422,7 +431,7 @@ int main(int argc, char** argv) {
                 require(free_reads(0), "live ini: both written 0 read 0 (0220)");
                 replace(with_free("free_cadence=1\n"));
                 require(free_reads(1), "live ini: free cadence on again (0220)");
-                require(DeleteFileW((root / L"ofxr_bridge.ini").c_str()) != FALSE, "live ini: remove the ini (0220)");
+                require(remove_file(root / L"ofxr_bridge.ini"), "live ini: remove the ini (0220)");
                 Sleep(600);
                 require(live_free() == 1, "live ini: a missing file keeps the last reading (0220)");
                 replace(live_ini_written);

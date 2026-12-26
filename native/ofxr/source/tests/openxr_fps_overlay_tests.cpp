@@ -239,7 +239,7 @@ std::size_t pixel_count(std::uint32_t wanted) {
     check(SUCCEEDED(queue->Signal(fence.Get(), 1)), "signal12");
     HANDLE event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
     check(event && SUCCEEDED(fence->SetEventOnCompletion(1, event)), "event12");
-    check(WaitForSingleObject(event, 5000) == WAIT_OBJECT_0, "GPU readback timed out"); CloseHandle(event);
+    check(WaitForSingleObject(event, 60000) == WAIT_OBJECT_0, "GPU readback timed out"); CloseHandle(event);
     void* mapped{}; const D3D12_RANGE range{0, static_cast<SIZE_T>(bytes)};
     check(SUCCEEDED(readback->Map(0, &range, &mapped)), "map12");
     std::size_t result{};
