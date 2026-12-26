@@ -240,6 +240,20 @@ static class InstallerTests
             Directory.CreateDirectory(Path.Combine(store.StateDirectory, stale.Id)); AtomicFile.WriteText(Path.Combine(store.StateDirectory, stale.Id, "journal.json"), JsonData.Serialize(stale));
             Require(installer.Uninstall().Complete && !File.Exists(Path.Combine(target, "app.bin")) && !File.Exists(Path.Combine(target, "readme.txt")), "Uninstall ignores it and removes every file");
         });
+        // Audit 2026-12-26 F-A3: the backups come before the journal, so an update that stopped there left a folder no list
+        // names: a copy of the version before stayed in .installer for good.
+        Test("The backups of an update that was cut off before its journal go at the next install", () =>
+        {
+            var target = Path.Combine(root, "app-install/backups-cut"); var installer = new ApplicationInstaller(target); var store = installer.Transactions;
+            installer.Install(ReleaseFixture("backups-cut-v1", "1", "first")); var v2 = ReleaseFixture("backups-cut-v2", "2", "second");
+            // Only a folder named like a transaction is one, and a journal that cannot be read is still a journal.
+            var cut = Path.Combine(store.StateDirectory, Guid.NewGuid().ToString("N")); AtomicFile.WriteText(Path.Combine(cut, "0000.backup"), "first");
+            var other = Path.Combine(store.StateDirectory, "notes"); AtomicFile.WriteText(Path.Combine(other, "keep.txt"), "not a transaction");
+            var unreadable = Path.Combine(store.StateDirectory, Guid.NewGuid().ToString("N")); AtomicFile.WriteText(Path.Combine(unreadable, "journal.json"), "{\"id\": ");
+            installer.Install(v2);
+            Require(!Directory.Exists(cut) && File.Exists(Path.Combine(other, "keep.txt")) && Directory.Exists(unreadable) && store.List().Count == 1 && File.ReadAllText(Path.Combine(target, "app.bin")) == "second", "only the folder without a journal is gone");
+            Require(installer.Uninstall().Complete && !File.Exists(Path.Combine(target, "app.bin")), "and uninstall works");
+        });
         Test("A PC clock that was set back between two installs: the newer install counts, later updates and uninstall work", () =>
         {
             var target = Path.Combine(root, "app-install/clock"); var installer = new ApplicationInstaller(target); var store = installer.Transactions;
