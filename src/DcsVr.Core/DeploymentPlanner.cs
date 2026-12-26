@@ -4,6 +4,8 @@ using System.Text.Json;
 
 namespace DcsVr.Core;
 
+/// <param name="CheekyDirectory">DCS Control's build of Cheeky (scripts/build-upstream.ps1 -Component cheeky): dxgi.dll, and in
+/// CheekyFoveatedDLSS its host and runtime. For every profile that uses it (<see cref="VrProfile.UsesCheeky"/>).</param>
 /// <param name="OfxrLayerDll">OFXR layer built from the djules75 fork (0.2.9.1, scripts/build-ofxr-djules75.ps1), used for
 /// every framegen profile. Upstream 0.2.1 deadlocks DCS: DCS waits for the next frame on a second thread while OFXR's
 /// second cycle calls the runtime's xrWaitFrame on the render thread (reproduced offline and in the headset on
@@ -11,7 +13,7 @@ namespace DcsVr.Core;
 /// defer-until-submitted patch for Quad Views.</param>
 /// <param name="EngineDirectory">DCS engine optimizations (native/dcsqvcull): DcsQvCull.dll, DcsQvCullPayload.dll and DcsQvCull.lua.</param>
 /// <param name="PupilShiftDll">Pupil shift OpenXR layer (native/pupil_shift): XR_APILAYER_DCSVR_pupil_shift.dll.</param>
-public sealed record ComponentLocations(string? OfxrDirectory, string? CheekyDirectory, string? CheekyLayerDll, string? QuadViewsDirectory = null, string? QuadFocusDirectory = null, string? OfxrLayerDll = null, string? EngineDirectory = null, string? PupilShiftDll = null);
+public sealed record ComponentLocations(string? OfxrDirectory, string? CheekyDirectory, string? CheekyLayerDll, string? QuadViewsDirectory = null, string? OfxrLayerDll = null, string? EngineDirectory = null, string? PupilShiftDll = null);
 
 public sealed class DeploymentPlanner(ComponentLocations components)
 {
@@ -207,15 +209,14 @@ public sealed class DeploymentPlanner(ComponentLocations components)
 
         if (profile.UsesCheeky)
         {
-            var cheeky = RequireDirectory(profile.UsesOwnCheeky ? components.QuadFocusDirectory : components.CheekyDirectory,
-                profile.UsesOwnCheeky ? "DCS Control's DLSS 5 components are unavailable." : "Cheeky package has not been imported.");
+            var cheeky = RequireDirectory(components.CheekyDirectory, "The DLSS 5 and Foveated Super Resolution components are unavailable.");
             AddLoader(cheeky);
             foreach (var file in new[] { "CheekyFoveatedDLSSHost.dll", "CheekyFoveatedDLSSRuntime.dll" })
-                Add(PathPolicy.UnderRoot(bin, "CheekyFoveatedDLSS/" + file), Comp(PathPolicy.UnderRoot(cheeky, "CheekyFoveatedDLSS/" + file)), "Cheeky runtime", ownHashes: Variants("CheekyFoveatedDLSS/" + file));
+                Add(PathPolicy.UnderRoot(bin, "CheekyFoveatedDLSS/" + file), Comp(PathPolicy.UnderRoot(cheeky, "CheekyFoveatedDLSS/" + file)), "Cheeky runtime");
             var cheekyIni = ConfigurationWriters.Cheeky(profile);
             Add(PathPolicy.UnderRoot(bin, "CheekyFoveatedDLSS/CheekyFoveatedDLSS.ini"), new UTF8Encoding(false).GetBytes(cheekyIni), "DLSS and gaze settings", iniValues: IniFile.Parse(cheekyIni));
-            // Cheeky's loader and stereo runtime are byte-identical to its public release: this mark says DCS Control put
-            // them here, so they can be told from a Cheeky the pilot installed if the record of originals is ever lost.
+            // Up to 0.8.1 some of these files were byte-identical to Cheeky's public release: this mark says DCS Control put them
+            // here, so they can be told from a Cheeky the pilot installed if the record of originals is ever lost.
             AddText(PathPolicy.UnderRoot(bin, "CheekyFoveatedDLSS/" + Leftovers.OwnerMark), Leftovers.OwnerMarkText, "DCS Control's mark on its DLSS 5 files");
             var layerDll = components.CheekyLayerDll ?? throw new InvalidDataException("Cheeky OpenXR layer unavailable.");
             var deployedDll = PathPolicy.UnderRoot(profileRoot, "cheeky/CheekyOpenXRLayer.dll");
@@ -496,10 +497,6 @@ public sealed class DeploymentPlanner(ComponentLocations components)
         // Read by GetPrivateProfileString, which takes a file without a BOM as the ANSI code page: UTF-16 with a BOM keeps
         // paths with accented or Cyrillic letters (the DCS folder, Saved Games) intact.
         void AddIni(string path, string content, string purpose) => Add(path, (byte[])[.. Encoding.Unicode.GetPreamble(), .. Encoding.Unicode.GetBytes(content)], purpose);
-        // The same file in both Cheeky builds (upstream and focus adapter): either one already there is ours.
-        string[] Variants(string relative) => new[] { components.CheekyDirectory, components.QuadFocusDirectory }
-            .Where(d => d is not null && File.Exists(Path.Combine(d, relative))).Select(d => Path.Combine(d!, relative))
-            .Select(path => live && File.Exists(path + ".sha256") ? File.ReadAllText(path + ".sha256").Trim().ToLowerInvariant() : Hashing.FileSha256Cached(path)).ToArray();
         // A copied component: in Live mode the hash its .sha256 names, without reading the file (it is not written live).
         FileContent Comp(string path) => live && File.Exists(path + ".sha256")
             ? FileContent.Verified(path, File.ReadAllText(path + ".sha256").Trim().ToLowerInvariant(), new FileInfo(path).Length)
@@ -510,7 +507,7 @@ public sealed class DeploymentPlanner(ComponentLocations components)
             // Another program's dxgi.dll (ReShade, an overlay) is backed up the first time and replaced; Restore
             // originals brings it back. Removed last on restore (reverse order), after Cheeky's own files.
             const string loader = "dxgi.dll";
-            Add(PathPolicy.UnderRoot(bin, loader), Comp(PathPolicy.UnderRoot(source, loader)), "Cheeky loader " + loader, ownHashes: Variants(loader),
+            Add(PathPolicy.UnderRoot(bin, loader), Comp(PathPolicy.UnderRoot(source, loader)), "Cheeky loader " + loader,
                 runtimeLogs: new[] { "CheekyFoveatedDLSS-Loader.log", "CheekyFoveatedDLSS/CheekyFoveatedDLSS-Host.log", "CheekyFoveatedDLSS/CheekyFoveatedDLSS-Standalone.log",
                     "CheekyFoveatedDLSS/CheekyFoveatedDLSS-Host.prev.log", "CheekyFoveatedDLSS/CheekyFoveatedDLSS-Standalone.prev.log" }
                     .Select(log => PathPolicy.UnderRoot(bin, log)).ToArray());
@@ -519,7 +516,7 @@ public sealed class DeploymentPlanner(ComponentLocations components)
             if (chainedDxgi is not null)
                 Add(PathPolicy.UnderRoot(bin, "dxgi2.dll"), chainedDxgi, "Your own dxgi.dll (ReShade, an overlay), loaded after the DLSS 5 loader");
         }
-        void Add(string path, FileContent content, string purpose, IReadOnlyList<LuaValueChange>? luaChanges = null, IReadOnlyDictionary<string, string>? iniValues = null, IReadOnlyList<string>? runtimeLogs = null, IReadOnlyCollection<string>? ownHashes = null)
+        void Add(string path, FileContent content, string purpose, IReadOnlyList<LuaValueChange>? luaChanges = null, IReadOnlyDictionary<string, string>? iniValues = null, IReadOnlyList<string>? runtimeLogs = null)
         {
             // Every destination lives below a folder the user selected or the app owns; links below it are refused
             // now and again at apply/restore time, links above it (moved installs) are accepted.
@@ -532,7 +529,7 @@ public sealed class DeploymentPlanner(ComponentLocations components)
             // against its record before the write, OriginalsStore.UpdateInstalledLive).
             var before = File.Exists(path) && (!live || LiveSettings.Files.Contains(Path.GetFileName(path), StringComparer.OrdinalIgnoreCase)) ? Hashing.FileSha256Cached(path) : null;
             files.Add(new(path, before, content, purpose, luaChanges, IniValues: iniValues, RuntimeLogs: runtimeLogs, Root: root,
-                OwnHashes: ownHashes, OwnedLocation: root is not null && root.Equals(managed, StringComparison.OrdinalIgnoreCase)));
+                OwnedLocation: root is not null && root.Equals(managed, StringComparison.OrdinalIgnoreCase)));
         }
     }
 

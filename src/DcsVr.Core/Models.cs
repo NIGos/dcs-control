@@ -613,8 +613,7 @@ public sealed record VrProfile
     /// <summary>In-flight DLSS 5 toggle: "Off", "virtual-key:modifiers" (recorded by the key capture field) or a label of
     /// earlier versions (<see cref="NeuralHotkeys.All"/>).</summary>
     public string NeuralToggleKey { get; init; } = NeuralHotkeys.Default;
-    /// <summary>The DLSS 5 key switches DLSS 5 in flight: it is DCS Control's addition to Cheeky, in the build every
-    /// profile with DLSS 5 runs (<see cref="UsesOwnCheeky"/>).</summary>
+    /// <summary>The DLSS 5 key switches DLSS 5 in flight: it is DCS Control's addition to Cheeky.</summary>
     [JsonIgnore] public bool UsesNeuralToggleKey => NeuralRendering;
     /// <summary>Shows or hides the in-headset diagnostic panel (FPS, DLSS 5, framegen); drawn by OFXR, so framegen profiles only.</summary>
     public string DiagnosticOverlayKey { get; init; } = NeuralHotkeys.DiagnosticDefault;
@@ -1223,11 +1222,10 @@ public sealed record VrProfile
     public bool BoostHelperElevated => (CpuBoost && BoostElevated) || UsesTobiiPause;
     /// <summary>Foveated Super Resolution actually runs: only in stereo, without Quad Views.</summary>
     public bool UsesFoveatedDlss => FoveatedDlss && QuadViews == QuadProvider.None;
+    /// <summary>Cheeky is installed, always in DCS Control's own build (components/cheeky-focus). Up to 0.8.1 Foveated Super
+    /// Resolution alone had the release's host and runtime.</summary>
     public bool UsesCheeky => UsesFoveatedDlss || NeuralRendering;
     public bool UsesQuadFocus => UsesCheeky && QuadViews == QuadProvider.QuadViewsFoveated && QuadFocusAdapter;
-    /// <summary>The profile runs DCS Control's build of Cheeky (components/cheeky-focus): DLSS 5, with Quad Views or without.
-    /// Foveated Super Resolution alone keeps the release's host and runtime (components/cheeky).</summary>
-    [JsonIgnore] public bool UsesOwnCheeky => UsesQuadFocus || NeuralRendering;
     /// <summary>Central DLSS 5 area actually written to Cheeky: only with the focus adapter and DLSS 5 on.</summary>
     public bool UsesCentralNeuralArea => UsesQuadFocus && NeuralRendering && NeuralFocusArea < 100;
     public bool UsesNeuralEdgeFade => UsesQuadFocus && NeuralRendering && NeuralFocusArea >= 100 && QuadNeuralEdgeFade && QuadEdgeBlend > 0;

@@ -82,12 +82,9 @@ static partial class SettingsMatrixTests
     {
         var dist = Path.Combine(root, name, "dist");
         void Component(string relative, string content) { var path = Make(root, name + "/dist/components/" + relative, content); AtomicFile.WriteText(path + ".sha256", Hashing.FileSha256(path)); }
-        foreach (var (folder, kind) in new[] { ("cheeky", "upstream"), ("cheeky-focus", "focus") })
-        {
-            Component(folder + "/dxgi.dll", "MZ matrix " + kind + " loader (fixture, never loaded)");
-            Component(folder + "/CheekyFoveatedDLSS/CheekyFoveatedDLSSHost.dll", "MZ " + kind + " host (fixture)");
-            Component(folder + "/CheekyFoveatedDLSS/CheekyFoveatedDLSSRuntime.dll", "MZ " + kind + " runtime (fixture)" + (live && kind == "focus" ? " DCS Control live reload NrGameExposure" : ""));
-        }
+        Component("cheeky-focus/dxgi.dll", "MZ matrix focus loader (fixture, never loaded)");
+        Component("cheeky-focus/CheekyFoveatedDLSS/CheekyFoveatedDLSSHost.dll", "MZ focus host (fixture)");
+        Component("cheeky-focus/CheekyFoveatedDLSS/CheekyFoveatedDLSSRuntime.dll", "MZ focus runtime (fixture)" + (live ? " DCS Control live reload NrGameExposure" : ""));
         Component("CheekyOpenXRLayer.dll", "MZ cheeky layer (fixture)"); Component("ofxr/XR_APILAYER_XRFrameBridge_diagnostic.dll", "MZ ofxr fork (fixture)" + (live ? $" {LiveSettings.FgModeMarker} {LiveSettings.FgNativeMarker} {LiveSettings.FgLiveContractMarker}{LiveSettings.FgLiveContract}" : ""));
         Component("dcsqvcull/DcsQvCull.dll", "MZ engine loader (fixture)"); Component("dcsqvcull/DcsQvCull.lua", "-- engine hook (fixture)");
         Component("dcsqvcull/" + "dcs_cpu_opt.dll", "MZ cpu opt (fixture)");

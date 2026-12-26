@@ -751,14 +751,14 @@ static class DlssTests
                 foreach (var name in new[] { "CheekyFoveatedDLSSHost.dll", "CheekyFoveatedDLSSRuntime.dll" }) File.Copy(Path.Combine(workspace, "artifacts/native/cheeky/bin/Release/CheekyFoveatedDLSS", name), Path.Combine(focus, "CheekyFoveatedDLSS", name));
                 var p = new VrProfile { Runtime = runtimeKind, QuadViews = QuadProvider.QuadViewsFoveated, QuadFocusAdapter = true, NeuralRendering = true, NeuralRuntimePath = neuralRuntime, FrameGen = FrameGeneration.Nvidia, Gaze = runtimeKind == RuntimeKind.Pimax ? GazeMode.EyeTracked : GazeMode.Fixed };
                 var inv = new InventorySnapshot { DcsExecutable = exe, OptionsPath = options, PimaxRuntime = runtime, SteamVrRuntime = runtime };
-                var plan = new DeploymentPlanner(new(ofxr, null, Path.Combine(workspace, "artifacts/native/cheeky/bin/Release/CheekyOpenXRLayer.dll"), Path.Combine(workspace, "external/quadviews/bin/x64/Release"), focus, DeferredOfxr)).Build(p, inv, Path.Combine(root, dir + "/managed"));
+                var plan = new DeploymentPlanner(new(ofxr, focus, Path.Combine(workspace, "artifacts/native/cheeky/bin/Release/CheekyOpenXRLayer.dll"), Path.Combine(workspace, "external/quadviews/bin/x64/Release"), DeferredOfxr)).Build(p, inv, Path.Combine(root, dir + "/managed"));
                 Require(plan.LaunchEnvironment["DCSVR_QUAD_FOCUS"] == "1");
                 Require(plan.LaunchEnvironment["DCSVR_DIAG_HOTKEY"] == "123:6" && plan.LaunchEnvironment["DCSVR_DIAG_OVERLAY"] == "0" && plan.LaunchEnvironment["DCSVR_NR_HOTKEY"] == NeuralHotkeys.Environment(p.NeuralToggleKey));
                 Require(plan.LaunchEnvironment["XR_ENABLE_API_LAYERS"] == "XR_APILAYER_CHEEKY_foveated_dlss;XR_APILAYER_MBUCCHIA_quad_views_foveated;XR_APILAYER_XRFrameBridge_diagnostic");
                 // Ultraleap hand tracking installed: below Quad Views (GitHub #20), above OFXR (GitHub #35).
                 var handsDll = Make(dir + "/ultraleap/UltraleapHandTracking.dll", "fixture");
                 var handsManifest = Make(dir + "/ultraleap/UltraleapHandTracking.json", "{\"file_format_version\":\"1.0.0\",\"api_layer\":{\"name\":\"XR_APILAYER_ULTRALEAP_hand_tracking\",\"library_path\":\"UltraleapHandTracking.dll\",\"api_version\":\"1.0\",\"implementation_version\":\"1\",\"description\":\"fixture\",\"disable_environment\":\"DISABLE_XR_APILAYER_ULTRALEAP_hand_tracking\"}}");
-                var withHands = new DeploymentPlanner(new(ofxr, null, Path.Combine(workspace, "artifacts/native/cheeky/bin/Release/CheekyOpenXRLayer.dll"), Path.Combine(workspace, "external/quadviews/bin/x64/Release"), focus, DeferredOfxr))
+                var withHands = new DeploymentPlanner(new(ofxr, focus, Path.Combine(workspace, "artifacts/native/cheeky/bin/Release/CheekyOpenXRLayer.dll"), Path.Combine(workspace, "external/quadviews/bin/x64/Release"), DeferredOfxr))
                     .Build(p, inv with { Layers = [new("LocalMachine", handsManifest, true, "XR_APILAYER_ULTRALEAP_hand_tracking", handsDll, true)] }, Path.Combine(root, dir + "/managed-hands"));
                 Require(withHands.LaunchEnvironment["XR_ENABLE_API_LAYERS"] == "XR_APILAYER_CHEEKY_foveated_dlss;XR_APILAYER_MBUCCHIA_quad_views_foveated;XR_APILAYER_ULTRALEAP_hand_tracking;XR_APILAYER_XRFrameBridge_diagnostic", withHands.LaunchEnvironment["XR_ENABLE_API_LAYERS"]);
                 var runtimeFile = plan.Files.Single(f => f.Path.EndsWith("CheekyFoveatedDLSSRuntime.dll")); Require(Hashing.BytesSha256(runtimeFile.Content) == Hashing.FileSha256(Path.Combine(focus, "CheekyFoveatedDLSS/CheekyFoveatedDLSSRuntime.dll")));
@@ -942,51 +942,60 @@ static class DlssTests
             Require(quad.UsesNeuralToggleKey && stereo.UsesNeuralToggleKey && !off.UsesNeuralToggleKey, "who has the key");
             Require(ProfileValidation.Validate(quad).Any(i => i.Code == "hotkey-conflict") && !ProfileValidation.Validate(off).Any(i => i.Code == "hotkey-conflict"), "a conflict only where both are used");
         });
-        Test("DLSS 5 without Quad Views runs DCS Control's build of Cheeky; Foveated Super Resolution alone keeps the release's", () =>
+        Test("Without Quad Views too DLSS 5 and Foveated Super Resolution, together or alone, run DCS Control's build of Cheeky", () =>
         {
             var f = E2e("stereo-cheeky"); var bin = Path.GetDirectoryName(f.Exe)!;
-            ApplyPlan Plan(VrProfile p) => new DeploymentPlanner(new(null, Path.Combine(f.Base, "dist/components/cheeky"), Path.Combine(f.Base, "dist/components/CheekyOpenXRLayer.dll"),
-                QuadFocusDirectory: Path.Combine(f.Base, "dist/components/cheeky-focus"))).Build(p, E2eInventory(f), Path.Combine(f.Base, "managed"));
+            ApplyPlan Plan(VrProfile p) => new DeploymentPlanner(new(null, Path.Combine(f.Base, "dist/components/cheeky-focus"), Path.Combine(f.Base, "dist/components/CheekyOpenXRLayer.dll")))
+                .Build(p, E2eInventory(f), Path.Combine(f.Base, "managed"));
             string Text(ApplyPlan plan, string file) => Encoding.UTF8.GetString(plan.Files.Single(x => Path.GetFullPath(x.Path) == Path.GetFullPath(Path.Combine(bin, file))).Content);
             string[] files = ["dxgi.dll", "CheekyFoveatedDLSS/CheekyFoveatedDLSSHost.dll", "CheekyFoveatedDLSS/CheekyFoveatedDLSSRuntime.dll"];
+            // Foveated Super Resolution alone had the release's host and runtime up to 0.8.1, where F8 opened a window that took
+            // the mouse, two more keys switched it off unseen, and an ended mission's focus DLSS stayed in video memory. Our
+            // build makes the same DLSS calls and pictures for it (DcsStereoParity, native/cheeky). No DLSS 5 key, the same settings.
+            var foveated = new VrProfile { QuadViews = QuadProvider.None, FoveatedDlss = true, FrameGen = FrameGeneration.Off }; var alone = Plan(foveated);
+            foreach (var file in files) Require(Text(alone, file).Contains("focus", StringComparison.Ordinal), "Foveated Super Resolution alone: DCS Control's build of " + file);
+            Require(alone.LaunchEnvironment["DCSVR_QUAD_FOCUS"] == "0" && alone.LaunchEnvironment["DCSVR_NR_HOTKEY"] == "0:0" && Text(alone, "CheekyFoveatedDLSS/CheekyFoveatedDLSS.ini") == ConfigurationWriters.Cheeky(foveated), "and its settings");
             if (RealNeuralRuntime() is not { } runtime) { Skip("no nvngx_dlssnr.dll on this PC"); return; }
             var neural = new VrProfile { QuadViews = QuadProvider.None, NeuralRendering = true, NeuralRuntimePath = runtime, FrameGen = FrameGeneration.Off };
             foreach (var (name, profile) in new[] { ("DLSS 5", neural), ("DLSS 5 and Foveated Super Resolution", neural with { FoveatedDlss = true }) })
             {
                 var plan = Plan(profile); var ini = IniFile.Parse(Text(plan, "CheekyFoveatedDLSS/CheekyFoveatedDLSS.ini"));
-                Require(profile.UsesOwnCheeky && !profile.UsesQuadFocus && files.All(x => Text(plan, x).Contains("focus", StringComparison.Ordinal)), name + ": DCS Control's build, all three files");
+                Require(!profile.UsesQuadFocus && files.All(x => Text(plan, x).Contains("focus", StringComparison.Ordinal)), name + ": DCS Control's build, all three files");
                 // The Quad Views part of that build stays off, and the frame stays on DCS's render thread as before.
                 Require(plan.LaunchEnvironment["DCSVR_QUAD_FOCUS"] == "0" && plan.LaunchEnvironment["DCSVR_NR_HOTKEY"] == NeuralHotkeys.Environment(profile.NeuralToggleKey), name + ": environment");
                 Require(ini["CheekyFoveatedDLSS.DcsTransportWorker"] == "0" && ini["CheekyFoveatedDLSS.NrUseSrFoveation"] == "1" && ini["CheekyFoveatedDLSS.NrBrightnessMatch"] == "0", name + ": settings");
             }
-            // Foveated Super Resolution alone: the release's host and runtime, no DLSS 5 key, the same settings file as ever.
-            var foveated = new VrProfile { QuadViews = QuadProvider.None, FoveatedDlss = true, FrameGen = FrameGeneration.Off }; var alone = Plan(foveated);
-            Require(!foveated.UsesOwnCheeky && files.All(x => Text(alone, x).Contains("upstream", StringComparison.Ordinal)), "Foveated Super Resolution alone: the release's files");
-            Require(alone.LaunchEnvironment["DCSVR_QUAD_FOCUS"] == "0" && alone.LaunchEnvironment["DCSVR_NR_HOTKEY"] == "0:0" && Text(alone, "CheekyFoveatedDLSS/CheekyFoveatedDLSS.ini") == ConfigurationWriters.Cheeky(foveated), "and its settings");
         });
-        Test("An 0.8.1 install of DLSS 5 without Quad Views: the next launch replaces Cheeky's files, and Back to stock DCS brings the pilot's back", () =>
+        // Up to 0.8.1 these profiles had the release's files, or its host and a corrected runtime.
+        void Upgrade(string name, Func<VrProfile> pick) => Test("An 0.8.1 install of " + name + " without Quad Views: the next launch replaces Cheeky's files, and Back to stock DCS brings the pilot's back", () =>
         {
-            if (RealNeuralRuntime() is not { } neural) { Skip("no nvngx_dlssnr.dll on this PC"); return; }
-            var f = E2e("stereo-upgrade"); var bin = Path.GetDirectoryName(f.Exe)!; var own = Path.Combine(bin, "dxgi.dll"); File.WriteAllText(own, "MZ the pilot's own dxgi");
+            var neural = RealNeuralRuntime(); var wanted = pick();
+            if (wanted.NeuralRendering && neural is null) { Skip("no nvngx_dlssnr.dll on this PC"); return; }
+            var f = E2e("stereo-upgrade-" + (wanted.NeuralRendering ? "dlss5" : "foveated")); var bin = Path.GetDirectoryName(f.Exe)!; var own = Path.Combine(bin, "dxgi.dll"); File.WriteAllText(own, "MZ the pilot's own dxgi");
             var baseTree = E2eTree(f, "game", "sg"); var inventory = E2eInventory(f);
-            string At(string file) => Path.Combine(bin, "CheekyFoveatedDLSS", file); string Component(string folder, string file) => Path.Combine(f.Base, "dist/components", folder, file);
             string[] files = ["CheekyFoveatedDLSS/CheekyFoveatedDLSSHost.dll", "CheekyFoveatedDLSS/CheekyFoveatedDLSSRuntime.dll", "dxgi.dll"];
-            void Ship(string folder, Func<string, string> content) { foreach (var file in files) { var path = Component(folder, file); File.WriteAllText(path, content(file)); AtomicFile.WriteText(path + ".sha256", Hashing.FileSha256(path)); } }
-            var profile = ProfileValidation.ResolveFeatures(new VrProfile { Id = "stereo-upgrade", QuadViews = QuadProvider.None, NeuralRendering = true, NeuralRuntimePath = neural, FoveaSource = FoveaSource.Profile, RefreshFromHeadset = false });
-            // 0.8.1 put the release's files there for this profile: the same installed files and record as with them in this folder.
-            Ship("cheeky-focus", file => "MZ release 0.8.1 " + file);
-            Require(f.Service.SyncApplied(profile, inventory).Kind == LaunchSyncKind.Applied && File.ReadAllText(At("CheekyFoveatedDLSSRuntime.dll")).Contains("release 0.8.1"), "installed as 0.8.1 did");
-            Ship("cheeky-focus", file => "MZ this version, own build " + file); Ship("cheeky", file => "MZ this version, release " + file);
+            void Ship(string content) { foreach (var file in files) { var path = Path.Combine(f.Base, "dist/components/cheeky-focus", file); File.WriteAllText(path, content + " " + file); AtomicFile.WriteText(path + ".sha256", Hashing.FileSha256(path)); } }
+            bool Installed(string content) => files.All(x => File.ReadAllText(Path.Combine(bin, x)).Contains(content));
+            var profile = ProfileValidation.ResolveFeatures(wanted with { Id = "stereo-upgrade", QuadViews = QuadProvider.None, NeuralRuntimePath = wanted.NeuralRendering ? neural : null, FoveaSource = FoveaSource.Profile, RefreshFromHeadset = false });
+            // The same installed files and record as 0.8.1 left, with its files in today's folder.
+            Ship("MZ release 0.8.1");
+            Require(f.Service.SyncApplied(profile, inventory).Kind == LaunchSyncKind.Applied && Installed("release 0.8.1"), "installed as 0.8.1 did");
+            Ship("MZ this version, own build");
             var updated = f.Service.SyncApplied(null, inventory);
             Require(updated.Kind == LaunchSyncKind.Applied, "the next launch writes them: " + updated.Kind + " " + updated.Message);
-            foreach (var file in files) Require(File.ReadAllText(Path.Combine(bin, file)).Contains("own build"), file + " is this version's own build");
+            Require(Installed("own build"), "all three files are this version's own build");
             Require(f.Service.SyncApplied(null, inventory).Kind == LaunchSyncKind.Unchanged, "once");
-            // To Foveated Super Resolution alone and back: each its own files.
-            var foveated = ProfileValidation.ResolveFeatures(profile with { NeuralRendering = false, NeuralRuntimePath = null, FoveatedDlss = true });
-            Require(f.Service.SyncApplied(foveated, inventory).Kind == LaunchSyncKind.Applied && files.All(x => File.ReadAllText(Path.Combine(bin, x)).Contains("this version, release")) && !File.Exists(At("nvngx_dlssnr.dll")), "the release's files without DLSS 5");
-            Require(f.Service.SyncApplied(profile, inventory).Kind == LaunchSyncKind.Applied && files.All(x => File.ReadAllText(Path.Combine(bin, x)).Contains("own build")), "and back");
+            if (wanted.NeuralRendering)
+            {
+                // To Foveated Super Resolution alone and back: the same build, with and without NVIDIA's file.
+                var foveated = ProfileValidation.ResolveFeatures(profile with { NeuralRendering = false, NeuralRuntimePath = null, FoveatedDlss = true });
+                Require(f.Service.SyncApplied(foveated, inventory).Kind == LaunchSyncKind.Applied && Installed("own build") && !File.Exists(Path.Combine(bin, "CheekyFoveatedDLSS/nvngx_dlssnr.dll")), "without DLSS 5");
+                Require(f.Service.SyncApplied(profile, inventory).Kind == LaunchSyncKind.Applied && Installed("own build") && File.Exists(Path.Combine(bin, "CheekyFoveatedDLSS/nvngx_dlssnr.dll")), "and back");
+            }
             Require(f.Service.RestoreOriginals().Complete, "Back to stock DCS");
             var after = E2eTree(f, "game", "sg"); Require(after.SequenceEqual(baseTree) && File.ReadAllText(own) == "MZ the pilot's own dxgi", "DCS's folders differ: " + E2eDiff(baseTree, after));
         });
+        Upgrade("DLSS 5", () => new VrProfile { NeuralRendering = true });
+        Upgrade("Foveated Super Resolution", () => new VrProfile { FoveatedDlss = true });
     }
 }

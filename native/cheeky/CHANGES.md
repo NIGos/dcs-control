@@ -28,8 +28,8 @@ what the sources do not say themselves is written out here.
 - F8 is DCS's radio menu item 8 and Alt+Shift+F8 is DCS Control's Far depth: both opened the menu, which takes the mouse.
   Pilots bind Alt+Shift+/ and Alt+Shift+. too, and what these switch is saved. `DCSVR_CHEEKY_MENU=1` in DCS's environment
   brings all of it back.
-- The layer still shows a menu in the headset when a host opens one: Foveated Super Resolution without DLSS 5 ships upstream's
-  host, and without the picture the mouse would be gone for no visible reason. That menu has no controller pointer.
+- The layer still shows a menu in the headset when a host opens one: without the picture the mouse would be gone for no visible
+  reason. That menu has no controller pointer.
 
 ## Transport textures
 
