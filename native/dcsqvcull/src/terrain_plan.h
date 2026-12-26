@@ -218,7 +218,8 @@ bool TexFrom(const resolve::Engine& r, uint8_t* dx, gbbatch::TexEnv* t) {
   t->texVtbl = at(rg::DX_textureVtbl);
   t->inner[0] = at(rg::DX_innerFileVtbl), t->inner[1] = at(rg::DX_innerArrayVtbl), t->inner[2] = at(rg::DX_innerDummyVtbl);
   t->getDesc = reinterpret_cast<gbbatch::GetDescFn>(at(rg::DX_texGetDesc)), t->compat = reinterpret_cast<gbbatch::CompatFn>(at(rg::DX_texCompatible));
-  return ok;
+  // `compatible` is found through its slot without a content check: its exact bytes are compared here.
+  return ok && !resolve::LeavesOk(r, dx, rg::kLeverShadowTextureSkipTex);
 }
 
 bool InitEnv(Env& e) {

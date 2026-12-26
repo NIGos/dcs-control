@@ -51,7 +51,7 @@ internal sealed partial class WebBridge
     /// <summary>When the running DCS started, exact: the page tells by it a DCS that was closed and started again between two
     /// polls. Text: a JavaScript number has too few digits. Null when Windows does not say.</summary>
     private string? DcsStarted() =>
-        (offline ? _offlineInstances : DcsProcess.Instances()).Select(i => i.StartTicks).DefaultIfEmpty().Max() is > 0 and var ticks ? ticks.ToString(System.Globalization.CultureInfo.InvariantCulture) : null;
+        (offline ? _offlineInstances : DcsProcess.Instances()).Select(i => i.StartTicks).Where(t => t > 0).DefaultIfEmpty().Min() is > 0 and var ticks ? ticks.ToString(System.Globalization.CultureInfo.InvariantCulture) : null;
     /// <summary>A DCS the offline verification's smoke test says is running (never set outside that host).</summary>
     private volatile bool _offlineDcs;
     private (DateTime At, string Key, object Reply)? _boostCache;

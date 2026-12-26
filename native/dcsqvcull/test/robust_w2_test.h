@@ -390,6 +390,14 @@ void DxLevers() {
   {
     Image img;
     img.Load(L"dx11backend.dll");
+    img.p[shadowtex::kCompat + 1] ^= 0x01;
+    Dx d(img);
+    gbbatch::TexEnv t;
+    Check(!tplan::TexFrom(d.e, img.p, &t), "W2 empty terrain items M2: DX11Texture::compatible changed: the lever does not start");
+  }
+  {
+    Image img;
+    img.Load(L"dx11backend.dll");
     int ptrs = 0;
     const uint32_t cave = MoveAll(img, shadowtex::kGetDesc, rg::kSig_DX_texGetDesc, nullptr, &ptrs);
     Dx d(img);
