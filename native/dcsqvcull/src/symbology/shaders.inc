@@ -64,7 +64,7 @@ void MaxTo(uint i, uint v) {
   if (v > st[i]) InterlockedMax(st[i], v);
 }
 uint EncA(float a) { return (uint)((a + 4.0) * 536870912.0); }
-float2 TrackAng(float x, float y) {  // the tracking-space azimuth / elevation of view pixel position (x, y)
+float2 TrackAng(float x, float y) {  // the tracking-space azimuth (from the view's own, RotRows) / elevation of view pixel (x, y)
   float3 c = float3(fov.x + x / float(box.z) * (fov.y - fov.x), fov.z - y / float(box.w) * (fov.z - fov.w), -1);
   float3 d = float3(dot(rot[0].xyz, c), dot(rot[1].xyz, c), dot(rot[2].xyz, c));
   return float2(atan2(d.x, -d.z), atan2(d.y, sqrt(d.x * d.x + d.z * d.z)));

@@ -437,6 +437,7 @@ struct NgBuildPin {
 #include "r95_hw_test.h"    // R95: the GPU cost bench (QV_R95_HW=1) and r95test::Run
 #include "r99_test.h"       // R99: the pose hook by displayTime; the symbology replay stage's cost
 #include "r101_test.h"      // R101: the learnt HUD field recovers after a bank (aging, recent fallback)
+#include "hud_place_test.h"  // the HUD anywhere around the pilot
 #include "r64_test.h"       // GitHub #64: the helmet's symbology alone (cut windows) for frame generation
 #include "r122_test.h"      // R122: the optional per-view DLSS preset (fake NGX / NvAPI)
 #include "r126_test.h"       // R126: lossless overhead speed-ups (each against the code it replaced)
@@ -963,6 +964,7 @@ int main(int argc, char** argv) {
     r97test::Run();  // R97
     r99test::Run();  // R99
     r101test::Run();  // R101
+    hudplace::Run();
     r64test::Run();  // GitHub #64
     if (const char* hw = getenv("QV_R95_HW"); hw && atoi(hw) != 0) cktest::r128t::Run(true);  // R128 (GPU too)
     if (const char* hw = getenv("QV_R95_HW"); hw && atoi(hw) != 0) r133test::Run(true);  // R133 (driver command lists)
@@ -2638,6 +2640,7 @@ int main(int argc, char** argv) {
   if (QvGroup("r97test")) r97test::Run(r97test::kFunctional);  // R97: its fixes after the first live run
   if (QvTimingGroup("r99test")) r99test::Run();  // R99: the pose hook by displayTime; the symbology replay stage's cost
   if (QvGroup("r101test")) r101test::Run();  // R101: the learnt HUD field recovers after a bank
+  if (QvGroup("hudplace")) hudplace::Run();  // the HUD anywhere around the pilot
   if (QvGroup("r64test")) r64test::Run();  // GitHub #64: the helmet's symbology alone for frame generation (cut windows)
   if (QvGroup("r144test")) r144test::Run();  // R144: after the allocator test (it reads the global allocate counters)
   if (QvGroup("mktest")) mktest::Run();  // the measurement kit's pure parts (perf audit 2026-11-10)

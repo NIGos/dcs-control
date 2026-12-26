@@ -106,10 +106,19 @@ struct Cone {
   uint64_t seen = 0;
 };
 constexpr int kEdgeSamples = 6;  // points per box edge (the gnomonic edges are curves in azimuth / elevation)
-// Adds box b (view pixels) seen with pose p; false when it cannot be converted (behind, wrapping past +-170 deg).
+// Azimuths are kept without a seam: a field straight behind the tracking space's forward (a headset centred the other
+// way round) is 170..190 deg, not -170..170. Az brought within half a turn of `about`; a box as a whole, by its middle.
+constexpr double kTurn = 6.283185307179586;
+constexpr double kWidest = 5.94;  // rad: a wider "field" is a seam or a pole, not one
+inline double NearAz(double az, double about) { return az - kTurn * std::round((az - about) / kTurn); }
+inline void NearBox(AngBox& b, double about) {
+  const double mid = (b.az0 + b.az1) / 2, by = NearAz(mid, about) - mid;
+  b.az0 += by, b.az1 += by;
+}
+// Adds box b (view pixels) seen with pose p; false when it cannot be converted (behind).
 inline bool LearnCone(Cone& c, const Pose& p, double outW, double outH, const Box& b) {
   if (!b.ok || !p.ok) return false;
-  double a0 = 1e9, a1 = -1e9, e0 = 1e9, e1 = -1e9;
+  double a0 = 1e9, a1 = -1e9, e0 = 1e9, e1 = -1e9, first = 0;
   for (int side = 0; side < 4; ++side)
     for (int i = 0; i <= kEdgeSamples; ++i) {
       const double t = double(i) / kEdgeSamples;
@@ -118,9 +127,11 @@ inline bool LearnCone(Cone& c, const Pose& p, double outW, double outH, const Bo
       double d[3], az, el;
       if (!PixelDir(p, outW, outH, x, y, d)) return false;
       AzEl(d, az, el);
-      if (std::fabs(az) > 2.97) return false;  // the HUD is ahead: a field across +-170 deg is not one
+      if (!side && !i) first = c.ok ? NearAz(az, (c.az0 + c.az1) / 2) : az;
+      az = NearAz(az, first);
       a0 = std::min(a0, az), a1 = std::max(a1, az), e0 = std::min(e0, el), e1 = std::max(e1, el);
     }
+  if (a1 - a0 > kWidest) return false;
   if (!c.ok) {
     c.ok = true;
     c.az0 = a0, c.az1 = a1, c.el0 = e0, c.el1 = e1;
@@ -164,7 +175,7 @@ struct AgedCone {
   int head[4] = {};
 };
 inline bool AgeObserve(AgedCone& a, const AngBox& b, uint64_t frame, uint64_t bucket, int n, uint32_t obs) {
-  if (!b.ok || std::fabs(b.az0) > 2.97 || std::fabs(b.az1) > 2.97) return false;  // the HUD is ahead (as LearnCone)
+  if (!b.ok || b.az1 - b.az0 > kWidest) return false;
   const uint64_t key = frame / bucket + 1;
   const double val[4] = {b.az0, b.az1, b.el0, b.el1};
   for (int s = 0; s < 4; ++s) {
@@ -196,12 +207,23 @@ inline bool PixelTrackAng(const Pose& p, double outW, double outH, double px, do
   AzEl(d, az, el);
   return true;
 }
-// The view's rotation (view -> tracking) as three rows, for the GPU.
-inline void RotRows(const float qf[4], float r[12]) {
+// The azimuth of the view's own forward direction.
+inline double ViewYaw(const float qf[4]) {
+  const double fwd[3] = {0, 0, -1};
+  double d[3], az, el;
+  QRot(qf, fwd, d, false);
+  AzEl(d, az, el);
+  return az;
+}
+// The view's rotation (view -> tracking) as three rows, for the GPU; its azimuths then count from `yaw` (ViewYaw: the
+// seam behind the head, never in a view), which LearnStats adds again.
+inline void RotRows(const float qf[4], float r[12], double yaw = 0) {
   for (int k = 0; k < 3; ++k) {
     const double e[3] = {k == 0 ? 1.0 : 0.0, k == 1 ? 1.0 : 0.0, k == 2 ? 1.0 : 0.0};
     double c[3];
     QRot(qf, e, c, false);  // column k
+    const double x = c[0] * std::cos(yaw) + c[2] * std::sin(yaw), z = c[2] * std::cos(yaw) - c[0] * std::sin(yaw);
+    c[0] = x, c[2] = z;
     for (int i = 0; i < 3; ++i) r[i * 4 + k] = static_cast<float>(c[i]);
   }
   r[3] = r[7] = r[11] = 0;
@@ -879,6 +901,7 @@ struct StatMeta {
   bool angOk = false;            // the GPU had the view's FOV (the angles in the statistics are meaningful)
   float q[4] = {0, 0, 0, 1};     // the orientation the frame was rendered with (the submitted pose; else the located)
   Pose pose;                     // the same pose with its FOV (the pixel-box fallback)
+  double yaw = 0;                // what the statistics' azimuths count from (RotRows)
   uint32_t W = 0, H = 0;
   uint64_t frame = 0;
   uint32_t wx = 0, wy = 0, ww = 0, wh = 0;  // the window
@@ -897,10 +920,14 @@ inline int LearnStats(Field& L, const StatMeta& m, const uint32_t* s, LearnCount
   // view's); a still head's repeated observation is no longer skipped: it is what ages a side that stopped growing.
   // n.col counts the observations that changed the long field.
   bool obs = false;
+  double about = (L.col.az0 + L.col.az1) / 2;
   for (int i = 0; i < 2; ++i) {
-    const AngBox b = m.angOk ? DecodeAng(s + (i ? kStScanAng1 : kStAng1))
-                             : BoxAng(m.pose, m.W, m.H, DecodeBox(s + (i ? kStScan1 : kStBox1)));  // R95's pixel box
+    AngBox b = m.angOk ? DecodeAng(s + (i ? kStScanAng1 : kStAng1))
+                       : BoxAng(m.pose, m.W, m.H, DecodeBox(s + (i ? kStScan1 : kStBox1)));  // R95's pixel box
     if (!b.ok) continue;
+    if (m.angOk) b.az0 += m.yaw, b.az1 += m.yaw;
+    if (L.col.ok || obs) NearBox(b, about);
+    about = (b.az0 + b.az1) / 2;
     AgeObserve(L.colAge, b, m.frame, kColBucket, kColBuckets, i ? m.obsViewL : m.obsWinL);
     AgeObserve(L.recAge, b, m.frame, kRecBucket, kRecBuckets, i ? m.obsViewR : m.obsWinR);
     obs = true;

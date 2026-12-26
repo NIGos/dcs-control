@@ -98,7 +98,7 @@ void WriteConstants(int v, const FrameView& fv, const Learn& L, const Pack& pk) 
                         fv.pose.ok ? fv.pose.tan[2] : 0.0f, fv.pose.ok ? fv.pose.tan[3] : 0.0f};
   memcpy(p + 16, tan, sizeof(tan));
   float rot[12] = {};
-  if (fv.pose.ok) RotRows(fv.pose.q, rot);
+  if (fv.pose.ok) RotRows(fv.pose.q, rot, ViewYaw(fv.pose.q));
   memcpy(p + 20, rot, sizeof(rot));
   p[14] = fv.firstRow;
   p[15] = fv.rows;

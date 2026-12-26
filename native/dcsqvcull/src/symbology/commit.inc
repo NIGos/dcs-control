@@ -188,6 +188,7 @@ void FrameEnd(bool committed) {
         s.strip = (g_frameN / 4) % 16;
         s.clip = f.clip;  // #64
         s.angOk = f.pose.ok;
+        s.yaw = f.pose.ok ? ViewYaw(f.pose.q) : 0;  // (the GPU's pose, WriteConstants)
         s.pose = f.pose;
         memcpy(s.q, f.pose.q, sizeof(s.q));
         s.W = g_l[v].bw, s.H = g_l[v].bh;
