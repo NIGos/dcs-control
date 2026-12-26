@@ -133,10 +133,10 @@ if ($forBuild -and -not $Developer -and -not $NoScriptTests) {
 }
 # The Retest queue (docs/MEASUREMENTS.md): rows with "Blocks release" yes that are not closed. upload-release.ps1 refuses
 # them unless -AcceptOpenBlockers names them; here they fail the Upload stage and warn in the others (a candidate is
-# built before its flights close them).
+# built before its flights close them). A table that cannot be read stops a release to publish, not a build for this PC.
 Check 'queue' {
     . (Join-Path $checkoutScripts 'release-gates.ps1')
-    $open = @(Get-OpenReleaseBlockers (Join-Path $root 'docs/MEASUREMENTS.md'))
+    try { $open = @(Get-OpenReleaseBlockers (Join-Path $root 'docs/MEASUREMENTS.md')) } catch { FailRelease $_.Exception.Message; return }
     $accepted = @(ConvertTo-QueueIds $AcceptOpenBlockers)
     $refused = @($open | Where-Object { $accepted -notcontains $_.Id })
     $list = { param($rows) ($rows | ForEach-Object { "$($_.Id) ($($_.State))" }) -join '; ' }
