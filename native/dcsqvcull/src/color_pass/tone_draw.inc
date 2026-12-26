@@ -179,7 +179,15 @@ inline int ToneDrawPre(ID3D11DeviceContext* c, int v) {
     });
   }
   // Update-robust F3: Mode 0 replaces DCS's tone map only with a replica proven equal to it (above).
-  if (mode == 0 && IdVerdict(c, o, v) != kIdSame) {
+  // Mode 1 / 2 stay on until it is proven different.
+  const int id = IdVerdict(c, o, v, mode != 0);
+  if (mode == 0 ? id != kIdSame : id == kIdDiffers) {
+    if (mode != 0) {
+      g_tp.modeOn = false;  // DCS's own tone map by decision, not a miss
+      static bool said = false;
+      if (!said && g_log) g_log("colour: build mismatch (DCS's tone map is not the one the colour mode was made for); off");
+      said = true;
+    }
     b.Release();
     return timing ? 2 : 0;
   }

@@ -132,12 +132,18 @@ struct Objects {
   ID3D11Texture2D* idRt[2] = {};
   ID3D11RenderTargetView* idRtv[2] = {};
   ID3D11Texture2D* idStage[2] = {};
+  ID3D11Buffer* idCb = nullptr;  // the stock constants (vrfx::StockCb)
   bool idReady = false;
   bool CreateIdentity(ID3D11Device* d, const Blobs& b) {
     if (b.idVs.empty() || FAILED(d->CreateVertexShader(b.idVs.data(), b.idVs.size(), nullptr, &idVs))) return false;
     D3D11_RASTERIZER_DESC rd{};
     rd.FillMode = D3D11_FILL_SOLID, rd.CullMode = D3D11_CULL_NONE, rd.DepthClipEnable = TRUE;
     if (FAILED(d->CreateRasterizerState(&rd, &idRs))) return false;
+    const cgrade::ColorCb stock = vrfx::StockCb(1);
+    D3D11_BUFFER_DESC bd{};
+    bd.ByteWidth = sizeof(stock), bd.Usage = D3D11_USAGE_IMMUTABLE, bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+    const D3D11_SUBRESOURCE_DATA sc{&stock, 0, 0};
+    if (FAILED(d->CreateBuffer(&bd, &sc, &idCb))) return false;
     // The synthetic HDR image: luminance 1e-3 .. 1e3 (log) along x, hue and saturation along y, alpha 1.
     std::vector<uint16_t> px(static_cast<size_t>(kIdSize) * kIdSize * 4);
     auto half = [](float f) {
@@ -179,7 +185,7 @@ struct Objects {
       if (p) p->Release();
       p = nullptr;
     };
-    rel(idVs), rel(idRs), rel(idSrv), rel(idTex);
+    rel(idVs), rel(idRs), rel(idSrv), rel(idTex), rel(idCb);
     for (int k = 0; k < 2; ++k) rel(idRtv[k]), rel(idRt[k]), rel(idStage[k]);
     idReady = false;
   }

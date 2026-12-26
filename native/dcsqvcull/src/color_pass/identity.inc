@@ -4,19 +4,23 @@
 // ---------------------------------------------------------------------------
 // Update-robust F3: Mode 0 replaces DCS's tone-map pixel shader with our stock replica (ps / psFx / psFxStock / psSym,
 // all the same tone map with the effects or the HUD export added) only for a DCS shader object whose output was
-// proven equal to the replica's. At the first Mode 0 draw of each DCS shader object both are drawn on DCS's own
+// proven equal to the replica's. At the first draw of each DCS shader object both are drawn on DCS's own
 // bound state (constants b0 / b8, t1 / t2, samplers) with t0 replaced by a synthetic HDR image (1e-3 .. 1e3, a hue
 // sweep) into two private 64 x 64 float targets, read back without waiting; until the verdict, and for ever after a
 // mismatch, DCS draws its own tone map (no effects, no HUD export in Mode 0). An ED change to the tone map can no
-// longer be replaced silently by a replica of the old one.
+// longer be replaced silently by a replica of the old one. Mode 1 / 2 (Fix, Enhanced) build on the same tone map: they
+// are checked too. They keep their swap until the verdict, and end only after three checks in a row that differ.
 // ---------------------------------------------------------------------------
 using DrawFn = void(STDMETHODCALLTYPE*)(ID3D11DeviceContext*, UINT, UINT);
 inline DrawFn (*g_drawOrig)() = nullptr;  // the draw hook's original Draw (fixation_depth.h); null: c->Draw (tests)
-enum IdState : int { kIdNone = 0, kIdIssued, kIdSame, kIdDiffers };
+enum IdState : int { kIdNone = 0, kIdIssued, kIdSame, kIdDiffers, kIdAgain };
+constexpr int kIdTries = 3;             // Mode 1 / 2: checks that must differ
+constexpr uint32_t kIdAgainFrames = 90;  // ... and the frames between them
 struct IdEntry {
   ID3D11PixelShader* ps = nullptr;  // held: the pointer cannot be reused while its verdict stands
   int state = kIdNone;
   uint32_t frame = 0;
+  int differed = 0;
 };
 constexpr int kIdEntries = 8;
 inline IdEntry g_id[kIdEntries];
@@ -114,10 +118,11 @@ inline void IdIssue(ID3D11DeviceContext* c, Objects* o, ID3D11PixelShader* dcsPs
   c->OMSetRenderTargets(1, &o->idRtv[0], nullptr);
   c->PSSetShader(dcsPs, inst, instN);
   drawIt();
-  // B: the replica with the stock constants (this frame's o->cb), bound as the swap binds it.
+  // B: the replica with the stock constants (o->idCb: the frame's own o->cb may be a colour mode's), bound as the swap
+  // binds it.
   c->OMSetRenderTargets(1, &o->idRtv[1], nullptr);
   c->PSSetShader(o->ps, nullptr, 0);
-  c->PSSetConstantBuffers(kPsCbSlot, 1, &o->cb);
+  c->PSSetConstantBuffers(kPsCbSlot, 1, &o->idCb);
   c->PSSetShaderResources(kPsStateSlot, 1, &o->stateSrv);
   c->PSSetConstantBuffers(kPsViewSlot, 1, &o->viewCb[v >= 0 && v <= 3 ? v : 4]);
   {
@@ -160,8 +165,8 @@ inline void IdIssue(ID3D11DeviceContext* c, Objects* o, ID3D11PixelShader* dcsPs
   for (UINT k = 0; k < vsInstN; ++k) rel(vsInst[k]);
 }
 // The verdict for the bound DCS shader: kIdSame (the swap may run), kIdIssued (pending: DCS draws its own this time)
-// or kIdDiffers. Render thread, Mode 0 only.
-inline int IdVerdict(ID3D11DeviceContext* c, Objects* o, int v) {
+// or kIdDiffers; kIdNone: not to be checked (no objects, no entry left). colourMode: Mode 1 / 2 runs. Render thread.
+inline int IdVerdict(ID3D11DeviceContext* c, Objects* o, int v, bool colourMode = false) {
   if (g_idAssumeForTests) return kIdSame;
   ID3D11PixelShader* ps = nullptr;
   ID3D11ClassInstance* inst[8] = {};
@@ -173,25 +178,25 @@ inline int IdVerdict(ID3D11DeviceContext* c, Objects* o, int v) {
       if (inst[k]) inst[k]->Release();
     return r;
   };
-  if (!ps || !o->idReady) return done(kIdDiffers);
+  if (!ps || !o->idReady) return done(kIdNone);
   IdEntry* e = nullptr;
   for (IdEntry& x : g_id)
     if (x.ps == ps) e = &x;
-  if (!e) {
-    // C1: the replica draws with this frame's o->cb; constants built for Fix / Enhanced (a switch to Off seen
-    // mid-frame) would mark the shader 'differs' for the session. Checked on a frame with the stock constants.
-    if (!g_rt.cbStock) return done(kIdIssued);
+  if (e && e->state == kIdAgain && g_rt.frame - e->frame < kIdAgainFrames) return done(kIdIssued);
+  if (!e || e->state == kIdAgain) {
     // C2: one check at a time (one pair of idRt / idStage): a pending check's read-back is not overwritten.
     for (IdEntry& x : g_id)
       if (x.ps && x.state == kIdIssued) return done(kIdIssued);
-    for (IdEntry& x : g_id)
-      if (!x.ps) {
-        e = &x;
-        break;
-      }
-    if (!e) return done(kIdDiffers);  // more DCS tone-map shaders than entries: not proven
-    e->ps = ps;
-    ps->AddRef();
+    if (!e) {
+      for (IdEntry& x : g_id)
+        if (!x.ps) {
+          e = &x;
+          break;
+        }
+      if (!e) return done(kIdNone);  // more DCS tone-map shaders than entries: not proven
+      e->ps = ps;
+      ps->AddRef();
+    }
     e->state = kIdIssued;
     e->frame = g_rt.frame;
     IdIssue(c, o, ps, inst, instN, v);
@@ -219,6 +224,11 @@ inline int IdVerdict(ID3D11DeviceContext* c, Objects* o, int v) {
   c->Unmap(o->idStage[0], 0);
   float diff = 0;
   const bool same = IdCompare(a.data(), b.data(), a.size(), &diff);
+  if (!same && colourMode && ++e->differed < kIdTries) {
+    e->state = kIdAgain;
+    e->frame = g_rt.frame;
+    return done(kIdIssued);
+  }
   e->state = same ? kIdSame : kIdDiffers;
   if (same) {
     g_idSame++;

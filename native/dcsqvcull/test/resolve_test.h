@@ -779,7 +779,7 @@ void ColorIdentity() {
                      cpass::CompileOne(compile, changed.c_str(), "ps_5_0", stock, diffB, err) &&
                      SUCCEEDED(dev->CreatePixelShader(sameB.data(), sameB.size(), nullptr, &same)) &&
                      SUCCEEDED(dev->CreatePixelShader(diffB.data(), diffB.size(), nullptr, &diff));
-  // DCS's state: b0 tone constants, t1 luminance; o.cb holds the stock constants (as the frame's Mode 0 build).
+  // DCS's state: b0 tone constants, t1 luminance.
   ID3D11Buffer *b0 = nullptr, *lum = nullptr;
   ID3D11ShaderResourceView* lumSrv = nullptr;
   if (built) {
@@ -800,7 +800,8 @@ void ColorIdentity() {
     D3D11_SUBRESOURCE_DATA sd{d, 0, 0};
     dev->CreateBuffer(&bd, &sd, &lum);
     if (lum) dev->CreateShaderResourceView(lum, nullptr, &lumSrv);
-    const cgrade::ColorCb cb = vrfx::StockCb(1);
+    cgrade::ColorCb cb = vrfx::StockCb(1);
+    cb.saturation = 1.4f, cb.warmR = 1.2f;  // a colour mode's: the check has its own stock ones
     if (SUCCEEDED(c->Map(o.cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) {
       memcpy(m.pData, &cb, sizeof(cb));
       c->Unmap(o.cb, 0);
@@ -819,7 +820,7 @@ void ColorIdentity() {
     return v;
   };
   const bool savedAssume = cpass::g_idAssumeForTests;
-  const bool savedStock = cpass::g_rt.cbStock;
+
   cpass::g_idAssumeForTests = false;
   cpass::IdReset();
   auto entries = [] {
@@ -827,15 +828,7 @@ void ColorIdentity() {
     for (const cpass::IdEntry& x : cpass::g_id) n += x.ps != nullptr;
     return n;
   };
-  // C1: constants not the stock ones this frame (a switch to Off seen mid-frame): pending, no check started.
-  cpass::g_rt.cbStock = false;
-  int firstNonStock = -1;
-  if (built) {
-    c->PSSetShader(same, nullptr, 0);
-    firstNonStock = cpass::IdVerdict(c, &o, 0);
-  }
-  const bool nonStockWaits = firstNonStock == cpass::kIdIssued && entries() == 0;
-  cpass::g_rt.cbStock = true;
+
   // C2: a second shader while the first check is pending waits (one pair of read-back targets).
   int firstPending = -1, secondPending = -1;
   if (built) {
@@ -847,8 +840,7 @@ void ColorIdentity() {
     secondPending = cpass::IdVerdict(c, &o, 0);
   }
   const bool oneAtATime = firstPending == cpass::kIdIssued && secondPending == cpass::kIdIssued && entries() == 1;
-  Check(!built || (nonStockWaits && oneAtATime),
-        "C1/C2: the tone-map identity check starts only on a frame with the stock constants, one check at a time");
+  Check(!built || oneAtATime, "C2: the tone-map identity check runs one check at a time");
   cpass::IdReset();
   int firstSame = -1, firstDiff = -1;
   const int vSame = built ? verdict(same, &firstSame) : -1;
@@ -861,8 +853,25 @@ void ColorIdentity() {
   if (bound) bound->Release();
   const float worst = cpass::g_idMaxDiff;
   cpass::IdReset();
+  // Fix / Enhanced: the changed tone map is refused after three checks, 90 frames apart; the unchanged one never.
+  const uint32_t frame0 = cpass::g_rt.frame;
+  auto inMode = [&](ID3D11PixelShader* ps) {
+    c->PSSetShader(ps, nullptr, 0);
+    int at = -1;
+    for (int i = 0; i < 400 && at < 0; ++i) {
+      cpass::g_rt.frame = frame0 + i;
+      if (cpass::IdVerdict(c, &o, 0, true) == cpass::kIdDiffers) at = i;
+      gpttest::WaitGpuIdle(dev, c);
+    }
+    return at;
+  };
+  const int modeDiff = built ? inMode(diff) : -2, modeSame = built ? inMode(same) : -2;
+  cpass::g_rt.frame = frame0;
+  cpass::IdReset();
   cpass::g_idAssumeForTests = savedAssume;
-  cpass::g_rt.cbStock = savedStock;
+  printf("     F3: in a colour mode: changed refused at frame %d, unchanged %d\n", modeDiff, modeSame);
+  Check(modeDiff >= 2 * int(cpass::kIdAgainFrames) && modeSame == -1,
+        "F3: Fix and Enhanced end when DCS's tone map is another one (three checks), and stay on the one they were made for");
   Check(built && firstSame == cpass::kIdIssued && vSame == cpass::kIdSame && firstDiff == cpass::kIdIssued &&
             vDiff == cpass::kIdDiffers && restored,
         "F3: Mode 0 swaps DCS's tone map only after its output equals the stock replica's (WARP: the replica's own "

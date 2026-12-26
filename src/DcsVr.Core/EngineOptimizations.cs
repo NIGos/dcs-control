@@ -191,6 +191,8 @@ public static class EngineOptimizations
         // record render point (symbology.h). On another build each stays off, and said so only in the module's log.
         if (Has("cockpit ipd: build mismatch"))
             Version("Depth boost is off: it does not support this DCS version.");
+        if (Has("colour: build mismatch"))
+            Version("Color mode is off: it does not support this DCS version.");
         if (lines.LastOrDefault(l => l.Contains("symbology: record render point ", StringComparison.Ordinal)) is { } hud && hud.Contains("NOT hooked", StringComparison.Ordinal))
             Version("Sharp HUD is off: it does not support this DCS version. Frame generation still runs.");
         foreach (var (even, changedDcs) in EvenLightsWarnings(lines)) { if (changedDcs) Version(even); else warnings.Add(even); }
