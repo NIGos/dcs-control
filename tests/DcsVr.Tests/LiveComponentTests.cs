@@ -680,6 +680,12 @@ static class LiveComponentTests
             var presetOnly = eyeTracked with { PeripheryDlssPreset = PeripheryDlssPreset.K };
             var presetTags = LiveSettings.AvailableFields(presetOnly, Journal());
             Require(ConfigurationWriters.LayerInstanceKeys(presetOnly).GazeOff && ConfigurationWriters.PupilShift(presetOnly).Contains("OpenXrEyeGaze=0") && gaze.All(presetTags.Contains) && presetTags.Contains("pupilShiftEyeRadiusMm"), string.Join(", ", presetTags));
+            // Pupil shift turned off there: the key is no change, and the file goes live. A change that takes that gaze away (Focus
+            // movement on Fixed, another Quad Views) waits with the whole file, so Pupil shift does not stop before the next launch.
+            string[] gazeKey = ["PupilShift.OpenXrEyeGaze"]; var withPupil = presetOnly with { PupilShift = true };
+            Require(LiveSettings.ProfileChanges(LiveSettings.PupilFile, gazeKey, presetOnly, withPupil).Length == 0
+                && LiveSettings.ProfileChanges(LiveSettings.PupilFile, gazeKey, withPupil with { Gaze = GazeMode.Fixed }, withPupil).SequenceEqual(gazeKey)
+                && LiveSettings.ProfileChanges(LiveSettings.PupilFile, gazeKey, withPupil with { QuadViews = QuadProvider.None }, withPupil).SequenceEqual(gazeKey), "the gaze taken away: waits");
             // Without Quad Views the layer reads the gaze itself: 3D audio's late head tracking alone turns it off (OpenXrEyeGaze=0)
             // until the next launch.
             var headOnly = new VrProfile { EngineOptimizations = true, QuadViews = QuadProvider.None, Runtime = RuntimeKind.Pimax, BinauralAudio = true, BinauralLateHeadTracking = true, GVision = true, GVisionUseGaze = false };

@@ -24,13 +24,14 @@ public static class LiveSettings
     /// which DCS rewrites while it runs: with Multi-threading without driver support itself unchanged, the key is not a
     /// change (the module reads it only when DCS starts), so it never holds back the live settings of that file. Neither does
     /// Quad Views' dcsvr_shared_sharpening, always written as 1 and read at start: a flight started by 0.8.1 has no such key.
-    /// Nor PupilShift.ini's OpenXrEyeGaze while the layer takes the gaze from Quad Views (<see cref="GazeFromQuadViews"/>):
-    /// it looks at that key only without it.</summary>
+    /// Nor PupilShift.ini's OpenXrEyeGaze while the layer takes the gaze from Quad Views (<see cref="GazeFromQuadViews"/>),
+    /// before and after the change: it looks at that key only without it. A change that takes that gaze away waits as a whole.</summary>
     internal static string[] ProfileChanges(string file, IEnumerable<string> changed, VrProfile draft, VrProfile applied) =>
         [.. changed.Where(k => !(file == EngineFile && k.Equals("Model.RecordersEmulatedLists", StringComparison.OrdinalIgnoreCase)
             && draft.EngineRecordersEmulatedLists == applied.EngineRecordersEmulatedLists)
             && !(file == QuadFile && k.EndsWith(".dcsvr_shared_sharpening", StringComparison.OrdinalIgnoreCase))
-            && !(file == PupilFile && k.Equals("PupilShift.OpenXrEyeGaze", StringComparison.OrdinalIgnoreCase) && GazeFromQuadViews(applied.ForLaunch())))];
+            && !(file == PupilFile && k.Equals("PupilShift.OpenXrEyeGaze", StringComparison.OrdinalIgnoreCase)
+                && GazeFromQuadViews(applied.ForLaunch()) && GazeFromQuadViews(draft.ForLaunch())))];
     /// <summary>The pupil shift layer takes the gaze from the bundled Quad Views' export, whatever its own gaze keys say.</summary>
     private static bool GazeFromQuadViews(VrProfile launch) => launch.UsesBundledQuadViews && !launch.Desktop && launch.Gaze == GazeMode.EyeTracked;
     /// <summary>The first app version whose bundled Quad Views, OFXR, Cheeky and engine module (R144) reload their files.</summary>
