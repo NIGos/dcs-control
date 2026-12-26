@@ -31,7 +31,7 @@ try {
   $k = Start-ThreadJob { param($id) Start-Sleep 3; Stop-Process -Id $id -Force } -ArgumentList $dcs.Id
   $r = Flight 7; Check ($r.err -match '^DCS is gone' -and $r.sec -lt 7 -and -not $r.rec.hitches) 'DCS ends while it stands still: gone, no hitch' "$($r.err) $($r.sec)"
   # every watchdog looks at the programs that have to be closed
-  $x = Join-Path $tmp "$hn.exe"; Copy-Item (Join-Path $env:WINDIR 'System32\PING.EXE') $x; $env:DCSC_DISTURBERS = $hn; $busy = [bool](Get-Process cl, link, ninja, cmake, ctest, MSBuild, cargo, rustc, test_main -ErrorAction SilentlyContinue)
+  $x = Join-Path $tmp "$hn.exe"; Copy-Item (Join-Path $env:WINDIR 'System32\PING.EXE') $x; $env:DCSC_DISTURBERS = $hn; $busy = [bool](Get-Process cl, link, ninja, cmake, ctest, MSBuild, cargo, rustc, test_main, 'DcsQvCull*Tests*' -ErrorAction SilentlyContinue)
   $e0 = $(try { Assert-PcFree; '' } catch { "$_" }); $h = Start-Process $x '-n 300 127.0.0.1' -WindowStyle Hidden -PassThru; $e1 = $(try { Assert-PcFree; '' } catch { "$_" })
   Check (($e0 -eq '' -or ($busy -and $e0 -match 'our own work')) -and $e1 -match "^watchdog ABORT \(INVALID\): start check: $hn is running" -and -not $h.HasExited) 'a program that has to be closed ends the start, named, not closed' "$e0 / $e1"; $h.Kill(); $env:DCSC_DISTURBERS = $null
   # the stall recorder: never stops a flight, ends with it

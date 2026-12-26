@@ -226,7 +226,7 @@ GPU limits (mode 2), where the render thread has that time.
 Not covered: a pipeline-statistics query of DCS's would count fewer primitives (occlusion queries count the same samples).
 
 Commands owed, on the PC's GPU (nothing else running), from the build's `test` folder (WARP rounds its own way, NVIDIA fuses):
-`$env:QV_CCULL_ONLY=1; $env:QV_CCULL_HW=1; $env:QV_CCULL_CAMS=200; .\test_main.exe`
+`$env:QV_CCULL_ONLY=1; $env:QV_CCULL_HW=1; $env:QV_CCULL_CAMS=200; .\DcsQvCullTests_cull.exe`
 and the same with `QV_CCULL_SCENE=<scene.ccr>` and `QV_CCULL_SCENE_VS=<77c7e37c....dxbc>`. Then `fly-r12-ccull.ps1 -Lever`, rule
 `ccull_lever_20261221.json`. In the flights of 12-16 a view had 2.7-2.8 M triangles: with the default floor the lever would have
 stood aside there.

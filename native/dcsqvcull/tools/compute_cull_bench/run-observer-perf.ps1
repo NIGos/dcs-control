@@ -2,7 +2,7 @@
 # 18 with mutable indices, 81 small ones, the split filter on, 9 model draws and 12 command lists first), the observer as
 # flown on 2026-12-16 and with the small-draw skip in turns, cold and warm, 3 reps each; then the parts (ns per note).
 # Under the exclusive quiet lock; refuses while the pilot uses the PC, DCS runs or the GPU is busy. About 6 minutes.
-#   pwsh -NoProfile -File run-observer-perf.ps1 -Exe <build>\test\test_main.exe [-Log <file>] [-WaitSec 7200]
+#   pwsh -NoProfile -File run-observer-perf.ps1 -Exe <build>\test\DcsQvCullTests_cull.exe [-Log <file>] [-WaitSec 7200]
 param([Parameter(Mandatory)][string]$Exe, [string]$Log = '', [int]$WaitSec = 7200)
 $ErrorActionPreference = 'Stop'
 (Get-Process -Id $PID).PriorityClass = 'BelowNormal'

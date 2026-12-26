@@ -512,7 +512,7 @@ others only append.
 - **ini rules:** `[Audio]` is listed as not an engine section in `ini_diff.h`'s comment and classification test.
 - **Reuse:** the existing loader, `exit_guard`, `reloc`/`sigscan`, `DetourPage`, async log, Live reload, worker. Do
   not add a loader.
-- **Tests:** 8.3, in `native/dcsqvcull/test/audio_*_test.h`, included by `test_main.cpp`.
+- **Tests:** 8.3, in `native/dcsqvcull/test/audio_*_test.h`, included by `part_audio.cpp`.
 - **Pose reading:** with `head_pose_shm.h`. The q_used tag comes from the engine's own `DcsVrMotion_v1` pose display
   time.
 

@@ -29,10 +29,10 @@ injected or written; DCS may be open or closed.
 
     set DCS_BIN=<DCS install>\bin
     set QV_RESOLVE_REPORT=1
-    <build>\test\test_main.exe
+    <build>\test\DcsQvCullTests_resolve.exe
 
 `<build>` is `artifacts\native\dcsqvcull` after `scripts\build-dcsqvcull.ps1` (or build only the target
-`DcsQvCullTests`). `QV_RESOLVE_REPORT=<file>` also writes the report to that file. Without `DCS_BIN` (or `DCS_ROOT`)
+`DcsQvCullTests_resolve`). `QV_RESOLVE_REPORT=<file>` also writes the report to that file. Without `DCS_BIN` (or `DCS_ROOT`)
 the install is looked up as the tests do (Steam libraries, then the registry).
 
 The report lists, per DLL, the dependencies verified, moved and refused, and per lever `OK` or `REFUSED` with every
