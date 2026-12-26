@@ -1064,6 +1064,7 @@ void ReadConfig(bool force) {
   const bool first = !g_haveCfg;
   const binaural_config::AudioConfig prev = g_cfgRead.cfg;
   const audcfg::SpaceConfig prevSpace = g_cfgRead.space;
+  const bool keyGone = !first && g_cfgRead.toggleVk > 0 && r.toggleVk == 0;
   g_cfgRead = r;
   g_haveCfg = true;
   g_rejectedRenderer = nullptr;  // a refused output is looked at again with the new settings
@@ -1115,7 +1116,11 @@ void ReadConfig(bool force) {
     if (first || prev.nearField != c.nearField) audr::CoreSetNearField(b->core, c.nearField);
   }
   if (!c.binaural && !first && prev.binaural) LogOff("binaural is off in the settings");
-  if (c.binaural && !prev.binaural && !first) {
+  const bool again = c.binaural && !prev.binaural && !first;
+  // The key's "off" goes when 3D audio is switched on again in the settings, or when nothing could take it back any more.
+  if ((again || keyGone) && g_userOff.exchange(false))
+    Log("audio: kill switch (%s): binaural ON", again ? "switched on in the settings" : "its key was taken away");
+  if (again) {
     RearmOverruns();
     LogOnAgain("re-enabled in the settings");
   }

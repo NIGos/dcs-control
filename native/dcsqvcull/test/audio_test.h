@@ -2329,6 +2329,7 @@ void StopGrace() {
 }
 
 #include "audio_space_test.h"  // cockpit space, the module's side (namespace audiotest::spacetest)
+#include "audio_switch_test.h"  // 3D audio off and on again in the settings
 
 // Three groups of the suite (test_main.cpp): what reads no clock against a bound, beside other work (kFunctional); the
 // 20 s stress, which needs load rather than quiet (kStress: counts well over its floors, no upper bound); and what the
@@ -2373,6 +2374,7 @@ inline void Run(int part = kEverything) {
   NoSetNamesInLog();
   NoAlloc();
   Phrases();
+  switchtest::Run();
   spacetest::Run();
   }
   if (part & kClock) {

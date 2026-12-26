@@ -295,6 +295,15 @@ void apply_settings_locked(const io::LoadedSettings& loaded) {
     key(depth_key, loaded.depth_key);
     key(transition_key, loaded.transition_key);
     const Settings& s = loaded.s;
+    // Switched on again in the settings, or its key taken away: the key's "off" goes, or the feature stayed off though the
+    // app had just switched it on. Any other change keeps it (a slider moved while the pilot compares).
+    const auto clear_off = [](Hotkey& k, bool was, bool now) {
+        if (!k.off || (k.vk != 0 && (was || !now))) return;
+        k.off = false;
+        log("settings: %s ON (%s)\n", k.name, k.vk == 0 ? "its key was taken away" : "switched on in the settings");
+    };
+    clear_off(pupil_key, settings.enabled, s.enabled);
+    clear_off(depth_key, depth_settings.enabled, loaded.d.enabled);
     settings = s;
     {
         const bool head_pose = loaded.head_pose;

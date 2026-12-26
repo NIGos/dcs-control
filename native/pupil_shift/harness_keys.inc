@@ -39,7 +39,41 @@ struct KeyRun {
     }
 };
 
+// The key's "off" against the settings: it goes with the feature switched off and on in the app or with the key itself,
+// and stays with any other change.
+void key_off_and_settings(const fs::path& dll, const fs::path& out) {
+    if (!mine("keys_off_settings")) return;
+    const Stopwatch watch{"keys_off_settings"};
+    KeyRun k(dll, out, "keys_off_settings", "", "");
+    if (!k.ready) return;
+    const auto on = [&] {
+        k.frame();
+        const unsigned long long s = k.run.layer.status();
+        return std::string(s & pupil_shift::status::pupil_on ? "pupil " : "") + (s & pupil_shift::status::depth_on ? "depth" : "");
+    };
+    const auto change = [&](const std::string& pupil, const std::string& depth) {
+        std::ofstream(k.run.folder / "PupilShift.ini", std::ios::binary) << "[PupilShift]\r\nOpenXrEyeGaze=0\r\n" + pupil + "[DepthBoost]\r\n" + depth;
+        for (int i = 0; i < 60; ++i) k.frame();  // the layer looks every 45 frames
+    };
+    const std::string yes = "Enabled=1\r\n", no = "Enabled=0\r\n";
+    const std::string first = on();
+    k.press({VK_LCONTROL, VK_LSHIFT, VK_F10});
+    k.press({VK_LMENU, VK_LSHIFT, VK_F10});
+    const std::string off = on();
+    change(yes + "VirtualImage=2.5\r\n", yes + "MaxScale=1.3\r\n");
+    const std::string slider = on();
+    change(yes, no);
+    change(yes, yes);
+    const std::string depth_again = on();
+    change(yes + "Toggle=0:0\r\n", yes);
+    const std::string no_key = on();
+    CHECK(first == "pupil depth" && off.empty() && slider.empty() && depth_again == "depth" && no_key == "pupil depth",
+        ("the key's off and the settings: " + first + "|" + off + "|" + slider + "|" + depth_again + "|" + no_key).c_str(), 0, 0, -1);
+    hp_finish(k.run);
+}
+
 void key_scenarios(const fs::path& dll, const fs::path& out) {
+    key_off_and_settings(dll, out);
     if (mine("keys_default")) {
         const Stopwatch watch{"keys_default"};
         if (KeyRun k(dll, out, "keys_default", "", "TransitionToggle=120:6\r\n"); k.ready) {
