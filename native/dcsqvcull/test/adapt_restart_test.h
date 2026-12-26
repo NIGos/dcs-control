@@ -96,7 +96,7 @@ inline bool Follows(const Trace& t, double slack) {
 
 // Starts logged on test flights whose picture stayed too dark, and the pair (DCS's value, ours) their log holds some
 // seconds later. DCS's value fell from over 1e6, where the adaptation takes nothing, at `perSec`; `at`: the logged pair's
-// time after the first usable value. Both are fitted; that the rule of then gives both logged numbers checks the replay.
+// time after the first usable value. Both are fitted to that pair: a curve like the flight's, not the flight's own.
 struct Flight {
   const char* name;
   bool quad;

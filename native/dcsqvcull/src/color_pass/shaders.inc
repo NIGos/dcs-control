@@ -345,7 +345,7 @@ inline const char kAdaptHlsl[] = R"(
 #define QV_CALM_RATE 0.3     // settled: DCS's value changes by less than this per second (ln; 0.3: 8 % from its goal) ...
 #define QV_CALM_FRAMES 3     // ... over so many frames in a row
 #define QV_FAR_LOW 0.5       // not taken below this x the periphery's log average (1.3 .. 4.5 by day, up to 150 at night)
-#define QV_FAR_HIGH 16.0     // nor above this x it, for a value over QV_FAR_LUM (DCS's settled values are below that)
+#define QV_FAR_HIGH 16.0     // nor above this x it, for a value over QV_FAR_LUM (settled values hardly ever are)
 #define QV_FAR_LUM 1.0
 #define QV_WAIT_MAX 15.0     // s of usable values after which it is taken as it is
 #define QV_SNAP_MAX 0.25     // s: a longer wait goes on from the picture as shown (DCS's value), no step
