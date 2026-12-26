@@ -68,6 +68,8 @@ DcsVr.Tests.VramCensusTests.Register(Test, Require);
 DcsVr.Tests.InstallAfterFlightTests.Register();
 // End DCS across the page: the echo read exactly, no rounded numbers in replies, real stand-in processes (EndDcsTests.cs).
 DcsVr.Tests.EndDcsTests.Register(Test, Require, Skip, root);
+// The user name in the setup's log, whose lines are in two encodings (SetupLogNameTests.cs).
+DcsVr.Tests.SetupLogNameTests.Register();
 // The project's signed notices and the DCS build line on Home (NoticesTests.cs).
 DcsVr.Tests.NoticesTests.Register(Test, Require, root, workspace);
 // settings.json under concurrent writers, and which imported profiles get the one-time updates (CoreStateTests.cs).
