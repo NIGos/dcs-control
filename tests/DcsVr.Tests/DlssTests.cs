@@ -490,6 +490,49 @@ static class DlssTests
             var untouched = Load("{\"engineOptimizations\":true}");
             Require(!untouched.DlssImprovements && Parts(untouched) == allParts, "no DLSS key at all: the new defaults");
         });
+        Test("DCS's pixel density: [DLSS] DcsPixelDensity in every form of the section, from options.lua, left out when it is 1, unknown or not one", () =>
+        {
+            // Quad Views gives DCS its images' sizes; DCS's DLSS makes them times this density, and the engine module tells the
+            // views apart by DLSS's size (native/dcsqvcull/src/dlss_views.h, AtDensity and UsableDensity: 0.1 to 10, else 1).
+            var exe = Make("density/game/bin/DCS.exe", "fixture"); var runtime = Make("density/runtime.json", "{\"runtime\":{\"library_path\":\"runtime.dll\"}}"); Make("density/runtime.dll", "fixture");
+            var engine = Path.GetDirectoryName(Make("density/components/dcsqvcull/DcsQvCull.dll", "loader"))!;
+            Make("density/components/dcsqvcull/DcsQvCullPayload.dll", "payload"); Make("density/components/dcsqvcull/DcsQvCull.lua", "-- hook");
+            var planner = new DeploymentPlanner(new(null, null, null, Path.Combine(workspace, "external/quadviews/bin/x64/Release"), PupilShiftDll: Make("density/components/pupilshift/XR_APILAYER_DCSVR_pupil_shift.dll", "layer"), EngineDirectory: engine));
+            string Module(VrProfile p, string density)
+            {
+                var options = Make("density/sg/DCS/Config/options.lua", "options = {\n\t[\"VR\"] = {\n\t\t[\"enable\"] = true,\n" + density + "\t},\n}\n");
+                var plan = planner.Build(p, new() { DcsExecutable = exe, OptionsPath = options, PimaxRuntime = runtime }, Path.Combine(root, "density/managed"));
+                Require(!(plan.Files.SingleOrDefault(f => f.Path == options)?.LuaChanges ?? []).Any(c => c.Path == "VR.pixel_density"), "DCS's own setting is read, never written");
+                return Encoding.Unicode.GetString(plan.Files.Single(f => f.Path.EndsWith("DcsQvCull.ini")).Content.AsSpan(2));
+            }
+            string? Density(VrProfile p, string lua) => IniFile.Parse(Module(p, lua)).GetValueOrDefault("DLSS.DcsPixelDensity");
+            static string Is(string value) => "\t\t[\"pixel_density\"] = " + value + ",\n";
+            var none = new VrProfile { QuadViews = QuadProvider.QuadViewsFoveated, Gaze = GazeMode.Fixed, EngineOptimizations = true, DlssImprovements = false };
+            var parts = none with { DlssImprovements = true, DlssEdgeRepair = true };
+            var forms = new[] { ("the Periphery DLSS preset", none with { PeripheryDlssPreset = PeripheryDlssPreset.K }), ("the Focus DLSS preset alone", none with { FocusDlssPreset = 11 }), ("DLSS improvements alone", parts),
+                ("both presets and DLSS improvements", parts with { PeripheryDlssPreset = PeripheryDlssPreset.K, FocusDlssPreset = 11 }) };
+            var saved = System.Globalization.CultureInfo.CurrentCulture;
+            try
+            {
+                foreach (var culture in new[] { "", "it-IT", "ar-SA" })
+                {
+                    System.Globalization.CultureInfo.CurrentCulture = System.Globalization.CultureInfo.GetCultureInfo(culture);
+                    foreach (var (name, p) in forms)
+                    {
+                        // DCS writes a number; a slider's 0.9 may read 0.89999997615814.
+                        foreach (var (raw, value) in new[] { ("0.9", "0.9"), ("1.25", "1.25"), ("\"0.8\"", "0.8"), ("0.89999997615814", "0.9"), ("2", "2"), ("0.1", "0.1"), ("10", "10") })
+                            Require(Density(p, Is(raw)) == value, $"{name}, {raw}, culture '{culture}': {Density(p, Is(raw)) ?? "left out"}");
+                        foreach (var raw in new[] { Is("1"), Is("1.0"), Is("\"1\""), Is("0.99999999"), "", Is("0"), Is("-1"), Is("0.05"), Is("11"), Is("\"high\""), Is("nil"), Is("{ 0.9 }") })
+                            Require(Density(p, raw) is null, $"{name}, {raw.Trim()}: {Density(p, raw)}");
+                        // Nothing else in the file depends on it.
+                        Require(IniFile.Parse(Module(p, Is("0.9"))).Where(k => k.Key != "DLSS.DcsPixelDensity").SequenceEqual(IniFile.Parse(Module(p, Is("1")))), name + ": the other keys as before");
+                    }
+                    // No [DLSS] section for it alone.
+                    Require(!Module(none, Is("0.9")).Contains("[DLSS]") && Module(none, Is("0.9")) == Module(none, Is("1")), "no DLSS setting: the file as it was");
+                }
+            }
+            finally { System.Globalization.CultureInfo.CurrentCulture = saved; }
+        });
         Test("Periphery DLSS preset: [DLSS] and the layer's [DlssPreset] only while it runs, the focus preset fallback, and off every file as before", () =>
         {
             var qv = new VrProfile { QuadViews = QuadProvider.QuadViewsFoveated, Gaze = GazeMode.Fixed, EngineOptimizations = true };

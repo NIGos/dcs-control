@@ -299,7 +299,7 @@ public sealed class DeploymentPlanner(ComponentLocations components)
                 AddText(Path.Combine(cpuOpt, ConfigurationWriters.CpuOptIni), ConfigurationWriters.CpuOpt(profile),
                     "CPU optimization settings");
             }
-            AddIni(Path.Combine(module, "DcsQvCull.ini"), ConfigurationWriters.DcsQvCull(profile, shaderCacheDirectory, EngineOptimizations.EmulatedListsMatter(module), hrtf), "DCS engine optimization settings");
+            AddIni(Path.Combine(module, "DcsQvCull.ini"), ConfigurationWriters.DcsQvCull(profile, shaderCacheDirectory, EngineOptimizations.EmulatedListsMatter(module), hrtf, DcsPixelDensity(current.Get("VR", "pixel_density"))), "DCS engine optimization settings");
             // Its presence is the switch: the hook loads this scene while a mission runs.
             if (profile.UsesMenuHangarUnload)
                 AddText(Path.Combine(module, ConfigurationWriters.EmptyMenuScene), ConfigurationWriters.EmptyMenuSceneText(), "Empty scene for the VR menu during a mission");
@@ -488,6 +488,10 @@ public sealed class DeploymentPlanner(ComponentLocations components)
         // VR.custom_IPD in millimetres ("64" or 64); null outside 40-90 mm.
         static double? CustomIpd(string? raw) =>
             raw is not null && double.TryParse(raw.Trim().Trim('"'), System.Globalization.NumberStyles.Float, CultureInfo.InvariantCulture, out var mm) && mm is >= 40 and <= 90 ? mm : null;
+        // VR.pixel_density as the engine module takes it (dlss_views/detour.inc, UsableDensity): null at 1, when DCS has none and
+        // for anything its option cannot be.
+        static double? DcsPixelDensity(string? raw) =>
+            double.TryParse(raw?.Trim().Trim('"'), System.Globalization.NumberStyles.Float, CultureInfo.InvariantCulture, out var density) && Math.Round(density, 6) is >= 0.1 and <= 10 and not 1 and var own ? own : null;
         void AddText(string path, string content, string purpose) => Add(path, new UTF8Encoding(false).GetBytes(content), purpose);
         // Read by GetPrivateProfileString, which takes a file without a BOM as the ANSI code page: UTF-16 with a BOM keeps
         // paths with accented or Cyrillic letters (the DCS folder, Saved Games) intact.

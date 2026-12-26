@@ -293,7 +293,7 @@ static partial class SettingsMatrixTests
 
     /// <summary>The five writers' output for a profile.</summary>
     static string[] Writers(VrProfile p) =>
-        [ConfigurationWriters.Cheeky(p), ConfigurationWriters.DcsQvCull(p, "C:/cache", emulatedListsMatter: true, null), ConfigurationWriters.Ofxr(p, "C:/bin"), ConfigurationWriters.PupilShift(p, 64.5), ConfigurationWriters.QuadViews(p)];
+        [ConfigurationWriters.Cheeky(p), ConfigurationWriters.DcsQvCull(p, "C:/cache", emulatedListsMatter: true, null, 0.9), ConfigurationWriters.Ofxr(p, "C:/bin"), ConfigurationWriters.PupilShift(p, 64.5), ConfigurationWriters.QuadViews(p)];
 
     // ---- The matrix ---------------------------------------------------------------------------------------------------
 

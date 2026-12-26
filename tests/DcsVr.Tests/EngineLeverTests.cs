@@ -83,8 +83,9 @@ static class EngineLeverTests
                 return (VrProfile)o;
             }
             // [Model] ShadowRecorderHelpers follows this PC's processor count: the fixture holds the value for more than 8. Written as on a PC
-            // without driver command lists (AMD), so [Model] RecordersEmulatedLists is in the all-on fixture.
-            static string Fixture(VrProfile p) => System.Text.RegularExpressions.Regex.Replace(ConfigurationWriters.DcsQvCull(p, emulatedListsMatter: true).ReplaceLineEndings("\n"), @"(?m)^ShadowRecorderHelpers=\d+$", "ShadowRecorderHelpers=3");
+            // without driver command lists (AMD), so [Model] RecordersEmulatedLists is in the all-on fixture, and with a pixel
+            // density of its own in DCS.
+            static string Fixture(VrProfile p) => System.Text.RegularExpressions.Regex.Replace(ConfigurationWriters.DcsQvCull(p, emulatedListsMatter: true, dcsPixelDensity: 0.9).ReplaceLineEndings("\n"), @"(?m)^ShadowRecorderHelpers=\d+$", "ShadowRecorderHelpers=3");
             var folder = Path.Combine(workspace, "native/dcsqvcull/test/app_ini");
             var stale = new List<string>();
             foreach (var (name, profile) in new[] { ("engine_all_off.ini", Engine(false)), ("engine_all_on.ini", Engine(true)) })

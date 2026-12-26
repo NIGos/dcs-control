@@ -243,10 +243,13 @@ public static class ConfigurationWriters
     /// (FocusDlssPreset's letter, else M: with the driver's preset hidden the focus needs one of its own) and
     /// IgnoreDriverPreset; or alone with a running part of DLSS improvements (<see cref="DlssParts.All"/>: EdgeRepair,
     /// EdgeRepairLightMotion, EdgeRepairParticles, EdgeRepairGlass, ForceAutoExposure, each on its own), always as one [DLSS] section. With
-    /// none of them the file stays as it was. [DLSS] ReleaseIdleSets (R132, "Free unused
+    /// none of them the file stays as it was. Last comes DcsPixelDensity (<see cref="WithDcsPixelDensity"/>): the module tells
+    /// the views by their DLSS output size, which is Quad Views' times it. [DLSS] ReleaseIdleSets (R132, "Free unused
     /// DLSS memory" until 0.7: on DCS 2.9.31 it released nothing) is never written; the module's default is 0, and a
     /// developer can still set it by hand.</summary>
-    private static string DlssSection(VrProfile p) => p.UsesPeripheryDlssPreset ? $"""
+    private static string DlssSection(VrProfile p, double? density) => DlssSettings(p) is { Length: > 0 } settings
+        ? settings + (density is { } own ? "\nDcsPixelDensity=" + Number(own) : "") : "";
+    private static string DlssSettings(VrProfile p) => p.UsesPeripheryDlssPreset ? $"""
 
 
         ; Periphery DLSS preset (applies at the next mission load): its own preset outside the Quad Views focus, the focus
@@ -269,6 +272,12 @@ public static class ConfigurationWriters
 
         [DLSS]{DlssFixLines(p)}
         """ : "";
+    internal const string DcsPixelDensityKey = "DLSS.DcsPixelDensity";
+    /// <summary>DcsQvCull.ini with this [DLSS] DcsPixelDensity, null for none, in place of its own; without a [DLSS] section
+    /// as it is.</summary>
+    internal static string WithDcsPixelDensity(string ini, string? value) => !ini.Contains("\n[DLSS]", StringComparison.Ordinal) ? ini : value is null
+        ? System.Text.RegularExpressions.Regex.Replace(ini, @"(?m)^DcsPixelDensity=.*\n", "")
+        : IniFile.SetValues(ini, new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { [DcsPixelDensityKey] = value });
     /// <summary>The DLSS improvements' lines in [DLSS], one per part of <see cref="DlssParts.All"/>, each on its own: its
     /// key while it runs, its off value (the light motion's 0) while DLSS improvements run without it, else nothing; then
     /// EdgeRepairLowLight=1 while the edge repair runs only in low light (<see cref="VrProfile.UsesDlssEdgeRepairLowLight"/>;
@@ -390,10 +399,13 @@ public static class ConfigurationWriters
     /// command lists, and on such a PC the file stays as earlier versions wrote it. Left out: a PC with driver command
     /// lists (Launch and Live mode always pass it).</param>
     /// <param name="hrtf">[Audio] Hrtf when the plan replaces the profile's set (missing from the library); null: the profile's.</param>
-    public static string DcsQvCull(VrProfile p, string? shaderCacheDirectory = null, bool emulatedListsMatter = false, string? hrtf = null)
+    /// <param name="dcsPixelDensity">[DLSS] DcsPixelDensity: DCS's own VR pixel density (options.lua, VR.pixel_density), read
+    /// by DCS when it starts. Null: 1, or not known.</param>
+    public static string DcsQvCull(VrProfile p, string? shaderCacheDirectory = null, bool emulatedListsMatter = false, string? hrtf = null, double? dcsPixelDensity = null)
     {
         var cache = p.EngineOptimizations ? EngineShaderCache.ForIni(shaderCacheDirectory) : null;
-        return p.EngineOptimizations && p.EngineDevMode ? WithDcsQvCullConstants(DcsQvCullTrimmed(p, cache, emulatedListsMatter, hrtf)) : DcsQvCullTrimmed(p, cache, emulatedListsMatter, hrtf);
+        var ini = DcsQvCullTrimmed(p, cache, emulatedListsMatter, hrtf, dcsPixelDensity);
+        return p.EngineOptimizations && p.EngineDevMode ? WithDcsQvCullConstants(ini) : ini;
     }
 
     /// <summary>[Model] ShaderCachePrewarm and ShaderCompileWorkers, only when they differ from the module's defaults (1
@@ -438,7 +450,7 @@ public static class ConfigurationWriters
     // recorder; GO 2026-12-22), and [D3D] CubeOverlap=1 with Faster terrain and shader paths (the cockpit's reflection
     // cube filtered without DCS's waits: NvAPI on NVIDIA, elsewhere one dispatch that is compared bit for bit and timed
     // on that GPU first, and leaves DCS's passes when it differs or gains nothing).
-    private static string DcsQvCullTrimmed(VrProfile p, string? shaderCache, bool emulatedListsMatter, string? hrtf) => $"""
+    private static string DcsQvCullTrimmed(VrProfile p, string? shaderCache, bool emulatedListsMatter, string? hrtf, double? dcsPixelDensity) => $"""
         ; Written by DCS Control for the applied profile; edits here are replaced the next time it is applied.
         ; DcsQvCull re-reads this file every second while DCS runs. Only the settings that follow the profile are
         ; written; every other key takes the module's built-in default.
@@ -539,7 +551,7 @@ public static class ConfigurationWriters
         CockpitTrueIpdOwnshipOneRead={(p.UsesDepthBoost && p.OwnAircraftTrueDepth ? 1 : 0)}
 
         [Log]
-        Census={(p.EngineDiagnosticHooks ? 1 : 0)}{(p.DiagnosticReloadFrameTimes ? "\nReloadFrameTimes=1" : "")}{DlssSection(p)}{AudioSection(p, hrtf)}
+        Census={(p.EngineDiagnosticHooks ? 1 : 0)}{(p.DiagnosticReloadFrameTimes ? "\nReloadFrameTimes=1" : "")}{DlssSection(p, dcsPixelDensity)}{AudioSection(p, hrtf)}
 
         [Dev]
         ; Developer mode: a payload built elsewhere, hot-reloaded, and an ini that replaces this one. Empty: off.

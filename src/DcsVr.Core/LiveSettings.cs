@@ -510,7 +510,7 @@ public static class LiveSettings
         "Color.StarSize", "Views.LampLight", "Views.SunGlare",  // Even lights
         "Color.Mode", "Color.PanelGamut", "Color.ModeKey", "ColorFix.*", "ColorEnhanced.*", "VrFx.*",
         "Perception.FixationDepth", "Perception.CockpitTrueIpd", "Perception.CockpitTrueIpdOwnship", "Perception.CockpitTrueIpdOwnshipOneRead", "Perception.AltitudeExport",
-        "DLSS.ReleaseIdleSets", "DLSS.PeripheryPreset", "DLSS.FocusPreset", "Dev.PayloadPath", "Dev.IniPath",
+        "DLSS.ReleaseIdleSets", "DLSS.PeripheryPreset", "DLSS.FocusPreset", "DLSS.DcsPixelDensity", "Dev.PayloadPath", "Dev.IniPath",
         // 0.7: water no-submit (hot reload), early shaders (worker tick). [Views] ThreeViews is parked: the app no longer writes it.
         "Water.SkipHiddenWater", "D3D.EarlyShaders",
         // Small exact levers, second round: the worker applies them within a second (main/worker.inc Apply2, ApplyR90Config).

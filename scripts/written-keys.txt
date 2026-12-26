@@ -119,6 +119,7 @@ DcsQvCull	D3D	SplitFilter
 DcsQvCull	D3D	SplitFilterOps
 DcsQvCull	D3D	TreeCull
 DcsQvCull	D3D	TreesByLimit
+DcsQvCull	DLSS	DcsPixelDensity
 DcsQvCull	DLSS	EdgeRepair
 DcsQvCull	DLSS	EdgeRepairGlass
 DcsQvCull	DLSS	EdgeRepairLightMotion
