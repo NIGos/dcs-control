@@ -376,7 +376,7 @@ inline void TestWideGaze(uint32_t cap) {
       const int* g = at(f);
       const float gaze[2] = {float(g[0] * kPx), float(-g[1] * kPx)};
       double dir[3];
-      const double* centre = sy::WindowCentreDir(3, pose(g[0], g[1]), gaze, nullptr, dir);  // the gaze, as the engine asks
+      const double* centre = sy::WindowCentreDir(3, pose(g[0], g[1]), gaze, nullptr, dir);  // the gaze: no head direction here
       const sy::WinOut w = sy::SpreadWindow(sy::DecideWindow(F, pose(g[0], g[1]), W, H, cap, f, centre, false, on), W, H, cap);
       if (f < 2) continue;
       (on ? placed : joined) += holds(w, symbols(g[0], g[1]));
@@ -401,6 +401,46 @@ inline void TestWideGaze(uint32_t cap) {
   Check(e.x == W - cap && e.y == 0 && e.w == cap && e.h == cap && !n.any && !n.w && o.overflow && o.w == 3000 &&
             s.x == 0 && s.y == 0 && s.w == 1000 && s.h == 1000 && plain.x0 == known.x0 && plain.y1 == known.y1,
         "the larger window stays inside the view; without a pose the box is the one seen");
+}
+// The larger cut window in a head turn: the gaze stays on the scene and the focus view with it, the symbols go with the
+// head. The AH-64D's view as a flight had it (the FOV's left and right tangents, frame by frame, the gaze in its middle).
+inline void TestWideTurn(uint32_t cap) {
+  constexpr int W = 4556, H = 4500;
+  constexpr float kTan[][2] = {
+      {-0.6339f, 1.2500f}, {-0.6230f, 1.2700f}, {-0.6017f, 1.3114f}, {-0.5860f, 1.3435f}, {-0.5653f, 1.3879f},
+      {-0.5501f, 1.4226f}, {-0.5350f, 1.4583f}, {-0.5152f, 1.5080f}, {-0.5006f, 1.5468f}, {-0.4861f, 1.5870f},
+      {-0.4671f, 1.6429f}, {-0.4530f, 1.6869f}, {-0.4280f, 1.7703f}, {-0.5735f, 1.3701f}, {-0.6959f, 1.1453f},
+      {-0.8342f, 0.9614f}};
+  const double head[3] = {0, 0, -1};
+  int kept = 0, atGaze = 0, cut = 0, frames = 0;
+  for (const auto& t : kTan) {
+    sy::Pose p;
+    p.ok = true;
+    p.tan[0] = t[0], p.tan[1] = t[1], p.tan[2] = 0.8851f, p.tan[3] = -0.8851f;
+    sy::TanBox symbols;  // around the head's direction, as measured in the images
+    symbols.ok = true, symbols.x0 = -0.265, symbols.x1 = 0.275, symbols.y0 = -0.26, symbols.y1 = 0.256;
+    const sy::Box now = symbols.In(p, W, H);
+    // What was learnt was wider than the window: the flight's was cut around the gaze, at 1153 to 3201 px.
+    sy::Field F;
+    sy::NoteHelmet(F, now, 1, p, W, H);
+    sy::NoteHelmet(F, {true, 0, now.y0, 3400, now.y1}, 1, p, W, H);
+    const float gaze[2] = {(t[0] + t[1]) / 2, 0};
+    for (bool wide : {true, false}) {
+      double dir[3];
+      sy::Field L = F;
+      const double* c = sy::WindowCentreDir(3, p, gaze, head, dir, wide);
+      const sy::WinOut w = sy::SpreadWindow(sy::DecideWindow(L, p, W, H, cap, 2, c, false, true), W, H, cap);
+      const bool all = w.any && !w.overflow && int(w.x) <= now.x0 && int(w.y) <= now.y0 &&
+                       int(w.x + w.w) >= now.x1 && int(w.y + w.h) >= now.y1 && w.w == cap && w.h == cap;
+      (wide ? kept : atGaze) += all;
+      cut += wide && L.helClip;
+    }
+    ++frames;
+  }
+  char what[200];
+  sprintf_s(what, "the larger window holds the Apache's symbols through a head turn: %d of %d frames (around the gaze %d)",
+            kept, frames, atGaze);
+  Check(kept == frames && cut == frames && atGaze < frames / 2, what);
 }
 inline void TestWhole() {
   Check(!sy::HelmetFlags(nullptr, 10) &&
@@ -468,6 +508,7 @@ inline void TestWhole() {
   fits[3].bw = 1952, fits[3].bh = 1928;
   Check(sy::CutCap(3, fits[3], 1024, 1952) == 1024 && sy::CutCap(1, big[3], 512, 2048) == 512, "other views keep the standard window");
   TestWideGaze(cap);
+  TestWideTurn(cap);
 }
 
 inline void Run() {
