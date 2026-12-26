@@ -80,7 +80,7 @@ public sealed partial class ControlService
         ApplyPlan? planned = null;
         if (applied is not null && SameDraft(draft, applied.Profile) && SamePaths(inventory, applied))
         {
-            if (!TryUpdatePimaxFovea(applied, out var fovea)) reason = "Pimax Play's focus values could not be updated in place";
+            if (!TryUpdatePimaxFovea(applied, out var fovea)) reason = fovea?.TrimEnd('.') ?? "Pimax Play's focus values could not be updated in place";
             else if (SavedRuntimeReplaced(draft, applied.Journal)) reason = "the saved DLSS 5 runtime copy was replaced";
             // The layer applies DCS's custom IPD itself and the profile turns DCS's option off; DCS turns it on again when the
             // pilot sets another IPD in DCS, so the profile is written again with the new value (not just switched off).
@@ -295,7 +295,7 @@ public sealed partial class ControlService
     /// Pimax Play's Quad View values changed since Apply: rewrites only the bundled Quad Views settings.cfg and
     /// pimax-fovea.json of the applied profile, through <see cref="OriginalsStore.UpdateInstalled"/>. Returns false when a full apply is needed instead: the profile was applied without pimax-fovea.json, other
     /// installed files depend on the values (Cheeky's INI), the installed settings are not exactly what Apply wrote, or
-    /// a file changed. <paramref name="message"/> says what was updated; null when nothing changed.
+    /// a file changed. <paramref name="message"/> says what changed, also for the full apply that then writes it; null when nothing did.
     /// </summary>
     private bool TryUpdatePimaxFovea(AppliedProfile applied, out string? message)
     {
@@ -309,6 +309,7 @@ public sealed partial class ControlService
         if (applied.Fovea is not { } written) return PimaxFovea.ChangedSinceApply(profile) is null;
         var now = resolved.Profile;
         if (PimaxFovea.SameFovea(now, written)) return true;
+        message = PimaxFovea.Updated(pimax, profile.Gaze, written);
         var before = profile with { FoveaWidth = written.FoveaWidth, FoveaHeight = written.FoveaHeight, QuadFocusScale = written.QuadFocusScale, PeripheralScale = written.PeripheralScale, QuadEdgeBlend = written.QuadEdgeBlend, QuadVerticalOffset = written.QuadVerticalOffset, QuadHorizontalOffset = written.QuadHorizontalOffset,
             QuadGazeSideOffset = written.QuadGazeSideOffset, QuadRightSideOffset = written.QuadRightSideOffset };
         if (profile.UsesCheeky && ConfigurationWriters.Cheeky(before) != ConfigurationWriters.Cheeky(now)) return false;
@@ -327,7 +328,6 @@ public sealed partial class ControlService
                 (foveaFile, utf8.GetBytes(JsonData.Serialize(AppliedFovea.From(now, pimax.Stamp))))]);
         }
         catch (Exception e) when (e is IOException or InvalidOperationException or InvalidDataException or UnauthorizedAccessException) { return false; }
-        message = PimaxFovea.Updated(pimax, profile.Gaze, written);
         return true;
     }
 

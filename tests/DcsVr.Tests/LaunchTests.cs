@@ -768,6 +768,14 @@ static class LaunchTests
                 // An edited settings.cfg is not updated in place: the profile is written again in full, over the edit.
                 File.WriteAllText(pimax, PimaxJson(1, .66, .20, .66, .66)); AtomicFile.WriteText(settings, File.ReadAllText(settings) + "# user\n");
                 Require(service.SyncApplied(draft, inventory).Kind == LaunchSyncKind.Applied && !File.ReadAllText(settings).EndsWith("# user\n") && File.ReadAllText(settings).Contains("horizontal_focus_section=0.57"), "Written again");
+                // Installed by 0.8.1 itself (its settings.cfg has no dcsvr_shared_sharpening): applied in full, and the launch says what changed.
+                applied = service.SyncApplied(draft, inventory); settings = Entry("settings.cfg"); fovea = Entry(AppliedFovea.FileName);
+                service.Originals.UpdateInstalled([(settings, Encoding.UTF8.GetBytes(File.ReadAllText(settings).Replace(ConfigurationWriters.QuadViews(fine), ConfigurationWriters.QuadViews(sum)).Replace("\ndcsvr_shared_sharpening=1", ""))),
+                    (fovea, Encoding.UTF8.GetBytes(JsonData.Serialize(AppliedFovea.From(sum, "0.43|0.66"))))]);
+                Require(File.ReadAllText(settings) is var old081 && old081.Contains("horizontal_focus_section=0.43") && !old081.Contains("dcsvr_shared_sharpening"), "0.8.1's settings.cfg");
+                applied = service.SyncApplied(draft, inventory); settings = Entry("settings.cfg"); fovea = Entry(AppliedFovea.FileName);
+                Require(applied.Kind == LaunchSyncKind.Applied && applied.Message.EndsWith(" again (Pimax Play's Fine mode is now read at its real size: focus updated to 57% × 34% of the view).", StringComparison.Ordinal)
+                    && File.ReadAllText(settings).Contains("horizontal_focus_section=0.57") && service.SyncApplied(draft, inventory).Kind == LaunchSyncKind.Unchanged, applied.Message);
                 Require(service.RestoreOriginals().Complete && File.ReadAllText(options) == Lua && !File.Exists(settings) && !File.Exists(fovea), "Back to stock DCS after in-place updates completes");
             }
             finally { PimaxFovea.SettingsPath = previous; }
