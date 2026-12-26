@@ -203,9 +203,10 @@ public sealed class ApplicationInstaller(string destination)
         return baseline is null ? journals : journals.Where(j => j.Id == baseline.Id || j.CreatedAt > baseline.CreatedAt).ToArray();
     }
 
-    /// <summary>Deletes the journals a consolidated baseline superseded.</summary>
+    /// <summary>Deletes the journals a consolidated baseline superseded, and what an update cut off before its journal left.</summary>
     private void PruneSuperseded()
     {
+        Transactions.DeleteUnrecorded();
         var all = Transactions.List();
         var live = Live(all).Select(j => j.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
         foreach (var journal in all.Where(j => !live.Contains(j.Id))) Transactions.Delete(journal.Id);

@@ -69,15 +69,11 @@ public static class ConfigurationWriters
     // Central DLSS 5 area of each focus view (fraction per axis). Cheeky centres it in the focus view, which Quad Views
     // already centres on the gaze, keeps the game's own DX11 DLSS and feathers the NR edge over NrTransitionWidth.
     private static double NeuralArea(VrProfile p) => p.UsesCentralNeuralArea ? p.NeuralFocusArea / 100.0 : 1;
-    /// <summary>Foveated Super Resolution's periphery preset (PeripheralDlaaPreset), written only while it runs: otherwise
+    /// <summary>Foveated Super Resolution's periphery preset (PeripheralDlaaPreset), written only while it runs, like
+    /// PeripheralDlaa itself (without it the focus covers the whole view and the periphery's picture is never seen): otherwise
     /// the file is as before and Cheeky's own default (E) applies. Stereo only: the periphery scale and the focus preset
     /// follow <see cref="VrProfile.UsesFoveatedDlss"/> the same way (Quad Views and DLSS 5 alone keep theirs).</summary>
     private static string PeripheralPresetLine(VrProfile p) => p.UsesFoveatedDlss ? $"\nPeripheralDlaaPreset={Int(p.FoveatedDlssPeripheryPreset)}" : "";
-    /// <summary>Cheeky's periphery DLAA: on with Foveated Super Resolution, and with DLSS 5 after upscaling (that path
-    /// stays as it was); off for stereo DLSS 5 alone (NR before upscaling) and for the Quad Views focus adapter.</summary>
-    private static int PeripheralDlaa(VrProfile p) =>
-        !p.UsesQuadFocus && (p.UsesFoveatedDlss || (p.NeuralRendering && !p.NeuralBeforeUpscaling)) ? 1 : 0;
-
     /// <summary>The model inside the DLSS 5 file (<see cref="VrProfile.NeuralModel"/>), written only for Original.</summary>
     private static string NeuralModelLine(VrProfile p) => p.NeuralModel == NeuralModel.Original ? "\nNrPreset=1" : "";
 
@@ -88,7 +84,7 @@ public static class ConfigurationWriters
         D3D11D3D12Transport={(p.NeuralRendering ? 1 : 0)}
         D3D12LowerHook=1
         DcsTransportWorker={(p.UsesTransportWorker ? 1 : 0)}
-        PeripheralDlaa={PeripheralDlaa(p)}
+        PeripheralDlaa={(p.UsesFoveatedDlss ? 1 : 0)}
         PeripheralDlaaScale={Number(CheekyRange(p.UsesFoveatedDlss ? p.FoveatedDlssPeripheralScale : p.PeripheralScale))}{PeripheralPresetLine(p)}
         Width={Number(p.UsesQuadFocus ? 1 : CheekyRange(p.FoveaWidth))}
         Height={Number(p.UsesQuadFocus ? 1 : CheekyRange(p.FoveaHeight))}

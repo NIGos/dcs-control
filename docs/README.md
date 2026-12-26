@@ -142,8 +142,8 @@ Rules for keeping it current:
 When a document falls behind the app, list it here with what to change. Open on 2026-12-24 (`feat/view-angles`; last
 release 0.8.1-preview):
 
-- **Next release**: its notes are under "Unreleased" in [RELEASE_NOTES](RELEASE_NOTES.md). README's "New in 0.8.1", its download names and
-  the manual links change with the release.
+- **0.8.2**: [RELEASE_NOTES](RELEASE_NOTES.md), README and the User Guide already name 0.8.2-preview, with its download names and manual link.
+  With the release come the version in `Directory.Build.props` and the new manual in the app (`scripts/set-manual.py`).
 - **RELEASE_NOTES, free cadence**: the claim stays out. OFXR 0223 engages (12-12, the 3X lock is gone), but the A/B
   against adaptive 2X is NOT RESOLVED: the scene had no headroom to gain ([Q6](MEASUREMENTS.md#q6)).
 - **MEASUREMENTS, 0.7.8 waivers**: 0.7.8-preview shipped on 12-21 with the pilot's waivers for the release matrix, Q48,

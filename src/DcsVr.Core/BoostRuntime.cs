@@ -1156,7 +1156,7 @@ public sealed class BoostRuntime
     {
         var log = Path.Combine(_boostDir, "boost.log");
         try { if (new FileInfo(log) is { Exists: true, Length: > 1024 * 1024 }) File.Move(log, log + ".old", overwrite: true); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
-        try { File.AppendAllText(log, $"{DateTimeOffset.Now:yyyy-MM-dd HH:mm:ss} {message}{Environment.NewLine}"); }
+        try { File.AppendAllText(log, $"{LogClock.Seconds(DateTimeOffset.Now)} {message}{Environment.NewLine}"); }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
     }
 

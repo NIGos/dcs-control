@@ -51,6 +51,13 @@ static class VramCensusTests
             require(!new[] { "msedge", "Discord", "Spotify", "notepad", "dwm", "pi_server", "NVDisplay", "explorer" }.Any(n => summary.Contains(n, StringComparison.OrdinalIgnoreCase)), "no program named: " + summary);
         });
 
+        test("Pimax Home is part of the headset software: the video memory line never offers it as a program to close", () =>
+        {
+            var census = Census(new() { [42] = 1500 * MiB, [10] = 1600 * MiB }, resident: 4 * GiB, pc: [.. Pc, P(42, "PimaxHome-Win64-Shipping.exe")]);
+            require(census.Holders.Single(h => h.Pid == 42).Kind == VramHolderKind.Headset, "headset software, not a program");
+            require(VramCensusReader.Line(census) is { } line && line.Contains("msedge") && !line.Contains("PimaxHome", StringComparison.OrdinalIgnoreCase), "not in the line: " + VramCensusReader.Line(census));
+        });
+
         test("Free VRAM's figure never exceeds the card: exact reads as they are, a counter read capped at what they leave", () =>
         {
             // dwm's counter once said 74 GB on a 32 GB card (shared surfaces charged to every process holding them).

@@ -67,17 +67,22 @@ public static class OtherLayers
     }
 
     /// <summary>A layer the app itself turns off, moves or loads for DCS (VectorXR, Ultraleap, the eye-tracker bridge, the
-    /// pilot's own Quad Views, and a registered Cheeky while the profile loads its own, which turns the registered one
-    /// off): its own settings decide, never <see cref="VrProfile.LayersOffForDcs"/>.</summary>
+    /// pilot's own Quad Views, and a Cheeky or OFXR of the pilot's own that the launch turns off): its own settings decide,
+    /// never <see cref="VrProfile.LayersOffForDcs"/>.</summary>
     public static bool HandledByApp(LayerFact layer, VrProfile profile) =>
         VectorXr.Is(layer) || GazeBridge.IsGazeLayer(layer) || layer.Name is { } name && AppLayers.Contains(name, StringComparer.OrdinalIgnoreCase)
-        || CheekyReplaced(layer, profile);
+        || CheekyReplaced(layer, profile) || OfxrReplaced(layer, profile);
     private static readonly string[] AppLayers = [DeploymentPlanner.QuadViewsLayerName, HandTrackingLayer.LayerName];
     internal const string CheekyLayerName = "XR_APILAYER_CHEEKY_foveated_dlss", OfxrLayerName = "XR_APILAYER_XRFrameBridge_diagnostic";
     /// <summary>A registered Cheeky that the profile's own Cheeky turns off (CHEEKY_OPENXR_LAYER_DISABLE, DeploymentPlanner).</summary>
     private static bool CheekyReplaced(LayerFact layer, VrProfile profile) =>
         string.Equals(layer.Name, CheekyLayerName, StringComparison.OrdinalIgnoreCase) && !profile.Desktop && profile.UsesCheeky
         && string.Equals(DisableVariable(layer), "CHEEKY_OPENXR_LAYER_DISABLE", StringComparison.Ordinal);
+    /// <summary>A registered OFXR that every VR launch turns off (XRFG_DISABLE_OFXR_BRIDGE, DeploymentPlanner), with DCS
+    /// Control's frame generation on or off.</summary>
+    private static bool OfxrReplaced(LayerFact layer, VrProfile profile) =>
+        string.Equals(layer.Name, OfxrLayerName, StringComparison.OrdinalIgnoreCase) && !profile.Desktop
+        && string.Equals(DisableVariable(layer), "XRFG_DISABLE_OFXR_BRIDGE", StringComparison.Ordinal);
 
     /// <summary>The registrations of one layer name (HKLM and HKCU) can be turned off for DCS alone: every one on in Windows
     /// that loads names its disable variable and none is <see cref="HandledByApp"/>. One without the variable would still
@@ -106,6 +111,19 @@ public static class OtherLayers
     public static IReadOnlyList<string> AllDisableVariables(InventorySnapshot inventory) =>
         [.. inventory.Layers.Select(DisableVariable).OfType<string>().Distinct(StringComparer.OrdinalIgnoreCase)];
 
+    /// <summary>Launch DCS loads Ultraleap's layer below Quad Views (the profile's, VectorXR's, or the pilot's own in the
+    /// chain) instead of where Windows registers it, by the planner's own rule.</summary>
+    /// <param name="perceptionLayerPresent">As for <see cref="DeploymentPlanner.LoadsOwnLayers"/>.</param>
+    public static bool HandsBelowQuadViews(VrProfile profile, InventorySnapshot inventory, bool perceptionLayerPresent = true) =>
+        !profile.Desktop && DeploymentPlanner.RegisteredLayersLoaded(profile, inventory, perceptionLayerPresent).Contains(HandTrackingLayer.LayerName, StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>DCS gets quad views with this profile: from the profile's Quad Views, from VectorXR, or from the pilot's own
+    /// install that this launch leaves on.</summary>
+    /// <param name="perceptionLayerPresent">As for <see cref="DeploymentPlanner.LoadsOwnLayers"/>.</param>
+    public static bool QuadViewsInDcs(VrProfile profile, InventorySnapshot inventory, bool perceptionLayerPresent = true) =>
+        !profile.Desktop && (profile.QuadViews != QuadProvider.None || VectorXr.RunsQuadViews(profile, inventory)
+            || DeploymentPlanner.OwnQuadViewsInstall(inventory) is not null && !DeploymentPlanner.OwnQuadViewsOff(profile, inventory, perceptionLayerPresent));
+
     /// <summary>One line of the VR add-ons page: a registered layer as the pilot knows it.</summary>
     /// <param name="Name">The layer name (the key of <see cref="VrProfile.LayersOffForDcs"/>).</param>
     /// <param name="State">ok, warn or info: how the line is marked.</param>
@@ -114,7 +132,8 @@ public static class OtherLayers
 
     /// <summary>The other programs' layers registered in Windows, one line per layer name, for the card. Layers off in
     /// Windows are left out (they load nowhere); a registration whose file is gone gets a short line.</summary>
-    public static IReadOnlyList<AddOn> AddOns(VrProfile profile, InventorySnapshot inventory)
+    /// <param name="perceptionLayerPresent">As for <see cref="DeploymentPlanner.LoadsOwnLayers"/>.</param>
+    public static IReadOnlyList<AddOn> AddOns(VrProfile profile, InventorySnapshot inventory, bool perceptionLayerPresent = true)
     {
         var lines = new List<AddOn>();
         foreach (var group in inventory.Layers.Where(l => l.Enabled).GroupBy(l => l.Name ?? Path.GetFileName(l.ManifestPath), StringComparer.OrdinalIgnoreCase))
@@ -139,7 +158,7 @@ public static class OtherLayers
                     : "Off for DCS: DCS Control does its work. Other games keep it.", "ok", false));
             else if (string.Equals(name, DeploymentPlanner.QuadViewsLayerName, StringComparison.OrdinalIgnoreCase))
                 lines.Add(new(name, "Your own Quad Views", "Quad Views decides whether DCS uses it.", "info", false));
-            else if (string.Equals(name, HandTrackingLayer.LayerName, StringComparison.OrdinalIgnoreCase) && !profile.Desktop && (profile.QuadViews == QuadProvider.QuadViewsFoveated || VectorXr.RunsQuadViews(profile, inventory)) && layer.LibraryExists)
+            else if (string.Equals(name, HandTrackingLayer.LayerName, StringComparison.OrdinalIgnoreCase) && HandsBelowQuadViews(profile, inventory, perceptionLayerPresent))
                 lines.Add(new(name, title, "Loaded below Quad Views, so DCS keeps its quad views.", "ok", false));
             else if (string.Equals(name, HandTrackingLayer.LayerName, StringComparison.OrdinalIgnoreCase) && layer.LibraryExists)
                 lines.Add(new(name, title, "Loads as in other games.", "ok", false));
@@ -147,6 +166,10 @@ public static class OtherLayers
                 lines.Add(new(name, title, "Loaded where eye tracking needs it.", "ok", false));
             else if (CheekyReplaced(layer, profile))
                 lines.Add(new(name, title, "Its own copy stays off for DCS: DCS Control loads its own.", "ok", false));
+            // Every registration that loads: a second one without the variable would still run beside DCS Control's.
+            else if (group.Where(l => l.LibraryExists).All(l => OfxrReplaced(l, profile)))
+                lines.Add(profile.FrameGen != FrameGeneration.Off ? new(name, title, "Its own copy stays off for DCS: DCS Control loads its own.", "ok", false)
+                    : new(name, title, "Its own copy stays off for DCS. Use Frame generation under Picture instead.", "info", false));
             else
             {
                 var can = CanTurnOff(group, profile);
@@ -160,7 +183,7 @@ public static class OtherLayers
                     _ when ofxr || string.Equals(name, CheekyLayerName, StringComparison.OrdinalIgnoreCase) => ("Loads in DCS as in other games.", "info"),
                     OtherLayerKind.Harmless => ("Works alongside these settings.", "ok"),
                     OtherLayerKind.NeckSafer => ("Works alongside these settings.", "ok"),
-                    OtherLayerKind.OpenXrToolkit => (profile.QuadViews != QuadProvider.None && !profile.Desktop ? "Does not work with Quad Views." : "Can clash with these add-ons.", "warn"),
+                    OtherLayerKind.OpenXrToolkit => (QuadViewsInDcs(profile, inventory, perceptionLayerPresent) ? "Does not work with Quad Views." : "Can clash with these add-ons.", "warn"),
                     OtherLayerKind.MotionCompensation => ("Not tested with Pupil shift and frame generation.", "info"),
                     _ => ("Not known to DCS Control. It loads first and can change the image, eye tracking or frame rate.", "warn"),
                 };
@@ -188,7 +211,8 @@ public static class OtherLayers
 
     /// <summary>The Checks entries for the other programs' layers that are on (<paramref name="layers"/>): one per kind.
     /// Those the profile turns off for DCS get one line of their own instead.</summary>
-    public static IEnumerable<ReadinessCheck> Checks(VrProfile profile, IReadOnlyList<LayerFact> layers)
+    /// <param name="quadViewsInDcs"><see cref="QuadViewsInDcs"/>; null: the profile's own Quad Views decides alone.</param>
+    public static IEnumerable<ReadinessCheck> Checks(VrProfile profile, IReadOnlyList<LayerFact> layers, bool? quadViewsInDcs = null)
     {
         if (profile.Desktop || layers.Count == 0) yield break;
         var names = OffForDcs(profile, layers);
@@ -204,7 +228,7 @@ public static class OtherLayers
         var byKind = layers.GroupBy(Classify).ToDictionary(g => g.Key, g => g.ToArray());
         if (byKind.TryGetValue(OtherLayerKind.OpenXrToolkit, out _))
             yield return new("layer-openxr-toolkit", CheckState.Warning, "OpenXR Toolkit",
-                (profile.QuadViews != QuadProvider.None ? "OpenXR Toolkit is on, and it does not work with Quad Views." : "OpenXR Toolkit is on, and it can clash with this profile's add-ons.")
+                (quadViewsInDcs ?? profile.QuadViews != QuadProvider.None ? "OpenXR Toolkit is on, and it does not work with Quad Views." : "OpenXR Toolkit is on, and it can clash with this profile's add-ons.")
                 + " Open the OpenXR Toolkit companion app and disable it for DCS. Other games keep it.");
         if (byKind.TryGetValue(OtherLayerKind.MotionCompensation, out var motion))
             yield return new("layer-motion-compensation", CheckState.Manual, "Motion compensation",

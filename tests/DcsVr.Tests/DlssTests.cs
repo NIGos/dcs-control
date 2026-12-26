@@ -651,14 +651,15 @@ static class DlssTests
             var ini = ConfigurationWriters.Cheeky(ProfilePresets.All[5] with { QuadNeuralEdgeFade = false });
             foreach (var field in new[] { "PeripheralDlaa=0", "Width=1", "Height=1", "CenterMode=0", "AutoStereoAlignment=0", "NrFoveated=0", "NrUseSrFoveation=0", "D3D11D3D12Transport=1" }) Require(ini.Split('\n').Any(l => l.Trim() == field), field);
         });
-        Test("Periphery DLAA runs only with Foveated SR or DLSS 5 after upscaling", () =>
+        Test("Periphery DLAA runs only with Foveated SR", () =>
         {
             bool Has(VrProfile p, string field) => ConfigurationWriters.Cheeky(p).Split('\n').Any(l => l.Trim() == field);
             var stereo = ProfilePresets.All[3] with { QuadViews = QuadProvider.None, QuadFocusAdapter = false, FoveatedDlss = false, NeuralRendering = true, NeuralBeforeUpscaling = true };
             Require(!stereo.UsesQuadFocus && !stereo.UsesFoveatedDlss && Has(stereo, "PeripheralDlaa=0"), "Stereo DLSS 5 alone");
             var fsr = stereo with { FoveatedDlss = true };
             Require(fsr.UsesFoveatedDlss && Has(fsr, "PeripheralDlaa=1"), "Foveated SR");
-            Require(Has(stereo with { NeuralBeforeUpscaling = false }, "PeripheralDlaa=1"), "Stereo DLSS 5 with NR after upscaling");
+            // Without Foveated SR the focus covers the whole view: a periphery DLAA would cost GPU time and never be seen.
+            Require(Has(stereo with { NeuralBeforeUpscaling = false }, "PeripheralDlaa=0") && Has(fsr with { NeuralBeforeUpscaling = false }, "PeripheralDlaa=1"), "Stereo DLSS 5 with NR after upscaling, without and with Foveated SR");
             var focus = ProfilePresets.All[5];
             Require(focus.UsesQuadFocus && Has(focus, "PeripheralDlaa=0") && Has(focus with { NeuralBeforeUpscaling = false }, "PeripheralDlaa=0"), "Quad Views focus");
         });

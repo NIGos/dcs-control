@@ -169,21 +169,13 @@ public sealed class TransactionStore(string stateDirectory)
         var (now, newest) = (DateTimeOffset.UtcNow, List().Select(j => j.CreatedAt).DefaultIfEmpty().Max());
         var journal = new TransactionJournal { Id = Guid.NewGuid().ToString("N"), ProfileId = plan.ProfileId, CreatedAt = newest >= now ? newest.AddTicks(1) : now };
         var root = PathPolicy.UnderRoot(StateDirectory, journal.Id);
-        Directory.CreateDirectory(root);
-        for (var index = 0; index < plan.Files.Count; index++)
+        try { BackUp(plan, root, journal); }
+        catch
         {
-            var file = plan.Files[index];
-            string? backup = null;
-            if (file.ExpectedSha256 is not null)
-            {
-                backup = $"{index:D4}.backup";
-                var original = File.ReadAllBytes(file.Path);
-                if (Hashing.BytesSha256(original) != file.ExpectedSha256) throw new IOException("The file changed while preparing its backup.");
-                AtomicFile.Write(PathPolicy.UnderRoot(root, backup), original);
-            }
-            journal.Entries.Add(new() { Path = Path.GetFullPath(file.Path), PreviousSha256 = file.ExpectedSha256, InstalledSha256 = file.Source.Sha256, BackupFile = backup, LuaChanges = file.LuaChanges, IniValues = file.IniValues, RuntimeLogs = file.RuntimeLogs, Root = file.Root is null ? null : Path.GetFullPath(file.Root), Deleted = file.Delete });
+            // Nothing was written yet, and without its journal no list names the folder: it would stay for good.
+            try { Directory.Delete(root, recursive: true); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+            throw;
         }
-        Save(root, journal);
         try
         {
             journal.Status = "applying"; Save(root, journal);
@@ -217,6 +209,26 @@ public sealed class TransactionStore(string stateDirectory)
         }
     }
 
+    /// <summary>The backups of what <paramref name="plan"/> changes, then the first record of <paramref name="journal"/>.</summary>
+    private static void BackUp(ApplyPlan plan, string root, TransactionJournal journal)
+    {
+        Directory.CreateDirectory(root);
+        for (var index = 0; index < plan.Files.Count; index++)
+        {
+            var file = plan.Files[index];
+            string? backup = null;
+            if (file.ExpectedSha256 is not null)
+            {
+                backup = $"{index:D4}.backup";
+                var original = File.ReadAllBytes(file.Path);
+                if (Hashing.BytesSha256(original) != file.ExpectedSha256) throw new IOException("The file changed while preparing its backup.");
+                AtomicFile.Write(PathPolicy.UnderRoot(root, backup), original);
+            }
+            journal.Entries.Add(new() { Path = Path.GetFullPath(file.Path), PreviousSha256 = file.ExpectedSha256, InstalledSha256 = file.Source.Sha256, BackupFile = backup, LuaChanges = file.LuaChanges, IniValues = file.IniValues, RuntimeLogs = file.RuntimeLogs, Root = file.Root is null ? null : Path.GetFullPath(file.Root), Deleted = file.Delete });
+        }
+        Save(root, journal);
+    }
+
     public RestoreResult Restore(string transactionId)
     {
         ValidateId(transactionId);
@@ -246,6 +258,23 @@ public sealed class TransactionStore(string stateDirectory)
         var root = PathPolicy.UnderRoot(StateDirectory, transactionId);
         PathPolicy.RejectReparsePoints(root, StateDirectory);
         if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+    }
+
+    /// <summary>Deletes the folders of transactions cut off while they made their backups (a power cut): without a journal
+    /// they changed nothing and are on no list. One that cannot be deleted now is left for the next time.</summary>
+    public void DeleteUnrecorded()
+    {
+        if (!Directory.Exists(StateDirectory)) return;
+        try
+        {
+            using var exclusive = new FileStream(Path.Combine(StateDirectory, "transaction.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+            foreach (var folder in Directory.GetDirectories(StateDirectory).Where(d => IsId(Path.GetFileName(d)) && !File.Exists(Path.Combine(d, "journal.json"))))
+            {
+                PathPolicy.RejectReparsePoints(folder, StateDirectory);
+                Directory.Delete(folder, recursive: true);
+            }
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException) { }
     }
 
     /// <summary>Deletes a transaction's backup files, keeping its record (a journal that no longer needs them).</summary>
@@ -375,8 +404,9 @@ public sealed class TransactionStore(string stateDirectory)
 
     private static void ValidateId(string id)
     {
-        if (id.Length != 32 || id.Any(c => !char.IsAsciiHexDigit(c))) throw new InvalidDataException("Invalid restore ID.");
+        if (!IsId(id)) throw new InvalidDataException("Invalid restore ID.");
     }
+    private static bool IsId(string name) => name.Length == 32 && name.All(char.IsAsciiHexDigit);
     private static void Save(string root, TransactionJournal journal) => AtomicFile.WriteText(PathPolicy.UnderRoot(root, "journal.json"), JsonData.Serialize(journal));
 }
 

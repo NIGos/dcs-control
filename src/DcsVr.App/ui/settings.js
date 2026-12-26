@@ -81,10 +81,16 @@ function syncSegment(f) {
   const why = select.disabled ? [] : buttons.filter((b,i) => b.disabled && select.options[i].textContent.includes(' · ')).map((b) => `${b.textContent}: ${select.options[buttons.indexOf(b)].textContent.split(' · ').slice(1).join(' · ')}.`);
   const text = why.join(' '); if (f.segments.note.textContent !== text) f.segments.note.textContent = text; f.segments.note.hidden = !text;
 }
+/** What a choice does with the settings as they are: its line in the catalogue, or the one for Pimax's own Quad Views or
+ *  for the faster DLSS 5 model while that runs. */
+function choiceLine(f, choice) {
+  const own = UI.settings[f.path], key = choice[0];
+  return profile && (profile.quadViews === 'PimaxNative' && own?.withPimaxNative?.[key] || own?.withFasterModel && usesFasterModel(profile) && own.withFasterModel[key]) || choice[2];
+}
 /** What the chosen value does, under the setting: "Fix: Deeper blacks. Recommended." */
 function renderMeaning(f) {
   const line = f.type === 'select' && $('mean-'+f.path); if (!line) return;
-  const c = f.choices.find(x => String(x[0]) === f.input.value), does = c && (profile?.quadViews === 'PimaxNative' && UI.settings[f.path]?.withPimaxNative?.[c[0]] || c[2]), text = c ? [does, c[3] ? c[3]+'.' : ''].filter(Boolean).join(' ') : '';
+  const c = f.choices.find(x => String(x[0]) === f.input.value), does = c && choiceLine(f, c), text = c ? [does, c[3] ? c[3]+'.' : ''].filter(Boolean).join(' ') : '';
   const key = text && c[1]+'|'+text; line.hidden = !text; if (line.dataset.text === key) return;
   line.dataset.text = key; line.innerHTML = !text ? '' : does ? `<b>${escape(c[1])}:</b> ${escape(text)}` : c[1] === 'Default' ? '' : escape(text);
   line.hidden = !line.innerHTML;

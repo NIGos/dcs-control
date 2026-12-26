@@ -139,7 +139,7 @@ public static partial class Diagnostics
 
     /// <summary>One app.log line as the app and the CLI write it (local time, version, text): what
     /// <see cref="LaunchLineRegex"/> reads.</summary>
-    public static string AppLogLine(string text, DateTimeOffset at) => $"{at:yyyy-MM-dd HH:mm:ss.fff} {ProductInfo.Version} {text}";
+    public static string AppLogLine(string text, DateTimeOffset at) => $"{LogClock.Milliseconds(at)} {ProductInfo.Version} {text}";
 
     /// <summary>An error as app.log may keep it when its message can name what is on the PC (a process, a path): only
     /// its type and HResult, e.g. "Win32Exception 0x80004005".</summary>
@@ -222,16 +222,17 @@ public static partial class Diagnostics
         var in2D = launch is { State: "launch-dcs", In2D: true };
         void AddVr(string part, string configured, string ran, bool mismatch, string? said = null, string? name = null, string? set = null) =>
             rows.Add((in2D ? new RanRow(part, configured, NotExpectedIn2D, false) : new RanRow(part, configured, ran, mismatch)) with { Name = name, Set = set, Said = in2D ? "Not used: DCS ran in 2D" : said });
+        static string Clock(DateTimeOffset at) => LogClock.Minutes(at.LocalDateTime);
         rows.Add(new("DCS start", "Launch DCS (gives DCS the profile's OpenXR settings)", launch?.State switch
         {
-            "launch-dcs" when in2D => $"Launch in 2D at {launch.LaunchedAt!.Value.ToLocalTime():yyyy-MM-dd HH:mm} (DCS on the monitor)",
-            "launch-dcs" => $"Launch DCS at {launch.LaunchedAt!.Value.ToLocalTime():yyyy-MM-dd HH:mm}",
-            "other" => $"not with Launch DCS (DCS started {launch.SessionStart!.Value.ToLocalTime():yyyy-MM-dd HH:mm}{(launch.LaunchedAt is { } before ? $", last Launch DCS {before.ToLocalTime():yyyy-MM-dd HH:mm}" : "")})",
+            "launch-dcs" when in2D => $"Launch in 2D at {Clock(launch.LaunchedAt!.Value)} (DCS on the monitor)",
+            "launch-dcs" => $"Launch DCS at {Clock(launch.LaunchedAt!.Value)}",
+            "other" => $"not with Launch DCS (DCS started {Clock(launch.SessionStart!.Value)}{(launch.LaunchedAt is { } before ? $", last Launch DCS {Clock(before)}" : "")})",
             _ => "no DCS session in dcs.log",
         }, launch?.State == "other" && p is not null)
         {
             Set = "With Launch DCS",
-            Said = launch?.State switch { "launch-dcs" => null, "other" => $"Without Launch DCS, {launch.SessionStart!.Value.ToLocalTime():yyyy-MM-dd HH:mm}{(launch.LaunchedAt is { } last ? $" (last Launch DCS: {last.ToLocalTime():yyyy-MM-dd HH:mm})" : "")}", _ => "No DCS start found" },
+            Said = launch?.State switch { "launch-dcs" => null, "other" => $"Without Launch DCS, {Clock(launch.SessionStart!.Value)}{(launch.LaunchedAt is { } last ? $" (last Launch DCS: {Clock(last)})" : "")}", _ => "No DCS start found" },
         });
         // The files Launch DCS installed: by this version, or by an earlier one whose engine and layers a DCS started any
         // other way still runs (GitHub #72: updated, then DCS started from its own shortcut a minute later).
@@ -281,7 +282,7 @@ public static partial class Diagnostics
             "started" => "loaded, no runtime line",
             "other-app" => "no DCS start in Quad-Views-Foveated.log (last written for " + quadViews.Application + ")",
             _ => "no Quad-Views-Foveated.log",
-        } + (quadViews?.LogTime is { } qt ? $" [log {qt:yyyy-MM-dd HH:mm}]" : "");
+        } + (quadViews?.LogTime is { } qt ? $" [log {LogClock.Minutes(qt)}]" : "");
         // Quad Views off in the profile, yet the layer wrote its log for this DCS start: the pilot's own install ran (a VR
         // profile with none of our layers leaves it on, GitHub #65).
         if (p?.QuadViews == QuadProvider.None && quadViews?.State is "ran" or "started" or "bypassed"
@@ -296,7 +297,7 @@ public static partial class Diagnostics
                 "started" => "Loaded, nothing more recorded",
                 "other-app" => "No DCS start recorded (last used by " + quadViews.Application + ")",
                 _ => noLog,
-            } + (quadViews?.LogTime is { } seen ? $" ({seen:yyyy-MM-dd HH:mm})" : ""));
+            } + (quadViews?.LogTime is { } seen ? $" ({LogClock.Minutes(seen)})" : ""));
 
         // Even lights: only when a part of it stayed off.
         if (p?.UsesEvenLights == true && engine?.Warnings.Where(w => EngineOptimizations.LightFixes.Any(f => w.StartsWith(f.Name, StringComparison.Ordinal))).ToArray() is { Length: > 0 } even)

@@ -1,6 +1,6 @@
 # DCS Control — User Guide
 
-**Version 0.8.1-preview (early beta).** This guide is for pilots. It explains what the app does, how to set it up and how to get help. Developers: see [Building DCS Control](BUILDING.md). A printable book with a Quick Start and numbered screenshots: **[User Manual (PDF)](https://github.com/NIGos/dcs-control/releases/download/v0.8.1-preview/DcsControl-0.8.1-User-Manual.pdf)**.
+**Version 0.8.2-preview (early beta).** This guide is for pilots. It explains what the app does, how to set it up and how to get help. Developers: see [Building DCS Control](BUILDING.md). A printable book with a Quick Start and numbered screenshots: **[User Manual (PDF)](https://github.com/NIGos/dcs-control/releases/download/v0.8.2-preview/DcsControl-0.8.2-User-Manual.pdf)**.
 
 > **Early beta.** Every file DCS Control changes is backed up and can be put back with one click (**Back to stock DCS**), so trying it is safe. The gains in this guide are a guide only: they depend on your PC, the mission and the view. Please read [Requirements](#requirements) and [Launch DCS](#launch-dcs) before your first flight.
 
@@ -8,7 +8,7 @@
 
 ## Contents
 
-- [New in 0.8.1](#new-in-081) and [New in 0.8.0](#new-in-080)
+- [New in 0.8.2](#new-in-082), [0.8.1](#new-in-081) and [0.8.0](#new-in-080)
 - [What the app does](#what-the-app-does)
 - [Requirements](#requirements)
 - [Install](#install), [Updates](#updates) and [DCS versions and notices](#dcs-versions-and-notices)
@@ -28,6 +28,15 @@
 - [Troubleshooting and FAQ](#troubleshooting-and-faq)
 - [Reporting a problem](#reporting-a-problem)
 - [Support](#support)
+
+## New in 0.8.2
+
+- **Light fixes.** City lights, stars and sun glare look the same inside and outside the Quad Views focus area. They correct a bug in DCS and are on by default. See [Light fixes](#light-fixes).
+- **More headsets.** Quad Views, frame generation and DLSS 5 also run on a [SteamVR headset](#steamvr-headset), such as a Bigscreen Beyond, Valve Index, HTC Vive or PlayStation VR2, and on a Quest or Rift with [Meta Quest (Link)](#meta-quest-link). Both are **experimental**.
+- **DLSS 5 model.** With version 310.9 of the DLSS 5 file, **Faster** takes about 40 to 45% less graphics card time than **Original**. See [DLSS 5](#dlss-5).
+- **Less video memory.** **Low-memory frame generation** saves up to about 2 GB, and **Unload the menu hangar** removes DCS's VR menu hangar while you fly. See [Flight helpers](#flight-helpers).
+- **Focus area.** **Move focus with head angle** shifts a fixed focus area as you turn or tilt your head, and **From Pimax Play** also takes over the position you set there. See [Quad Views](#quad-views).
+- **The manual in the app.** The **?** next to a page's title opens it at the section about that page.
 
 ## New in 0.8.1
 
@@ -53,7 +62,7 @@ DCS Control takes work off your processor and graphics card in DCS World. With a
 | --- | --- |
 | **Engine Optimizations** | Less processor and graphics card work in DCS. See [what to expect](#engine-optimizations). Once applied it stays on every time DCS starts, also from Steam or a desktop shortcut. |
 | **CPU Boost** | Gives DCS priority and its best CPU cores while it runs, and keeps background apps off those cores. |
-| **Flight helpers** | Free video memory before the flight, a smaller DCS window, another monitor mode while you fly. |
+| **Flight helpers** | Free video memory before the flight and use less of it in flight, a smaller DCS window, another monitor mode while you fly. |
 | **DLSS improvements** | Fewer trails behind canopy frames, aircraft and lights when DCS upscales with DLSS. |
 | **3D headphone audio** | Sounds come from their direction in stereo headphones. |
 
@@ -81,7 +90,7 @@ What it does **not** do: it does not change Windows settings (apart from the mon
 - **NVIDIA RTX graphics card** for DLSS 5 and for NVIDIA optical-flow frame generation. FidelityFX frame generation works on any graphics card; the tested setup is NVIDIA.
 - **Pimax headset** (tested: Crystal Super Micro OLED) with either
   - **Pimax Play** (the original Pimax OpenXR runtime), or
-  - **SteamVR with the Sboys driver** (CustomHeadsetOpenVR 1.3.0 or newer; for SLAM tracking it needs Pimax EVO).
+  - **SteamVR with the Sboys driver** (CustomHeadsetOpenVR 1.3.1; for SLAM tracking it needs Pimax EVO).
 - Or a **Meta Quest 3** or **Meta Quest Pro** with **Virtual Desktop** and its OpenXR runtime, **VDXR**.
 - Or another headset with **SteamVR**, such as a Bigscreen Beyond, Valve Index, HTC Vive or PlayStation VR2 (see [SteamVR headset](#steamvr-headset)).
 - Or a Meta headset with **Meta Horizon Link**, by cable or Air Link (see [Meta Quest (Link)](#meta-quest-link)).
@@ -91,7 +100,7 @@ What it does **not** do: it does not change Windows settings (apart from the mon
 
 ## Install
 
-**With the setup (recommended):** download `DcsControl-0.8.1-preview-Setup.exe` from the [Releases page](https://github.com/NIGos/dcs-control/releases) and double-click it. Its first page lets you choose:
+**With the setup (recommended):** download `DcsControl-0.8.2-preview-Setup.exe` from the [Releases page](https://github.com/NIGos/dcs-control/releases) and double-click it. Its first page lets you choose:
 
 - the **install folder**: `%LOCALAPPDATA%\Programs\DcsControl` unless you pick another one with **Browse...** (it shows the space needed and free). Any folder your Windows user can write to works, for example `D:\Games\DcsControl`; `Program Files` needs administrator rights, so it is refused. A folder that already holds other files gets a `DcsControl` folder inside it;
 - whether DCS Control goes in the **Start menu** and on the **desktop**.
@@ -100,7 +109,7 @@ What it does **not** do: it does not change Windows settings (apart from the mon
 
 It waits until DCS and DCS Control are closed (the page says which one is still open). Running it again over an installed copy updates it in place; if anything goes wrong the installation is rolled back to the version you had. Its log is `%TEMP%\DcsControl-Setup.log`.
 
-**Portable, from the ZIP:** download `DcsControl-0.8.1-preview-win-x64.zip` and extract it to a folder of your choice. Then either:
+**Portable, from the ZIP:** download `DcsControl-0.8.2-preview-win-x64.zip` and extract it to a folder of your choice. Then either:
 
 - **Run it directly:** double-click `DcsControl.exe` in the extracted folder (.NET is included), or
 - **Install it:** double-click `Install DCS Control.cmd`. It does what the setup does, in a console window, with the Start menu entry but no desktop shortcut.
@@ -134,7 +143,7 @@ On the **Help** page, under **Updates and notices**, **Check for updates at star
 
 An earlier version cannot open a profile, preset or exported file saved by a newer one. Go back takes care of this: the earlier version gets back the settings and presets you had in it, and your newer ones come back when you update again.
 
-**What's new** after an update: the first start of a new version shows its release notes once. **What's new** on the Help page shows them again.
+**What's new** after an update: the first start of a new version shows once what it brings. **What's new** on the Help page shows its release notes at any time.
 
 ### DCS versions and notices
 
@@ -201,7 +210,7 @@ The app does not touch DCS's VR, frame limit or vertical sync options. Choosing 
 The headset menu has no Pico of its own. There are two ways:
 
 - **Optimizations only** leaves your VR setup as it is and adds Engine Optimizations, CPU Boost and the other features for every headset.
-- **Meta Quest 3** adds the VR features. We have no Pico here, so feedback is welcome. With Virtual Desktop, set it up as for a [Quest 3](#quest-3-through-virtual-desktop). With PICO Connect, also choose PICO's own OpenXR file (`.json`) under **Setup → DCS and headset → Advanced → OpenXR runtime file**. Checks still asks for Virtual Desktop then; that line does not stop the launch.
+- **Meta Quest 3** adds the VR features. With Virtual Desktop, set it up as for a [Quest 3](#quest-3-through-virtual-desktop). With PICO Connect, also choose PICO's own OpenXR file (`.json`) under **Setup → DCS and headset → Advanced → OpenXR runtime file**. Checks still asks for Virtual Desktop then; that line does not stop the launch.
 
 The focus area stays in the center. Set **Refresh rate** to the rate your headset runs at.
 
@@ -213,11 +222,11 @@ The focus area stays in the center. Set **Refresh rate** to the rate your headse
 2. In Virtual Desktop, under **Streaming**, turn on **Forward tracking data to PC**.
 3. In DCS Control, choose **Meta Quest Pro** and set the refresh rate you use in Virtual Desktop: 72, 80 or 90 Hz.
 
-If your eyes reach the edge of the sharp area, make the focus area larger under Quad Views: the gaze arrives over the stream, a little later than with a cable. Without a gaze from the headset the focus area stays in the center, and Last flight says "no eye tracking". It has not been tried on a Quest Pro yet; feedback is welcome.
+If your eyes reach the edge of the sharp area, make the focus area larger under Quad Views: the gaze arrives over the stream, a little later than with a cable. Without a gaze from the headset the focus area stays in the center, and Last flight says so.
 
 ### SteamVR headset
 
-**SteamVR headset** is for every headset that runs in SteamVR with its own driver: Bigscreen Beyond, Valve Index, HTC Vive, PlayStation VR2, an HP Reverb G2 with the Oasis driver, or a headset connected with Steam Link. For a Pimax with the Sboys driver, choose **Pimax through SteamVR**.
+**Experimental.** **SteamVR headset** is for every headset that runs in SteamVR with its own driver: Bigscreen Beyond, Valve Index, HTC Vive, PlayStation VR2, an HP Reverb G2 with the Oasis driver, or a headset connected with Steam Link. For a Pimax with the Sboys driver, choose **Pimax through SteamVR**.
 
 1. Start SteamVR and check that it shows your headset.
 2. In DCS Control, choose **SteamVR headset**. The app takes the refresh rate from SteamVR.
@@ -227,7 +236,7 @@ The focus area starts fixed in the center. If your headset has eye tracking and 
 
 ### Meta Quest (Link)
 
-**Meta Quest (Link)** is for a Quest 2, 3, 3S or Pro connected with the Link cable or Air Link, and for the Rift and Rift S. With Virtual Desktop, choose **Meta Quest 3** or **Meta Quest Pro** instead.
+**Experimental.** **Meta Quest (Link)** is for a Quest 2, 3, 3S or Pro connected with the Link cable or Air Link, and for the Rift and Rift S. With Virtual Desktop, choose **Meta Quest 3** or **Meta Quest Pro** instead.
 
 1. Install **Meta Horizon Link** on the PC, keep it up to date and connect the headset.
 2. In DCS Control, choose **Meta Quest (Link)** and set the refresh rate you use in Meta Horizon Link.
@@ -448,9 +457,9 @@ NVIDIA's neural rendering of light and materials. With Quad Views it works on th
 
 **RTX 20, 30 and 40 cards.** NVIDIA's file runs on RTX 50 cards only. Community patches make it run on older RTX cards, and DCS Control accepts such a file when you choose it with **Browse**. It is not NVIDIA's release: use it at your own risk. On an RTX 50 card use NVIDIA's original file.
 
-- **DLSS 5 area**: the whole focus area, or its central 90, 80, 70 or 50%. This decides most of the cost. On a fast RTX 50 card the whole area takes roughly 11 ms per frame for both eyes at full resolution, half of it about 5 ms. The page shows the time for each choice.
+- **DLSS 5 area**: the whole focus area, or its central 90, 80, 70 or 50%. This decides most of the cost. On an RTX 5090 at full resolution the model **Original** takes about 11 ms per frame for both eyes on the whole area, and about 5 ms on its central 50%.
 - **Working scale**: lower values reduce load and detail.
-- **Model** (with version 310.9): **Faster** takes about 40% less time. **Original** is the model of version 310.8 and changes the picture more.
+- **Model** (with version 310.9): **Faster** (default) takes about 40 to 45% less graphics card time. **Original** is the model of version 310.8 and changes the picture more.
 - **Intensity**: 1 is full strength. Lowering it does not save time. **Style**: Standard, Natural or Cinematic.
 - **Process at render resolution** (on): faster. Off gives more detail.
 - **Fade at the focus edge** and **Match brightness**: for a focus area that stands out from the periphery.
@@ -665,15 +674,15 @@ While DCS runs, settings marked **Live** change within about a second. **Change 
 | --- | --- | --- |
 | Engine Optimizations, when DCS started with them | each part, the key and its beeps | turning on Leave out tiny terrain triangles; the CPU optimizations |
 | Quad Views | sharpening, edge blending, periphery contrast, Periphery stability, the eye-tracking settings, Hide the focus edge, Move focus with head angle | the size, shape and resolution of the focus area, Soft focus edge |
-| Frame generation, NVIDIA | Generated frames, Motion resolution | everything else |
+| Frame generation, NVIDIA | Generated frames, Motion resolution, Motion in both directions | everything else |
 | DLSS | DLSS improvements | another preset letter and auto exposure: the next mission. A preset on or off: the next launch |
-| DLSS 5 | Intensity, Style and the corrections | the area, the working scale |
+| DLSS 5 | Model, Intensity, Style and the corrections | the area, the working scale |
 | Color and vision | everything | turning on what follows your eyes, when DCS started without eye tracking for it |
 | Depth | Pupil shift, Depth boost, the strength of Far depth, Eye distance while Pupil shift or Depth boost runs | turning Far depth on or off, Eye distance without them |
 | Sound | everything else | turning it on or off when DCS's speaker setting changes with it, Head tracking between frames, an ear profile imported after the launch |
 | Headset panel | position, FPS counter, Video memory | its key |
 
-*Waits* means the next launch unless noted. If one change in a file has to wait, the others in that file wait with it. A switch also waits when it is the first or the last one to need a component, because components load when DCS starts. Changing DLSS 5 or Motion resolution gives a short hitch in the headset. This is normal.
+*Waits* means the next launch unless noted. If one change in a file has to wait, the others in that file wait with it. A switch also waits when it is the first or the last one to need a component, because components load when DCS starts. Changing DLSS 5, Motion resolution or Motion in both directions gives a short hitch in the headset. This is normal.
 
 ### The DCS launcher option
 

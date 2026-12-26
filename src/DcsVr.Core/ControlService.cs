@@ -326,7 +326,7 @@ public sealed partial class ControlService(string distributionRoot, string state
             }
             string? pupilShift = null;
             // 3D audio's head pose alone: optional (a distribution without the layer flies 3D audio without it).
-            if (profile.ForLaunch().UsesPerceptionLayer && (profile.ForLaunch().PerceptionLayerRequired || File.Exists(Path.Combine(DistributionRoot, "components/pupilshift/XR_APILAYER_DCSVR_pupil_shift.dll"))))
+            if (profile.ForLaunch().UsesPerceptionLayer && (profile.ForLaunch().PerceptionLayerRequired || PerceptionLayerPresent))
             {
                 pupilShift = Path.Combine(DistributionRoot, "components/pupilshift/XR_APILAYER_DCSVR_pupil_shift.dll");
                 if (!File.Exists(pupilShift) || !File.Exists(pupilShift + ".sha256") || !Matches(pupilShift))
@@ -490,11 +490,13 @@ public sealed partial class ControlService(string distributionRoot, string state
         return (launch.EngineOptimizations, draft.EngineNothingToRun,
             launch.UsesEngineModule && (launch.EngineModuleRequired || Directory.Exists(Path.Combine(distributionRoot, "components/dcsqvcull"))));
     }
+    /// <summary>This copy of DCS Control has the pupil shift layer, which also gives 3D audio the head pose.</summary>
+    public bool PerceptionLayerPresent => File.Exists(Path.Combine(DistributionRoot, "components/pupilshift/XR_APILAYER_DCSVR_pupil_shift.dll"));
     /// <summary>For the Quad Views summary on the page (GitHub #65): whether Launch DCS turns off the pilot's own Quad
     /// Views for DCS with this draft (<see cref="DeploymentPlanner.OwnQuadViewsOff(VrProfile, InventorySnapshot, bool)"/>),
     /// and whether one is registered and on in Windows. Cheap: no plan is built.</summary>
     public (bool Off, bool Installed) OwnQuadViews(VrProfile draft, InventorySnapshot inventory) =>
-        (DeploymentPlanner.OwnQuadViewsOff(draft, inventory, File.Exists(Path.Combine(DistributionRoot, "components/pupilshift/XR_APILAYER_DCSVR_pupil_shift.dll"))),
+        (DeploymentPlanner.OwnQuadViewsOff(draft, inventory, PerceptionLayerPresent),
          inventory.Layers.Any(l => l.Enabled && l.LibraryExists && string.Equals(l.Name, DeploymentPlanner.QuadViewsLayerName, StringComparison.OrdinalIgnoreCase)));
 
     private static bool SamePaths(InventorySnapshot inventory, AppliedProfile applied) =>

@@ -191,6 +191,14 @@ static class VectorXrTests
                 && withoutDlss.Single(l => l.Name == ofxr.Name) is { CanTurnOff: true, State: "info" }
                 && OtherLayers.AddOns(new VrProfile { FrameGen = FrameGeneration.Nvidia }, own).Single(l => l.Name == ofxr.Name) is { CanTurnOff: true, State: "warn", Note: "Can clash with DCS Control's own frame generation." },
                 string.Join(" | ", withDlss.Concat(withoutDlss)));
+            // The pilot's own OFXR with the variable Launch DCS sets for every VR profile: off for DCS, so no clash and no switch.
+            var ownOfxr = new LayerFact("HKCU", Make("vectorxr-layers/ofxr-own.json", "{\"file_format_version\":\"1.0.0\",\"api_layer\":{\"name\":\"XR_APILAYER_XRFrameBridge_diagnostic\",\"library_path\":\"layer.dll\",\"api_version\":\"1.1\",\"implementation_version\":\"1\",\"description\":\"fixture\",\"disable_environment\":\"XRFG_DISABLE_OFXR_BRIDGE\"}}"), true, "XR_APILAYER_XRFrameBridge_diagnostic", null, true);
+            OtherLayers.AddOn OfxrLine(VrProfile p, params LayerFact[] layers) => OtherLayers.AddOns(p, new InventorySnapshot { Layers = layers }).Single();
+            var generated = new VrProfile { FrameGen = FrameGeneration.Nvidia }; var ungenerated = new VrProfile { FrameGen = FrameGeneration.Off };
+            Require(OfxrLine(generated, ownOfxr) is { CanTurnOff: false, State: "ok", Note: "Its own copy stays off for DCS: DCS Control loads its own." }, "own OFXR, frame generation on: " + OfxrLine(generated, ownOfxr));
+            Require(OfxrLine(ungenerated, ownOfxr) is { CanTurnOff: false, State: "info", Note: "Its own copy stays off for DCS. Use Frame generation under Picture instead." }, "own OFXR, frame generation off: " + OfxrLine(ungenerated, ownOfxr));
+            Require(OfxrLine(generated with { Desktop = true }, ownOfxr) is { CanTurnOff: true, State: "info", Note: "Loads in DCS as in other games." }, "own OFXR, Optimizations only: " + OfxrLine(generated with { Desktop = true }, ownOfxr));
+            Require(OfxrLine(generated, ownOfxr, Layer("XR_APILAYER_XRFrameBridge_diagnostic", disable: false)) is { CanTurnOff: false, State: "warn" } twinOfxr && twinOfxr.Note.StartsWith("Can clash", StringComparison.Ordinal), "a second registration without the variable still loads");
             // A VectorXR without its variable cannot be turned off for DCS: said so, not "off for DCS".
             var oldVector = Layer(VectorXr.LayerName, disable: false);
             Require(OtherLayers.AddOns(new VrProfile(), new InventorySnapshot { Layers = [oldVector] }).Single() is { State: "warn" } v && v.Note.Contains("Update VectorXR"), "an old VectorXR");

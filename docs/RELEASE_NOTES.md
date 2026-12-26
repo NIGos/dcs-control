@@ -1,87 +1,84 @@
-# Unreleased
+# 0.8.2 preview
 
-City lights, stars and sun glare fixed with Quad Views, and cleaner frame generation in the AH-64D.
+City lights, stars and sun glare fixed with Quad Views, a faster DLSS 5, and the VR features on more headsets.
 
 ## New
 
 - **Light fixes:** city lights, stars and sun glare look the same inside and outside the Quad Views focus area. This fixes a
-  DCS bug: outside the focus area, city lights were too bright and stars too large, and sun glare was cut off at its edge. On
-  by default, under Color and vision, also with Pimax's own Quad Views.
-- **SteamVR headset:** Quad Views, frame generation and DLSS 5 for the Bigscreen Beyond, Valve Index, HTC Vive, PlayStation VR2 and
-  other SteamVR headsets. Experimental: tell us how it flies.
-- **Meta Quest (Link):** the same for a Quest or Rift with the Link cable or Air Link. Experimental: tell us how it flies.
-- **Unload the menu hangar:** removes DCS's VR menu hangar while you fly and brings it back after the mission, without changing
-  DCS's files. Off by default, under Flight helpers.
-- **Low-memory frame generation:** up to 2 GB less video memory for a little more GPU time, with the same picture. For cards
-  that run out of memory. Off by default, under Flight helpers.
-- **Compare:** see Light fixes off and on in a picture, side by side, before you choose.
-- **DLSS 5 model:** with version 310.9 of the DLSS 5 file you choose between **Faster**, which takes about 40% less GPU time,
-  and **Original**, the model of version 310.8.
-- **Move focus with head angle:** on a Meta Quest 3, the fixed focus area shifts as you turn or tilt your head. Off by
-  default, under Advanced (GitHub #84).
-- **From Pimax Play:** the bundled Quad Views now also follows the focus position you set in Pimax Play: Vertical Offset, and
-  Fine (Detail) sliders that are not the same on both sides.
-- Checks tells you when Pimax's GPU upscaling runs on top of DLSS, and when Center Rendering runs on top of Quad Views in SteamVR.
-- **Pimax through SteamVR:** the app now gets Sboys 1.3.1, which mends black screens, a few crashes and the older Pimax P2
-  headsets. To update, press **Download and verify**, then **Install driver** in the Sboys tool.
-- Quad Views uses less video memory: about 39 MB with a focus area of 1952 × 1928 pixels.
-- The DLSS tab tells you when DLSS is off in DCS (GitHub #87).
-- The app tells you when the focus area is unusually large. **Keep this size** closes the note.
-- Diagnostic packages show long stalls in DCS (GitHub #86).
+  DCS bug: outside the focus area, city lights were too bright, stars were too large and sun glare was cut off. On by default,
+  under Color and vision, also with Pimax's own Quad Views.
+- **Compare** shows city lights and stars with the fix off and on, in one picture with a slider.
+- **SteamVR headset:** Quad Views, frame generation and DLSS 5 for the Bigscreen Beyond, Valve Index, HTC Vive,
+  PlayStation VR2 and other SteamVR headsets. **Experimental.**
+- **Meta Quest (Link):** the same for a Quest or Rift with the Link cable or Air Link. **Experimental.**
+- **DLSS 5 model:** with version 310.9 of the DLSS 5 file, the new default **Faster** takes about 40 to 45% less GPU time.
+  **Original** is the model of version 310.8.
+- **Low-memory frame generation:** up to about 2 GB less video memory for a little more GPU time, with the same picture. Off by
+  default, under Flight helpers.
+- **Unload the menu hangar:** removes DCS's VR menu hangar while you fly and brings it back after the mission. No DCS file is
+  changed. Off by default, under Flight helpers.
+- **Move focus with head angle:** the fixed focus area shifts as you turn or tilt your head. For Meta Quest and SteamVR
+  headsets, off by default, under Quad Views, Advanced (GitHub #84).
+- **From Pimax Play** also takes over the position of your focus area: Vertical Offset, and Fine (Detail) sliders that differ
+  from side to side.
+- **User manual in the app:** open it on the Help page, or click the **?** next to a page's title to read about that page.
+- **Checks** warns about three Pimax settings: GPU upscaling on top of DLSS, Center Rendering on top of Quad Views in SteamVR,
+  and the half refresh rate lock.
+- **Pimax through SteamVR** uses Sboys 1.3.1, which fixes black screens, a few crashes and the older Pimax P2 headsets. To
+  update, press **Download and verify**, then **Install driver** in the Sboys tool.
+- The app tells you when DLSS is off in DCS, when the focus area is very large, and when no gaze arrived from the eye tracker.
+- Quad Views uses about 40 MB less video memory.
+- Diagnostic packages show long stalls in DCS, whether the headset panel was loaded, and which known tools run as administrator.
 
 ## Fixed
 
 **Frame generation:**
 
 - The black rim of the AH-64D's monocle broke into blocks when you turned your head.
-- Changing a frame generation setting in flight turned off some picture improvements until DCS was restarted.
-- 3× could stay off for the rest of the flight after one failed start.
-- Foveated frame generation could lose its video memory savings for the rest of the flight after one late image.
-- Foveated frame generation drew the right eye too soft when its image is larger than the left one.
+- Changing a setting in flight turned off some picture improvements until DCS was restarted.
 - Changing **Motion resolution** or **Motion in both directions** in flight could freeze the picture.
-- Frame generation paused for a second whenever a kneeboard or another overlay opened.
-- The **Smoothness buffer** keeps working with a kneeboard or panel open.
-- Fixed 2× and 3× stay steadier after a missed frame on SteamVR and Virtual Desktop.
+- The picture paused for a second whenever a kneeboard or another overlay opened.
+- The **Smoothness buffer** switched itself off while a kneeboard or panel was open.
+- 3× could stay off for the rest of the flight after one failed start.
+- Fixed 2× and 3× could lose their rhythm after a missed frame on SteamVR and Virtual Desktop.
+- Foveated frame generation could use more video memory for the rest of the flight after one late image.
+- Foveated frame generation drew the right eye too soft when its image is larger than the left one.
 
 **DLSS 5:**
 
-- Bright colours keep their hue. The sky turned pale and greenish, and green HUD symbols turned white.
-- DLSS 5 now sees dusk and night at DCS's own brightness, for a steadier picture.
-- Without Quad Views, changes to DLSS 5 settings in flight were reported as applied but did nothing. They now apply at once,
-  and the DLSS 5 key and **Match brightness** work there too.
-- DLSS 5 starts up to a quarter of a second faster.
+- Bright colors lost their hue: the sky turned pale and greenish, and green HUD symbols turned white.
+- The picture was less steady at dusk and at night.
+- Without Quad Views, changes made in flight were shown as applied but did nothing. The DLSS 5 key and **Match brightness** now
+  work there too.
 
 **Quad Views and picture:**
 
-- The sharp area now sits where each eye looks, tracked or fixed. It was about 4 degrees too far outward in each eye. If you
-  had set **Horizontal position**, its number is converted once and your focus area stays where you put it.
-- With Pimax Play in Fine (Detail) mode, a small focus area became a very large one (GitHub #85). Your profile is updated at
-  the next launch. If the correct size is larger than the one you flew, you keep yours, now under **Set here**.
-- Leave out empty terrain items cost frame time in flight. It now works only while you stand, taxi or hover.
-- Switching between Quick and Fine in Pimax Play could give a very large focus area.
-- Pimax native Quad Views: the app now also notices when Quad View was turned off from a game's page in Pimax.
-- Checks warns when Pimax's half refresh rate lock is on.
-- Light glare and night blur did not work at very high resolutions (views over 2560 pixels).
-- Several performance optimizations did nothing when your eyes get images of different sizes, as with a lens offset in
-  Pimax Play (GitHub #78), or with a focus area of about 60% or more.
-- With eyes of different image sizes, both eyes now get the same focus area, and Far depth works (GitHub #78).
+- The sharp area sat about 4 degrees too far outward in each eye, tracked or fixed. A **Horizontal position** you set yourself
+  is converted once, so your focus area stays where you put it.
+- With Pimax Play in Fine (Detail) mode, or after switching between Quick and Fine, a small focus area became a very large one
+  (GitHub #85). The size is corrected at the next launch. If that would make your focus area larger, you keep yours.
+- With eyes of different image sizes, as with a lens offset in Pimax Play, the two eyes got different focus areas, and Far
+  depth and several performance options did nothing (GitHub #78).
+- Several performance options did nothing with a very large focus area.
+- **Leave out empty terrain items** cost frame time in flight. It now works only while you stand, taxi or hover.
+- **Cull hidden distant trees** kept turning itself on and off on slower graphics cards.
+- Light glare and night blur did not work at very high resolutions (more than 2560 pixels per view).
+- The focus area could jump for a moment after a faulty reading from the eye tracker.
+- The picture and the focus area did not follow when the headset changed its field of view while DCS ran.
 - Turbo mode could freeze DCS for a second or hang it.
 - DCS could hang at the start while the headset was not tracked yet.
-- The focus area could jump for a moment after a faulty reading from the eye tracker.
-- If your headset changes its field of view while DCS runs, the picture and the focus area now follow.
-- Cull hidden distant trees kept turning itself on and off on slower graphics cards.
+- With Pimax native Quad Views, the app did not notice when Quad View was turned off on a game's page in Pimax Play.
 
 **App:**
 
-- The **Live** tag is now right for every headset and setup, and a new key set in flight works without a "waits" message.
-- Changes that wait for the next launch stay listed while you fly.
-- Greyed-out settings name what is really missing.
-- With **Optimizations only**, In flight shows only the settings that work there.
-- **Go back** also works after a setup that was interrupted at the very end and run again.
-- Home tells you when the headset panel is missing because DCS was started without **Launch DCS** (GitHub #90).
-- DCS could close or lose its picture with an overlay, a recorder or a mod that hooks its graphics.
-- Diagnostic packages leave out long PC names too.
-- Diagnostic packages show whether the headset panel was loaded, and which known tools run as administrator.
+- DCS could close or lose its picture with some overlays, recorders and mods.
+- The **Live** tag was wrong for some headsets and setups, and a new key set in flight said it waits for the next launch.
+- Changes that wait for the next launch disappeared from the list while you fly.
+- Greyed-out settings did not always name what is missing.
+- With **Optimizations only**, In flight showed settings that do nothing there.
+- **Go back** did not work after a setup that was interrupted at the very end and run again.
+- Home did not say that the headset panel is missing when DCS was started without **Launch DCS** (GitHub #90).
+- Diagnostic packages could contain a long PC name.
 
 # 0.8.1 preview
 
