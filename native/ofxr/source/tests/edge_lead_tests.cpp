@@ -5,6 +5,7 @@
 
 #include "xrfg/dcsvr_edge_lead.h"
 #include "xrfg/edge_lead.hpp"
+#include "xrfg/edge_lead_stats.hpp"
 
 #include <atomic>
 #include <cstdio>
@@ -161,6 +162,40 @@ void recentre_and_gap() {
     drive(gap, kSteady);
     gap.sample(3400 * kMs, yaw(340.0));
     require(!gap.turn(3474 * kMs + kFar, 3400 * kMs, yaw(340.0), yaw(340.0)).on, "after a gap the past says nothing");
+}
+
+// A small jump of the world looks like a fast head; the runtime tells of it.
+void announced_recentre() {
+    EdgeLead e(Settings::designed());
+    drive(e, kSteady);
+    e.recentred();
+    const double share = e.share();
+    e.sample(3012 * kMs, yaw(306.2));
+    require(!e.turn(3086 * kMs + kFar, 3012 * kMs, yaw(306.2), yaw(306.2)).on, "after a recentre the old path says nothing");
+    e.sample(3023 * kMs, yaw(307.3));
+    const Turn x = e.turn(3097 * kMs + kFar, 3023 * kMs, yaw(307.3), yaw(307.3));
+    require(x.on && std::abs(x.degrees - 6.66) < 0.15 && e.share() == share, "and what is known about the runtime stays");
+}
+
+// The strip of tools/strip.py of the research, and the numbers of the flight log.
+void strip_and_stats() {
+    const lead::Sides view{56.8, 45.9};
+    const auto turned = [&](Quat head) { return lead::missing_strip(yaw(20.0), lead::multiply(yaw(20.0), head), view); };
+    require(turned({}) < 1e-9 && std::abs(turned(yaw(5.0)) - 5.0) < 1e-9 && std::abs(turned(yaw(-3.0)) - 3.0) < 1e-9,
+            "a head turned by 5 degrees leaves 5 degrees without a picture, to either side");
+    require(turned(lead::to_quat({0.05, 0.0, 0.0})) < 0.05, "a nod leaves next to nothing at the sides");
+    // strip.strips() for a turn of 4, -7 and 10 degrees about x, y and z, and these borders.
+    const double mixed = turned(lead::to_quat(Vec{4.0, -7.0, 10.0} * (1.0 / kDegrees)));
+    require(std::abs(mixed - 6.6243) < 1e-3, "a turn about all axes, got " + std::to_string(mixed));
+    lead::Stats stats;
+    for (int i = 1; i <= 100; ++i) {
+        stats.shown(80.0, 0.1 * i, 0.05 * i);
+        stats.handed_over(i <= 98 ? 2.0 : -12.0);
+    }
+    stats.shown(10.0, 30.0, 30.0);
+    require(stats.strips[1].today.count() == 100 && std::abs(stats.strips[1].today.share(0.9) - 9.0) < 0.11 &&
+                std::abs(stats.strips[1].turned.share(0.5) - 2.5) < 0.11 && stats.strips[1].today.most() == 10.0, "median, worst tenth, widest");
+    require(stats.looked == 100 && stats.right == 98 && stats.most_off_ms == 12.0, "the lead: 98 of 100 within 11 ms");
 }
 
 void bad_poses() {
@@ -443,6 +478,7 @@ int main() {
         {"still head", still_head}, {"steady turn", steady_turn}, {"calm settings", calm_leaves_slow_looks},
         {"predicting runtime", predicting_runtime}, {"stop and cap", stop_and_cap}, {"one answer per time", one_answer_per_time},
         {"asked for now", asked_for_now}, {"not ready", not_ready}, {"recentre and gap", recentre_and_gap}, {"bad poses", bad_poses},
+        {"announced recentre", announced_recentre}, {"strip and stats", strip_and_stats},
         {"light and settings", light_and_settings_live}, {"noise guard", noise_guard}, {"new session", new_session},
         {"geometry", geometry}, {"reference", reference}, {"block: absent", block_absent}, {"block: ring", block_ring},
         {"block: undo", block_undo}, {"block: torn reads", block_torn_reads}, {"block: by name", block_by_name},

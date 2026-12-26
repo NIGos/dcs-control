@@ -16,6 +16,7 @@
 #include "xrfg/free_cadence.hpp" // DCS Control (0160)
 #include "xrfg/free_slots.hpp" // DCS Control (0210)
 #include "xrfg/frame_contract_reader.hpp" // DCS Control (0190)
+#include "xrfg/edge_lead_layer.hpp"
 #include "xrfg/embedded_control.hpp"
 #include "xrfg/control_retry.hpp" // DCS Control (0232)
 #include "xrfg/provider_api.hpp"
@@ -8071,6 +8072,11 @@ XrResult layer_get_instance_proc_addr_impl(
             function);
     }
 
+    if (const PFN_xrVoidFunction edge_lead = xrfg::edge_lead::layer::intercept(name)) {
+        *function = edge_lead;
+        return XR_SUCCESS;
+    }
+
     // Vulkan negotiation: recorded, then forwarded unchanged. Only offered
     // where the runtime has the function, so the application sees exactly
     // the extensions it would without the layer.
@@ -8302,6 +8308,8 @@ XrResult layer_create_api_layer_instance_impl(
         return XR_ERROR_INITIALIZATION_FAILED;
     }
 
+    xrfg::edge_lead::layer::attach(created_instance, next_get_instance_proc_addr);
+
     // DCS VR Control (0008): see Dispatch::get_visibility_mask.
     if (visibility_mask_enabled && (visibility_mask_added || asked_visibility_mask)) {
         static_cast<void>(load_function(
@@ -8428,6 +8436,7 @@ XrResult layer_destroy_instance_impl(XrInstance instance) {
     for (const auto& session_state : find_sessions(dispatch)) {
         stop_continuous_presenter(session_state);
         session_state->fps_overlay.reset();
+        xrfg::edge_lead::layer::destroy_session(session_state->handle);
     }
     // DCS Control (0285): a session not destroyed before its instance ends
     // here; the watcher would keep the layer loaded and awake for good.
@@ -9350,6 +9359,7 @@ XrResult layer_destroy_session_impl(XrSession session) {
     state->composed_swapchain = XR_NULL_HANDLE;
     state->composed_images.clear();
 
+    xrfg::edge_lead::layer::destroy_session(session);
     const XrResult result = state->dispatch->destroy_session(session);
     if (XR_SUCCEEDED(result)) {
         std::scoped_lock lock(g_state_mutex);
@@ -16096,6 +16106,7 @@ void continuous_presenter_main(
                 *state, submitted.displayTime,
                 source != nullptr ? source->displayTime : submitted.displayTime,
                 fresh_synthetic ? request->owned_frame->helmet_periods_before : 0U);
+            const std::int64_t edge_lead_at = xrfg::edge_lead::layer::handing_over();
             end_result = with_runtime_entry(state, [&] {
                 return state->fps_overlay
                     // No request is the presenter repeating what it already
@@ -16108,6 +16119,9 @@ void continuous_presenter_main(
             });
             state->presenter_last_end_returned_at =
                 std::chrono::steady_clock::now();
+            xrfg::edge_lead::layer::handed_over(state->handle,
+                {edge_lead_at, source != nullptr ? source->displayTime : submitted.displayTime, submitted.displayTime,
+                 request != nullptr && !fresh_synthetic}, end_result);
             // DCS Control (0078): a first synthetic went down unwritten.
             // Whether the runtime kept the call until its output was
             // written, and for how long, is judged with the next wait
@@ -21337,11 +21351,14 @@ struct InternalCycleResult {
         *state, downstream, current_end_info.displayTime, synthetic ? 'S' : 'R');
     note_helmet_shown( // DCS Control (0230): the 3X second synthetic is a refresh before its real frame
         *state, submitted.displayTime, current_end_info.displayTime, synthetic ? 1U : 0U);
+    const std::int64_t edge_lead_at = xrfg::edge_lead::layer::handing_over();
     const XrResult end_result = with_runtime_entry(state, [&] {
         return state->fps_overlay
             ? state->fps_overlay->end_frame(downstream, synthetic)
             : state->dispatch->end_frame(state->handle, downstream);
     });
+    xrfg::edge_lead::layer::handed_over(
+        state->handle, {edge_lead_at, current_end_info.displayTime, submitted.displayTime, !synthetic}, end_result);
     if (log_end_images) {
         log_runtime_end_frame_images(
             downstream, std::chrono::steady_clock::now() - runtime_end_started, 0);
@@ -23864,6 +23881,7 @@ XrResult layer_end_frame_impl(
     if (!state || state->dispatch->end_frame == nullptr) {
         return XR_ERROR_HANDLE_INVALID;
     }
+    xrfg::edge_lead::layer::submitted(session, end_info);
     // DCS Control (0092): the submission trace's switch, on this thread only
     // (the presenter's never reads the file).
     trace_runtime_submission(nullptr, 'R', 0, false);
@@ -24331,6 +24349,7 @@ XrResult layer_end_frame_impl(
                 note_helmet_shown( // DCS Control (0230): a real frame, for the stall test
                     *state, downstream != nullptr ? downstream->displayTime : 0, 0, 0U);
             }
+            const std::int64_t edge_lead_at = xrfg::edge_lead::layer::handing_over();
             const XrResult end_result = use_continuous_presenter
                 ? submit_borrowed_to_presenter()
                 : with_runtime_entry(state, [&] {
@@ -24338,6 +24357,10 @@ XrResult layer_end_frame_impl(
                           ? state->fps_overlay->end_frame(downstream, false)
                           : state->dispatch->end_frame(session, downstream);
                   });
+            if (!use_continuous_presenter && end_info != nullptr) {
+                xrfg::edge_lead::layer::handed_over(
+                    session, {edge_lead_at, end_info->displayTime, end_info->displayTime, true}, end_result);
+            }
             if (log_end_images) {
                 log_runtime_end_frame_images(
                     downstream, std::chrono::steady_clock::now() - runtime_end_started, 1);
@@ -25313,11 +25336,16 @@ XrResult layer_end_frame_impl(
             *state, downstream != nullptr ? downstream->displayTime : 0,
             end_info != nullptr ? end_info->displayTime : 0,
             pair_ready ? first_generated.helmet_periods_before : 0U);
+        const std::int64_t edge_lead_at = xrfg::edge_lead::layer::handing_over();
         result = with_runtime_entry(state, [&] {
             return state->fps_overlay
                 ? state->fps_overlay->end_frame(downstream, pair_ready)
                 : state->dispatch->end_frame(session, downstream);
         });
+        if (end_info != nullptr && downstream != nullptr) {
+            xrfg::edge_lead::layer::handed_over(
+                session, {edge_lead_at, end_info->displayTime, downstream->displayTime, !pair_ready}, result);
+        }
         if (log_end_images) {
             log_runtime_end_frame_images(
                 downstream, std::chrono::steady_clock::now() - runtime_end_started, 1);
@@ -25724,6 +25752,9 @@ XRAPI_ATTR XrResult XRAPI_CALL layer_wait_frame(
     const XrResult result = guard_c_api_boundary([&] {
         return layer_wait_frame_impl(session, wait_info, frame_state);
     });
+    if (frame_state != nullptr && XR_SUCCEEDED(result)) {
+        xrfg::edge_lead::layer::waited(session, *frame_state);
+    }
     xrfg::bridge_flight_logger().end(
         token,
         xrfg::BridgeFlightOperation::application_wait_frame,
@@ -25796,6 +25827,7 @@ XRAPI_ATTR XrResult XRAPI_CALL layer_destroy_space(XrSpace space) {
         if (!dispatch || dispatch->destroy_space == nullptr) {
             return XR_ERROR_FUNCTION_UNSUPPORTED;
         }
+        xrfg::edge_lead::layer::destroy_space(space);
         std::sort(sessions.begin(), sessions.end(), [](const auto& a, const auto& b) {
             return handle_value(a->handle) < handle_value(b->handle);
         });
@@ -25856,6 +25888,7 @@ XRAPI_ATTR XrResult XRAPI_CALL layer_poll_event(
             event_data->type == XR_TYPE_EVENT_DATA_REFERENCE_SPACE_CHANGE_PENDING) {
             const auto* changed =
                 reinterpret_cast<const XrEventDataReferenceSpaceChangePending*>(event_data);
+            xrfg::edge_lead::layer::recentred(changed->session, changed->changeTime);
             if (const auto session_state = find_session(changed->session)) {
                 reset_helmet_shown(*session_state);
                 // DCS Control (0234): and the generation pairs no frame

@@ -842,6 +842,7 @@ if(WIN32 AND XRFG_BUILD_LAYER)
 
     add_library(XR_APILAYER_XRFrameBridge_diagnostic SHARED
         src/common/embedded_control.cpp
+        src/layer/edge_lead_layer.cpp
         src/layer/gpu_stats_sampler.cpp
         src/layer/openxr_layer.cpp
         src/layer/provider_api.cpp)
@@ -1118,20 +1119,24 @@ if(WIN32 AND XRFG_BUILD_LAYER)
                 $<TARGET_FILE:XR_APILAYER_XRFrameBridge_diagnostic> d3d11 ${marker})
             set_tests_properties(xrfg_layer_marker_d3d11_${marker} PROPERTIES TIMEOUT 30)
         endforeach()
-        # "Clear edges" (docs/EDGE_LEAD.md) with frame generation off: the built layer over a runtime of the test's own.
-        add_executable(xrfg_layer_edge_lead_tests tests/layer_edge_lead_tests.cpp)
-        target_include_directories(xrfg_layer_edge_lead_tests PRIVATE include "${XRFG_OPENXR_SDK_ROOT}/include")
-        target_compile_features(xrfg_layer_edge_lead_tests PRIVATE cxx_std_20)
-        target_link_libraries(xrfg_layer_edge_lead_tests PRIVATE d3d11)
-        target_compile_definitions(xrfg_layer_edge_lead_tests PRIVATE
-            NOMINMAX WIN32_LEAN_AND_MEAN XR_USE_GRAPHICS_API_D3D11 XR_USE_PLATFORM_WIN32)
-        if(MSVC)
-            target_compile_options(xrfg_layer_edge_lead_tests PRIVATE /W4 /permissive- /EHsc)
-        endif()
-        add_dependencies(xrfg_layer_edge_lead_tests XR_APILAYER_XRFrameBridge_diagnostic)
-        add_test(NAME xrfg_layer_edge_lead_off COMMAND xrfg_layer_edge_lead_tests
-            $<TARGET_FILE:XR_APILAYER_XRFrameBridge_diagnostic> off)
-        set_tests_properties(xrfg_layer_edge_lead_off PROPERTIES TIMEOUT 60)
+        # "Clear edges" (docs/EDGE_LEAD.md): the built layer over a runtime of the tests' own (edge_lead_runtime.hpp).
+        foreach(program layer_edge_lead_tests)
+            add_executable(xrfg_${program} tests/${program}.cpp)
+            target_include_directories(xrfg_${program} PRIVATE include "${XRFG_OPENXR_SDK_ROOT}/include")
+            target_compile_features(xrfg_${program} PRIVATE cxx_std_20)
+            target_link_libraries(xrfg_${program} PRIVATE d3d11 d3d12 dxgi)
+            target_compile_definitions(xrfg_${program} PRIVATE
+                NOMINMAX WIN32_LEAN_AND_MEAN XR_USE_GRAPHICS_API_D3D11 XR_USE_GRAPHICS_API_D3D12 XR_USE_PLATFORM_WIN32)
+            if(MSVC)
+                target_compile_options(xrfg_${program} PRIVATE /W4 /permissive- /EHsc)
+            endif()
+            add_dependencies(xrfg_${program} XR_APILAYER_XRFrameBridge_diagnostic)
+        endforeach()
+        foreach(mode off on log)
+            add_test(NAME xrfg_layer_edge_lead_${mode} COMMAND xrfg_layer_edge_lead_tests
+                $<TARGET_FILE:XR_APILAYER_XRFrameBridge_diagnostic> ${mode})
+            set_tests_properties(xrfg_layer_edge_lead_${mode} PROPERTIES TIMEOUT 60)
+        endforeach()
         # DCS Control (0066): ofxr_bridge.ini's optical flow keys rewritten
         # while generation runs (D3D12 on WARP, the D3D11 bridge, DCS's
         # flight-simulator frame overlap): taken in on the watcher's thread,
