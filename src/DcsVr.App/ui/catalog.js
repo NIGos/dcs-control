@@ -85,7 +85,7 @@ window.UI = (() => {
     audio: {name:'3D headphone audio', line:'Sounds come from their direction, in VR and on a monitor.', get:'You hear where aircraft, engines and cockpit sounds are.', cost:'A little processor time.', picture:'Same', needs:'Headphones.', key:'audioToggleKey', feature:'binauralAudio',
       main:['binauralAudio','headCircumferenceCm','binauralHrtf','binauralLateHeadTracking','cockpitSpace'], adv:['binauralNearField','cockpitSpaceFamily','cockpitSpaceCanopy','binauralMaxObjects','binauralLevelTrimDb','binauralCpuBudgetPercent','binauralLogVoices'], dev:[]},
 
-    keys: {name:'In-flight keys', line:'Click a key, then press the new one. Esc cancels, Backspace clears.',
+    keys: {name:'In-flight keys', line:'Click a key, then press the new one. A key you hold lights up here.',
       main:['diagnosticOverlayKey','frameGenModeKey','engineToggleKey','colorModeKey','neuralToggleKey','farDepthToggleKey','depthBoostToggleKey','pupilShiftToggleKey','audioToggleKey'], adv:[], dev:[]},
     panel: {name:'Headset panel', line:'FPS and active features, shown in the headset.', vr:true,
       main:['headsetPanel','diagnosticOverlayAtStart','diagnosticVram','headsetPanelPosition'], adv:[], dev:[]},
