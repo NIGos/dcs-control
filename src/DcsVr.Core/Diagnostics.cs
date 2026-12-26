@@ -450,7 +450,7 @@ public static partial class Diagnostics
             var log = EngineOptimizations.ModuleLog(Path.Combine(savedGamesRoot, "Scripts", EngineOptimizations.ModuleFolder));
             try
             {
-                var lines = File.Exists(log) ? LastFlight.ReadLines(log, 8L * 1024 * 1024, l => l.Contains("audio: ", StringComparison.Ordinal) || l.Contains("loader started", StringComparison.Ordinal)) : [];
+                var lines = File.Exists(log) ? LastFlight.ReadLines(log, Binaural.AudioLogWindow, l => l.Contains("audio: ", StringComparison.Ordinal) || l.Contains("loader started", StringComparison.Ordinal)) : [];
                 var start = lines.FindLastIndex(l => l.Contains("loader started", StringComparison.Ordinal));
                 var audio = lines.Skip(start + 1).ToList();
                 foreach (var line in audio.Take(40).Concat(audio.Count > 80 ? ["  …"] : []).Concat(audio.Skip(Math.Max(40, audio.Count - 40)))) text.Append("  ").Append(line.Trim()).Append('\n');

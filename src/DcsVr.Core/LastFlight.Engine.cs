@@ -57,7 +57,7 @@ public static partial class LastFlight
         // log belongs to this session when it was last written during it.
         var written = new DateTimeOffset(File.GetLastWriteTimeUtc(path), TimeSpan.Zero);
         if (written < start.AddMinutes(-1) || written > end.AddMinutes(10)) return null;
-        return Cached(path, () => ReadLines(path, 8L * 1024 * 1024, IsModuleLine));
+        return Cached(path, () => ReadLines(path, Binaural.AudioLogWindow, IsModuleLine));
     }
     private static bool IsModuleLine(string l) => l.Contains(" perf: fps=", StringComparison.Ordinal) || l.Contains("governor: capped at", StringComparison.Ordinal)
         || l.Contains("loader started", StringComparison.Ordinal) || l.Contains(" features: ", StringComparison.Ordinal)

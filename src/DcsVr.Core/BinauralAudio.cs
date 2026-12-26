@@ -333,14 +333,15 @@ public static partial class Binaural
         return ParseStatus(lines, installed, dcsRunning, enabled, deployedHrtf);
     }
 
-    /// <summary>The module log's last 8 MB are read for the audio lines.</summary>
-    internal const long AudioLogWindow = 8L * 1024 * 1024;
+    /// <summary>The module log's last 32 MB are read for the audio lines: why 3D audio is off is written once, at DCS's
+    /// start, and a long evening's log passes 8 MB.</summary>
+    internal const long AudioLogWindow = 32L * 1024 * 1024;
     internal static bool IsAudioLogLine(string line) => line.Contains("audio: ", StringComparison.Ordinal) || line.Contains("loader started", StringComparison.Ordinal);
     private static readonly Dictionary<string, (LogFollower Follower, List<LogFollower.Line> Kept)> AudioLogs = new(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>
     /// The audio lines of the module's log: those <c>LastFlight.ReadLines(log, AudioLogWindow, IsAudioLogLine)</c> returns
-    /// (the last 8 MB, the line cut at their start left out), without reading the log again at each refresh of the page
+    /// (the last 32 MB, the line cut at their start left out), without reading the log again at each refresh of the page
     /// (every 5 s, while DCS writes the log): only what was added since the last call is read (<see cref="LogFollower"/>).
     /// </summary>
     internal static List<string> AudioLogLines(string log, long window = AudioLogWindow)

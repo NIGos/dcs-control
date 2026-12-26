@@ -56,6 +56,13 @@ static class DcsUpdateTests
             File.WriteAllText(dcsLog, "2026-10-07 21:00:00.000 INFO    APP (Main): start\n"); File.SetLastWriteTimeUtc(dcsLog, File.GetLastWriteTimeUtc(log).AddMinutes(1));
             Require(EngineOptimizations.Read(options, dcsLog, false) is { State: "loaded" }, "no failure in dcs.log");
         });
+        Test("Why 3D audio is off is still told when the engine log of a long evening passed 8 MB", () =>
+        {
+            const string Off = "10:01:00.000 audio: off (no HRTF set: default)";
+            var filler = string.Concat(Enumerable.Repeat("10:02:00.000 stats: " + new string('x', 200) + "\n", 42000));
+            var log = Make("long-audio/DcsQvCull.log", "10:00:00.000 DcsQvCull loader started\n" + Off + "\n" + filler);
+            Require(new FileInfo(log).Length > 8L * 1024 * 1024 && Binaural.AudioLogLines(log).Contains(Off), "the line at the start");
+        });
         Test("After a DCS update that breaks the module's collect hook, the app says that all engine optimizations are off", () =>
         {
             const string AllOff = "21:40:34.000 engine: the collect hook is not installed; engine optimizations OFF for this session (the other features keep running)";
