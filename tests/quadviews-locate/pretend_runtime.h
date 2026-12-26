@@ -69,10 +69,11 @@ namespace {
         g_head = {{0.f, 0.f, 0.f, 1.f}, {0.f, 1.2f, 0.1f}};
     }
 
+    const char* g_runtime = "Test runtime";  // its name
     // The pretend runtime: only what the layer needs to begin a quad views session and locate its views.
     XrResult XRAPI_CALL GetInstanceProperties(XrInstance, XrInstanceProperties* p) {
         p->runtimeVersion = XR_MAKE_VERSION(1, 0, 0);
-        strcpy_s(p->runtimeName, "Test runtime");
+        strcpy_s(p->runtimeName, g_runtime);
         return XR_SUCCESS;
     }
     XrResult XRAPI_CALL EnumerateExtensions(const char*, uint32_t capacity, uint32_t* count, XrExtensionProperties* extensions) {

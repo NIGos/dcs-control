@@ -7,7 +7,8 @@
 // little narrower than the left one: the warp must run on every frame that has depth (patch 0052). And with the focus
 // views' field of view handed back as DCS can: the next frame's, located while this one was drawn (patch 0054). And with
 // the runtime giving each eye another view from the fifth frame on (the lenses moved), in the same session or in a new one
-// (patch 0055): what is submitted must be the eye's view of that frame.
+// (patch 0055): what is submitted must be the eye's view of that frame. With two layers the runtime reads each by its
+// swapchain's format, Pimax's the stored bytes: the focus must show the scene's colours on both.
 // Usage: qv_frame_test <layer.dll> <empty folder>          every case, key 0 and key 1, each in a process of its own
 //        qv_frame_test <layer.dll> <folder> <case> <file>  one of them (settings.cfg in <folder>), its result to <file>
 #include "../quadviews-locate/pretend_runtime.h"
@@ -54,7 +55,9 @@ namespace {
         Back back = Back::Own;
         const char* application = "DCS";
         Lenses lenses = Lenses::Still;
+        const char* runtime = "Test runtime";
     };
+    constexpr const char* Pimax = "Pimax OpenXR";
 #define COMMON "smoothen_focus_view_edges=0.2\ndcsvr_sharpen_taper=1\n"
     constexpr uint64_t Texels(Size s) { return uint64_t(s.w) * s.h * 8; }
     constexpr Size F{620, 612}, P{402, 394}, F2{556, 612}, P2{370, 394};
@@ -78,6 +81,8 @@ namespace {
          {F, F}, {P, P}, false, Texels(F) + Texels(P), "one for both eyes"},
         {L"two-layers", COMMON "sharpen_focus_view=0.7\nfocus_view_shape=2\ndcsvr_periphery_sharpen=0.3\ndcsvr_two_layers=2\ndcsvr_two_layers_alpha=3\n",
          {F, F}, {P, P}, false, Texels(F) + Texels(P), "one for both eyes"},
+        {L"two-layers-pimax", COMMON "sharpen_focus_view=0.7\nfocus_view_shape=2\ndcsvr_periphery_sharpen=0.3\ndcsvr_two_layers=2\ndcsvr_two_layers_alpha=3\n",
+         {F, F}, {P, P}, false, Texels(F) + Texels(P), "one for both eyes", false, false, Back::Own, "DCS", Lenses::Still, Pimax},
 #define SCENE COMMON "turbo_mode=0\nfocus_multiplier=1.1\nperipheral_multiplier=0.5\nfocus_view_shape=2\nsharpen_focus_view=0.7\n" \
               "dcsvr_periphery_sharpen=0.3\ndcsvr_shared_sharpening=1\nhorizontal_fixed_section=0.4\nvertical_fixed_section=0.36\n"
 #define STEADY SCENE "dcsvr_temporal=1\ndcsvr_temporal_tau_ms=40\ndcsvr_edge_match=1\n"
@@ -99,6 +104,7 @@ namespace {
         LENSES(L"a+layers-lenses", LAYERS, true, Lenses::Moved), LENSES(L"b+far-lenses", FAR_DEPTH, true, Lenses::Moved),
         LENSES(L"f+tracked-lenses", STEADY, true, Lenses::Moved), LENSES(L"a+fixed-session", SCENE "force_no_eye_tracking=1\n", false, Lenses::MovedAnew),
         LENSES(L"b+tracked-session", STEADY, true, Lenses::MovedAnew), LENSES(L"a+far-session", FAR_DEPTH, true, Lenses::MovedAnew),
+        {L"a+layers-pimax", LAYERS, {}, {}, false, 0, "", true, true, Back::Own, "DCS", Lenses::Still, Pimax},
     };
     constexpr int Frames = 9;
     const Case* g_test = nullptr;
@@ -247,14 +253,23 @@ namespace {
     double g_worst[2]{};     // the farthest texel of each eye, in levels
     uint64_t g_far[2]{}, g_texels[2]{};
     bool g_small = false, g_other = false;
+    int64_t g_focusFormat = 0;
+    // The level the runtime shows for a stored byte: OpenXR has a swapchain that is not sRGB hold linear light. Pimax's
+    // compositor shows both alike.
+    double Shown(uint8_t stored, int64_t format) {
+        if (format == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB || g_test->runtime == Pimax) return stored;
+        const double c = stored / 255.0;
+        return 255 * (c <= 0.0031308 ? c * 12.92 : 1.055 * std::pow(c, 1 / 2.4) - 0.055);
+    }
     // Against the eye's true place in this frame, not what the layer says of it: both must be right.
-    void CheckScene(uint32_t eye, const XrCompositionLayerProjectionView& view, bool whole) {
+    void CheckScene(uint32_t eye, const XrCompositionLayerProjectionView& view, bool whole, bool focus) {
         const XrSwapchainSubImage& sub = view.subImage;
         g_out.clear();
         ReadImage(sub);
         const Chain& c = *g_chains.at(sub.swapchain);
         const uint32_t w = static_cast<uint32_t>(sub.imageRect.extent.width), h = static_cast<uint32_t>(sub.imageRect.extent.height);
         Need(w == c.info.width && h == c.info.height, "the whole image is shown");
+        if (focus) g_focusFormat = c.info.format;
         if (whole) g_small = g_small || w < uint32_t(1.1 * g_eyes.size[eye].width) || h < uint32_t(1.1 * g_eyes.size[eye].height);
         if (whole)  // the eye's view as the runtime gives it now
             for (int i = 0; i < 4; i++) g_other = g_other || std::fabs((&view.fov.angleLeft)[i] - (&g_eyes.fov[eye].angleLeft)[i]) > 1e-5f;
@@ -265,7 +280,7 @@ namespace {
                 if (!whole && texel[3] != 255) continue;  // the focus layer's soft edge
                 double rgb[3], off = 0;
                 Colour(EyePose(eye), t.X(x, w), t.Y(y, h), rgb);
-                for (int k = 0; k < 3; k++) off = std::max(off, std::fabs(texel[k] - rgb[k]));
+                for (int k = 0; k < 3; k++) off = std::max(off, std::fabs(Shown(texel[k], c.info.format) - rgb[k]));
                 g_worst[eye] = std::max(g_worst[eye], off);
                 g_far[eye] += off > 4;
                 g_texels[eye]++;
@@ -277,7 +292,7 @@ namespace {
         if (g_test->scene) {
             for (uint32_t i = 0; i < frame->layerCount; i++) {
                 const auto* layer = reinterpret_cast<const XrCompositionLayerProjection*>(frame->layers[i]);
-                for (uint32_t v = 0; v < layer->viewCount; v++) CheckScene(v, layer->views[v], frame->layerCount == 1);
+                for (uint32_t v = 0; v < layer->viewCount; v++) CheckScene(v, layer->views[v], frame->layerCount == 1, i > 0);
             }
             return XR_SUCCESS;
         }
@@ -371,6 +386,7 @@ namespace {
         g_releaseImage = ReleaseImage;
         g_endFrame = Submit;
         g_application = test->application;
+        g_runtime = test->runtime;
         const Layer layer = StartLayer(argv[1]);
         GET(xrGetSystem);
         GET(xrEnumerateViewConfigurationViews);
@@ -532,7 +548,10 @@ namespace {
             if (farDepth) file << warped << " of " << Frames << " frames with the Far depth warp, focus " << sizes[2].w << "x" << sizes[2].h << " and " << sizes[3].w << "x" << sizes[3].h << "; ";
             file << (g_small ? "an eye's picture is smaller than its view asks for" : "each eye has the pixels its view asks for");
             if (g_other) file << "; a view was submitted that is not the eye's";
-            return file.good() && !g_small && !g_other && g_texels[0] && g_texels[1] && !g_far[0] && !g_far[1] && (!farDepth || warped == Frames) ? 0 : 1;
+            if (g_focusFormat) file << "; the focus in format " << g_focusFormat;
+            // Pimax blends the focus right only in UNORM (tools/runtime-probe).
+            const bool format = !g_focusFormat || (g_focusFormat == DXGI_FORMAT_R8G8B8A8_UNORM) == (test->runtime == Pimax);
+            return file.good() && format && !g_small && !g_other && g_texels[0] && g_texels[1] && !g_far[0] && !g_far[1] && (!farDepth || warped == Frames) ? 0 : 1;
         }
         file.write(reinterpret_cast<const char*>(&live), sizeof(live));
         file.write(reinterpret_cast<const char*>(&left), sizeof(left));
@@ -630,6 +649,16 @@ int wmain(int argc, wchar_t** argv) {
     const auto differ = [&](const wchar_t* a, const wchar_t* b) { return !outputs[a].empty() && !outputs[b].empty() && outputs[a] != outputs[b]; };
     Check(differ(L"round", L"focus-only") && differ(L"round", L"periphery-only") && differ(L"focus-only", L"nothing-sharpened") &&
               differ(L"periphery-only", L"nothing-sharpened"), "each sharpening changes the submitted images");
+    {
+        // The focus's format is the only difference between the runtimes: frame generation joins the stored bytes.
+        const std::vector<uint8_t>&a = outputs[L"two-layers"], &b = outputs[L"two-layers-pimax"];
+        size_t others = a.size() == b.size() ? 0 : ~size_t(0);
+        int worst = 0;
+        for (size_t i = 0; !a.empty() && i < a.size() && i < b.size(); i++) others += a[i] != b[i], worst = std::max(worst, std::abs(a[i] - b[i]));
+        char text[160];
+        snprintf(text, sizeof(text), "Pimax and another runtime get the same bytes in two layers: %zu bytes, %zu differ, by %d at most", a.size(), others, worst);
+        Check(!a.empty() && others == 0, text);
+    }
     printf(g_failed ? "qv_frame_test: %d check(s) failed\n" : "qv_frame_test: all checks passed\n", g_failed);
     return g_failed ? 1 : 0;
 }

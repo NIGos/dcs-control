@@ -1027,7 +1027,7 @@ namespace openxr_api_layer {
                         }
                         Log(fmt::format("Turbo: {}\n", m_useTurboMode ? "Enabled" : "Disabled"));
                         if (m_dcsvrTwoLayers) {
-                            Log(fmt::format("DCSVR two layers: on ({}), focus as R8G8B8A8_UNORM with the fade in alpha, periphery {}{}\n",
+                            Log(fmt::format("DCSVR two layers: on ({}), focus with the fade in alpha, periphery {}{}\n",
                                             m_dcsvrTwoLayers == 2 ? "one array swapchain per layer" : "one swapchain per eye and layer",
                                             dcsvrTwoLayerPeripheryPass() ? "from its own pass" : "as the application submits it",
                                             m_dcsvrFarDepth.enabled ? ", Far depth in both passes" : ""));
@@ -4061,6 +4061,17 @@ namespace openxr_api_layer {
             }
         }
 
+        // DCSVR two layers: the focus swapchain's format. Its bytes are sRGB-encoded colour. Pimax's compositor shows
+        // them alike in a UNORM and in an sRGB swapchain, and blends a layer that is not premultiplied right only in
+        // UNORM (tools/runtime-probe). Any other runtime may go by OpenXR's rule that UNORM is linear light and show the
+        // opaque focus too bright beside its sRGB periphery: there the swapchain says what the bytes are.
+        DXGI_FORMAT dcsvrFocusFormat(int64_t applicationFormat) const {
+            const bool srgb = m_dcsvrTwoLayersAlpha == 2 ||
+                              (m_dcsvrTwoLayersAlpha == 3 && dcsvrTwoLayerLinearSource(applicationFormat) &&
+                               m_runtimeName.find("Pimax") == std::string::npos);
+            return srgb ? DXGI_FORMAT_R8G8B8A8_UNORM_SRGB : DXGI_FORMAT_R8G8B8A8_UNORM;
+        }
+
         // DCSVR submission log: remembers a swapchain's format and array size for the submission line.
         void dcsvrNoteSwapchain(XrSwapchain handle, const XrSwapchainCreateInfo& createInfo) {
             if (handle == XR_NULL_HANDLE) {
@@ -4298,11 +4309,10 @@ namespace openxr_api_layer {
             for (uint32_t eye = 0; eye < (array ? 1u : (uint32_t)xr::StereoView::Count) && ready; eye++) {
                 const XrCompositionLayerProjectionView& stereoView = proj->views[eye];
                 const XrCompositionLayerProjectionView& focusView = proj->views[xr::StereoView::Count + eye];
-                // The focus: R8G8B8A8_UNORM, not sRGB (dcsvr_twolayer_ps.hlsl), with our alpha.
+                // The focus: 8 bits, with our alpha.
                 XrSwapchainCreateInfo focusInfo{XR_TYPE_SWAPCHAIN_CREATE_INFO};
                 focusInfo.usageFlags = XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT | XR_SWAPCHAIN_USAGE_SAMPLED_BIT;
-                // dcsvr_two_layers_alpha 2: the same bytes in an sRGB swapchain (dcsvr_twolayer_ps.hlsl).
-                focusInfo.format = (int64_t)(m_dcsvrTwoLayersAlpha == 2 ? DXGI_FORMAT_R8G8B8A8_UNORM_SRGB : DXGI_FORMAT_R8G8B8A8_UNORM);
+                focusInfo.format = (int64_t)dcsvrFocusFormat(focusEntry[eye]->createInfo.format);
                 focusInfo.sampleCount = 1;
                 focusInfo.width = (uint32_t)std::max(focusView.subImage.imageRect.extent.width, 0);
                 focusInfo.height = (uint32_t)std::max(focusView.subImage.imageRect.extent.height, 0);
@@ -4607,9 +4617,10 @@ namespace openxr_api_layer {
                                                     focusOut.extent, focusMarker);
                 }
             }
-            // The composition clears linear 0.5 into the application's format; the focus target takes encoded bytes.
+            // The composition clears linear 0.5 into the application's format; a UNORM focus target takes encoded bytes.
+            const bool srgbFocus = focusOut.format == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
             const float peripheryMarkerColor[] = {0.5f, 0, 0.5f, 1};
-            const float focusEncoded = linearSource ? 0.7353569f : 0.5f;
+            const float focusEncoded = linearSource && !srgbFocus ? 0.7353569f : 0.5f;
             const float focusMarkerColor[] = {focusEncoded, 0, focusEncoded, 1};
 
             if (peripheryOut.handle != XR_NULL_HANDLE) {
@@ -4643,13 +4654,13 @@ namespace openxr_api_layer {
                 focus.smoothingArea = m_smoothenFocusViewEdges;
                 focus.focusViewShape = m_focusViewShape;
                 focus.focusLayer = 1.f;
-                // The source views read linear from an sRGB (or float) swapchain; the UNORM target takes encoded bytes.
+                // The source views read linear from an sRGB (or float) swapchain; the target takes encoded bytes.
                 focus.encodeSrgb = linearSource ? 1.f : 0.f;
                 // DCSVR two-layer alpha: the focus alpha convention (0 unpremultiplied, 1 premultiplied, 2 the same
                 // bytes in an sRGB swapchain).
-                // 3 (opaque focus) goes out with 0's flags: when it cannot compose (no periphery source below) the pass
-                // is 0's, never 2's sRGB-target encoding on a UNORM swapchain.
-                focus.dcsvrEdge[2] = m_dcsvrTwoLayersAlpha == 3 ? 0.f : (float)m_dcsvrTwoLayersAlpha;
+                // The opaque focus (alpha 3) goes out with 0's flags, so the pass writes 0's bytes, composed or (no
+                // periphery source below) not: as they are, or (the pass's own 3) through an sRGB target.
+                focus.dcsvrEdge[2] = m_dcsvrTwoLayersAlpha == 3 ? (srgbFocus ? 3.f : 0.f) : (float)m_dcsvrTwoLayersAlpha;
                 // DCSVR opaque focus (0024): alpha 1, the composed result over the whole rectangle: the periphery image
                 // (t3) read at the same direction, focus uv * span + offset in the periphery's uv (both views look the
                 // same way, as for the edge match's k).
@@ -4665,7 +4676,6 @@ namespace openxr_api_layer {
                         focus.dcsvrBand[2] = (focusLeft - eyeLeft) / (eyeRight - eyeLeft);
                         focus.dcsvrBand[3] = (eyeUp - focusUp) / (eyeUp - eyeDown);
                     }
-                    focus.dcsvrEdge[2] = 0.f;
                     // 0034: w = 1 + the alpha ramp's width (dcsvr_two_layers_opaque_ramp; 1 alone: alpha 1, no blending).
                     focus.dcsvrEdge[3] = 1.f + m_dcsvrOpaqueRamp;
                     focus.dcsvrDebug[0] = m_debugFocusView ? 1.f : 0.f;
