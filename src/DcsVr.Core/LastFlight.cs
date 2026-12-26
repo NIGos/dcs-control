@@ -73,26 +73,44 @@ public static partial class LastFlight
             else if (text.StartsWith("Eye tracking is supported", StringComparison.Ordinal)) state = new(true);
             else gaze.Add(text);
         }
-        return state is { Supported: true } && gaze.NeverCame ? state with { NoGaze = true } : state;
+        return state is { Supported: true } ? state with { NoGaze = gaze.NeverCame, GazeCame = gaze.Seen } : state;
     }
     [GeneratedRegex(@"^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) ([+-]\d{4}): (.*)$")] private static partial Regex QuadViewsLineRegex();
 
-    /// <summary>What Quad Views' log says about the gaze after "Eye tracking is supported": with the saccade widening on it
-    /// writes a "DCSVR gaze:" line every 30 s once a gaze came, and "No data received from the eye tracker in 60 seconds"
-    /// after a minute without one. The second without the first is a flight without a gaze; the second alone also stands for
-    /// a headset that was put down for a minute.</summary>
+    /// <summary>What Quad Views' log says about the gaze after "Eye tracking is supported": with the saccade widening, the
+    /// deadzone or the glide on it writes a "DCSVR gaze:" line every 30 s once a gaze came, and "No data received from the
+    /// eye tracker in 60 seconds" after a minute without one. The second without the first is a flight without a gaze; the
+    /// second alone also stands for a headset that was put down for a minute. With all three off, no line says nothing.</summary>
     internal sealed class GazeEvidence
     {
-        private const string Widening = "Found option 'dcsvr_saccade_widening=", Missing = "No data received from the eye tracker", Came = "DCSVR gaze: ";
-        private bool widening, missing, came;
-        public static bool Reads(string line) => line.Contains(Widening, StringComparison.Ordinal) || line.Contains(Missing, StringComparison.Ordinal) || line.Contains(Came, StringComparison.Ordinal);
+        private const string Option = "Found option '", Missing = "No data received from the eye tracker", Came = "DCSVR gaze: ";
+        // The options that make the layer write its gaze line (layer.cpp: any of them above 0).
+        private static readonly string[] Lines = ["dcsvr_saccade_widening=", "dcsvr_gaze_deadzone=", "dcsvr_gaze_glide_ms="];
+        private readonly bool[] on = new bool[Lines.Length];
+        private bool missing, came;
+        private static int LineOption(string line, out double value)
+        {
+            value = 0;
+            if (line.IndexOf(Option, StringComparison.Ordinal) is not (>= 0 and var at)) return -1;
+            var text = line.AsSpan(at + Option.Length);
+            for (var i = 0; i < Lines.Length; i++)
+                if (text.StartsWith(Lines[i], StringComparison.Ordinal))
+                {
+                    var rest = text[Lines[i].Length..]; var end = rest.IndexOf('\'');
+                    double.TryParse(end < 0 ? rest : rest[..end], NumberStyles.Float, CultureInfo.InvariantCulture, out value);
+                    return i;
+                }
+            return -1;
+        }
+        public static bool Reads(string line) => LineOption(line, out _) >= 0 || line.Contains(Missing, StringComparison.Ordinal) || line.Contains(Came, StringComparison.Ordinal);
         public void Add(string line)
         {
-            if (line.IndexOf(Widening, StringComparison.Ordinal) is var at and >= 0) widening = line.AsSpan(at + Widening.Length).StartsWith("1");
+            if (LineOption(line, out var value) is var option and >= 0) on[option] = value > 0;
             else if (line.Contains(Missing, StringComparison.Ordinal)) missing = true;
             else if (line.Contains(Came, StringComparison.Ordinal)) came = true;
         }
-        public bool NeverCame => widening && missing && !came;
+        public bool NeverCame => on.Contains(true) && missing && !came;
+        public bool Seen => came;
     }
 
     // ---- dcs.log ---------------------------------------------------------------------------------------------------

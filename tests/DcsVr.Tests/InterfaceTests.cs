@@ -388,6 +388,18 @@ static class InterfaceTests
             var wrong = table.Zip(got).Where(x => x.First.Modifiers != x.Second).Select(x => $"{x.First.What}: {x.Second}, not {x.First.Modifiers}").ToArray();
             Require(got.Length == table.Length && wrong.Length == 0, string.Join("; ", wrong));
         });
+        Test("Last flight: the focus area followed the eyes only when the log says a gaze came (Node)", () =>
+        {
+            // The page's own renderFlight on a flight that has nothing but the eye tracking line.
+            var output = InPageRules("const nodes = {}, $ = id => nodes[id] ??= {innerHTML:'',textContent:''}, escape = x => String(x), renderTrouble = () => {}, renderNavigation = () => {}, renderFlightChanges = () => {}, headsetOf = p => p.runtime; let state = {}, flight, profile = {quadViews:'QuadViewsFoveated',gaze:'EyeTracked',runtime:'SteamVr'};\n"
+                + $"require('vm').runInThisContext(require('fs').readFileSync({System.Text.Json.JsonSerializer.Serialize(Path.Combine(workspace, "src/DcsVr.App/ui/flight.js"))},'utf8')); renderFlightStrip = renderShare = () => {{}};\n",
+                "[{supported:true,gazeCame:true},{supported:true},{supported:true,noGaze:true},{supported:false}].map(eyeTracking => { flight = {flight:{start:'2026-12-01T10:00:00Z',end:'2026-12-01T10:30:00Z',closed:true,eyeTracking}}; renderFlight(); return $('flightBody').innerHTML; })");
+            if (output is null) { Skip("node is not on PATH"); return; }
+            var got = System.Text.Json.JsonDocument.Parse(output).RootElement.EnumerateArray().Select(e => e.GetString()!).ToArray();
+            Require(got[0].Contains("Reached Quad Views") && got[0].Contains("The focus area followed your eyes."), "a gaze came: " + got[0]);
+            Require(got[1].Contains("Reached Quad Views") && !got[1].Contains("followed your eyes"), "the log does not say: " + got[1]);
+            Require(got[2].Contains("No gaze arrived") && got[2].Contains("stayed in the center") && got[3].Contains("Did not reach Quad Views"), "no gaze: " + got[2] + " / " + got[3]);
+        });
         Test("DLSS 5 area: the faster model's times only while the file is known to be version 310.9 (Node)", () =>
         {
             // A file the profile names itself has no version here: the model is offered, the times stay Original's, the longer ones.

@@ -308,6 +308,14 @@ static class FlightLogTests
             string[] quad = [Q(start.AddSeconds(5), "Quad-Views-Foveated layer (v1.1.3) is active"), Q(start.AddSeconds(6), "  Found option 'dcsvr_saccade_widening=1'"), Q(start.AddSeconds(6), "Eye tracking is supported")];
             var noData = Q(start.AddSeconds(75), "No data received from the eye tracker in 60 seconds! Image quality may be degraded."); var stats = Q(start.AddSeconds(40), "DCSVR gaze: 4320 eye-frames, 41 saccades, widened 228 (5.3%)");
             Require(LastFlight.ParseEyeTracking([.. quad, noData], start, start.AddMinutes(6)) is { Supported: true, NoGaze: true }, "no gaze ever came");
+            // The deadzone or the glide alone makes the layer write its gaze line too, so its absence counts with the widening off as well.
+            foreach (var option in new[] { "dcsvr_gaze_deadzone=0.5", "dcsvr_gaze_glide_ms=40" })
+            {
+                string[] still = [quad[0], quad[1].Replace("=1'", "=0'"), Q(start.AddSeconds(6), $"  Found option '{option}'"), quad[2], noData];
+                Require(LastFlight.ParseEyeTracking(still, start, start.AddMinutes(6)) is { NoGaze: true, GazeCame: false }, option + ": no gaze ever came");
+                Require(LastFlight.ParseEyeTracking([.. still, stats], start, start.AddMinutes(6)) is { NoGaze: false, GazeCame: true }, option + ": a gaze came");
+                Require(LastFlight.ParseEyeTracking([.. still[..2], still[2].Replace(option, option.Split('=')[0] + "=0"), .. still[3..]], start, start.AddMinutes(6)) is { NoGaze: false, GazeCame: false }, option + " off: the log does not say");
+            }
             foreach (var lines in new[] { quad, [.. quad, stats, noData], [quad[0], quad[2], noData], [quad[0], quad[1].Replace("=1'", "=0'"), quad[2], noData] })
                 Require(LastFlight.ParseEyeTracking(lines, start, start.AddMinutes(6)) is { Supported: true, NoGaze: false }, "a gaze, or no evidence against it");
             // Read: every source found on disk, matched to the session by time and the DCS PID.

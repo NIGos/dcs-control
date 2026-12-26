@@ -85,7 +85,7 @@ function renderFlight() {
       MetaLink:'Eye tracking over Link needs a Quest Pro and a Meta developer account. Otherwise set Focus movement to Fixed.',
       QuestPro:'Turn on Forward tracking data to PC in Virtual Desktop, then start DCS again.'}[headsetOf(profile)]
       ?? 'Restart the headset in Pimax Play, then start DCS again. Desktop Tobii software can hold its eye tracker.';
-    rows.push(['Eye tracking',came ? 'Reached Quad Views' : f.eyeTracking.supported ? 'No gaze arrived' : 'Did not reach Quad Views',came ? 'The focus area followed your eyes.' : 'The focus area stayed in the center. '+fix,!came]);
+    rows.push(['Eye tracking',came ? 'Reached Quad Views' : f.eyeTracking.supported ? 'No gaze arrived' : 'Did not reach Quad Views',came ? f.eyeTracking.gazeCame ? 'The focus area followed your eyes.' : '' : 'The focus area stayed in the center. '+fix,!came]);
   }
   $('flightDetails').hidden = false;
   body.innerHTML = rows.length ? `<dl class="flight-grid">${rows.map(([k,v,d,warn]) => `<div class="flight-item${warn === true ? ' warn' : warn ? ' '+warn : ''}"><dt>${k}</dt><dd><b>${escape(v)}</b><small title="${escape(d)}">${escape(d)}</small></dd></div>`).join('')}</dl>` : '<p class="fine">The logs hold no data for this flight.</p>';
