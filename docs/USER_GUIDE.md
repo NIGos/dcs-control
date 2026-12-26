@@ -34,9 +34,10 @@
 - **Light fixes.** City lights, stars and sun glare look the same inside and outside the Quad Views focus area. They correct a bug in DCS and are on by default. See [Light fixes](#light-fixes).
 - **More headsets.** Quad Views, frame generation and DLSS 5 also run on a [SteamVR headset](#steamvr-headset), such as a Bigscreen Beyond, Valve Index, HTC Vive or PlayStation VR2, and on a Quest or Rift with [Meta Quest (Link)](#meta-quest-link). Both are **experimental**.
 - **DLSS 5 model.** With version 310.9 of the DLSS 5 file, **Faster** takes about 40 to 45% less graphics card time than **Original**. See [DLSS 5](#dlss-5).
-- **Less video memory.** **Low-memory frame generation** saves up to about 2 GB, and **Unload the menu hangar** removes DCS's VR menu hangar while you fly. See [Flight helpers](#flight-helpers). On AMD graphics cards, the multi-threaded shadows and G-buffer use far less.
+- **Less video memory.** **Low-memory frame generation** saves up to about 2 GB. See [Flight helpers](#flight-helpers). On AMD graphics cards, the multi-threaded shadows and G-buffer use far less.
+- **Unload the menu hangar** removes DCS's VR menu hangar while you fly. See [Flight helpers](#flight-helpers).
 - **Fast head-turn compensation** reduces the black edges you see when you turn your head quickly. See [Fast head-turn compensation](#fast-head-turn-compensation).
-- **Focus area.** **Move focus with head angle** shifts a fixed focus area as you turn or tilt your head, and **From Pimax Play** also takes over the position you set there. See [Quad Views](#quad-views).
+- **Focus area.** **Move focus with head angle** shifts a fixed focus area as you turn or tilt your head, on a Quest 3, a Quest with Link and SteamVR headsets, and **From Pimax Play** also takes over the position you set there. See [Quad Views](#quad-views).
 - **The manual in the app.** The **?** next to a page's title opens it at the section about that page.
 
 ## New in 0.8.1
@@ -328,7 +329,7 @@ Changes at launch, undone when DCS exits. All off by default, and usable without
 - **Low-memory frame generation** trades GPU time for video memory; the picture stays the same. Frame generation holds fewer copies of the picture and copies each one once more before you see it. On an RTX 5090 at 5424 × 5356 pixels per eye and 90 Hz, that is about 2 GB less for about 3% of the GPU's time. A lower resolution saves and costs less; a slower card pays more GPU time. Turn it on when video memory is full and DCS stutters; with memory to spare, leave it off. It is for normal frame generation: the foveated kind already saves this memory. Applies at the next DCS start.
 - **Pause the desktop Tobii**: a Tobii Eye Tracker 5 or 4C on the desk can take hold of the headset's eye tracker, and the focus area then stops following your eyes. This stops the desk tracker's services while DCS runs and starts them again afterwards. Windows asks at launch.
 - **Smaller mirror window** runs the DCS window on the monitor at 1280×720. The picture in the headset stays the same.
-- **Unload the menu hangar** removes the hangar and aircraft of DCS's VR main menu from memory while you fly. They load again when the mission ends, so the menu may take a moment to show them. No DCS file is changed.
+- **Unload the menu hangar** removes the hangar and aircraft of DCS's VR main menu while you fly. They load again when the mission ends, so the menu may take a moment to show them. No DCS file is changed.
 - **Change the monitor mode** uses a smaller mode on your main monitor while DCS runs (1920×1080 at 60 Hz is a good start). Your own mode comes back when DCS exits or the PC restarts.
 
 ### Quad Views
@@ -351,7 +352,7 @@ Full detail in the focus area, less in the periphery. How much it saves depends 
 - **Focus width** and **Focus height** are shares of the view, as in Pimax Play's Quick mode: 25 is a quarter of the view.
 - **Focus resolution** above 100% adds detail and load. **Periphery resolution** lowers the load; the bundled Quad Views needs at least 16%.
 - **Vertical position** moves the focus area up or down. For cockpit gauges, try −10 to −20. **Horizontal position** moves a fixed focus area toward the nose (negative) or outward. For both, 0 is straight ahead and 100 is a quarter of the view.
-- **Move focus with head angle** (off, under **Advanced**), for a headset without eye tracking, with a fixed focus: the focus area shifts as you turn or tilt your head. **Gain** sets how far, **dead zone** how much head movement is ignored. Center the view in DCS while you look straight ahead, and again after you switch this on in flight.
+- **Move focus with head angle** (off, under **Advanced**), with **Meta Quest 3**, **Meta Quest (Link)** or **SteamVR headset**, the bundled Quad Views and a fixed focus: the focus area shifts as you turn or tilt your head. **Gain** sets how far, **dead zone** how much head movement is ignored. Center the view in DCS while you look straight ahead, and again after you switch this on in flight.
 - **Coverage preview** shows the focus area to scale. Compare the frame rate in the same scene as you change it.
 - If the focus area is unusually large, the app says so on Home and above **Coverage preview**. If you want it that large, choose **Keep this size**: the note comes back only if the area grows further.
 - With a Pimax Play **preset** (Performance, Balanced, Quality, Extreme) the bundled Quad Views draws the preset as Pimax does.
@@ -437,10 +438,10 @@ When the graphics card is still busy as the next frame comes in, that frame wait
 
 ### Fast head-turn compensation
 
-Reduces the black edges you see when you turn your head quickly. DCS renders each frame for where your head will be, and a soft edge covers the last 2 degrees on each side. Off by default.
+Reduces the black edges you see when you turn your head quickly. DCS renders each frame for where your head will be. Off by default.
 
+- With the bundled Quad Views, and frame generation either off or foveated, a soft edge also covers the last 2 degrees on each side. There is none on headsets whose software masks the edges of the view or does not accept a wider image.
 - You can turn it on or off in flight. When the tag says **Partly live**, the soft edge is added the next time DCS starts. If DCS started without both frame generation and the headset panel, the whole option waits for the next start.
-- On headsets whose software masks the edges of the view, or does not accept a wider image, there is no soft edge.
 
 ### DLSS
 
@@ -506,11 +507,11 @@ With Quad Views, DCS renders some lights differently inside and outside the focu
 - **Fix stars**: same size inside and outside the focus area.
 - **Fix sun glare**: no visible cut at the edge of the focus area.
 
-**Compare** beside a fix shows the same moment with it off and on. Drag the line to move between the two.
+**Compare**, beside the first two, shows the same moment with the fix off and on. Drag the line to move between the two.
 
 ![Compare: city lights with the fix off and on](screenshots/lights-compare.png)
 
-They work with the bundled Quad Views and with Pimax's own, also without Engine Optimizations, and can be switched while you fly.
+They work with the bundled Quad Views and with Pimax's own, where stars come much closer in size but do not match fully. They also work without Engine Optimizations, and can be switched while you fly.
 
 ### Night vision and glare
 
@@ -684,7 +685,8 @@ While DCS runs, settings marked **Live** change within about a second. **Change 
 | --- | --- | --- |
 | Engine Optimizations, when DCS started with them | each part, the key and its beeps | turning on Leave out tiny terrain triangles; the CPU optimizations |
 | Quad Views | sharpening, edge blending, periphery contrast, Periphery stability, the eye-tracking settings, Hide the focus edge, Move focus with head angle | the size, shape and resolution of the focus area, Soft focus edge |
-| Frame generation, NVIDIA | Generated frames, Motion resolution, Motion in both directions | everything else |
+| Frame generation, NVIDIA | Generated frames, Motion resolution | everything else |
+| Fast head-turn compensation | on or off, when DCS started with frame generation or the headset panel | the soft edge, when DCS started without it |
 | DLSS | DLSS improvements | another preset letter and auto exposure: the next mission. A preset on or off: the next launch |
 | DLSS 5 | Model, Intensity, Style and the corrections | the area, the working scale |
 | Color and vision | everything | turning on what follows your eyes, when DCS started without eye tracking for it |
@@ -692,7 +694,7 @@ While DCS runs, settings marked **Live** change within about a second. **Change 
 | Sound | everything else | turning it on or off when DCS's speaker setting changes with it, Head tracking between frames, an ear profile imported after the launch |
 | Headset panel | position, FPS counter, Video memory | its key |
 
-*Waits* means the next launch unless noted. If one change in a file has to wait, the others in that file wait with it. A switch also waits when it is the first or the last one to need a component, because components load when DCS starts. Changing DLSS 5, Motion resolution or Motion in both directions gives a short hitch in the headset. This is normal.
+*Waits* means the next launch unless noted. If one change in a file has to wait, the others in that file wait with it. A switch also waits when it is the first or the last one to need a component, because components load when DCS starts. Changing DLSS 5 or Motion resolution gives a short hitch in the headset. This is normal.
 
 ### The DCS launcher option
 
