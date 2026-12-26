@@ -14,7 +14,7 @@ namespace DcsVr.App;
 internal sealed class WebWindow : Window
 {
     internal const int MinimumWidth = 850, MinimumHeight = 620;
-    private readonly AppBrowser _browser = new() { Padding = new Thickness(4) };
+    private readonly AppBrowser _browser;
     private WebBridge? _bridge;
     public WebWindow()
     {
@@ -27,7 +27,7 @@ internal sealed class WebWindow : Window
         // with app-region. The 4 px frame around the browser keeps the resize edges, which the browser window would cover.
         Background = new SolidColorBrush(Color.FromRgb(17, 17, 17));
         WindowChrome.SetWindowChrome(this, new WindowChrome { CaptionHeight = 0, ResizeBorderThickness = new Thickness(5), GlassFrameThickness = new Thickness(0, 0, 0, 1), CornerRadius = new CornerRadius(0), UseAeroCaptionButtons = false });
-        Content = _browser;
+        Content = _browser = new(() => SayInstead("DCS Control's interface stopped working and could not be restarted.\n\nYour settings are saved. Close DCS Control and open it again.")) { Padding = new Thickness(4) };
         // Without a frame Windows would maximize the window past the screen edges and over the taskbar; the size is
         // limited to the monitor's work area instead, and the resize frame is not needed while maximized.
         SourceInitialized += (_, _) => HwndSource.FromHwnd(new WindowInteropHelper(this).Handle)?.AddHook(LimitMaximizedToWorkArea);
@@ -47,7 +47,7 @@ internal sealed class WebWindow : Window
             }
             catch (Exception e)
             {
-                Content = new TextBox { Text = "The web interface could not start.\n\n" + e.Message + "\n\nInstall Microsoft Edge WebView2 Evergreen Runtime, then reopen DCS Control.\nhttps://developer.microsoft.com/microsoft-edge/webview2/", IsReadOnly = true, TextWrapping = TextWrapping.Wrap, Foreground = Brushes.White, Background = Background, Margin = new Thickness(32) };
+                SayInstead("The web interface could not start.\n\n" + e.Message + "\n\nInstall Microsoft Edge WebView2 Evergreen Runtime, then reopen DCS Control.\nhttps://developer.microsoft.com/microsoft-edge/webview2/");
             }
         };
         StateChanged += async (_, _) => await _browser.Minimised(WindowState == WindowState.Minimized);
@@ -72,6 +72,13 @@ internal sealed class WebWindow : Window
         Closed += (_, _) => { _closed = true; ManualWindow.CloseOpen(); _browser.Close(); };
     }
 
+    /// <summary>A message in place of the page, with Windows' own title bar: the page draws the window's buttons.</summary>
+    private void SayInstead(string text)
+    {
+        WindowChrome.SetWindowChrome(this, null);
+        Content = new TextBox { Text = text, IsReadOnly = true, TextWrapping = TextWrapping.Wrap, Foreground = Brushes.White, Background = Background, Margin = new Thickness(32) };
+    }
+
     private bool _closeFlushing, _closed;
     /// <summary>Asks the page to save its pending edit and close (dcsUi.closeAfterFlush); a page that does not answer
     /// (a hang, a script error) still lets the window close after 2.5 s.</summary>
@@ -82,9 +89,10 @@ internal sealed class WebWindow : Window
         {
             // Minimised, the page is suspended (StateChanged) and would run nothing.
             if (core.IsSuspended) core.Resume();
-            asked = await core.ExecuteScriptAsync("window.dcsUi && window.dcsUi.closeAfterFlush ? (window.dcsUi.closeAfterFlush(), 1) : 0") == "1";
+            // A hung page, or one whose process ended, never answers the script either.
+            asked = await core.ExecuteScriptAsync("window.dcsUi && window.dcsUi.closeAfterFlush ? (window.dcsUi.closeAfterFlush(), 1) : 0").WaitAsync(TimeSpan.FromMilliseconds(2500)) == "1";
         }
-        catch (Exception e) when (e is InvalidOperationException or COMException) { /* Closing or recreating the browser. */ }
+        catch (Exception e) when (e is InvalidOperationException or COMException or TimeoutException) { /* Closing or recreating the browser. */ }
         // A page that took the request closes the window itself once its save has answered.
         if (asked) await Task.Delay(2500);
         if (_closed) return;

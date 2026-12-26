@@ -68,6 +68,17 @@ internal sealed partial class WebBridge
         catch (Exception e) when (e is JsonException or KeyNotFoundException or InvalidOperationException or IOException or UnauthorizedAccessException or NotSupportedException)
         { return JsonData.Serialize(new { id, ok = false, error = e.Message }); }
     }
+    /// <summary>The page ended: the last edit it told is saved now, as the page would have done a moment later, so the page
+    /// that comes back and the next start both have it. In turn with the commands: after an edit still waiting for one, never
+    /// in the middle of a guided setup's check. Not into the active preset: Undo changes, which is no preset's edit, is not
+    /// told apart here.</summary>
+    public async Task KeepDraft()
+    {
+        await _commands.WaitAsync();
+        try { if (_shownApplied) lock (_draftLock) if (!_stateFrozen) Drafts.Save(_profile, _dcs, _options); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { AppLog.Error("Draft", e); }
+        finally { _commands.Release(); }
+    }
     // The hidden WebView exercises both commands without opening a native dialog.
     // Its only file is inside the fixture. The page never supplies a path.
     private string? ProfileFile(bool save)
