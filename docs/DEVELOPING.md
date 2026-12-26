@@ -312,7 +312,8 @@ next to a page's title opens. `UI.manual` in `catalog.js` names the section of e
   - Every component stamp (Quad Views, OFXR, Cheeky, and DcsQvCull, written when its tests pass with the timing run)
     records its DLL's SHA-256. The release compares the copy it packages with the stamp and refuses a mismatch. A stamp
     from before 2026-12-13 has no hash, so it means "rebuild needed": run the component's build script. It re-stamps
-    without running anything else when nothing changed since its last test pass.
+    without running anything else when nothing changed since its last test pass. Cheeky's and Quad Views' tests take the
+    old pass and stamp away when they start, so a run that fails leaves neither.
   - The OFXR stamp lists the pacing tests that passed only on a retry (`retries none` or `<test>=<retries>`). Any retry,
     or a pass from before the list existed (`retries unknown`), stops the build. The fix is to run
     `scripts/build-ofxr-djules75.ps1` with `DCSC_FORCE_TESTS=1` on a quiet PC. `-AcceptOfxrRetries "<why>"` builds

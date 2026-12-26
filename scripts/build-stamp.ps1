@@ -50,6 +50,8 @@ function Get-BuildInputsFingerprint([string]$Name) {
     return [Convert]::ToHexString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes(($lines -join "`n"))))
 }
 function Get-BuildStampPath([string]$Name) { Join-Path (Split-Path -Parent $PSScriptRoot) "artifacts/build-stamps/$Name.txt" }
+# When a component's tests start: an older stamp must not vouch for a DLL whose tests have failed since.
+function Clear-BuildStamp([string]$Name) { Remove-Item -LiteralPath (Get-BuildStampPath $Name) -Force -ErrorAction SilentlyContinue }
 # A stamp is the inputs' fingerprint on its first line. A LOCAL-ONLY stamp also has a line, "local-only <date> <why>":
 # the component was built from these inputs but did not pass everything a release asks (a pacing test that failed, tests
 # skipped while a game was running). It is the marked form of what was otherwise done by editing the stamp by hand:
