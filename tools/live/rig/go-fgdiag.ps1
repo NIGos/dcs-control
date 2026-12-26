@@ -185,7 +185,7 @@ $dis = @(Get-Disturbers); if ($dis.Count -and $Background) { N "$($dis -join ', 
 if ($Background -and (Test-PimaxSeen)) { N 'Pimax Play is open on the pilot''s desktop: it can put itself in front when the headset wakes. Close it; the round opens its own, unseen'; exit 3 }
 $t0 = Get-Date
 while ($true) {
-  $busyProcs = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -in $names -or $_.ProcessName -like 'xrfg*' } | ForEach-Object ProcessName | Sort-Object -Unique)
+  $busyProcs = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -in $names -or $_.ProcessName -like 'xrfg*' } | Where-Object { $was = $_.CPU; Start-Sleep -Milliseconds 400; $_.Refresh(); -not $_.HasExited -and $_.CPU -gt $was } | ForEach-Object ProcessName | Sort-Object -Unique)
   $held = -not $Nested -and (Test-Path -LiteralPath $Lock); $screen = -not $Background -and [bool](Get-Process LogonUI -ErrorAction SilentlyContinue)
   if (-not $busyProcs -and -not $held -and -not $screen) { break }
   if (((Get-Date) - $t0).TotalSeconds -ge $WaitSec) {

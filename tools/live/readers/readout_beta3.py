@@ -108,12 +108,17 @@ def compare(c):
         if a is None or b is None or a.shape != o.shape or b.shape != o.shape:
             return 'OPEN', 'the pictures differ in size', []
         on = (a + b) / 2
-        eyes.append(dict(key=list(key), change=float(np.abs(on - o).mean()), drift=float(np.abs(a - b).mean()), ratio=float(on.mean() / max(1e-6, o.mean())), light=float(min(a.mean(), b.mean(), o.mean()))))
+        eyes.append(dict(key=list(key), change=float(np.abs(on - o).mean()), drift=float(np.abs(a - b).mean()), ratio=float(on.mean() / max(1e-6, o.mean())), light=float(min(a.mean(), b.mean(), o.mean())),
+                         moved=float(abs(on.mean() - o.mean())), wobble=float(abs(a.mean() - b.mean()))))
+    # With Quad Views DLSS 5 works on the focus layer (the last one) only: the periphery is judged for blackness alone.
+    everything, last = eyes, max(e['key'][0] for e in eyes) if isinstance(eyes[0]['key'][0], int) else None
+    eyes = [e for e in eyes if last is None or e['key'][0] == last]
     r = [e['ratio'] for e in eyes]
     why = []
-    if min(e['light'] for e in eyes) < 1e-4:
+    if min(e['light'] for e in everything) < 1e-4:
         why.append('a black picture')
-    if any(e['change'] < 3 * e['drift'] for e in eyes):
+    # Clouds move between the shots: a shift of the mean light over 3 x that of the two 'on' shots counts too.
+    if any(e['change'] < 3 * e['drift'] and e['moved'] < 3 * e['wobble'] for e in eyes):
         why.append('the switch changes less than 3 x the drift')
     if min(r) < 0.5 or max(r) > 2:
         why.append('mean light on / off %.2f to %.2f' % (min(r), max(r)))

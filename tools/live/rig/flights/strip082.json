@@ -1,0 +1,1 @@
+{ "file": "ofxr\\ofxr_bridge.ini", "section": "ofxr", "off": { "edge_lead": "0", "edge_rim": "0" }, "on": { "edge_lead": "1", "edge_rim": "2" }, "profile": { "headTurnCompensation": true }, "in": "*XRFrameBridge*.dll", "text": "edge_rim" }

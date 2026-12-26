@@ -1,0 +1,17 @@
+{
+ "how": "2026-12-26, written before the flight. [D3D] EmptyItemSkipCascade alone, off against on, everything else as a user of 0.8.2 has it (rule net, defaults shipped: fly-r12-levers.ps1, readout_levers.py). Its GO of 12-24 (round 20261224-0430) is the engine's own split on the render thread, 0.162 ms parked [0.138, 0.186]; this asks for the frame time: GO = the frame interval's one-sided 95 % upper bound below 0 and the slow end not proven worse. warmSec 75: a list made while the key was off has no cascade part and is made again. ComputeCull 0 in both arms: under its floor in this scene anyway. Three rounds of off on on off = 6 pairs. A saving of 0.16 ms is settled when the pairs scatter by less than about 0.19 ms (seen: 0.05 to 0.15); OPEN is likely when they scatter more, and says how many pairs it would take. The app switches it on only after a GO here.",
+ "rule": "net",
+ "defaults": "shipped",
+ "levers": [
+  {
+   "name": "cascade",
+   "scene": "heavy",
+   "off": { "D3D/EmptyItemSkipCascade": "0" },
+   "on": { "D3D/EmptyItemSkipCascade": "1" },
+   "minutes": 8,
+   "warmSec": 75,
+   "judge": "interval",
+   "start": { "D3D/EmptyItemSkipCascade": "0", "D3D/EmptyItemSkip": "1", "D3D/ComputeCull": "0" }
+  }
+ ]
+}
