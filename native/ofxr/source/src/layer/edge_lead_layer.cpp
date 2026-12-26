@@ -277,9 +277,9 @@ private:
         const std::int64_t clock = clock_.load(std::memory_order_relaxed);
         return clock != 0 ? nanoseconds(ticks) + clock : 0;
     }
-    // Without the extension: the hand-over of a picture counts as the display time the runtime named for it. That is a little early,
-    // never late: a time already past would make the runtime's answer for a later one look like a prediction. The difference of
-    // the two clocks is a constant, so a slow mean takes the jitter out.
+    // Without the extension: a picture's hand-over counts as the display time the runtime named for it. This clock runs a little
+    // ahead of the runtime's, never behind: from a "now" already past, the runtime's answer for a later time would look like a
+    // prediction. The difference of the two is a constant, so a slow mean takes the jitter out.
     void follow_clock(const HandOver& picture) noexcept {
         if (g_next.to_time.load(std::memory_order_relaxed) != nullptr || picture.shown <= 0) {
             return;
