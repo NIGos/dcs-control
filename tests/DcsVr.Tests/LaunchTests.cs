@@ -275,6 +275,23 @@ static class LaunchTests
             var loaded = DeploymentPlanner.RegisteredLayersLoaded(gaze with { FrameGen = FrameGeneration.Nvidia }, crowded);
             Require(loaded.Contains(HandTrackingLayer.LayerName) && loaded.Contains("XR_APILAYER_MBUCCHIA_eye_trackers") && DeploymentPlanner.RegisteredLayersLoaded(color, crowded).Count == 0,
                 "the cheap check decides as Build: " + string.Join(",", loaded));
+            // The VR add-ons page and Checks say what Build does: Ultraleap moves below the pilot's own Quad Views only when a
+            // layer of ours loads, and OpenXR Toolkit does not work with any Quad Views DCS gets.
+            var crowdedService = new ControlService(Path.Combine(root, "own-qv-chain/pages-distribution"), Path.Combine(root, "own-qv-chain/pages-state"));
+            var toolkit = new LayerFact("HKLM", Make("own-qv-chain/toolkit/toolkit.json", "{\"file_format_version\":\"1.0.0\",\"api_layer\":{\"name\":\"XR_APILAYER_MBUCCHIA_toolkit\",\"library_path\":\"toolkit.dll\",\"api_version\":\"1.0\",\"implementation_version\":\"1\",\"description\":\"fixture\",\"disable_environment\":\"DISABLE_XR_APILAYER_MBUCCHIA_toolkit\"}}"), true, OtherLayers.ToolkitLayer, null, true);
+            var withToolkit = crowded with { Layers = [.. crowded.Layers, toolkit] };
+            string Note(VrProfile p, InventorySnapshot inv, string layer) => OtherLayers.AddOns(p, inv).Single(l => l.Name == layer).Note;
+            ReadinessCheck[] PageChecks(VrProfile p, InventorySnapshot inv) => [.. Readiness.Check(p, inv, crowdedService).Checks];
+            foreach (var (name, p, moved, quads) in new[] { ("frame generation", pilot with { FrameGen = FrameGeneration.Nvidia }, true, true), ("none of our layers", color, false, true),
+                ("Foveated SR turns it off", pilot with { FoveatedDlss = true }, false, false), ("Optimizations only", pilot with { FrameGen = FrameGeneration.Nvidia, Desktop = true }, false, false) })
+            {
+                Require(Note(p, withToolkit, HandTrackingLayer.LayerName) == (moved ? "Loaded below Quad Views, so DCS keeps its quad views." : "Loads as in other games."), $"{name}: Ultraleap: {Note(p, withToolkit, HandTrackingLayer.LayerName)}");
+                Require(Note(p, withToolkit, OtherLayers.ToolkitLayer).StartsWith(quads ? "Does not work with Quad Views." : "Can clash with these add-ons.", StringComparison.Ordinal), $"{name}: OpenXR Toolkit: {Note(p, withToolkit, OtherLayers.ToolkitLayer)}");
+                var said = PageChecks(p, withToolkit);
+                Require(said.Any(c => c.Id == "hand-tracking") == moved, $"{name}: Checks, Ultraleap");
+                Require(p.Desktop ? !said.Any(c => c.Id == "layer-openxr-toolkit") : said.Single(c => c.Id == "layer-openxr-toolkit").Detail.Contains("does not work with Quad Views") == quads, $"{name}: Checks, OpenXR Toolkit");
+            }
+            Require(Note(color, withToolkit with { Layers = [toolkit] }, OtherLayers.ToolkitLayer).StartsWith("Can clash", StringComparison.Ordinal), "no Quad Views at all: as before");
 
             // Stereo DLSS 5 / Foveated Super Resolution (Cheeky) needs stereo: the old rule, the pilot's own Quad Views is off.
             var stereo = pilot with { FoveatedDlss = true };
