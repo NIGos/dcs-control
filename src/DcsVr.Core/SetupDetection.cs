@@ -41,7 +41,7 @@ public sealed record DetectionSources
     }
     public string PimaxPlaySettings { get; init; } = PimaxFovea.SettingsPath;
     public IReadOnlyList<string> NeuralRuntimeFolders { get; init; } = [
-        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads"),
+        SystemPaths.Downloads(),
         Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),
         Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory)];
     /// <summary>The app's saved DLSS 5 runtime copy: used when present, and a signed runtime found on this PC is saved

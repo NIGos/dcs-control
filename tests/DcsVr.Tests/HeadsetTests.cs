@@ -471,6 +471,14 @@ static class HeadsetTests
             Require(kept.Profile.Gaze == GazeMode.Fixed && kept.Detected.All(d => d.Field != "gaze") && kept.Notes.Any(n => n.StartsWith("Focus movement stays Fixed.", StringComparison.Ordinal)), "Fixed stays: " + kept.Profile.Gaze);
             Require(SetupDetection.Detect(p, inventory, sources).Profile.Gaze == GazeMode.EyeTracked, "Eye tracked stays too");
         });
+        Test("The DLSS 5 file is looked for in the Downloads folder Windows names, also when it was moved", () =>
+        {
+            // The registry's own entry, as Explorer's Location page writes it (%USERPROFILE%\Downloads unless moved).
+            using var folders = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders");
+            var named = folders?.GetValue("{374DE290-123F-4565-9164-39C4925E467B}") as string ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads");
+            Require(new DetectionSources().NeuralRuntimeFolders[0].Equals(named, StringComparison.OrdinalIgnoreCase), "Downloads");
+            Require(SystemPaths.SavedGames().Length > 3 && Path.IsPathRooted(SystemPaths.SavedGames()), "Saved Games is still found");
+        });
         Test("Setup detection never infers the Pimax route from Pimax Play alone", () =>
         {
             // Pimax Play also runs underneath Sboys, so it is not evidence of the route.
