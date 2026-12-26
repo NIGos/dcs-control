@@ -1460,6 +1460,7 @@ namespace openxr_api_layer {
                     std::unique_lock lock(m_swapchainsMutex);
                     Swapchain newEntry{};
                     newEntry.createInfo = *createInfo;
+                    newEntry.createInfo.next = nullptr;  // the application's, gone after this call
                     m_swapchains.insert_or_assign(*swapchain, std::move(newEntry));
                 }
                 dcsvrNoteSwapchain(*swapchain, *createInfo);
@@ -1980,6 +1981,8 @@ namespace openxr_api_layer {
                                 if (!dcsvrTwoLayers && swapchainForStereoView.fullFovSwapchain[viewIndex] == XR_NULL_HANDLE) {
                                     XrSwapchainCreateInfo createInfo = swapchainForStereoView.createInfo;
                                     createInfo.arraySize = 1;
+                                    createInfo.mipCount = 1;
+                                    createInfo.sampleCount = 1;
                                     createInfo.width = m_fullFovResolution.width;
                                     createInfo.height = m_fullFovResolution.height;
                                     TraceLoggingWrite(g_traceProvider,
@@ -4353,6 +4356,8 @@ namespace openxr_api_layer {
                     // The periphery: the application's format and flags, as the composed image had.
                     XrSwapchainCreateInfo peripheryInfo = stereoEntry[eye]->createInfo;
                     peripheryInfo.arraySize = array ? 2 : 1;
+                    peripheryInfo.mipCount = 1;
+                    peripheryInfo.sampleCount = 1;
                     peripheryInfo.width = (uint32_t)std::max(stereoView.subImage.imageRect.extent.width, 0);
                     peripheryInfo.height = (uint32_t)std::max(stereoView.subImage.imageRect.extent.height, 0);
                     ready = dcsvrTwoLayerEnsure(session, stereoEntry[eye]->dcsvrPeripheryOut[eye], peripheryInfo,
