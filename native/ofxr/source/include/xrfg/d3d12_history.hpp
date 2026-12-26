@@ -126,6 +126,9 @@ public:
     // Acquires exclusive read access to a committed history slot. The returned
     // COM objects are AddRef'd. The consumer must either retire the lease with
     // its GPU-completion fence or cancel it before submitting any GPU access.
+    // While the slot's last read is still on the GPU a copying history refuses
+    // (ERROR_BUSY); in place the read is given: the consumer's wait for the
+    // producer fence puts it behind that one.
     [[nodiscard]] HRESULT acquire_consumer(
         const D3D12HistoryCaptureTicket& ticket,
         D3D12HistoryConsumerLease* lease,
@@ -135,7 +138,8 @@ public:
     // DCS Control (0264): whether acquire_consumer would refuse this ticket only
     // because its slot's last read is still on the GPU: S_FALSE, with that
     // read's fence (AddRef'd) and value. S_OK: not for that reason (`fence`
-    // null). Changes nothing; the slot is cleared by acquire_consumer alone.
+    // null), never for it in place. Changes nothing; the slot is cleared by
+    // acquire_consumer alone.
     [[nodiscard]] HRESULT pending_consumer(
         const D3D12HistoryCaptureTicket& ticket,
         ID3D12Fence** fence,

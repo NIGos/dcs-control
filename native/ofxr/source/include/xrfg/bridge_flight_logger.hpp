@@ -1114,6 +1114,8 @@ enum class BridgeFlightOperation : std::uint32_t {
     // frame's wait bound in us in bits 32-47 (one bound for all the frame's
     // swapchains); c= the fence distance (submissions
     // the GPU was short of the value that check waits for) when first seen.
+    //   Check 5 only of a history that copies (a D3D12 application's, or
+    //   where a swapchain cannot be read in place).
     //   result=1, refused: the pair is given up (dur_us= how long the bounded
     //     wait ran before it was, 0 without one).
     //   result=2, the bounded wait kept it: the fence came within the bound
@@ -1125,6 +1127,10 @@ enum class BridgeFlightOperation : std::uint32_t {
     //     wait a bound that large would have needed. One at a time per
     //     session; a pending one is given up for a new refusal when its fence
     //     changed or it is a second old; none when the fence never comes.
+    //   result=4, not refused, with logging only: of one swapchain's history
+    //     read in place, a= the reads queued while the texture's last read was
+    //     still on the GPU (the GPU orders them), b= all its reads, c= the
+    //     window in ms. The first at once, then every 10 s with any.
     synthesis_busy,
     // DCS Control (0156): the GPU time of the layer's copies, with
     // `[diagnostics] copy_timers=1` (a developer key; the app never writes

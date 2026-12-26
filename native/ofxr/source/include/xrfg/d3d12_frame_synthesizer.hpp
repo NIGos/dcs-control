@@ -55,7 +55,24 @@ struct D3D12ReprojectionView {
     // (set_visibility_mask); the sentinel draws the whole rectangle.
     std::uint32_t mask_view{
         std::numeric_limits<std::uint32_t>::max()};
+    // One projection layer of four views, not composed to two (a headset
+    // runtime's own quad views: two wide images, then their two focus images):
+    // the eye the view belongs to, and whether it is a focus image, which has
+    // no mask_view. The sentinel: not such a layer.
+    std::uint32_t bare_eye{
+        std::numeric_limits<std::uint32_t>::max()};
+    bool bare_focus{};
 };
+
+// Marks `view` as view `index` of a layer of `count` views (OpenXR's order:
+// left, right, left focus, right focus).
+constexpr void mark_bare_view(
+    D3D12ReprojectionView& view, std::size_t index, std::size_t count) noexcept {
+    if (count == 4 && index < 4) {
+        view.bare_eye = static_cast<std::uint32_t>(index & 1U);
+        view.bare_focus = index >= 2;
+    }
+}
 
 struct D3D12FrameSynthesisTicket {
     std::uint64_t previous_serial{};

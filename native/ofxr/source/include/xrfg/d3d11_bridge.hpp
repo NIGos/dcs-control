@@ -220,6 +220,8 @@ public:
     // image fail as a busy copy list would (ERROR_TIMEOUT), after their
     // hand-over.
     void test_fail_next_copies(std::uint32_t count) noexcept;
+    // Tests only: how often before_write queued a wait on the application's context.
+    [[nodiscard]] std::uint64_t context_waits() const noexcept;
 
 private:
     struct Impl;

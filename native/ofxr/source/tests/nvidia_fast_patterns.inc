@@ -1322,6 +1322,60 @@ void test_focus_edge_band(D3D12WarpFixture& fixture,
     require(band_with <= band_without + 1.0e-9, "focus band: the moving edge is composed further from the frames");
 }
 
+// Bare views (D3D12ReprojectionView::bare_eye) of the two eyes in the order right, left: their cockpit masks and depth
+// are those of their own eyes, whatever slice they lie on, on wide and focus images alike; and no focus edge is
+// looked for inside them.
+void test_bare_views(D3D12WarpFixture& fixture,
+    xrfg::D3D12OpticalFlowBackend backend = xrfg::D3D12OpticalFlowBackend::fidelity_fx) {
+    constexpr UINT width = 320, height = 240, divisor = 2;
+    const auto cameras = cockpit_depth_cameras(0.0F, 0.0F, 0.3F * 2.0F / 90.0F);
+    const std::array<CockpitDepthScene, 2> scenes{
+        cockpit_depth_scene(width, height, cameras[0]), cockpit_depth_scene(width, height, cameras[1])};
+    const std::array<StereoPattern, 2> images{
+        StereoPattern{scenes[0].image[1], scenes[0].image[0]}, StereoPattern{scenes[1].image[1], scenes[1].image[0]}};
+    auto counters = std::make_shared<xrfg::CockpitMaskPairCounters>();
+    // `swapped`: the frames name the eyes by the slices they lie on here.
+    const auto run = [&](bool depth, bool swapped, std::optional<bool> marked_focus) {
+        std::array<std::shared_ptr<xrfg::D3D12CockpitMaskFrame>, 2> frames;
+        std::array<ReprojectionViews, 2> views;
+        for (std::size_t which = 0; which < frames.size(); ++which) {
+            frames[which] = make_cockpit_depth_frame(
+                fixture, width, height, scenes[which], divisor, cameras[which], depth, counters);
+            for (UINT eye = 0; eye < kEyeCount; ++eye) {
+                const float inset = 0.02F * static_cast<float>(which);
+                frames[which]->focus[eye].valid = true;
+                frames[which]->focus[eye].fov_tan = {-0.1F + inset, 0.1F + inset, 0.1F, -0.1F};
+            }
+            if (swapped) {
+                std::swap(frames[which]->views[0], frames[which]->views[1]);
+                std::swap(frames[which]->depth_views[0], frames[which]->depth_views[1]);
+            }
+            views[which] = {cameras[which][1], cameras[which][0]};
+            for (std::size_t slice = 0; slice < views[which].size() && marked_focus; ++slice) {
+                xrfg::mark_bare_view(views[which][slice], (*marked_focus ? 3U : 1U) - slice, 4);
+            }
+        }
+        xrfg::D3D12NvidiaOpticalFlowOptions options{};
+        options.cockpit_depth = depth;
+        return synthesize_nvidia_pair(
+            fixture, images[0], images[1], width, height, options, frames, backend, true, &views[0], &views[1]);
+    };
+    for (const bool depth : {false, true}) {
+        const StereoPattern expected = run(depth, true, std::nullopt);
+        require(run(depth, false, std::nullopt) != expected, "bare views: the eyes' masks are alike, this proves nothing");
+        require(counters->focus_band_eyes.load() != 0, "bare views: no focus edge to look for");
+        counters->focus_band_eyes = 0;
+        for (const bool focus : {false, true}) {
+            require(run(depth, false, focus) == expected,
+                depth ? "bare views: a view reads the other eye's cockpit depth"
+                      : "bare views: a view reads the other eye's cockpit mask");
+        }
+        require(counters->focus_band_eyes.load() == 0, "bare views: a focus edge is looked for inside a bare image");
+    }
+    std::cout << "bare views (" << (backend == xrfg::D3D12OpticalFlowBackend::nvidia ? "NVIDIA" : "FidelityFX")
+              << "): each its own eye's cockpit mask and depth, no focus edge inside\n";
+}
+
 // The moving-edge region: where the foreground covers a pixel at some of the
 // three instants but not all, and where the background seen halfway is hidden
 // behind the foreground in either capture; grown by 4 px for the filtering

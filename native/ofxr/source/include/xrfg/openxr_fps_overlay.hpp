@@ -15,6 +15,9 @@
 
 namespace xrfg {
 
+// Tests only: stands for the keyboard, with the game in front (null: the real ones).
+void set_overlay_keys_for_tests(bool (*down)(const DiagnosticHotkey& key)) noexcept;
+
 // Owns only its VIEW space and small color swapchain. Never modifies a game
 // image, temporal history, game space, optical-flow job, or frame schedule.
 class OpenXrFpsOverlay final {
@@ -32,7 +35,8 @@ public:
     // presenter). Runs `call` inside it when it can be taken at once and
     // returns true; returns false without running it otherwise. Each image
     // upload (acquire, wait, copy, release) goes through it; one that cannot
-    // is skipped until the next refresh. None set: uploads run ungated.
+    // is tried again on the application's next frame. None set: uploads run
+    // ungated.
     using RuntimeGate = std::function<bool(const std::function<void()>& call)>;
     void set_runtime_gate(RuntimeGate gate) noexcept;
     // DCS Control (0149): where each refresh takes the ini's position,
@@ -60,7 +64,7 @@ public:
     // Whether the diagnostic panel is currently toggled on (session only).
     [[nodiscard]] bool diagnostic_visible() const noexcept;
     // Called on the application's end-frame thread, not the presenter thread.
-    // Uploads at most 4 Hz; no explicit GPU fence wait, image-wait timeout zero.
+    // Draws at most 4 Hz; no explicit GPU fence wait, image-wait timeout zero.
     void application_frame(const XrFrameEndInfo* info) noexcept;
     // `new_content` is false for a repeat - the presenter handing the runtime
     // a frame it already submitted, to keep the cadence when the application

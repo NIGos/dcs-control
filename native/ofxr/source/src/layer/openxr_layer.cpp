@@ -18719,6 +18719,8 @@ build_reprojection_views(
         destination.mask_view = reference.view_index < 2
             ? static_cast<std::uint32_t>(reference.view_index)
             : std::numeric_limits<std::uint32_t>::max();
+        xrfg::mark_bare_view(destination, reference.view_index,
+            snapshot.layers[reference.projection_index].views.size());
     }
     return output;
 }
@@ -19680,9 +19682,9 @@ void fetch_output_fence(
         }
         // DCS Control (0255): the checks of the submission this frame makes.
         // DCS Control (0264): behind them, as in the submission, the last read
-        // of the history slot it reads from, with that read's own fence
-        // (busy_source_fence, null for the other checks). Asked only for a
-        // frame one of the three wait keys gives a bound.
+        // of the history slot it reads from (a history that copies only), with
+        // that read's own fence (busy_source_fence, null for the other checks).
+        // Asked only for a frame one of the three wait keys gives a bound.
         Microsoft::WRL::ComPtr<ID3D12Fence> busy_source_fence;
         const auto ask_busy = [&]() noexcept {
             busy_source_fence.Reset();
