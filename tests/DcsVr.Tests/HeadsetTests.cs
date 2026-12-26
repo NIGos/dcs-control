@@ -700,6 +700,19 @@ static class HeadsetTests
                 Require(kept.Profile is { Desktop: true, Runtime: RuntimeKind.Pimax, SteamVrHeadset: false, MetaLink: false } && kept.Notes.Any(n => n.Contains("Optimizations only stays selected") && n.Contains(name)), "Optimizations only stays: " + name);
             }
         });
+        Test("SteamVR installed while the app is open: its refresh rate is read without a restart", () =>
+        {
+            var settings = HeadsetRefresh.SteamVrSettings; var openVr = DetectionSources.OpenVrFolder;
+            try
+            {
+                DetectionSources.OpenVrFolder = Path.Combine(root, "openvr-later"); HeadsetRefresh.SteamVrSettings = null;
+                Require(HeadsetRefresh.Detect(RuntimeKind.SboysSteamVr) is null, "no SteamVR yet");
+                var file = Make("openvr-steam/config/steamvr.vrsettings", "{\"steamvr\":{\"preferredRefreshRate\":120}}");
+                Make("openvr-later/openvrpaths.vrpath", JsonData.Serialize(new { config = new[] { Path.GetDirectoryName(file) } }));
+                Require(HeadsetRefresh.Detect(RuntimeKind.SboysSteamVr)?.Hz == 120, "read where SteamVR now says: " + HeadsetRefresh.SteamVrSettings);
+            }
+            finally { DetectionSources.OpenVrFolder = openVr; HeadsetRefresh.SteamVrSettings = settings; }
+        });
         Test("SteamVR route is found even when its HMD line is older than the log tail", () =>
         {
             var log = Path.Combine(root, "long-vrserver.txt");

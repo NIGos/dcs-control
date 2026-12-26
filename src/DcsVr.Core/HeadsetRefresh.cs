@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.Text.RegularExpressions;
 
@@ -19,8 +20,9 @@ public static partial class HeadsetRefresh
     public static string PimaxRuntimeFolder { get; set; } = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Pimax", "runtime");
     /// <summary>The local time the log's last lines are compared with; replaceable for tests.</summary>
     public static Func<DateTime> Clock { get; set; } = () => DateTime.Now;
-    /// <summary>SteamVR's settings; replaceable for tests.</summary>
-    public static string SteamVrSettings { get; set; } = new DetectionSources().SteamVrSettings;
+    /// <summary>SteamVR's settings, looked up at each read: SteamVR may be installed or first started while the app is open.
+    /// Replaceable for tests; null looks it up again.</summary>
+    [AllowNull] public static string SteamVrSettings { get => field ?? DetectionSources.OpenVrSettings(); set; }
 
     private sealed record Cached(string Key, HeadsetRefreshFact? Fact, long At);
     // Read by the interface, the checks and the launch at once: one immutable entry, swapped whole.

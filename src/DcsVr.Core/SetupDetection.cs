@@ -22,12 +22,15 @@ public sealed record SetupDetectionResult(VrProfile Profile, IReadOnlyList<Detec
 public sealed record DetectionSources
 {
     public string SteamVrServerLog { get; init; } = Path.Combine(OpenVrPath("log"), "vrserver.txt");
-    public string SteamVrSettings { get; init; } = Path.Combine(OpenVrPath("config"), "steamvr.vrsettings");
+    public string SteamVrSettings { get; init; } = OpenVrSettings();
+    internal static string OpenVrSettings() => Path.Combine(OpenVrPath("config"), "steamvr.vrsettings");
+    /// <summary>Where openvrpaths.vrpath is; replaceable for tests.</summary>
+    internal static string OpenVrFolder { get; set; } = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "openvr");
 
     /// <summary>SteamVR's log and config folders as registered in openvrpaths.vrpath; %LOCALAPPDATA%\openvr otherwise.</summary>
     private static string OpenVrPath(string kind)
     {
-        var fallback = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "openvr");
+        var fallback = OpenVrFolder;
         try
         {
             using var document = JsonDocument.Parse(File.ReadAllText(Path.Combine(fallback, "openvrpaths.vrpath")));
