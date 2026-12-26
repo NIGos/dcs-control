@@ -10850,7 +10850,8 @@ struct D3D12FrameSynthesizer::Impl {
         // third is the current output, composed after it on its own).
         const bool triple_pass = synthetic_output_count() >= 2U && triple_pipeline != nullptr;
         if (triple_pass) {
-            synthesis->SetPipelineState(with_extras(triple_pipeline)); // DCS Control (0123)
+            ID3D12PipelineState* const bound = with_extras(triple_pipeline); // DCS Control (0123)
+            synthesis->SetPipelineState(bound);
             const UINT first_rtvs[2] = {
                 synthetic_output_first_rtv(0, synthetic_destination_index),
                 synthetic_output_first_rtv(1, synthetic_destination_index)};
@@ -10907,7 +10908,7 @@ struct D3D12FrameSynthesizer::Impl {
                     }
                     // The cursor and the marker are per synthetic.
                     synthesis->OMSetRenderTargets(1, &rtvs[output], FALSE, nullptr);
-                    draw_cursor_region(synthesis, slot, triple_pipeline); // 0010
+                    draw_cursor_region(synthesis, slot, bound); // 0010
                     clear_synthetic_marker(synthesis, rtvs[output], target_views[view_index],
                         static_cast<UINT>(image_description.Width), image_description.Height, debug_marker);
                 }
