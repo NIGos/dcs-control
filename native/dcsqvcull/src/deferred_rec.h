@@ -557,7 +557,7 @@ struct CbConfig {
   UINT maxBucket = 4096;         // kDiscard: largest bucket
   UINT perBucket = 8;            // kDiscard: buffers per bucket (<= 32)
   // kUpdatePlain: 512-byte DEFAULT buffers created at Init (the pool's Start, off the frame) for the stock all workers
-  // share (plain_buffers.h): this many per worker, 8192 with both recorders. The busiest 10 s of GitHub #92's flight
+  // share (plain_buffers.h): this many per worker, up to 8192 with both recorders. The busiest 10 s of GitHub #92's flight
   // had 6843 draws a frame.
   UINT plainReserve = 256;
 };
