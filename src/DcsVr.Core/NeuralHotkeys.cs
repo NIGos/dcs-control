@@ -237,6 +237,9 @@ public static class NeuralHotkeys
     /// or in <paramref name="defaults"/>): it still works, but DCS reacts to it as well.</summary>
     public static bool IsDcsDefault(Hotkey key, IReadOnlySet<string>? defaults = null) => !key.IsOff && (defaults ?? DcsDefaultsForCurrentLayout()).Contains(key.Code);
 
+    /// <summary>AltGr works both keys at once: the same key, one with Alt and one with Ctrl and Alt (dcsvr_keys.h, Match).</summary>
+    public static bool AltGrWorksBoth(Hotkey a, Hotkey b) => !a.IsOff && a.VirtualKey == b.VirtualKey && (a.Modifiers ^ b.Modifiers) == 1 && (a.Modifiers & 2) != 0;
+
     /// <summary>Same key and modifiers, whatever the spelling (legacy label or code).</summary>
     public static bool Same(string? a, string? b) => (TryParse(a, out var x) && TryParse(b, out var y) && x == y)
         || (TryParseJoystick(a, out var p) && TryParseJoystick(b, out var q) && p == q);

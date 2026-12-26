@@ -26,6 +26,8 @@ function heldModifiers(e, held) {
   const graph = e.getModifierState('AltGraph'), ctrl = (e.ctrlKey || graph) && !altGrHeld(e, held);
   return (ctrl ? 1 : 0) | (e.altKey || graph ? 2 : 0) | (e.shiftKey ? 4 : 0);
 }
+/** AltGr works both keys at once: the same key, one with Alt and one with Ctrl and Alt (NeuralHotkeys.AltGrWorksBoth). */
+const altGrWorksBoth = (a, b) => Boolean(a?.[0] && b && a[0] === b[0] && (a[1] ^ b[1]) === 1 && (a[1] & 2));
 // </uses-rules>
 const keyName = vk => vk >= 0x70 && vk <= 0x87 ? 'F'+(vk-0x6F) : (vk >= 48 && vk <= 57) || (vk >= 65 && vk <= 90) ? String.fromCharCode(vk) : vk >= 96 && vk <= 105 ? 'Num '+(vk-96) : KEY_NAMES[vk] || 'Key '+vk;
 const modifierNames = mods => [mods & 1 ? 'Ctrl' : null, mods & 2 ? 'Alt' : null, mods & 4 ? 'Shift' : null].filter(Boolean);
@@ -66,13 +68,15 @@ HOTKEYS.diagnosticOverlayKey.joystick = true;
 /** Ctrl+Alt+F8 to F12 and Ctrl+Alt+Page Up/Down, with or without Shift, belong to the engine optimizations module itself. */
 const engineReserved = ([vk,mods]) => (mods & 3) === 3 && ((vk >= 0x77 && vk <= 0x7B) || vk === 33 || vk === 34);
 const isDcsDefault = k => Boolean(k && k[0] && state?.dcsDefaultKeys?.includes(keyCode(k)));
-/** The recorded key, and a note when DCS binds it by default (it still works; DCS reacts too). */
+/** The recorded key, and a note when DCS binds it by default (it still works; DCS reacts too) or AltGr works another key with it. */
 function showHotkey(f, message, kind) {
   if (!f.input.classList.contains('capturing')) f.input.innerHTML = `<kbd>${escape(hotkeyText(f.input.value || null, HOTKEYS[f.path].fallback))}</kbd>`;
   const joy = parseJoy(f.input.value), k = parseKey(f.input.value), note = $('keynote-'+f.path), fallback = parseKey(HOTKEYS[f.path].fallback), reset = $('default-'+f.path);
   // Default shows only while the key differs from its default (an earlier version's spelling of the same key does not).
   if (reset) { reset.hidden = (!k && !joy) || (k && keyCode(k) === keyCode(fallback)) || f.input.classList.contains('capturing'); reset.disabled = f.input.disabled; reset.title = 'Back to '+keyLabel(fallback); }
   if (!message && isDcsDefault(k)) { message = `DCS also uses ${keyLabel(k)} by default.`; kind = 'warn'; }
+  const both = !message && HOTKEYS[f.path].others.find(o => HOTKEYS[o].used(profile) && altGrWorksBoth(k, parseKey(profile[o] ?? HOTKEYS[o].fallback)));
+  if (both) { message = `${keyLabel([k[0],k[1] & 6]).replace('Alt','AltGr')} works the ${HOTKEYS[both].name} key too.`; kind = 'warn'; }
   // Shift with Ctrl or Alt works whatever window is in front, a simpler key or a joystick button only while DCS is (dcsvr_keys.h).
   if (!message && joy) message = `Device ${hex4(joy[0])}:${hex4(joy[1])}. Works while DCS is in front.`;
   if (!message && k?.[0] && k[1] <= 4) message = 'Works while DCS is in front.';

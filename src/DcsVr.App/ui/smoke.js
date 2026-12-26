@@ -732,6 +732,12 @@ window.runWebSmoke = async function(userGuide) {
       nrKey.click(); pressAltGr(); press(120,'ca'); check('AltGr is recorded as Alt, with an F-key too',ui.profile.neuralToggleKey === '120:2' && nrKey.textContent === 'Alt+F9',ui.profile.neuralToggleKey);
       nrKey.click(); press(17,'c','ControlLeft'); press(18,'ca','AltLeft'); press(120,'ca'); check('Ctrl+Alt with F9 stays reserved',nrKey.classList.contains('capturing') && $('keynote-neuralToggleKey').textContent.includes('reserved by Engine Optimizations') && ui.profile.neuralToggleKey === '120:2');
       press(27);
+      { const panelKey = ui.profile.diagnosticOverlayKey;
+        nrKey.click(); press(75,'cas'); diagKey.click(); press(75,'as');
+        const notes = ['neuralToggleKey','diagnosticOverlayKey'].map(k => $('keynote-'+k)), said = notes.map(n => n.textContent).join(' ');
+        check('The same key with Alt beside one with Ctrl+Alt is accepted, with a note under both that AltGr works the other too',ui.profile.neuralToggleKey === '75:7' && ui.profile.diagnosticOverlayKey === '75:6'
+          && notes.every(n => n.classList.contains('warn')) && said === 'AltGr+Shift+K works the headset panel key too. AltGr+Shift+K works the DLSS 5 key too.',said);
+        edit('diagnosticOverlayKey',panelKey); }
       nrKey.click(); press(76,'c'); check('A DCS default binding is accepted with a note',ui.profile.neuralToggleKey === '76:1' && $('keynote-neuralToggleKey').classList.contains('warn') && $('keynote-neuralToggleKey').textContent.includes('DCS also uses Ctrl+L'));
       nrKey.click(); press(8); check('Backspace clears the key (Off)',ui.profile.neuralToggleKey === 'Off' && nrKey.textContent === 'Off');
       ui.profile.neuralToggleKey = 'Ctrl+Alt+Shift+F10'; ui.invalidate(); ui.showProfile();
