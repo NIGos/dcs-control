@@ -16,7 +16,7 @@ try {
   $cs = 'using System;using System.Drawing;using System.Windows.Forms;class F:Form{protected override bool ShowWithoutActivation{get{return true;}}protected override CreateParams CreateParams{get{var c=base.CreateParams;c.ExStyle|=0x08000080;return c;}}[STAThread]static void Main(string[] a){var f=new F();f.StartPosition=FormStartPosition.Manual;f.Location=new Point(-30000,-30000);f.Opacity=0;if(a.Length>0)f.FormClosing+=delegate(object s,FormClosingEventArgs e){e.Cancel=true;};Application.Run(f);}}'
   Set-Content (Join-Path $x 'w.cs') $cs; & (Join-Path $env:windir 'Microsoft.NET\Framework64\v4.0.30319\csc.exe') /nologo /target:winexe "/out:$(Join-Path $x "$dn.exe")" (Join-Path $x 'w.cs') | Out-Null
   $src = Get-Content -LiteralPath $Go -Raw
-  foreach ($r in @("'E:\Storage\Code Projects\DCSControl\artifacts\validation-08'", "'$(Split-Path $t)'"), @("'E:\Storage\Code Projects\DCSControl\artifacts\.lane\quiet.lock'", "'$lock'"), @("'cl', 'link', 'ninja', 'cmake', 'ctest', 'MSBuild'", "'no such process'"), @("'xrfg*'", "'no such either*'"), @('Get-Process DCS ', "Get-Process $dn ")) {
+  foreach ($r in @("'E:\Storage\Code Projects\DCSControl\artifacts\validation-08'", "'$(Split-Path $t)'"), @("'E:\Storage\Code Projects\DCSControl\artifacts\.lane\quiet.lock'", "'$lock'"), @("'cl', 'link', 'ninja', 'cmake', 'ctest', 'MSBuild'", "'no such process'"), @("'xrfg*'", "'no such either*'"), @('Get-Process DCS ', "Get-Process $dn "), @('Get-Process DcsControl ', 'Get-Process no-such-app ')) {
     if (-not $src.Contains($r[0])) { throw "go-fgdiag has no $($r[0])" }; $src = $src.Replace($r[0], $r[1]) }
   Set-Content (Join-Path $me 'go-fgdiag.ps1') $src; Set-Content (Join-Path $me 's.json') '{"seconds":1,"arms":[]}'; Set-Content (Join-Path $me 'cli.cmd') "@echo stub`r`n@echo %*>>`"%~dp0cli.log`""
   Set-Content (Join-Path $t 'backup.ps1') 'param($RunRoot) Set-Content (Join-Path $RunRoot "as-found.json") "{}"; exit 0'; Set-Content (Join-Path $t 'prep.ps1') 'exit 0'
@@ -34,7 +34,8 @@ exit 1
   function Start-Part { Remove-Item (Join-Path $x 'up.txt'), (Join-Path $x 'rc.txt') -ErrorAction SilentlyContinue
     $p = Start-Process pwsh -ArgumentList '-NoProfile', '-File', "`"$(Join-Path $x 'fly-test.ps1')`"" -WindowStyle Hidden -PassThru; $mine.Add($p)
     foreach ($i in 1..240) { if (Test-Path (Join-Path $x 'up.txt')) { break }; Start-Sleep -Milliseconds 250 }; $p }
-  function Stop-It([string[]]$More = @()) { $o = & pwsh -NoProfile -File (Join-Path $PSScriptRoot 'stop-round.ps1') -TestRoot $x -TestDcs $dn @More *>&1 | Out-String; "$LASTEXITCODE`n$o" }
+  function Stop-It([string[]]$More = @()) { $o = & pwsh -NoProfile -File (Join-Path $PSScriptRoot 'stop-round.ps1') -TestRoot $x -TestDcs $dn @More *>&1 | Out-String; $said = "$LASTEXITCODE`n$o"
+    if ($o -match 'nothing to stop') { $said += "the rig's own last words: $(@(Get-Content (Join-Path $x 'go.txt') -ErrorAction SilentlyContinue | Select-Object -Last 3) -join ' / ')" }; $said }
   function Last { Get-ChildItem (Join-Path $me 'runs') -Directory | Sort-Object CreationTime | Select-Object -Last 1 }
 
   $own = Start-Process (Join-Path $x "$dn.exe") -PassThru; $mine.Add($own); Start-Sleep 1

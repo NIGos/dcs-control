@@ -65,12 +65,12 @@ Write-Last (Join-Path $PSScriptRoot "$i\last-$i.json") $i 'r' 'REPORT' $Trial
   # the waits are upper bounds, wide enough for a PC busy with other work
   $sw.Restart(); while (-not ((Test-Path "$rd\read-later.log") -and (Select-String "$rd\read-later.log" -Pattern 'VERDICT' -Quiet)) -and $sw.Elapsed.TotalSeconds -lt 240) { Start-Sleep -Milliseconds 200 }
   Check ((Get-Receipt $live 'fgcpu' ([datetime]'2026-01-01') $cand).verdict -eq 'REPORT') 'then its verdict' (Get-Content "$rd\read-later.log" -ErrorAction SilentlyContinue)
-  & $owe 40; $sw.Restart(); $lk = Join-Path $live 'quiet.lock'; Remove-Item "$rd\began"
+  & $owe 200; $sw.Restart(); $lk = Join-Path $live 'quiet.lock'; Remove-Item "$rd\began"
   $j = Start-Process pwsh -ArgumentList '-NoProfile', '-File', "`"$live\read-later.ps1`"", '-Round', "`"$rd`"", '-Lock', "`"$lk`"", '-PollMs', '100' -WindowStyle Hidden -PassThru; [void]$j.Handle
   while (-not (Test-Path "$rd\tick") -and $sw.Elapsed.TotalSeconds -lt 240) { Start-Sleep -Milliseconds 100 }
   Set-Content $lk 'x'; while (-not ((Test-Path "$rd\read-later.log") -and (Select-String "$rd\read-later.log" -Pattern 'stands still' -Quiet)) -and $sw.Elapsed.TotalSeconds -lt 240) { Start-Sleep -Milliseconds 100 }; Start-Sleep -Milliseconds 1500
   $a = (Get-Item "$rd\tick").Length; Start-Sleep 2; $b = (Get-Item "$rd\tick").Length; Remove-Item $lk; $ok = $j.WaitForExit(120000)
-  Check ($a -eq $b -and $a -lt 40 -and $ok -and $j.ExitCode -eq 0 -and (Get-Item "$rd\tick").Length -eq 40) 'it stands still while a flight holds the lock, then goes on to its end' "$a $b $ok"
+  Check ($a -eq $b -and $a -lt 200 -and $ok -and $j.ExitCode -eq 0 -and (Get-Item "$rd\tick").Length -eq 200) 'it stands still while a flight holds the lock, then goes on to its end' "$a $b $ok"
   Set-Content (Join-Path $live 'fly-r12-fgcpu.ps1') $keep -NoNewline
   # the release queue looks at the same events up to the same moment
   Set-Content (Join-Path $live 'check_pinsafe.py') 'print("CHECK ok")'; Write-Last (Join-Path $live 'rcsmoke\last-rcsmoke.json') 'rcsmoke' 'r' 'SMOKE PASS' $pkg
