@@ -132,7 +132,7 @@ public static class Readiness
         var vcVersion = vcInfo is null ? null : $"{vcInfo.FileMajorPart}.{vcInfo.FileMinorPart}.{vcInfo.FileBuildPart}.{vcInfo.FilePrivatePart}";
         var currentVc = Version.TryParse(vcVersion, out var parsedVc) && parsedVc >= new Version(14, 50);
         Add("vc-runtime", missingVc.Length == 0 && currentVc ? CheckState.Pass : CheckState.Error, "Microsoft C++ x64 runtime",
-            missingVc.Length == 0 && currentVc ? "Required x64 C++ runtime libraries are present. Version: " + vcVersion : "Install Microsoft C++ x64 runtime 14.50 or newer. Missing libraries: " + string.Join(", ", missingVc), "vcredist");
+            missingVc.Length == 0 && currentVc ? "Required x64 C++ runtime libraries are present. Version: " + vcVersion : VcRuntimeProblem(missingVc, vcVersion), "vcredist");
         if (profile.FrameGen == FrameGeneration.Nvidia)
             Add("optical-flow-driver", NativeBinary.IsX64(Path.Combine(Environment.SystemDirectory, "nvofapi64.dll")) ? CheckState.Pass : CheckState.Error,
                 "NVIDIA optical-flow driver", "NVIDIA Optical Flow frame generation needs NVIDIA's optical-flow driver, part of the NVIDIA graphics driver for RTX cards. Update the NVIDIA driver, or choose FidelityFX under Frame generation: it runs on any graphics card.", "nvidia");
@@ -205,6 +205,11 @@ public static class Readiness
         }
         catch (Exception e) when (e is ArgumentException or IOException) { return true; }
     }
+
+    /// <summary>What is wrong with the Microsoft C++ runtime: the missing files, or the older version that is installed.</summary>
+    internal static string VcRuntimeProblem(IReadOnlyCollection<string> missing, string? version) =>
+        missing.Count > 0 ? "Install Microsoft C++ x64 runtime 14.50 or newer. Missing libraries: " + string.Join(", ", missing)
+        : $"Version {version ?? "unknown"} is installed. Install Microsoft C++ x64 runtime 14.50 or newer.";
 
     /// <summary>The dxgi.dll the profile's loader would set aside or chain (<paramref name="dxgi"/>) and ReShade or
     /// another graphics proxy in bin (<paramref name="addon"/>, GitHub #50: said whatever the profile). When the add-on

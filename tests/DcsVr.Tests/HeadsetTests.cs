@@ -418,6 +418,11 @@ static class HeadsetTests
             Require(report.Checks.Single(c => c.Id == "gaze-bridge").State == CheckState.Error);
             var foreign = report.Checks.Single(c => c.Id == "implicit-layers"); Require(foreign.State == CheckState.Warning && foreign.Detail.Contains("toolkit") && !foreign.Detail.Contains("eye_trackers"));
         });
+        Test("Checks: an older Microsoft C++ runtime is named by its version, missing files by name", () =>
+        {
+            Require(Readiness.VcRuntimeProblem([], "14.29.30139.0") == "Version 14.29.30139.0 is installed. Install Microsoft C++ x64 runtime 14.50 or newer.");
+            Require(Readiness.VcRuntimeProblem(["msvcp140.dll"], "14.29.30139.0").EndsWith("Missing libraries: msvcp140.dll"));
+        });
         Test("Readiness reports elevation and write access", () =>
         {
             var report = Readiness.Check(new VrProfile(), new() { DcsExecutable = Make("elevation/bin/DCS.exe", "fixture"), OptionsPath = Make("elevation/Config/options.lua", Lua) }, new ControlService(root, Path.Combine(root, "elevation/state")));
