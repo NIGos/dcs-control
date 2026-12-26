@@ -445,8 +445,12 @@ inline bool GazeDir(const Pose& p, float gx, float gy, double d[3]) {
 }
 // The cut window's centre direction for view v: in a focus view (2 / 3) the gaze when eye tracking gives one
 // (gaze: its tangents in that view, nullptr none), else the head's direction (head, nullptr none: the view's axis).
+// wide: the larger cut window (kWideCut), which holds the helmet display's whole field around the head's direction. In a
+// head turn the gaze stays on the scene while the symbols go with the head: the window around the gaze cut them off.
 // Returns the direction to pass to DecideWindow (out or head), or nullptr.
-inline const double* WindowCentreDir(int v, const Pose& p, const float* gaze, const double* head, double out[3]) {
+inline const double* WindowCentreDir(int v, const Pose& p, const float* gaze, const double* head, double out[3],
+                                     bool wide = false) {
+  if (wide && head) return head;
   if ((v == 2 || v == 3) && gaze && GazeDir(p, gaze[0], gaze[1], out)) return out;
   return head;
 }

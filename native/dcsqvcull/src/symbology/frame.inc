@@ -225,11 +225,12 @@ void PassBegin(int v, bool late = false) {
                                      : fv.scan || (g_frameN + static_cast<uint64_t>(v) * 4) % kVeilEvery == 0);
   double head[3], centre[3];
   const bool headOk = FrameHeadDir(head);  // R2 #3: the cut window's centre
-  // REVIEW_R3 #1: a focus view with eye tracking centres it on the gaze (the periphery stays on the head)
-  const double* ctr = WindowCentreDir(v, fv.pose, v >= 2 ? FrameGaze(v) : nullptr, headOk ? head : nullptr, centre);
   // Keep the normal learner independent of the experiment (instant return
   // to the original hold/clip). Full bounds also cover a sudden gaze jump.
   const uint32_t normal = g_r.sCap[g_two || v >= 2], cap = CutCap(v, L, normal, pk.cap[v]);
+  // REVIEW_R3 #1: a focus view with eye tracking centres it on the gaze (the periphery and the larger window on the head)
+  const double* ctr =
+      WindowCentreDir(v, fv.pose, v >= 2 ? FrameGaze(v) : nullptr, headOk ? head : nullptr, centre, cap > normal);
   WinOut w = DecideWindow(L, fv.pose, L.bw, L.bh, cap, g_frameN, ctr, g_veil.search, cap > normal);
   if (cap > normal) w = SpreadWindow(w, L.bw, L.bh, cap);
   // (searching: the HUD's window alone, the helmet's symbols stay in the image)
