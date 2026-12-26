@@ -257,6 +257,32 @@ void Test(D3D_DRIVER_TYPE drv, bool hw) {
               tag, missPred, static_cast<unsigned long long>(predN), static_cast<unsigned long long>(edgeN), missLast);
     Check(missPred == 0 && predN >= 24 && edgeN == 0 && missLast > 0, what);
   }
+  // Pimax's own Quad Views: the focus views' FOV turned by DCS, not by the runtime: the window goes where the HUD is
+  // drawn. With a runtime that turns it (the bundled Quad Views) the located FOV is used as before.
+  {
+    p.yaw = 0, p.ownFov = true;
+    int missed[2] = {};
+    uint64_t moved[2] = {};
+    for (int arm = 0; arm < 2; ++arm) {
+      p.locatedTurns = arm == 1, p.focusTurn = 0;
+      cmask::sym::ResetLearn();
+      for (int f = 0; f < 8; ++f) Frame(p, dt++);
+      const uint64_t m0 = cmask::sym::g_fovMoved.load();
+      for (int f = 1; f <= 14; ++f) {
+        p.focusTurn = f <= 7 ? -0.02f * f : 0.02f * (f - 7);
+        int miss = 0;
+        yawRun(1, 0, &miss);
+        missed[arm] += miss;
+      }
+      moved[arm] = cmask::sym::g_fovMoved.load() - m0;
+    }
+    p.ownFov = p.locatedTurns = false, p.focusTurn = 0;
+    char what[300];
+    sprintf_s(what, "%s: the focus FOV turned by DCS (native Quad Views), the located one at rest: every window holds the "
+                    "HUD (%d view-frames missed, %llu of 28 with the drawn FOV); turned by the runtime: %d missed, %llu",
+              tag, missed[0], static_cast<unsigned long long>(moved[0]), missed[1], static_cast<unsigned long long>(moved[1]));
+    Check(missed[0] == 0 && moved[0] == 28 && missed[1] == 0 && moved[1] == 0, what);
+  }
   cmask::sym::ResetLearn();  // the control widened the margins: learn afresh
   p.yaw = 0;
   for (int f = 0; f < 8; ++f) Frame(p, dt++);

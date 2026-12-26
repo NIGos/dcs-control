@@ -249,8 +249,28 @@ void Commit(int64_t displayTime, bool paired, const XrFrameInfo* xr = nullptr) {
 
 // DCS's xrEndFrame (render thread, before the layers): views still pending were not sampled before their
 // transparent passes: dropped. Then the commit with the frame's displayTime.
+// The FOVs of DCS's last submitted frames of four views (angles), for the FOV check (fixation_depth SubmittedViewHasFov).
+struct Submitted {
+  int64_t qpc = 0;  // 0: empty
+  float fov[4][4] = {};
+};
+Submitted g_sub[8];
+uint32_t g_subN = 0;
+SRWLOCK g_subLock = SRWLOCK_INIT;
+void NoteSubmitted(const XrFrameInfo& xr) {
+  if (!xr.poses || xr.viewCount != 4) return;
+  LARGE_INTEGER q;
+  QueryPerformanceCounter(&q);
+  AcquireSRWLockExclusive(&g_subLock);
+  Submitted& s = g_sub[g_subN++ % 8];
+  s.qpc = q.QuadPart;
+  memcpy(s.fov, xr.fov, sizeof(s.fov));
+  ReleaseSRWLockExclusive(&g_subLock);
+}
+
 void OnXrEndFrame(int64_t displayTime, const XrFrameInfo* xr = nullptr) {
   if (!Active()) return;
+  if (xr) NoteSubmitted(*xr);
   if (symtr::Helmet() && symtr::g_frameNo == g_s.frame && xr && xr->poses && displayTime > 0 &&
       (xr->viewCount == 2 || xr->viewCount == 4)) {
     for (unsigned v = 0; v < xr->viewCount; ++v) {
