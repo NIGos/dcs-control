@@ -102,7 +102,10 @@ struct BoostOut {
     float scale;                  // renderedIpdM / baseIpdM (1: nothing applied)
     float baseIpdM;               // the true eye distance (DCS's custom IPD if set, else the runtime's)
     float renderedIpdM;           // the eye distance of the views returned to DCS (before any pupil shift)
-    float reserved[5];            // 0
+    float eyeLine[3];             // "Clear edges" (docs/EDGE_LEAD.md): the unit vector from the left eye to the right one, in the
+                                  // axes of view 0 as DCS draws it (x right, y up, z back). OFXR turns the views and not the
+                                  // places, so the line stands otherwise in each frame. 0, 0, 0: the views were not turned
+    float reserved[2];            // 0
 };
 // Written by the engine module once per rendered frame while its dual camera option is on (CockpitTrueIpd). The layer
 // takes it as acknowledged while qpc is less than 200 ms old (QueryPerformanceCounter, the same clock in both) and flags
