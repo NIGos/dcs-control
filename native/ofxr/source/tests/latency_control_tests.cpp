@@ -3437,12 +3437,14 @@ void cadence_frame_tests() {
                 cadence_wait_slip(kPeriod * 3 / 5, kPeriod) == 0 &&
                 cadence_wait_slip(kPeriod * 7 / 5, kPeriod) == 0,
         "a refresh on");
-    require(cadence_wait_slip(0, kPeriod) == -1 && cadence_wait_slip(1, kPeriod) == -1,
-        "the same refresh again");
+    require(cadence_wait_slip(0, kPeriod) == -1 && cadence_wait_slip(1, kPeriod) == -1 &&
+                cadence_wait_slip(-1, kPeriod) == -1 && cadence_wait_slip(-kPeriod / 4, kPeriod) == -1,
+        "the same refresh again, a little later or earlier");
     require(cadence_wait_slip(2 * kPeriod - 1, kPeriod) == 1 &&
                 cadence_wait_slip(3 * kPeriod, kPeriod) == 2,
         "refreshes skipped");
-    require(cadence_wait_slip(-1, kPeriod) == 0 && cadence_wait_slip(8 * kPeriod, kPeriod) == 0 &&
+    require(cadence_wait_slip(-kPeriod / 2, kPeriod) == 0 && cadence_wait_slip(-kPeriod, kPeriod) == 0 &&
+                cadence_wait_slip(8 * kPeriod, kPeriod) == 0 &&
                 cadence_wait_slip(kPeriod, 0) == 0,
         "not a cadence: a session change, no period");
     // The admission bound: the frame before last gone, and the synthetic

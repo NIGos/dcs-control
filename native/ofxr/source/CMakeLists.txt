@@ -2759,6 +2759,20 @@ if(WIN32 AND XRFG_BUILD_LAYER)
                 "-DEXPECT_FLIGHT_COUNT=1"
                 -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/layer_call_chain_depth.cmake")
         set_tests_properties(xrfg_layer_presenter_stall_end PROPERTIES TIMEOUT 120)
+        # And at 2X without the deeper pipeline, where the application's thread
+        # meets that lock before the bounded wait for a queue slot.
+        add_test(
+            NAME xrfg_layer_presenter_stall_end_two
+            COMMAND "${CMAKE_COMMAND}"
+                "-DLAYER_DLL=$<TARGET_FILE:XR_APILAYER_XRFrameBridge_diagnostic>"
+                "-DCALL_CHAIN=$<TARGET_FILE:xrfg_layer_call_chain>"
+                "-DPIPELINE_INI=${CMAKE_CURRENT_SOURCE_DIR}/tests/ofxr_bridge_leader_fixed_off.ini"
+                "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/presenter-stall-end-two"
+                "-DMODE=dcs-presenter-stall-end"
+                "-DEXPECT_FLIGHT=op=presenter_transition result=950 "
+                "-DEXPECT_FLIGHT_COUNT=1"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/layer_call_chain_depth.cmake")
+        set_tests_properties(xrfg_layer_presenter_stall_end_two PROPERTIES TIMEOUT 120)
 
         # NVIDIA optical flow cannot initialise on the fake runtime's WARP
         # device, so an ini asking for it exercises the layer's fallback to
@@ -3122,6 +3136,7 @@ set(XRFG_DCS_PACING_TESTS
         # first phase, two at a time beside other builds: a=1 then a=4 11 s later; alone it passes).
         xrfg_layer_presenter_stall
         xrfg_layer_presenter_stall_end
+        xrfg_layer_presenter_stall_end_two
         # An adaptive cadence with a panel (0291): under load it held 3X for 31 of 81 judged frames; alone it passes.
         xrfg_layer_adaptive_cadence_panel_hold
         # And its five others: the level each settles at is judged, too.

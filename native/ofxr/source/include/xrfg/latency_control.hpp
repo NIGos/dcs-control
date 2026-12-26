@@ -1920,12 +1920,13 @@ private:
 
 // The slots between two of the runtime's predictions, `advance` apart, less
 // the one that is due: every frame still queued lands that much later. -1: the
-// same refresh predicted again (Pimax's comes a nanosecond on), where two
-// submissions meet. 0 for what is no cadence: a step back, or eight periods.
+// same refresh predicted again (Pimax's comes a nanosecond on, another's may
+// come a little earlier), where two submissions meet. 0 for what is no
+// cadence: a step back of half a period and more, or eight periods on.
 [[nodiscard]] constexpr std::int64_t cadence_wait_slip(
     Nanoseconds advance,
     Nanoseconds period) noexcept {
-    return period <= 0 || advance < 0 || advance >= 8 * period
+    return period <= 0 || advance <= -(period / 2) || advance >= 8 * period
         ? 0
         : (advance + period / 2) / period - 1;
 }
@@ -2271,7 +2272,8 @@ struct CadenceTimeResync {
     // transition's, not the load's square wave 0060-0062 hold against. Under
     // every preference, steady included: the exit is the same there. One
     // move per level per exit; a level found on time (a confirmed run) ends
-    // its window. Everything else of the hysteresis is as it was.
+    // its window. Everything else of the hysteresis is as it was. A told time
+    // taken anew (next_base) opens the same window.
     static constexpr Nanoseconds kRephaseWindow = 10 * kSecond;
     std::array<Nanoseconds, kLevels> rephase_until{};
     void left_one(Nanoseconds last_told) noexcept {
