@@ -10,8 +10,10 @@ namespace cheeky::foveated_dlss {
 // Peripheral views remain owned by DCS. The ABI structure itself is unchanged.
 inline constexpr std::uint32_t dcs_quad_focus_status = 1U << 12U;
 inline constexpr std::uint32_t dcs_quad_focus_single_mip = 1U << 9U;
+// Not CHEEKY_GAZE_STATUS_SESSION_FOCUSED: a headset menu takes the input focus, not the picture, and the proof needs no
+// gaze. A session without frames publishes nothing and is refused as stale.
 inline constexpr std::uint32_t dcs_quad_focus_required_flags = dcs_quad_focus_status |
-    CHEEKY_GAZE_STATUS_LAYER_ACTIVE | CHEEKY_GAZE_STATUS_SESSION_FOCUSED | CHEEKY_GAZE_STATUS_MAPPING_READY;
+    CHEEKY_GAZE_STATUS_LAYER_ACTIVE | CHEEKY_GAZE_STATUS_MAPPING_READY;
 inline constexpr std::uint32_t dcs_quad_focus_rejected_flags = CHEEKY_GAZE_STATUS_AMBIGUOUS_RESOURCE |
     CHEEKY_GAZE_STATUS_UNSUPPORTED_VIEW_CONFIG;
 
