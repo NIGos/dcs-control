@@ -135,6 +135,16 @@ public sealed partial class ControlService
             if (!selfWritten && name.Equals(LiveSettings.EngineFile, StringComparison.OrdinalIgnoreCase)
                 && IniFile.Parse(IniFile.Decode(bytes)) is var launched && launched.Keys.Any(k => k.StartsWith("DLSS.", StringComparison.OrdinalIgnoreCase)))
                 content = IniFile.Encode(ConfigurationWriters.WithDcsPixelDensity(IniFile.Decode(content), launched.GetValueOrDefault(ConfigurationWriters.DcsPixelDensityKey)), content);
+            // Quad Views and its focus movement change only at a launch: what the module runs for them (Depth boost's dual camera,
+            // the light fixes) keeps its installed value until then, when it would change for that reason alone.
+            if (!selfWritten && name.Equals(LiveSettings.EngineFile, StringComparison.OrdinalIgnoreCase) && (draft.Gaze != applied.Profile.Gaze || draft.QuadViews != applied.Profile.QuadViews))
+            {
+                var started = IniFile.Parse(ConfigurationWriters.DcsQvCull((draft with { Gaze = applied.Profile.Gaze, QuadViews = applied.Profile.QuadViews }).ForLaunch(), ShaderCacheDirectoryFor(inventory.OptionsPath),
+                    EngineOptimizations.EmulatedListsMatter(inventory.OptionsPath is null ? null : EngineOptimizations.ModuleDirectory(inventory.OptionsPath))));
+                var installed = IniFile.Parse(IniFile.Decode(bytes));
+                var held = IniFile.Parse(IniFile.Decode(content)).Where(p => installed.TryGetValue(p.Key, out var now) && now != p.Value && started.GetValueOrDefault(p.Key) == now).ToDictionary(p => p.Key, p => installed[p.Key], StringComparer.OrdinalIgnoreCase);
+                if (held.Count > 0) content = IniFile.Encode(IniFile.SetValues(IniFile.Decode(content), held), content);
+            }
             // [D3D] ComputeCull=2 counts only from DCS's start (LiveSettings.IsLiveKey): written now as 0, so it does not hold
             // back the file (State filter turned on again would bring it along); the setting waits for the next launch.
             if (!selfWritten && name.Equals(LiveSettings.EngineFile, StringComparison.OrdinalIgnoreCase) && IniFile.Parse(IniFile.Decode(content)).TryGetValue("D3D.ComputeCull", out var cull)

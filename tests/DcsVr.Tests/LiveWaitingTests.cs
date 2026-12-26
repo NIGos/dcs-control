@@ -33,5 +33,20 @@ static class LiveWaitingTests
             var live = Live(f, draft with { FrameGenFactor = 2 }, inventory);
             Require(live.Applied.Contains("frameGenFactor") && Lead() == "55", live.Message);
         });
+        Test("Live: Fixed focus or Quad Views off for the next launch leaves Depth boost and the light fixes of the running flight", () =>
+        {
+            var f = E2e("live-wait-gaze"); var draft = Draft("live-wait-gaze"); var inventory = E2eInventory(f);
+            Require(f.Service.SyncApplied(draft, inventory).Kind == LaunchSyncKind.Applied, "applied");
+            var ini = LiveEntry(f, LiveSettings.EngineFile).Path; var before = File.ReadAllBytes(ini);
+            Require(IniFile.Parse(File.ReadAllText(ini))["Perception.FixationDepth"] == "1" && draft.ForLaunch().UsesEvenLights, "Depth boost and the light fixes run");
+            foreach (var next in new[] { draft with { Gaze = GazeMode.Fixed }, draft with { QuadViews = QuadProvider.None } })
+            {
+                var waits = Live(f, next, inventory);
+                Require(waits.Waiting.Count > 0 && File.ReadAllBytes(ini).AsSpan().SequenceEqual(before), next.Gaze + " " + next.QuadViews + ": " + waits.Message);
+            }
+            // A setting of the module itself still goes live beside it.
+            var beeps = Live(f, draft with { Gaze = GazeMode.Fixed, EngineBeeps = !draft.EngineBeeps }, inventory);
+            Require(beeps.Applied.Contains("engineBeeps") && beeps.Waiting.Contains("gaze") && IniFile.Parse(File.ReadAllText(ini))["Perception.FixationDepth"] == "1", beeps.Message);
+        });
     }
 }
