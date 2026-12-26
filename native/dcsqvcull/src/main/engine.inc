@@ -275,16 +275,11 @@ bool ToggleEngine() {
 }
 
 using KeyDownFn = bool (*)(int vk);
-// The modifiers held (1 Ctrl, 2 Alt, 4 Shift; either side). AltGr is Right Alt plus a Left Ctrl Windows adds itself:
-// it counts as Alt only, so AltGr+Shift+F11 is the Alt+Shift+F11 kill switch and AltGr never makes a Ctrl+Alt key
-// (GitHub #32). A Left Ctrl held with Right Alt reads the same (the two cannot be told apart).
-int HeldModifiers(KeyDownFn down) {
-  const bool altGr = down(VK_RMENU) && down(VK_LCONTROL) && !down(VK_RCONTROL) && !down(VK_LMENU);
-  return (down(VK_CONTROL) && !altGr ? 1 : 0) | (down(VK_MENU) ? 2 : 0) | (down(VK_SHIFT) ? 4 : 0);
+using InFrontFn = bool (*)();
+// A key of the ini is held as it was saved, and the press can be meant for DCS (dcsvr_keys.h).
+bool SavedKeyHeld(int vk, int mods, KeyDownFn down = &dcsvr_keys::KeyDown, InFrontFn inFront = &dcsvr_keys::DcsInFront) {
+  return vk > 0 && down(vk) && dcsvr_keys::Match(dcsvr_keys::ReadModifiers(down), mods) && dcsvr_keys::ForDcs(mods, inFront);
 }
-
-// True when exactly the configured modifiers are held (either side).
-bool ModifiersMatch(int mods) { return HeldModifiers(&KeyDown) == mods; }
 
 // The worker's keys this poll (held, not edges). PerceptionOnly: only the
 // cockpit ipd's own toggle ([Perception] CockpitTrueIpdToggle); the engine
@@ -293,16 +288,14 @@ struct HeldKeys {
   bool toggle = false, cockpit = false, f9 = false, f10 = false, f11 = false, f12 = false, up = false,
        down = false;
 };
-HeldKeys ReadKeys(const Config& c, bool perceptionOnly, KeyDownFn down) {
+HeldKeys ReadKeys(const Config& c, bool perceptionOnly, KeyDownFn down = &dcsvr_keys::KeyDown,
+                  InFrontFn inFront = &dcsvr_keys::DcsInFront) {
   HeldKeys k;
-  const int held = HeldModifiers(down);
-  auto mods = [&](int m) { return held == m; };
-  k.cockpit = c.cockpitTrueIpd == 1 && c.cockpitTrueIpdToggleVk > 0 && down(c.cockpitTrueIpdToggleVk) &&
-              mods(c.cockpitTrueIpdToggleMods);
+  k.cockpit = c.cockpitTrueIpd == 1 && SavedKeyHeld(c.cockpitTrueIpdToggleVk, c.cockpitTrueIpdToggleMods, down, inFront);
   if (perceptionOnly) return k;
-  const bool chord = held == 3;  // exactly Ctrl+Alt (AltGr is not Ctrl+Alt: HeldModifiers)
+  const bool chord = dcsvr_keys::ReadModifiers(down).held == 3;  // exactly Ctrl+Alt, which AltGr is not
   const bool dev = c.developerKeys;
-  k.toggle = c.toggleVk > 0 && down(c.toggleVk) && mods(c.toggleMods);
+  k.toggle = SavedKeyHeld(c.toggleVk, c.toggleMods, down, inFront);
   k.f9 = dev && chord && down(VK_F9);
   k.f10 = dev && chord && down(VK_F10);
   k.f11 = chord && down(VK_F11);

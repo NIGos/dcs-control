@@ -330,6 +330,19 @@ int main() {
         require(!diagnostic_hotkey_down(alt_shift_f12, held({0x7B, 0x11, 0x12, 0x10})), "extra Ctrl accepted");
         require(!diagnostic_hotkey_down(alt_shift_f12, held({0x12, 0x10})), "modifiers alone fired");
         require(!diagnostic_hotkey_down({}, held({0x7B, 0x12, 0x10})), "disabled hotkey fired");
+        // The rule every in-flight key follows (xrfg/dcsvr_keys.h). AltGr: Right Alt with a Left Ctrl of Windows' own.
+        const auto alt_gr_shift_f12 = held({0x7B, 0xA5, 0x12, 0xA2, 0x11, 0xA0, 0x10});
+        require(diagnostic_hotkey_down(alt_shift_f12, alt_gr_shift_f12), "AltGr+Shift+F12 is not Alt+Shift+F12");
+        require(diagnostic_hotkey_down({0x7B, 7}, alt_gr_shift_f12), "a key saved from AltGr as Ctrl+Alt+Shift+F12 stopped working");
+        require(!diagnostic_hotkey_down({0x7B, 5}, alt_gr_shift_f12), "AltGr+Shift+F12 fired Ctrl+Shift+F12");
+        require(!diagnostic_hotkey_down(alt_shift_f12, held({0x7B, 0xA4, 0x12, 0xA2, 0x11, 0xA0, 0x10})), "Ctrl+Alt+Shift+F12 fired Alt+Shift+F12");
+        const auto behind = [] { return false; };
+        require(diagnostic_hotkey_for_dcs(alt_shift_f12, behind), "Alt+Shift+F12 dead with another window in front");
+        DiagnosticHotkey button{};
+        button.joy_button = 7;
+        for (const DiagnosticHotkey& simple : {DiagnosticHotkey{0x24, 0}, DiagnosticHotkey{0x43, 1}, button})
+            require(!diagnostic_hotkey_for_dcs(simple, behind) && diagnostic_hotkey_for_dcs(simple, [] { return true; }),
+                    "a simple key or a button works only while DCS is in front");
 
         // Toggle: edge-triggered, foreground only, starts as configured.
         DiagnosticToggle toggle;

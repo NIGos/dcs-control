@@ -4,6 +4,7 @@
 // Shift 4); "0:0" or a missing variable disables it. The toggle goes through the same runtime
 // command channel as the F8 overlay with "set_session": applied at once and never saved,
 // so each launch starts from the applied profile.
+#include "dcsvr_keys.h"
 #include <cstdint>
 #include <string>
 #include <string_view>
@@ -29,15 +30,17 @@ inline bool dcs_nr_parse_hotkey(std::string_view text, DcsNrHotkeySpec& spec) no
     return true;
 }
 
-// The exact combination: the key plus exactly the chosen modifiers (either side), so Ctrl+Shift+F12
+// The exact combination: the key plus exactly the chosen modifiers (dcsvr_keys.h), so Ctrl+Shift+F12
 // does not fire on Ctrl+Alt+Shift+F12. key_down(virtual_key) reports the physical state.
 template<class KeyDown>
 bool dcs_nr_hotkey_down(const DcsNrHotkeySpec& spec, KeyDown key_down) {
-    if (!spec.virtual_key || !key_down(spec.virtual_key)) return false;
-    constexpr unsigned modifier_keys[3]{0x11U /*VK_CONTROL*/, 0x12U /*VK_MENU*/, 0x10U /*VK_SHIFT*/};
-    for (unsigned bit = 0; bit < 3; ++bit)
-        if (key_down(modifier_keys[bit]) != (((spec.modifiers >> bit) & 1U) != 0)) return false;
-    return true;
+    return spec.virtual_key && key_down(spec.virtual_key) &&
+        dcsvr_keys::Match(dcsvr_keys::ReadModifiers(key_down), static_cast<int>(spec.modifiers));
+}
+// Whether its press can be meant for DCS (dcsvr_keys.h): a simple key only with DCS in front, asked of in_front().
+template<class InFront>
+bool dcs_nr_hotkey_for_dcs(const DcsNrHotkeySpec& spec, InFront in_front) {
+    return dcsvr_keys::ForDcs(static_cast<int>(spec.modifiers), in_front);
 }
 
 // Reads "NrEnabled" from the runtime snapshot's flat "settings" object.
@@ -77,7 +80,7 @@ struct DcsNrHotkey {
     bool was_down{};
     std::uint64_t request{0x5C000000ULL}; // Distinct from overlay request ids.
     enum class Result { idle, toggled, snapshot_failed, command_failed, latched };
-    // down: key currently held; foreground: the game owns the foreground window.
+    // down: key currently held; foreground: the press is the game's (dcs_nr_hotkey_for_dcs).
     // Snapshot(std::string&) -> bool, Command(const char*) -> bool, Log(const char*).
     template<class Snapshot, class Command, class Log>
     Result poll(bool down, bool foreground, Snapshot snapshot, Command command, Log log) {

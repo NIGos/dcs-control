@@ -134,7 +134,7 @@ foreach ($builtText in @([Text.Encoding]::ASCII.GetString($builtBytes), [Text.En
 # so a full build (which deletes that folder) always runs them.
 . (Join-Path $PSScriptRoot 'test-cache.ps1')
 $testSources = @('tests/quadviews-composition', 'tests/quadviews-gaze', 'tests/quadviews-locate', 'tests/quadviews-frame', 'tests/quadviews-turbo', 'tests/quadviews-live', 'tests/quadviews-paths', 'tests/perception', 'tests/threeviews', 'tests/depthwarp',
-    'scripts/build-depthwarp-test.ps1', 'native/quadviews' | ForEach-Object { Join-Path $workspaceRoot $_ })
+    'tests/native/fake_keys.h', 'scripts/build-depthwarp-test.ps1', 'native/quadviews' | ForEach-Object { Join-Path $workspaceRoot $_ })
 $testSources += @((Join-Path $quadRoot 'openxr-api-layer'), (Join-Path $quadRoot 'external/FidelityFX-CAS/ffx-cas'), (Join-Path $quadRoot 'obj/x64/Release/ProjectionPS.h'))
 # OFXR's foveated single layer (OFXR 0099): its composition of the two layers is checked against this composition too.
 $foveatedCompose = Join-Path $workspaceRoot 'native/ofxr/source/src/d3d12/foveated_compose.hlsl'

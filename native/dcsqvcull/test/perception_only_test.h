@@ -200,6 +200,23 @@ void StatusAndKeys() {
     Check(gs.toggle && !gs.f11 && !g.f11 && !g.toggle && !g9.f9 && rr.f11 && ll.f11 && ls.toggle && !ls.f11,
           "keys: AltGr+Shift+F11 is the Alt+Shift+F11 kill switch; AltGr+F11 (Shift released first) starts nothing; "
           "AltGr is never Ctrl+Alt; Ctrl+Alt+F11 with real Ctrl keys and Alt+Shift+F11 as before");
+    Config own = dev;  // keys of the pilot's own: one saved from AltGr as Ctrl+Alt+Shift+F11, then Home alone
+    own.toggleMods = 7;
+    const bool recorded = Press({VK_RMENU, VK_MENU, VK_LCONTROL, VK_CONTROL, VK_SHIFT, VK_F11}, own, false).toggle;
+    own.toggleVk = VK_HOME;
+    own.toggleMods = 0;
+    own.cockpitTrueIpd = 1;
+    own.cockpitTrueIpdToggleVk = VK_HOME;
+    own.cockpitTrueIpdToggleMods = 0;
+    g_held = {VK_HOME};
+    const HeldKeys front = ReadKeys(own, false, &FakeDown, [] { return true; });
+    const HeldKeys behind = ReadKeys(own, false, &FakeDown, [] { return false; });
+    g_held = {VK_MENU, VK_SHIFT, VK_F11};
+    const HeldKeys behindDefault = ReadKeys(dev, false, &FakeDown, [] { return false; });
+    g_held.clear();
+    Check(recorded && front.toggle && front.cockpit && !behind.toggle && !behind.cockpit && behindDefault.toggle,
+          "keys: a key saved as Ctrl+Alt+Shift works with AltGr; Home alone only while DCS is in front, Alt+Shift+F11 "
+          "whatever window is");
   }
   // The toggle and the benchmark refuse.
   Check(!ToggleEngine() && !g_engineOff.load(), "perception only: the engine toggle is refused");

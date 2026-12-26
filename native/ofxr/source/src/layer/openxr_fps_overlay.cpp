@@ -39,11 +39,7 @@ std::string environment(const char* name) {
     const auto length = GetEnvironmentVariableA(name, text, sizeof(text));
     return length > 0 && length < sizeof(text) ? std::string(text, length) : std::string();
 }
-bool game_in_foreground() noexcept {
-    const auto window = GetForegroundWindow();
-    DWORD process{};
-    return window && GetWindowThreadProcessId(window, &process) && process == GetCurrentProcessId();
-}
+bool for_dcs(const DiagnosticHotkey& key) noexcept { return diagnostic_hotkey_for_dcs(key, dcsvr_keys::DcsInFront); }
 }
 
 struct OpenXrFpsOverlay::Impl {
@@ -152,8 +148,7 @@ struct OpenXrFpsOverlay::Impl {
     // Held now: the key with exactly its modifiers, or the bound button.
     [[nodiscard]] bool key_down(const DiagnosticHotkey& key, int joystick_slot) const noexcept {
         if (key.joystick()) return joysticks && joysticks->down(joystick_slot);
-        return key.virtual_key && diagnostic_hotkey_down(key,
-            [](unsigned vk) { return (GetAsyncKeyState(static_cast<int>(vk)) & 0x8000) != 0; });
+        return diagnostic_hotkey_down(key, dcsvr_keys::KeyDown);
     }
     GenerationStatus generation;
     // DCS VR Control (0007).
@@ -671,7 +666,7 @@ struct OpenXrFpsOverlay::Impl {
         application_counter.submitted(now, false);
         // Every frame, so a short press is not missed between refreshes.
         // DCS Control (0227): or its joystick button.
-        if (hotkey.set() && toggle.poll(key_down(hotkey, hotkey_joystick), game_in_foreground())) {
+        if (hotkey.set() && toggle.poll(key_down(hotkey, hotkey_joystick), for_dcs(hotkey))) {
             next_refresh = now;
             engine_off_tracker.panel_toggled(); // 0229: shown or hidden, the message starts over
             next_engine_off_read_ms = 0;        // and the parts are read at the next refresh
@@ -681,7 +676,7 @@ struct OpenXrFpsOverlay::Impl {
             const bool down = key_down(fg_hotkey, fg_joystick);
             const bool pressed = down && !fg_was_down;
             fg_was_down = down;
-            if (pressed && game_in_foreground()) {
+            if (pressed && for_dcs(fg_hotkey)) {
                 try {
                     helmet_flash = false;
                     flash_text = fg_handler();
@@ -694,7 +689,7 @@ struct OpenXrFpsOverlay::Impl {
             const bool down = key_down(helmet_hotkey, helmet_joystick);
             const bool pressed = down && !helmet_was_down;
             helmet_was_down = down;
-            if (pressed && game_in_foreground()) {
+            if (pressed && for_dcs(helmet_hotkey)) {
                 try {
                     helmet_flash = true;
                     unsigned request = 0;
