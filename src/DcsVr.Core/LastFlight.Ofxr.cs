@@ -80,7 +80,9 @@ public static partial class LastFlight
     internal static bool OfxrKeep(string l) => l.Contains("op=latency_status ", StringComparison.Ordinal) || l.Contains("op=adaptive_switch ", StringComparison.Ordinal) || l.Contains("op=adaptive_throughput result=6 ", StringComparison.Ordinal)
             || l.Contains("op=adaptive_throughput result=1 ", StringComparison.Ordinal) || l.Contains("op=logger ", StringComparison.Ordinal)
             // A fixed 2X <-> 3X change in flight is logged only as this transition (audit 2026-12-13: it was dropped here).
-            || l.Contains("op=presenter_transition result=700 ", StringComparison.Ordinal);
+            || l.Contains("op=presenter_transition result=700 ", StringComparison.Ordinal)
+            // The frame generation mode picked in the app in flight: Native begins or ends there.
+            || l.Contains("op=live_settings result=228 ", StringComparison.Ordinal);
 
     /// <summary>The flight log's summary lines, after those of its .prev segment when that belongs to the same session:
     /// at its size cap OFXR renames the log to &lt;name&gt;.prev.log and starts it again (fork patch 0046), so a long
@@ -154,12 +156,26 @@ public static partial class LastFlight
         // keyWindow: once-a-second records left in which a transition or result 4 is the key press's own (0228 logs 228 at
         // the press; the multiplier poll then applies it), counted once with the 228.
         int live = 0, passedOver = 0, keyWindow = 0; var transitionPending = false;
-        // Native writes no once-a-second record: its time is what lies between the key's records (228), from the log's
-        // first line for a session that started in it, to its last line.
+        // Native writes no once-a-second record: its time is what lies between the key's records (adaptive_switch 228) and
+        // the app's (live_settings 228), from the log's first line for a session that started in it, to its last line.
         double? firstMs = null, nativeFrom = null; double lastMs = 0, native = 0; var keyed = false;
+        void NativeNow(bool on)
+        {
+            if (on) nativeFrom ??= lastMs;
+            else if (nativeFrom is { } from) { native += Math.Max(0, lastMs - from); nativeFrom = null; }
+        }
         foreach (var line in lines)
         {
             if (LogMsRegex().Match(line) is { Success: true } at && double.TryParse(at.Groups[1].Value, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var ms)) { firstMs ??= ms; lastMs = ms; }
+            // A mode picked in the app (it ends the key's choice): a = new, b = old, 4 = Native. Only Native's time is read
+            // here; the change itself is counted by the transition it causes.
+            if (OfxrAppModeRegex().Match(line) is { Success: true } app && ulong.TryParse(app.Groups[1].Value, out var picked) && ulong.TryParse(app.Groups[2].Value, out var was))
+            {
+                if (!keyed && (was & 4) != 0) nativeFrom = firstMs;
+                keyed = true;
+                NativeNow((picked & 4) != 0);
+                continue;
+            }
             var m = OfxrLineRegex().Match(line);
             if (!m.Success) continue;
             if (transitionPending)
@@ -219,8 +235,7 @@ public static partial class LastFlight
                 if (a != b) { live++; keyWindow = 2; }
                 if (!keyed && b == 1) nativeFrom = firstMs;
                 keyed = true;
-                if (a == 1) nativeFrom ??= lastMs;
-                else if (nativeFrom is { } from) { native += Math.Max(0, lastMs - from); nativeFrom = null; }
+                NativeNow(a == 1);
             }
             // 14-39 are adaptive cadence's; 40-45 are free cadence / frame contract records (dev keys), not a cadence switch.
             else if (result is >= 14 and < 40) cadence = true;
@@ -248,6 +263,7 @@ public static partial class LastFlight
             cpuGenerating.Count == 0 ? null : Percentile(cpuGenerating, .5), live, atNative),frames.Count == 0 ? null : new(Percentile(frames, .5), Percentile(frames, .9), frames.Count));
     }
     [GeneratedRegex(@"\bop=(latency_status|adaptive_switch|adaptive_throughput|presenter_transition) result=(-?\d+) dur_us=\d+ a=(\d+) b=(\d+)(?: c=(\d+))?")] private static partial Regex OfxrLineRegex();
+    [GeneratedRegex(@"\bop=live_settings result=228 dur_us=\d+ a=(\d+) b=(\d+)")] private static partial Regex OfxrAppModeRegex();
     [GeneratedRegex(@"\bms=(\d+(?:\.\d+)?) ")] private static partial Regex LogMsRegex();
     private static double Percentile(List<double> sorted, double q) => Math.Round(sorted[Math.Clamp((int)Math.Ceiling(q * sorted.Count) - 1, 0, sorted.Count - 1)], 1);
 }
