@@ -616,6 +616,8 @@ class CbRing {
     GiveBack();
     created += stock_->TopUp(nextJob);
   }
+  // AfterJob faulted: no more top-ups from here on. False: so it was already.
+  bool StopTopUps() { return stock_ && stock_->StopTopUps(); }
 
   void Release() {
     Close();
@@ -1318,6 +1320,20 @@ class Pool {
     }
   }
 
+  // What follows a job, its result published. A fault there (a driver's CreateBuffer) ends the top-ups, not the pool.
+  static void AfterJob(Worker* w) {
+    __try {
+      w->ring.AfterJob([w] { return w->state.load(std::memory_order_relaxed) == kQueued; });
+    } __except (Filter(GetExceptionInformation(), w)) {
+      if (!w->ring.StopTopUps()) return;
+      char at[160];
+      ModOff(w->faultAddr, at, sizeof(at));
+      Log("recorders: small constant buffers: exception 0x%08lx at %p (%s) after a job of worker %d; no more are made after "
+          "jobs, a list that finds too few makes them itself",
+          static_cast<unsigned long>(w->faultCode), w->faultAddr, at, w->index);
+    }
+  }
+
   static void RunJob(Worker& w) {
     if (void (*hook)() = g_jobStartHook.load(std::memory_order_relaxed)) hook();
     w.ring.Reset();
@@ -1352,7 +1368,7 @@ class Pool {
     // Small RT 2 (kSr2ClRelease): the lists recorder passes handed over, released here, after the job (its state and
     // done event are published: nobody waits on this). One relaxed load when the queue is empty.
     DrainRetired(kDrainJob);
-    w.ring.AfterJob([&w] { return w.state.load(std::memory_order_relaxed) == kQueued; });
+    AfterJob(&w);
   }
 
   static DWORD WINAPI ThreadMain(void* arg) {

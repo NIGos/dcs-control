@@ -163,6 +163,8 @@ class PlainBuffers {
     toppingUp_ = false;
     return n;
   }
+  // No more tries after jobs, for good: TopUp faulted. False: so it was already.
+  bool StopTopUps() { return !failed_.exchange(true); }
 
   UINT Ready() {  // without a CreateBuffer in a list
     AcquireSRWLockShared(&lock_);

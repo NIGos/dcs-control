@@ -1047,6 +1047,7 @@ struct SmallCreates {
   inline static Fn orig = nullptr;
   inline static Pool* pools[2] = {};
   inline static std::atomic<int> inJob{0}, afterJob{0}, elsewhere{0};
+  inline static std::atomic<bool> faultAfterJob{false};  // a call after a job raises an exception (a driver's fault)
   void** slot;
   static void Write(void** at, void* v) {
     DWORD old = 0;
@@ -1061,6 +1062,7 @@ struct SmallCreates {
         for (int w = 0; p && w < p->Workers(); ++w)
           if (GetThreadId(p->At(w).thread) == GetCurrentThreadId()) n = p->Status(w) == kRunning ? &inJob : &afterJob;
       ++*n;
+      if (n == &afterJob && faultAfterJob) RaiseException(0xE0000092, 0, 0, nullptr);
     }
     return orig(d, b, i, o);
   }
@@ -1070,7 +1072,7 @@ struct SmallCreates {
     orig = reinterpret_cast<Fn>(*slot);
     Write(slot, reinterpret_cast<void*>(&Hook));
   }
-  ~SmallCreates() { Write(slot, reinterpret_cast<void*>(orig)), pools[0] = pools[1] = nullptr; }
+  ~SmallCreates() { Write(slot, reinterpret_cast<void*>(orig)), pools[0] = pools[1] = nullptr, faultAfterJob = false; }
   static void Zero() { inJob = afterJob = elsewhere = 0; }
 };
 bool NoJob(Worker&, void*) { return true; }
@@ -1298,9 +1300,33 @@ void RunSharedBuffers(bool hw) {
     ok = a.Stop() && ok;
     check(ok && PlainBuffers::Total() == 4 * 64 && run(b, 0, 0, 700, ref700), "a pool that stops gives its share back; the other goes on");
     ok = b.Stop();
+    check(ok && PlainBuffers::Total() == 0, "after both stops every buffer is gone");
+  }
+  {  // A driver that faults in what follows a job.
+    SmallCreates n(s.dev, &a, &b);
+    PoolConfig pc;
+    pc.workers = 2;
+    pc.cb.mode = CbMode::kUpdatePlain;
+    pc.cb.plainReserve = 256;
+    pc.name = "small buffers test";
+    bool ok = a.Start(s.dev, pc);
+    n.faultAfterJob = true;
+    StartReportCapture();
+    ok = run(a, 0, 0, 480, ref480) && ok;
+    ok = WaitFor([&] { return n.afterJob > 0; }) && ok;
+    ok = settle(a, 0) && ok;
+    for (int i = 0; i < 6; ++i) ok = run(a, i & 1, 0, i & 2 ? 480 : 700, i & 2 ? ref480 : ref700) && settle(a, i & 1) && ok;
+    const std::string log = StopReportCapture();
+    const size_t line = log.find("exception 0xe0000092");
+    check(ok && !a.Disabled() && n.afterJob == 1, "a fault after a job: the pool records on, bit for bit, and nothing is made after a job again");
+    check(line != std::string::npos && log.find("exception 0xe0000092", line + 1) == std::string::npos &&
+              log.find("small constant buffers") != std::string::npos,
+          "... and the log has the reason, once");
+    printf("%s", log.c_str());
+    ok = a.Stop();
     Release(ps);
     SettleGpu(s.dev, s.imm);
-    check(ok && PlainBuffers::Total() == 0 && RefCount(s.dev) == refs0, "after both stops every buffer and device reference is gone");
+    check(ok && PlainBuffers::Total() == 0 && RefCount(s.dev) == refs0, "after the stops every buffer and device reference is gone");
   }
   s.imm->ClearState();
   Destroy(s);
