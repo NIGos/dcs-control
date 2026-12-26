@@ -345,6 +345,60 @@ void TestBackoff() {
   Check(slow && reset, what);
 }
 
+// The larger cut window under eye tracking: the focus view follows the gaze over symbols that stand still before the eye.
+inline void TestWideGaze(uint32_t cap) {
+  constexpr int W = 4556, H = 4500;
+  constexpr double kPx = 0.5 / W;  // tangent per pixel
+  // The view with the gaze (gx, gy) px right of and below the eye's axis, and the Apache's symbols in it.
+  auto pose = [&](int gx, int gy) {
+    sy::Pose p;
+    p.ok = true;
+    p.tan[0] = float((gx - W / 2) * kPx), p.tan[1] = float((gx + W / 2) * kPx);
+    p.tan[2] = float((H / 2 - gy) * kPx), p.tan[3] = float((-H / 2 - gy) * kPx);
+    return p;
+  };
+  auto symbols = [&](int gx, int gy) { return sy::Box{true, W / 2 - 605 - gx, H / 2 - 645 - gy, W / 2 + 605 - gx, H / 2 + 645 - gy}; };
+  auto holds = [&](const sy::WinOut& w, const sy::Box& b) {
+    return w.any && !w.overflow && int(w.x) <= b.x0 && int(w.y) <= b.y0 && int(w.x + w.w) >= b.x1 && int(w.y + w.h) >= b.y1;
+  };
+  // Glances in every direction, each learnt two frames late (the read-back); every third frame a new one.
+  constexpr int kLook[6][2] = {{0, 0}, {900, 0}, {-700, 500}, {200, -800}, {-900, -300}, {600, 700}};
+  int placed = 0, joined = 0, frames = 0;
+  bool side = true, inside = true;
+  for (bool on : {true, false}) {
+    sy::Field F;
+    for (uint64_t f = 0; f < 240; ++f) {
+      const auto at = [&](uint64_t n) { return kLook[(n / 3) % 6]; };
+      if (f >= 2) {
+        const int* g = at(f - 2);
+        sy::NoteHelmet(F, symbols(g[0], g[1]), f - 2, pose(g[0], g[1]), W, H);
+      }
+      const int* g = at(f);
+      const sy::WinOut w = sy::SpreadWindow(sy::DecideWindow(F, pose(g[0], g[1]), W, H, cap, f, nullptr, false, on), W, H, cap);
+      if (f < 2) continue;
+      (on ? placed : joined) += holds(w, symbols(g[0], g[1]));
+      frames += on;
+      if (on) side &= w.w == cap && w.h == cap, inside &= w.x + w.w <= uint32_t(W) && w.y + w.h <= uint32_t(H);
+    }
+  }
+  Check(placed == frames && side && inside && joined < frames / 2,
+        "the larger window keeps the Apache's symbols whole at every glance (their places joined in view pixels lost them)");
+  // The view's FOV one frame late (a glance of 380 px that the frame's pose does not know yet): the whole window's room.
+  sy::Field F;
+  sy::NoteHelmet(F, symbols(0, 0), 1, pose(0, 0), W, H);
+  const sy::WinOut tight = sy::DecideWindow(F, pose(0, 0), W, H, cap, 2, nullptr, false, true);
+  Check(holds(sy::SpreadWindow(tight, W, H, cap), symbols(380, 380)) && !holds(tight, symbols(380, 380)),
+        "a glance the pose does not know yet stays inside the whole window");
+  // At the view's edge, a window already that large, one without symbols, an overflow; a box without a pose.
+  const sy::WinOut e = sy::SpreadWindow({true, false, 4000, 0, 556, 300}, W, H, cap), n = sy::SpreadWindow({}, W, H, cap);
+  const sy::WinOut o = sy::SpreadWindow({false, true, 0, 0, 3000, 3000}, W, H, cap), s = sy::SpreadWindow({true, false, 10, 20, 900, 900}, 1000, 1000, cap);
+  sy::Field G;
+  sy::NoteHelmet(G, symbols(0, 0), 1);
+  const sy::Box plain = sy::HelmetPlaced(G, 2, pose(300, 0), W, H), known = symbols(0, 0);
+  Check(e.x == W - cap && e.y == 0 && e.w == cap && e.h == cap && !n.any && !n.w && o.overflow && o.w == 3000 &&
+            s.x == 0 && s.y == 0 && s.w == 1000 && s.h == 1000 && plain.x0 == known.x0 && plain.y1 == known.y1,
+        "the larger window stays inside the view; without a pose the box is the one seen");
+}
 inline void TestWhole() {
   Check(!sy::HelmetFlags(nullptr, 10) &&
             !sy::HelmetFlags([](unsigned) { return 27u; }, 10) &&
@@ -410,6 +464,7 @@ inline void TestWhole() {
   sy::Learn fits[4]{};
   fits[3].bw = 1952, fits[3].bh = 1928;
   Check(sy::CutCap(3, fits[3], 1024, 1952) == 1024 && sy::CutCap(1, big[3], 512, 2048) == 512, "other views keep the standard window");
+  TestWideGaze(cap);
 }
 
 inline void Run() {

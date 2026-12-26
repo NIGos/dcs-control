@@ -64,8 +64,9 @@ constexpr uint32_t kTile = 8;          // scan tile (output px)
 constexpr uint32_t kScanTiles = 1024;  // the scan signature texture: at most 1024 x 1024 tiles (views up to 8192 px)
 constexpr uint32_t kMaxWide = 4096;    // the widest whole-view window (the atlas grows with it)
 // A focus view wider than that (Pimax's own Quad Views on a Crystal Super: 4556 x 4500 px, round 20261226-0823) gets a
-// window of this side instead of the standard one, moved with the symbols as the standard one is: the AH-64D's cover
-// about 1210 x 1290 px there. About 0.27 GB of video memory; a whole view of that size would take 1.2 GB.
+// window of this side instead of the standard one, always whole and around the symbols, wherever the gaze puts them in the
+// view (HelmetPlaced): the AH-64D's cover about 1210 x 1290 px there. About 0.27 GB of video memory; a whole view of that
+// size would take 1.2 GB.
 constexpr uint32_t kWideCut = 2048;
 // A view the scans cover. Without Quad Views an eye is one large view: 5424 x 5356 px on a Crystal Super (flight
 // 2026-12-20 18:35: the old limit of 4096 px left Sharp HUD and Helmet symbols without a target there).

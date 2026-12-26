@@ -229,8 +229,9 @@ void PassBegin(int v, bool late = false) {
   const double* ctr = WindowCentreDir(v, fv.pose, v >= 2 ? FrameGaze(v) : nullptr, headOk ? head : nullptr, centre);
   // Keep the normal learner independent of the experiment (instant return
   // to the original hold/clip). Full bounds also cover a sudden gaze jump.
-  const uint32_t cap = CutCap(v, L, g_r.sCap[g_two || v >= 2], pk.cap[v]);
-  WinOut w = DecideWindow(L, fv.pose, L.bw, L.bh, cap, g_frameN, ctr, g_veil.search);
+  const uint32_t normal = g_r.sCap[g_two || v >= 2], cap = CutCap(v, L, normal, pk.cap[v]);
+  WinOut w = DecideWindow(L, fv.pose, L.bw, L.bh, cap, g_frameN, ctr, g_veil.search, cap > normal);
+  if (cap > normal) w = SpreadWindow(w, L.bw, L.bh, cap);
   // (searching: the HUD's window alone, the helmet's symbols stay in the image)
   if ((g_testVeil & 2) && g_veil.search) w = WinOut{};
   const bool whole = !g_veil.search && (g_frameFlags & kWhole) && WholeView(g_frameFlags, g_helmetViews.load(), v, L, pk.cap[v]);
