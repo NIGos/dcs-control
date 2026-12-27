@@ -5,10 +5,10 @@
 #include <cmath>
 
 namespace dcsvr {
-// Quest 3 over VD reports sizes before eye poses. Estimate the extra width and
-// shared limit at 0.5 m; the projection below uses the runtime's actual eye poses.
+// At 0.5 m, a 65.75 mm eye separation spans 5.935% of a Quest 3 view. Estimate the width
+// before poses are available. MatchStereo uses the actual eye poses.
 inline float StereoWidth(float width, float offset) {
-    constexpr float separation = .0922f, sharedWidth = .6982f;
+    constexpr float separation = .05935f, sharedWidth = .6982f;
     return std::max(width, std::min(width + std::abs(separation + offset), sharedWidth));
 }
 

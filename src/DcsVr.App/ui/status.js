@@ -182,7 +182,7 @@ function updateControls() {
   const baseWidth = e.w;
   if (stereoFocus(profile) && profile.quadStereoFocus) {
     // Quest 3 VD at 0.5 m, as in StereoWidth. Mirrored offsets widen the union around its center.
-    const separation = .0922, sharedWidth = .6982;
+    const separation = .05935, sharedWidth = .6982;
     e.w = Math.min(baseWidth + Math.abs(separation + e.side), sharedWidth);
     e.side = 0;
   }

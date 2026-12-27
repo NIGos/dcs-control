@@ -315,14 +315,14 @@ window.runWebSmoke = async function(userGuide) {
       const originalDetail = $('coverageDetail').textContent;
       edit('quadStereoFocus',true);
       check('Matching widens the Quest 3 preview without changing the configured width', p.foveaWidth === .55 &&
-        Math.abs(parseFloat($('focusBox').style.width) - 64.22) < .01 && $('coverageDetail').textContent === originalDetail &&
-        !$('coverageStereo').hidden && $('coverageStereo').textContent.endsWith('55% → 64%'));
+        Math.abs(parseFloat($('focusBox').style.width) - 60.935) < .01 && $('coverageDetail').textContent === originalDetail &&
+        !$('coverageStereo').hidden && $('coverageStereo').textContent.endsWith('55% → 61%'));
       edit('pimaxHorizontalOffset',20);
       check('Mirrored offsets widen the shared view up to its limit', $('focusBox').style.left === '50%' && Math.abs(parseFloat($('focusBox').style.width) - 69.82) < .01);
-      edit('pimaxHorizontalOffset',-18);
+      edit('pimaxHorizontalOffset',-12);
       check('No extension label for equal rounded widths', $('coverageStereo').hidden);
       edit('quadStereoFocus',false);
-      check('Without matching the preview follows the left eye again', $('focusBox').style.left === '54.5%');
+      check('Without matching the preview follows the left eye again', $('focusBox').style.left === '53%');
       edit('pimaxHorizontalOffset',0);
       edit('quadHeadFocus',true);
       check('Head angle under Advanced enables both axes', [...document.querySelectorAll('.rows-head')].some(h => h.textContent === 'Head angle' && !h.hidden) && $('more-quad').contains($('setting-quadHeadFocus')) && !$('setting-quadHeadFocus').hidden && !$('setting-quadHeadYawGain').hidden && !$('setting-quadHeadPitchDeadzone').hidden);

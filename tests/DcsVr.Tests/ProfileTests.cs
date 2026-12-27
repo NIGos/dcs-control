@@ -201,7 +201,7 @@ static class ProfileTests
                 ColorMode = ColorMode.Enhanced, QuadVerticalOffset = -10, QuadHorizontalOffset = -.05, FocusDlssPreset = 11, EngineDevPayloadPath = "C:/dev/p.dll", EngineDevIniPath = "C:/dev/p.ini" });
             var profiles = new[]
             {
-                vr with { Runtime = RuntimeKind.VirtualDesktop, QuestPro = false, Gaze = GazeMode.Fixed },
+                vr with { Runtime = RuntimeKind.VirtualDesktop, QuestPro = false, MetaLink = false, Gaze = GazeMode.Fixed },
                 new VrProfile(), vr, vr with { Gaze = GazeMode.Fixed }, vr with { QuadViews = QuadProvider.None }, vr with { FrameGen = FrameGeneration.FidelityFx },
                 vr with { EngineOptimizations = false }, vr with { PupilShift = false, DepthBoost = false, GazeDof = false, GVisionUseGaze = false }, vr with { Runtime = RuntimeKind.SboysSteamVr }, vr with { Runtime = RuntimeKind.SboysSteamVr, SteamVrHeadset = false }, vr with { Runtime = RuntimeKind.VirtualDesktop, MetaLink = false },
                 vr with { FrameGen = FrameGeneration.Off },  // Fast head-turn compensation with the soft edge Quad Views draws
@@ -302,7 +302,7 @@ static class ProfileTests
                     if (clamps.TryGetValue(m.Groups[2].Value, out var c)) Range("Cheeky\tCheekyFoveatedDLSS\t" + m.Groups[1].Value, c.Item1, c.Item2);
             }
             var vr = AllOn(new VrProfile { FrameGen = FrameGeneration.Nvidia, QuadViews = QuadProvider.QuadViewsFoveated, Gaze = GazeMode.EyeTracked, Runtime = RuntimeKind.Pimax, ColorMode = ColorMode.Enhanced });
-            VrProfile[] bases = [vr, vr with { Runtime = RuntimeKind.VirtualDesktop, QuestPro = false, Gaze = GazeMode.Fixed }, vr with { DepthBoostMode = DepthBoostMode.Enhanced, Gaze = GazeMode.Fixed }, vr with { QuadViews = QuadProvider.None }];
+            VrProfile[] bases = [vr, vr with { Runtime = RuntimeKind.VirtualDesktop, QuestPro = false, MetaLink = false, Gaze = GazeMode.Fixed }, vr with { DepthBoostMode = DepthBoostMode.Enhanced, Gaze = GazeMode.Fixed }, vr with { QuadViews = QuadProvider.None }];
             double[] grid = [-1000, -100, -20, -10, -5, -4, -3, -2, -1.5, -1, -0.6, -0.5, -0.25, -0.1, 0, 0.0004, 0.0005, 0.001, 0.01, 0.05, 0.1, 0.12, 0.15, 0.19, 0.2, 0.25, 0.3, 0.45,
                 0.5, 0.6, 0.75, 0.9, 1, 1.1, 1.2, 1.25, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10, 15, 20, 30, 40, 50, 60, 80, 100, 120, 150, 200, 250, 300, 400, 500, 1000, 2000, 3000, 5000, 10000];
             var numbers = typeof(VrProfile).GetProperties().Where(x => (x.PropertyType == typeof(double) || x.PropertyType == typeof(int)) && x.SetMethod is { IsPublic: true }).ToArray();

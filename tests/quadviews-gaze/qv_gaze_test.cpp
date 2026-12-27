@@ -125,7 +125,7 @@ int main() {
         const auto& l = views[2].fov;
         const auto& r = views[3].fov;
         auto near = [](float a, float b) { return std::abs(a - b) < 1e-5f; };
-        Check(static_cast<int>(3072.f * dcsvr::StereoWidth(.15f, 0.f)) == 744, "Reserve the stereo union at launch");
+        Check(near(dcsvr::StereoWidth(.15f, 0.f), .20935f), "Reserve the stereo union at launch");
         Check(dcsvr::MatchStereo(views, fovs, 2.f, -.1f) && near(l.angleRight, .8f) &&
                   near(std::tan(l.angleRight), std::tan(r.angleRight) + .128f) &&
                   near(std::tan(l.angleLeft), std::tan(r.angleLeft) + .128f) && near(l.angleUp, r.angleUp) &&
