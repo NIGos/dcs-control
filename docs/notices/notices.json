@@ -1,5 +1,5 @@
 {
-  "issued": "2026-12-27T00:53:22Z",
+  "issued": "2026-12-27T01:36:52Z",
   "schema": 1,
   "notices": [
     {
@@ -7,7 +7,7 @@
       "severity": "info",
       "title": "Happy holidays, pilots! Try Fast head-turn compensation",
       "body": "Thank you for flying with DCS Control this year. If you see black edges when you turn your head quickly, turn on Fast head-turn compensation under Picture: it makes them much less visible. Fly for a few minutes and tell me how it looks in your headset. Clear skies, and see you in 2027.",
-      "link": "https://github.com/NIGos/dcs-control/issues",
+      "link": "https://github.com/NIGos/dcs-control/blob/main/docs/USER_GUIDE.md#fast-head-turn-compensation",
       "end": "2027-01-07T00:00:00Z",
       "filters": {
         "app": {
