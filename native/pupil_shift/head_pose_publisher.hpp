@@ -4,8 +4,9 @@
 // Pure and header-only (no OpenXR types, no Windows calls) so the unit tests use exactly what the layer runs:
 //   - Publisher::claim: once per display time, across threads (DCS may locate the same display time again);
 //   - from_views: the head from the two primary eye views, when the runtime cannot locate the VIEW space;
-//   - Publisher::publish: checks and normalises the pose, fills a missing angular / linear velocity from the previous
-//     entry (same base space, at most 100 ms before), and writes the entry under the block's per-entry seqlock. One
+//   - answers_for_the_call: whether the runtime's pose for the moment of the call is one;
+//   - Publisher::publish: checks and normalises the pose, takes the angular / linear velocity from the previous entry
+//     (same base space, at most 100 ms before) unless the runtime gave the one that belongs to it, and writes the entry under the block's per-entry seqlock. One
 //     writer at a time (its own mutex), entries strictly in display-time order.
 // Publishing never changes the views the layer hands to DCS: it only reads them.
 #pragma once
@@ -23,12 +24,16 @@ namespace hp = dcsvr_headpose;
 
 // A located head pose in the base space of xrLocateViews (OpenXR axes, metres, rad/s, m/s).
 struct Sample {
-    float orientation[4]{0, 0, 0, 1};  // x, y, z, w; as DCS draws with it
+    float orientation[4]{0, 0, 0, 1};  // x, y, z, w; for the display time, as DCS draws with it
     float turn[4]{};                   // orientation = the head's own * turn ("Fast head-turn compensation"); 0, 0, 0, 0: not turned
     float position[3]{};
     float angular_velocity[3]{};
     float linear_velocity[3]{};
     std::uint32_t flags{};             // hp::entry_flags
+    // The head at the moment of the call, when the runtime tells it.
+    bool at_call{};
+    float call_orientation[4]{0, 0, 0, 1};
+    float call_position[3]{};
 };
 
 // Normalises q in place; false when it is not finite or too far from unit length to be a rotation (|q| outside 0.5..2).
@@ -64,6 +69,24 @@ inline bool from_views(const float q_left[4], const float p_left[3], const float
     return true;
 }
 
+// Whether two answers are one and the same pose.
+inline bool same_pose(const Sample& a, const Sample& b) {
+    float apart = 0;
+    for (int i = 0; i < 4; ++i) apart = std::fmax(apart, std::fabs(a.orientation[i] - b.orientation[i]));
+    for (int i = 0; i < 3; ++i) apart = std::fmax(apart, std::fabs(a.position[i] - b.position[i]));
+    return apart < 2e-6f;
+}
+
+// Whether `now` is the head at the moment of the call. It is when the runtime answers something else for the display time.
+// One pose for both comes from a runtime that never predicts (then it is), from one that answers for the display time alone,
+// or from a head at rest: locate_before(out), the answer for a little earlier, tells.
+template <class LocateBefore>
+bool answers_for_the_call(const Sample& now, const Sample& displayed, LocateBefore&& locate_before) {
+    if (!same_pose(now, displayed)) return true;
+    Sample before;
+    return locate_before(before) && !same_pose(now, before);
+}
+
 // The longest gap over which a missing velocity is derived from the previous entry.
 constexpr double kDeriveMaxS = 0.100;
 
@@ -83,7 +106,7 @@ public:
         std::lock_guard lock(mutex_);
         claimed_.store(0, std::memory_order_relaxed);
         last_time_ = 0;
-        have_last_ = false;
+        last_ = {};
     }
 
     // Publishes s as the entry of display_time (seqlock per entry, head_pose_shm.h). Refused (false): no block, a display
@@ -97,14 +120,31 @@ public:
         if (!finite3(s.linear_velocity)) s.flags &= ~hp::entry_flags::linear_velocity_valid;
         std::lock_guard lock(mutex_);
         if (display_time <= last_time_) return false;
+        const bool at_call = s.at_call && normalize_orientation(s.call_orientation) && finite3(s.call_position);
         hp::Entry e{};
         for (int i = 0; i < 4; ++i) { e.orientation[i] = s.orientation[i]; e.turn[i] = s.turn[i]; }
-        const hp::Quat head = finite3(s.turn) && s.turn[3] != 0 ? hp::HeadOf(e)
-                                                                : hp::Quat{s.orientation[0], s.orientation[1], s.orientation[2], s.orientation[3]};
-        derive_velocity(display_time, base_space, head, s);
+        Head head;
+        head.known = true;
+        head.at_call = at_call;
+        head.seconds = at_call ? static_cast<double>(qpc_locate) / static_cast<double>(b->qpcFrequency) : static_cast<double>(display_time) * 1e-9;
+        head.base = base_space;
+        head.has_position = (s.flags & hp::entry_flags::position_valid) != 0;
+        for (int i = 0; i < 3; ++i) head.p[i] = at_call ? s.call_position[i] : s.position[i];
+        if (at_call) {
+            head.q = {s.call_orientation[0], s.call_orientation[1], s.call_orientation[2], s.call_orientation[3]};
+            const hp::Quat turn = hp::Mul(hp::Conj(head.q), hp::OrientationOf(e));
+            const double by[4]{turn.x, turn.y, turn.z, turn.w};
+            for (int i = 0; i < 4; ++i) e.turn[i] = static_cast<float>(by[i]);
+            // The runtime's velocity belongs to its prediction, and a layer that amplifies the head's turns passes it on as it was.
+            s.flags &= ~(hp::entry_flags::angular_velocity_valid | hp::entry_flags::linear_velocity_valid);
+        } else {
+            head.q = finite3(s.turn) && s.turn[3] != 0 ? hp::HeadOf(e) : hp::OrientationOf(e);
+        }
+        derive_velocity(head, s);
         e.displayTime = display_time;
         e.qpcLocate = qpc_locate;
-        e.qpcDisplay = qpc_display;
+        e.qpcDisplay = at_call ? 0 : qpc_display;
+        e.positionAheadS = at_call ? position_ahead(s) : 0.0f;
         e.baseSpace = base_space;
         e.flags = s.flags;
         e.frame = frame_.fetch_add(1, std::memory_order_relaxed) + 1;
@@ -115,25 +155,30 @@ public:
         }
         hp::Publish(b, e);
         last_time_ = display_time;
-        last_base_ = base_space;
-        last_flags_ = s.flags;
-        last_q_ = head;
-        for (int i = 0; i < 3; ++i) last_p_[i] = s.position[i];
-        have_last_ = true;
+        last_ = head;
         return true;
     }
 
     std::uint32_t frames() const { return frame_.load(std::memory_order_relaxed); }
 
 private:
-    // A velocity the runtime did not give, from the previous entry of the same base space (display times, at most
-    // kDeriveMaxS apart). Angular: q = dq * q_last in base axes, so dq = q * conj(q_last).
-    void derive_velocity(std::int64_t display_time, std::uint64_t base_space, const hp::Quat& q, Sample& s) const {
-        if (!have_last_ || base_space != last_base_) return;
-        const double dt = static_cast<double>(display_time - last_time_) * 1e-9;
+    // The head itself and its time: the call's, or the display time.
+    struct Head {
+        bool known{}, at_call{}, has_position{};
+        double seconds{};
+        std::uint64_t base{};
+        hp::Quat q{0, 0, 0, 1};
+        float p[3]{};
+    };
+
+    // A velocity that is not known yet, from the previous entry of the same base space (at most kDeriveMaxS apart, both
+    // timed the same way). Angular: q = dq * q_last in base axes, so dq = q * conj(q_last).
+    void derive_velocity(const Head& head, Sample& s) const {
+        if (!last_.known || head.base != last_.base || head.at_call != last_.at_call) return;
+        const double dt = head.seconds - last_.seconds;
         if (!(dt > 0) || dt > kDeriveMaxS) return;
         if (!(s.flags & hp::entry_flags::angular_velocity_valid)) {
-            hp::Quat dq = hp::Normalize(hp::Mul(q, hp::Conj(last_q_)));
+            hp::Quat dq = hp::Normalize(hp::Mul(head.q, hp::Conj(last_.q)));
             if (dq.w < 0) dq = {-dq.x, -dq.y, -dq.z, -dq.w};
             const double sn = std::sqrt(dq.x * dq.x + dq.y * dq.y + dq.z * dq.z);
             const double angle = 2.0 * std::atan2(sn, dq.w);
@@ -143,21 +188,27 @@ private:
             s.angular_velocity[2] = static_cast<float>(dq.z * k);
             if (finite3(s.angular_velocity)) s.flags |= hp::entry_flags::angular_velocity_valid;
         }
-        if (!(s.flags & hp::entry_flags::linear_velocity_valid) && (s.flags & hp::entry_flags::position_valid) &&
-            (last_flags_ & hp::entry_flags::position_valid)) {
-            for (int i = 0; i < 3; ++i) s.linear_velocity[i] = static_cast<float>((s.position[i] - last_p_[i]) / dt);
+        if (!(s.flags & hp::entry_flags::linear_velocity_valid) && head.has_position && last_.has_position) {
+            for (int i = 0; i < 3; ++i) s.linear_velocity[i] = static_cast<float>((head.p[i] - last_.p[i]) / dt);
             if (finite3(s.linear_velocity)) s.flags |= hp::entry_flags::linear_velocity_valid;
         }
+    }
+    // How long after the call the head is where the runtime has it for the display time, along its way.
+    static float position_ahead(const Sample& s) {
+        if (!(s.flags & hp::entry_flags::linear_velocity_valid)) return 0;
+        double along = 0, speed2 = 0;
+        for (int i = 0; i < 3; ++i) {
+            along += static_cast<double>(s.position[i] - s.call_position[i]) * s.linear_velocity[i];
+            speed2 += static_cast<double>(s.linear_velocity[i]) * s.linear_velocity[i];
+        }
+        constexpr double kSlowest = 0.02, kLongest = 0.2;  // m/s: below it there is no way to speak of; s
+        return speed2 > kSlowest * kSlowest ? static_cast<float>(std::fmin(std::fmax(along / speed2, 0.0), kLongest)) : 0.0f;
     }
 
     std::atomic<std::int64_t> claimed_{0};
     std::mutex mutex_;
     std::int64_t last_time_{};
-    std::uint64_t last_base_{};
-    std::uint32_t last_flags_{};
-    hp::Quat last_q_{0, 0, 0, 1};
-    float last_p_[3]{};
-    bool have_last_{};
+    Head last_;
     std::atomic<std::uint32_t> frame_{0};
 };
 

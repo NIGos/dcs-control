@@ -42,14 +42,15 @@ DCS renders at 45 FPS in 2X and 30 FPS in 3X, so shimmer changes at most at 22.5
    Eccentricity is measured from the cyclopean gaze, the same world direction for both eyes, or from the focus centre with a fixed focus.
 5. **Resets.** One decision per frame covers both eyes, so one eye is never filtered while the other is not. The filter starts over in these cases:
    - the first frame;
-   - a saccade (dcsvr_gaze.h's detector), unless `dcsvr_temporal_saccade_reset=0` (live, not written by the app). The
+   - a saccade (dcsvr_gaze.h's detector), unless `dcsvr_temporal_saccade_reset=0`, which the app writes while
+     `QuadHideFocusEdge` and `QuadKeepHistoryOnSaccade` are on (the default; live). The
      reset was taken as free because vision is suppressed, but the decision is made at the gaze's display time, and with
      frame generation that frame is seen 55-90 ms later, after the landing: the ring just outside the focus edge shows
      unfiltered for a frame and settles over the next two (tests/perception (d2): +20 %, +26 %, +8 % frame-to-frame
      change at 20-28° on the synthetic shimmer at 2X). The history needs no reset: it is the periphery as shown,
      reprojected by the head's rotation, wherever the focus was;
    - more than 100 ms between frames (a pause, a loading screen, a scene change);
-   - a head turn of more than 10° in one frame;
+   - a head turn faster than 500°/s, which only a recentred or lost pose makes;
    - a new periphery size or a new layer space;
    - the focus debug view, or an alpha-blended layer.
 6. **The contrast pass never feeds back.** The periphery contrast pass reads the stabilised periphery and writes its own texture, so sharpening is never stored as history.
@@ -274,10 +275,10 @@ works with the inverse distance `w = 1/r` (0 = infinity): diverging or parallel 
 
 Filtering (`FixationEstimator`):
 
-- **Saccades** are rejected: the mean gaze turns faster than 120 deg/s, measured between the mean of the last three
-  samples and of the three before (this divides the apparent speed of tracker noise by about five; single 90 Hz samples
-  with 1° of noise read as 100+ deg/s). Samples during a saccade and 50 ms after it are dropped and the median restarts.
-- A 9-sample **median**, then an 80 ms **IIR**, restarted with each fixation (the first estimate after a saccade or a gap
+- **Saccades** are rejected: the mean gaze turns faster than 120 deg/s, measured between the mean of the last
+  30 ms and of the 30 ms before, at every frame rate (at 90 Hz this divides the apparent speed of tracker noise by about
+  five; single samples with 1° of noise read as 100+ deg/s). Samples during a saccade and 50 ms after it are dropped and the median restarts.
+- A **median** of the last 95 ms (from 40 ms on, at least three samples), then an 80 ms **IIR**, restarted with each fixation (the first estimate after a saccade or a gap
   is the median itself, so the previous fixation's vergence never lingers).
 - **Hysteresis**: near (cockpit) when `w > 1/NearM`, far when `w < 0.5/NearM`, otherwise the class is kept. With the
   default `NearM` = 1.5 m: cockpit nearer than 1.5 m, outside farther than 3 m.
@@ -309,11 +310,11 @@ source on Pimax; the log line `vergence=` shows in the first minute of flight wh
 
 ### Control law
 
-**Stepped (the default, `[DepthBoost] Stepped=1`).** The first in-headset tests (2026-10-12/13) showed the ramps below
+**Stepped (`[DepthBoost] Stepped=1`, the default within `Legacy=1`; what ships is the dual camera, below).** The first in-headset tests (2026-10-12/13) showed the ramps below
 changing the eye distance during 71 % of far fixations, about 18 reversals a minute as the far target followed each
 glance across terrain. A changing eye distance moves the near field's disparity by ΔI/Z: 5 mm/s is 25-34 arcmin/s at a
 0.5-0.7 m canopy, against GazeStereo3D's ~6 arcmin/s for depth scaling, and it was seen as the foreground "breathing".
-So the eye distance now changes in steps hidden by saccades and blinks, and stays still while the eyes fixate:
+So the eye distance changes in steps at saccades and blinks, and stays still while the eyes fixate:
 
 - while fixating at most `DriftMmPerS` (0.5) either way, about 3 arcmin/s at 0.5 m;
 - per saccade (and its landing window), or per blink, up to `SaccadeStepMm` (4) upwards and `StepDownMm` (8)
@@ -327,13 +328,13 @@ So the eye distance now changes in steps hidden by saccades and blinks, and stay
 - upwards only towards the median of the last three fixations' targets (one far glance does not start it, two of three
   do), downwards towards the current fixation's.
 
-There is no published threshold for disparity steps hidden by saccades. The step sizes come from the
-displacement-suppression literature (Bridgeman 1975; Li & Matin 1990; Bolte & Lappe 2015; Sun et al. 2018) and must be
-confirmed in the headset. `Stepped=0` restores the ramps described next.
+The steps are not hidden. The scene depth of a landing arrives frames later, so its step is drawn about 130, 230 and 300 ms
+after the eyes landed at 90, 45 and 30 fps, long after saccadic suppression (about 50 ms) has ended. There is no published
+threshold for disparity steps at saccades either; the sizes come from the displacement-suppression literature (Bridgeman
+1975; Li & Matin 1990; Bolte & Lappe 2015; Sun et al. 2018). `Stepped=0` restores the ramps described next.
 
 A disparity change at the cockpit (0.6 m) cannot be made invisible by rate alone: 26 mm of eye distance is about 150
-arcmin there, some 8 s at the ~18 arcmin/s shift threshold. The one-go return hides it in saccadic suppression as far as
-possible. Two later designs avoid the change altogether: Far depth's `near` preset (the world as if seen with 1.4 times
+arcmin there, some 8 s at the ~18 arcmin/s shift threshold. The one-go return only makes it short. Two later designs avoid the change altogether: Far depth's `near` preset (the world as if seen with 1.4 times
 the eye distance, the cockpit pinned by its stencil, FAR_DEPTH.md) and the engine's dual camera (DcsQvCull renders the
 cockpit at the true eye distance from the layer's `Local\DcsVrDepthBoost_v1` record; opt-in, not in 0.5.8).
 
@@ -346,8 +347,13 @@ perception_shm.h). While it is fresh and active:
 
 - the world's scale follows the usual far target and curve (Enhanced or Realistic), but a cockpit fixation keeps the last
   far target, so glances at the instruments do not move the world;
+- the target rises only to the median of the last three fixations' targets, and falls only to it as well (`DualFarTarget`,
+  the rule Stepped uses for its rises): glances from ridge to ridge do not move the world. A look of 1 s counts as a new
+  fixation. A target of x1 (an aircraft within `FarStartM`) applies at once;
 - the scale changes only smoothly, at `DualCameraMmPerS` (20, range 2-60) both ways, in equal steps per frame (the mean
-  frame period, not each display time's delta): no saccade or landing steps, no predictive jumps. A one-frame
+  frame period, not each display time's delta) of at most 0.5 mm (so 15 mm/s at 30 fps): no saccade or landing steps, no
+  predictive jumps. 20 mm/s is 27 arcmin/s at 2.5 m, 18 at 3.9 m (the shift threshold) and 7 at 10 m: only what is nearer
+  than about 4 m and drawn with the world's eyes can be seen to move. A one-frame
   mis-pairing in the engine then moves the cockpit by a fraction of a millimetre;
 - the cap is `MaxScale` itself (no fast return is needed, so `DownMmPerS x RecoverMs` no longer limits it);
 - it is left only after 300 ms without an active record, or at once on an explicit stop (the engine's key pause).
@@ -417,7 +423,7 @@ loss of stability at twice the thresholds.
 | `MinAglM` | 0 (off) | 0–3000 | Below this height above the ground the scale goes back to ×1 (the path's rate); back above it plus 25 % (at least 10 m); after 10 s without a height the gate opens again. Needs the engine's `[Perception] AltitudeExport=1`. |
 | `UpMmPerS` | 5 | 0.5–20 | At the nearest cockpit content (0.5 m) the disparity changes by 34 arcmin/s, twice the shift threshold: the paper's recommended ×2. At fixation (far) it is far below every threshold. 1 → 1.4 at 64 mm takes 5.1 s. A strict ×1 would be 2.6 mm/s. |
 | `DownMmPerS` | 40 | 5–100 | About 15× the threshold at 0.5 m: probably visible. The trade-off is deliberate: a small world in the cockpit is worse than a visible return. 1.4 → 1 in 0.64 s. |
-| `SaccadeStepMm` | 4 | 0–10 | Hidden by saccadic suppression; GazeStereo3D found changes timed to saccades less stable with real tracker latency, so the saccade is a bonus, not the mechanism. |
+| `SaccadeStepMm` | 4 | 0–10 | Spent at saccades, but drawn after the landing (Stepped, above); GazeStereo3D found changes timed to saccades less stable with real tracker latency, so the saccade is a bonus, not the mechanism. |
 | `RecoverMs` | 800 | 200–3000 | Caps `MaxScale` so the return to ×1 at `DownMmPerS` takes at most this long (`depth_boost_cap`). With the engine's dual camera the cap is `MaxScale` itself. |
 | `HoldMs` | 500 | 0–2000 | A blink keeps the scale; a lost gaze returns to 1. |
 | `Toggle` | 121:6 | key | Alt+Shift+F10, not a DCS default binding, outside the engine optimizations' Ctrl+Alt keys, apart from Pupil shift's Ctrl+Shift+F10. |
@@ -588,5 +594,5 @@ coverage (HUD and canopy glass). Without them the compositor waits: the in-heads
 `DcsVr_QuadViewsDisparityStatus`. Off, or without depth, the composition is the one without Far depth, bit for bit (tested
 on the DLL's own shader). Flown only with the F-16 HUD capture checked (FAR_DEPTH.md).
 
-It shares this page's gaze record and saccade detector: the gain changes only during saccades, blinks and scene cuts
-(the same `DcsVr_QuadViewsTemporalReset` counter Periphery stability uses).
+Its gain changes by time only, 0.05 per second (the whole way in 20 s), and at once on a scene cut (the same
+`DcsVr_QuadViewsTemporalReset` counter Periphery stability uses).

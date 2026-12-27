@@ -194,13 +194,12 @@ inline bool pvr_gaze_wanted(bool pimax_pvr_gaze, bool depth_boost, bool publish_
 // A camera-based simplification of GazeStereo3D (Kellnhofer et al., SIGGRAPH 2016): while the eyes fixate far, the
 // render IPD (interaxial) is scaled up by s, so distant objects get s times more disparity; while they fixate the
 // cockpit, s returns to 1 (orthostereo). Only the IPD scale changes, never a convergence offset: points at infinity
-// keep zero disparity. Changes are rate-limited below the perceptual thresholds measured for disparity changes
-// (docs/PERCEPTION.md derives the defaults).
+// keep zero disparity. Changes are rate-limited (docs/PERCEPTION.md derives the defaults and says which can be seen).
 
 // Two curves from the far fixation's distance to the scale (docs/FIXATION_DEPTH.md, "Modes"). Realistic (default): x1
 // up to FarStartM (150 m), where a headset's stereo is already about as good as real stereo (1 px of disparity at
-// ~46 px/deg falls near 190 m), then a log ramp to MaxScale (1.25) at FarFullM (400 m) and beyond, where real stereo
-// still works and the headset's pixels no longer resolve it. Enhanced: x1 at 3 m, MaxScale (1.4) from 50 m: more depth,
+// ~46 px/deg falls near 170 m), then a log ramp to MaxScale (1.25) at FarFullM (400 m) and beyond. That is a modest
+// gain, not real stereo again: 0.42 px becomes 0.53 px at 400 m. Enhanced: x1 at 3 m, MaxScale (1.4) from 50 m: more depth,
 // not realistic (distant objects look nearer and the world smaller).
 enum class DepthMode : std::uint8_t { realistic = 0, enhanced = 1 };
 inline const char* depth_mode_name(DepthMode m) { return m == DepthMode::enhanced ? "enhanced" : "realistic"; }
@@ -223,14 +222,14 @@ struct DepthBoostSettings {
     float saccade_step_mm{4.0f};     // extra change allowed per saccade (vision is suppressed); 0 = none
     float recover_ms{800.0f};        // max_scale is capped so the return to 1 takes at most this long
     float hold_ms{500.0f};           // without a fresh gaze the scale holds this long, then returns to 1
-    // [DepthBoost] Stepped (the layer's default; the struct keeps the ramps for the controller's historical tests): the
+    // [DepthBoost] Stepped (the default within Legacy=1; the struct keeps the ramps for the controller's tests): the
     // scale changes in steps during saccades only (DepthBoostController::step_stepped), at most fixation_drift_mm_per_s
     // while the eyes fixate.
     bool stepped{false};
     float fixation_drift_mm_per_s{0.5f};  // [DepthBoost] DriftMmPerS: the change allowed while fixating, both ways
     float step_down_mm{8.0f};             // [DepthBoost] StepDownMm: per saccade towards a lower far scale
     // [DepthBoost] FullNearReturn (default 1): back to x1 for the cockpit in one go, inside the saccade or landing window
-    // that brings the eyes there (a miniature cockpit is the worst case, and saccadic suppression hides the change);
+    // that brings the eyes there (a miniature cockpit is worse than the visible step);
     // when the cockpit is only confirmed after that window, at NearReturnMmPerS until the next saccade finishes it.
     bool full_near_return{true};
     float near_return_mm_per_s{80.0f};
@@ -272,15 +271,52 @@ enum class Fixation : std::uint8_t { unknown = 0, near_ = 1, far_ = 2 };
 // views come from one combined gaze (the bundled Quad Views projects one gaze through both eyes), so depth is unknown.
 enum class DepthSource : std::uint8_t { probing = 0, vergence = 1, constant = 2 };
 
+// The median of a value over the last kSpanS seconds: nine samples at 90 per second, five at 45, three at 30.
+class MedianWindow {
+public:
+    static constexpr double kSpanS = 0.095;
+    void add(double time_s, float value) {
+        if (!count_) first_s_ = time_s;
+        ring_[count_ % kCapacity] = {time_s, value};
+        ++count_;
+    }
+    void clear() { count_ = 0; }
+    unsigned count() const { return count_; }  // samples since the last clear
+    double covered_s() const { return count_ ? newest().time_s - first_s_ : 0; }
+    float median() const {
+        float v[kCapacity];
+        int n = 0;
+        for (unsigned k = 0; k < std::min(count_, kCapacity); ++k) {
+            const Sample& s = ring_[(count_ - 1 - k) % kCapacity];
+            if (newest().time_s - s.time_s >= kSpanS) break;
+            v[n++] = s.value;
+        }
+        std::sort(v, v + n);
+        return n ? v[n / 2] : std::nanf("");
+    }
+
+private:
+    static constexpr unsigned kCapacity = 24;  // kSpanS of samples 4 ms apart
+    struct Sample { double time_s{}; float value{}; };
+    const Sample& newest() const { return ring_[(count_ - 1) % kCapacity]; }
+    Sample ring_[kCapacity]{};
+    unsigned count_{};
+    double first_s_{};
+};
+
 // Fixation depth v1: binocular vergence from the per-eye gaze, filtered. Samples during a saccade (and 50 ms after it)
-// are rejected: vergence is meaningless while the eyes jump. A 9-sample median then a 80 ms IIR remove tracker noise;
-// a hysteresis band (near below near_m, far beyond 2 x near_m) keeps the class from flickering.
+// are rejected: vergence is meaningless while the eyes jump. A 95 ms median then an 80 ms IIR remove tracker noise;
+// a hysteresis band (near below near_m, far beyond 2 x near_m) keeps the class from flickering. Every window is a time,
+// so the same eyes are judged alike at 30, 45 and 90 frames per second.
 //
 // It is the secondary source: FixationDecider (below) combines it with the scene depth at the gaze (the primary one,
 // docs/FIXATION_DEPTH.md) and uses its class for vetoes and when no scene depth arrives.
 class FixationEstimator {
 public:
-    static constexpr int kMedian = 9, kMinSamples = 5, kBlock = 45;
+    static constexpr int kMinSamples = 3;
+    static constexpr double kSettleS = 0.040;  // the samples after a saccade or a gap cover this before they give an estimate
+    static constexpr double kSpeedWindowS = 0.030, kSpeedSpanS = 0.028;  // the two means of the speed, and how far apart
+    static constexpr float kBlockS = 0.495f;
     static constexpr float kSaccadeDegPerS = 120.0f, kSaccadeHoldS = 0.05f, kIirS = 0.08f;
     static constexpr float kHoldMaxS = 0.06f;
     static constexpr float kConstantStd = 0.002f, kVaryingStd = 0.01f, kConstantSpanDeg = 2.0f, kSaccadeStepDeg = 4.0f;
@@ -295,16 +331,16 @@ public:
         saccade_started_ = false;
         if (!valid || !std::isfinite(w) || !std::isfinite(cyclopean.x + cyclopean.y + cyclopean.z)) {
             // No gaze (a blink, lost tracking): the history is gone, and so is a saccade in progress.
-            valid_ = false; count_ = 0; have_direction_ = false; history_n_ = 0; saccade_ = false; saccade_until_ = 0;
+            valid_ = false; clear_samples(); have_direction_ = false; history_n_ = 0; saccade_ = false; saccade_until_ = 0;
             return;
         }
         valid_ = true;
         last_fresh_ = time;
         const Vec3 c = normalized(cyclopean);
         // Saccade: the cyclopean gaze turns faster than 120 deg/s (the speed rule of native/quadviews/dcsvr_gaze.h),
-        // measured between the mean of the last three samples and the mean of the three before. That divides the per-eye
-        // tracker noise's apparent speed by about five (single 90 Hz samples with 1 degree of noise read as 100+ deg/s),
-        // while a saccade (100 deg/s or more for 30 ms or more) still stands out, a frame or two later.
+        // measured between the mean of the last 30 ms and the mean of the 30 ms before. At 90 Hz that divides the per-eye
+        // tracker noise's apparent speed by about five (single samples with 1 degree of noise read as 100+ deg/s), while
+        // a saccade (100 deg/s or more for 30 ms or more) still stands out, a frame or two later.
         if (have_direction_ && dt >= 0.2f) { history_n_ = 0; saccade_ = false; }
         if (have_direction_ && dt < 0.004f) return;  // too close to the last sample for a speed: not a sample either
         if (saccade_hint) {
@@ -312,19 +348,10 @@ public:
             saccade_ = true;
             saccade_until_ = std::max(saccade_until_, time + static_cast<std::int64_t>(kSaccadeHoldS * 1e9f));
         }
-        history_[history_n_ % 6] = c; history_t_[history_n_ % 6] = time; ++history_n_;
-        if (history_n_ >= 6) {
-            Vec3 recent{}, older{};
-            double recent_t = 0, older_t = 0;
-            for (unsigned k = 0; k < 3; ++k) {
-                const unsigned i = (history_n_ - 1 - k) % 6, j = (history_n_ - 4 - k) % 6;
-                recent = recent + history_[i]; recent_t += static_cast<double>(history_t_[i]);
-                older = older + history_[j]; older_t += static_cast<double>(history_t_[j]);
-            }
-            const float span = static_cast<float>((recent_t - older_t) / 3 * 1e-9);
-            const float speed = span > 0 ? std::acos(std::clamp(dot(normalized(recent), normalized(older)), -1.0f, 1.0f)) * 57.29578f / span : 0.0f;
-            if (speed >= kSaccadeDegPerS) {
-                if (!saccade_) { ++saccades_; saccade_from_ = normalized(older); budget_given_ = false; }
+        history_[history_n_ % kHistory] = {time, c}; ++history_n_;
+        if (const Speed speed = gaze_speed(); speed.known) {
+            if (speed.deg_per_s >= kSaccadeDegPerS) {
+                if (!saccade_) { ++saccades_; saccade_from_ = speed.from; budget_given_ = false; }
                 saccade_ = true;
                 saccade_until_ = time + static_cast<std::int64_t>(kSaccadeHoldS * 1e9f);
                 // The controller's saccade step is for real saccades: once the gaze has travelled 4 degrees.
@@ -336,26 +363,22 @@ public:
             }
         }
         direction_ = c; have_direction_ = true;
-        if (saccade_) { count_ = 0; ++rejected_; return; }
+        if (saccade_) { clear_samples(); ++rejected_; return; }
         // Median of the last samples since the saccade or the gap.
-        ring_[count_ % kMedian] = w;
-        ++count_;
-        const int n = std::min(count_, kMedian);
-        if (n < kMinSamples) return;
-        float sorted[kMedian];
-        std::copy(ring_, ring_ + n, sorted);
-        std::sort(sorted, sorted + n);
-        const float median = sorted[n / 2];
+        samples_.add(static_cast<double>(time) * 1e-9, w);
+        if (samples_.count() < kMinSamples || samples_.covered_s() < kSettleS) return;
+        const float median = samples_.median();
         const float a = dt > 0 ? 1.0f - std::exp(-dt / kIirS) : 1.0f;
         // The IIR restarts with each fixation (the first estimate after a saccade or a gap): it never blends the
         // vergence of the previous fixation into the new one.
-        filtered_ = std::isfinite(filtered_) && count_ > kMinSamples ? filtered_ + (median - filtered_) * a : median;
+        filtered_ = estimated_ ? filtered_ + (median - filtered_) * a : median;
+        estimated_ = true;
         if (filtered_ > 1.0f / near_m) fixation_ = Fixation::near_;
         else if (filtered_ < 0.5f / near_m) fixation_ = Fixation::far_;
         if (fixation_ == Fixation::near_) seen_near_ = true;
         if (fixation_ == Fixation::far_) seen_far_ = true;
         if (source_ == DepthSource::probing && seen_near_ && seen_far_) source_ = DepthSource::vergence;
-        account_block(w, c);
+        account_block(w, c, dt);
     }
 
     // Once per display time whose gaze only repeats an earlier one (the provider held it, or the tracker updates more
@@ -383,24 +406,50 @@ public:
     bool valid() const { return valid_; }
     bool saccade() const { return saccade_; }
     // The class comes from fixation samples measured since the last saccade or gap.
-    bool settled() const { return valid_ && !saccade_ && count_ >= kMinSamples; }
+    bool settled() const { return valid_ && !saccade_ && estimated_; }
     // True on the frame a saccade has travelled 4 degrees (once per saccade): the controller may add its saccade step.
     bool saccade_started() const { return saccade_started_; }
     unsigned saccades() const { return saccades_; }
     unsigned rejected() const { return rejected_; }
 
 private:
-    // Blocks of 45 accepted samples (half a second at 90 Hz): a vergence that stays constant to 0.002/m while the gaze
+    static constexpr unsigned kHistory = 16;  // two speed windows of samples 4 ms apart
+    struct Direction { std::int64_t time{}; Vec3 direction{}; };
+    struct Speed { bool known{}; float deg_per_s{}; Vec3 from{}; };
+    // The gaze's speed from the mean direction of the last kSpeedWindowS to that of the window before (at least one
+    // sample each, whatever the frame rate).
+    Speed gaze_speed() const {
+        Vec3 sum[2]{};
+        double age_sum[2]{};
+        int n[2]{};
+        const std::int64_t now = history_[(history_n_ - 1) % kHistory].time;
+        for (unsigned k = 0; k < std::min(history_n_, kHistory); ++k) {
+            const Direction& d = history_[(history_n_ - 1 - k) % kHistory];
+            const double age = static_cast<double>(now - d.time) * 1e-9;
+            const int older = age < kSpeedWindowS ? 0 : 1;
+            if (age >= 2 * kSpeedWindowS && n[1]) break;
+            sum[older] = sum[older] + d.direction; age_sum[older] += age; ++n[older];
+        }
+        if (!n[1]) return {};
+        const double span = age_sum[1] / n[1] - age_sum[0] / n[0];
+        if (span < kSpeedSpanS) return {};
+        const Vec3 from = normalized(sum[1]);
+        return {true, std::acos(std::clamp(dot(normalized(sum[0]), from), -1.0f, 1.0f)) * 57.29578f / static_cast<float>(span), from};
+    }
+    void clear_samples() { samples_.clear(); estimated_ = false; }
+
+    // Blocks of half a second of accepted samples: a vergence that stays constant to 0.002/m while the gaze
     // sweeps 2 degrees or more, twice in a row, is not a per-eye measurement. Real per-eye trackers show far more
     // noise than that. A block that varies again sends the source back to probing (both classes must be seen again).
-    void account_block(float w, Vec3 c) {
+    void account_block(float w, Vec3 c, float dt) {
         const float yaw = std::atan2(c.x, -c.z) * 57.29578f, pitch = std::atan2(c.y, -c.z) * 57.29578f;
-        if (block_n_ == 0) { yaw_min_ = yaw_max_ = yaw; pitch_min_ = pitch_max_ = pitch; sum_ = sum2_ = 0; first_ = w; }
+        if (block_n_ == 0) { yaw_min_ = yaw_max_ = yaw; pitch_min_ = pitch_max_ = pitch; sum_ = sum2_ = 0; first_ = w; block_s_ = 0; }
         yaw_min_ = std::min(yaw_min_, yaw); yaw_max_ = std::max(yaw_max_, yaw);
         pitch_min_ = std::min(pitch_min_, pitch); pitch_max_ = std::max(pitch_max_, pitch);
         const double d = static_cast<double>(w) - first_;  // shifted sums: no cancellation for tiny spreads
         sum_ += d; sum2_ += d * d;
-        if (++block_n_ < kBlock) return;
+        ++block_n_;
+        if ((block_s_ += dt) < kBlockS) return;
         const double mean = sum_ / block_n_;
         const float spread = static_cast<float>(std::sqrt(std::max(0.0, sum2_ / block_n_ - mean * mean)));
         const float span = std::max(yaw_max_ - yaw_min_, pitch_max_ - pitch_min_);
@@ -414,19 +463,19 @@ private:
     }
 
     std::int64_t last_time_{}, saccade_until_{}, last_fresh_{};
-    Vec3 direction_{}, saccade_from_{}, history_[6]{};
-    std::int64_t history_t_[6]{};
+    Vec3 direction_{}, saccade_from_{};
+    Direction history_[kHistory]{};
     unsigned history_n_{};
     bool have_direction_{}, valid_{}, saccade_{}, saccade_started_{}, seen_near_{}, seen_far_{}, budget_given_{};
-    float ring_[kMedian]{};
-    int count_{};
+    MedianWindow samples_;
+    bool estimated_{};  // an estimate since the last saccade or gap
     float filtered_{std::nanf("")};
     Fixation fixation_{Fixation::unknown};
     DepthSource source_{DepthSource::probing};
     unsigned saccades_{}, rejected_{};
     int block_n_{}, constant_blocks_{};
     double sum_{}, sum2_{}, first_{};
-    float yaw_min_{}, yaw_max_{}, pitch_min_{}, pitch_max_{};
+    float yaw_min_{}, yaw_max_{}, pitch_min_{}, pitch_max_{}, block_s_{};
 };
 
 // The saccade flag of the gaze GazeOut publishes from Pimax PVR's per-eye gaze without Depth boost (review of the 0.7.3
@@ -461,18 +510,20 @@ constexpr float landing_expiry_s = 0.40f;    // a landing not confirmed by then 
                                              // a change then needs the pursuit rule
 constexpr float landing_window_s = 0.08f;    // the saccade step may still be used this long after the saccade ended
 constexpr float target_deadband = 0.02f;     // the far target moves only by at least this much of scale
-constexpr float depth_memory_s = 2.0f;       // a far target from the scene depth outlives a stale summary this long
+constexpr float depth_memory_s = 2.0f;       // the scene depth's distance outlives a stale summary this long
+constexpr float realistic_hold_s = 5.0f;     // and Realistic's far target this long: a wide head turn (150 degrees at 30
+                                             // degrees/s) is over by then; beyond it the last distance says nothing
 constexpr float veto_max_m = 1.0f;           // the vergence vetoes a far depth only nearer than this (HUD, glass: within
                                              // reach; a far fixation misread this near needs 4 degrees of vergence error)
 constexpr float depth_gap_s = 0.25f;         // a single frame without a summary: the last depth class still counts against
                                              // a far vergence
-constexpr int far_median = 9;                // far distances in the median of the far target
 }  // namespace fixation_rules
 
 // What the layer takes from a DepthIn summary.
 struct DepthSummary {
     float near_share{}, far_share{}, edge_near{}, edge_far{};
-    float median_m{}, nearest_m{}, far_median_m{};
+    float median_m{}, nearest_m{};
+    float far_median_m{};  // the object the eyes look at (DepthIn farMedianM)
 };
 enum class DepthClass : std::uint8_t { none = 0, near_ = 1, far_ = 2, ambiguous = 3 };
 inline const char* depth_class_name(DepthClass c) {
@@ -501,9 +552,10 @@ inline float far_scale(float distance_m, float start_m, float full_m, float cap)
 
 // Pairs the engine's summaries with the gazes the layer published. A summary is used for at most 3 frames after it
 // arrived (a new seq). When its displayTime is one the layer wrote, that gaze must have been valid, not in a saccade
-// (depth sampled mid-flight describes no fixation), at most 8 frames old, and within 2 degrees of the current gaze (else
-// the summary describes what the eyes looked at before). A displayTime the layer never wrote (the engine had none for
-// its frame) is accepted on arrival alone.
+// (depth sampled mid-flight describes no fixation), at most 8 frames old, and within 2 degrees of the current gaze in the
+// world or in the head (else the summary describes what the eyes looked at before). A displayTime the layer never wrote (the engine had none for
+// its frame) is accepted on arrival alone. The ages are in frames, not times: the engine renders, reads back and
+// publishes once per frame, so its delay is a number of frames at every frame rate.
 class DepthMatcher {
 public:
     static constexpr int kRing = 16;
@@ -511,15 +563,18 @@ public:
     static constexpr float kMovedDeg = 2.0f;
     enum class State : std::uint8_t { absent = 0, stale = 1, fresh = 2 };
     enum class Reason : std::uint8_t { none = 0, invalid = 1, old = 2, no_gaze = 3, moved = 4, saccade = 5 };
+    // Where the eyes look (the mean of the two): in the base space, where an object stays while the head turns to and fro,
+    // and in the head, where a moving object stays that the head follows.
+    struct Line { Vec3 world{0, 0, -1}, head{0, 0, -1}; };
     struct Read { bool ok{}; std::uint64_t seq{}; std::int64_t display_time{}; bool valid{}; DepthSummary summary{}; };
 
     // The gaze published for a display time (frame: the layer's own count of display times, from 1).
-    void note_gaze(std::int64_t time, std::uint64_t frame, bool valid, Vec3 direction, bool saccade = false) {
-        ring_[next_ % kRing] = {time, frame, valid, saccade, normalized(direction)};
+    void note_gaze(std::int64_t time, std::uint64_t frame, bool valid, Line line, bool saccade = false) {
+        ring_[next_ % kRing] = {time, frame, valid, saccade, line};
         ++next_;
     }
 
-    State evaluate(const Read& r, std::uint64_t frame, Vec3 current, bool current_valid) {
+    State evaluate(const Read& r, std::uint64_t frame, Line current, bool current_valid) {
         reason_ = Reason::none; matched_ = false;
         if (r.ok && r.seq != last_seq_) { last_seq_ = r.seq; arrival_ = frame; have_ = true; last_ = r; ++received_; }
         if (!have_) return State::absent;
@@ -531,7 +586,7 @@ public:
             if (!g.valid) { reason_ = Reason::no_gaze; return State::stale; }
             if (g.saccade) { reason_ = Reason::saccade; return State::stale; }
             if (frame - g.frame > kMaxGazeAgeFrames) { reason_ = Reason::old; return State::stale; }
-            if (current_valid && std::acos(std::clamp(dot(g.direction, normalized(current)), -1.0f, 1.0f)) * 57.29578f > kMovedDeg) {
+            if (current_valid && moved(g.line.world, current.world) && moved(g.line.head, current.head)) {
                 reason_ = Reason::moved; return State::stale;
             }
             break;
@@ -555,7 +610,10 @@ public:
     unsigned received() const { return received_; }
 
 private:
-    struct Gaze { std::int64_t time{}; std::uint64_t frame{}; bool valid{}, saccade{}; Vec3 direction{0, 0, -1}; };
+    struct Gaze { std::int64_t time{}; std::uint64_t frame{}; bool valid{}, saccade{}; Line line{}; };
+    static bool moved(Vec3 from, Vec3 to) {
+        return std::acos(std::clamp(dot(normalized(from), normalized(to)), -1.0f, 1.0f)) * 57.29578f > kMovedDeg;
+    }
     Gaze ring_[kRing]{};
     unsigned next_{};
     std::uint64_t last_seq_{}, arrival_{};
@@ -584,9 +642,9 @@ inline const char* fix_source_name(FixSource s) { return s == FixSource::depth ?
 //  - The end of a gap in the gaze (a blink) arms a landing too, without the saccade step. A landing not confirmed
 //    within 0.4 s of evidence (it rested on an edge) expires: the eyes are fixating, and the pursuit rule applies.
 //  - Ambiguous never changes the state by itself.
-//  - The far target: the median of the last far distances through the mode's curve, moved only by 0.02 or more.
-//    Without a scene depth for 2 s, Enhanced uses MaxScale on vergence alone (as Depth boost v1); Realistic stays at 1
-//    (vergence cannot tell 150 m from 50 m).
+//  - The far target: the median of the last 95 ms of far distances through the mode's curve, moved only by 0.02 or
+//    more. Without a scene depth, Enhanced uses MaxScale on vergence alone after 2 s (as Depth boost v1); Realistic
+//    holds its last target for 5 s, then goes to 1 (vergence cannot tell 150 m from 50 m).
 class FixationDecider {
 public:
     struct Input {
@@ -606,6 +664,7 @@ public:
         const float hold = std::max(0.0f, s.hold_ms) * 0.001f;
         landing_window_s_ = std::max(0.0f, landing_window_s_ - dt);
         depth_age_s_ += dt;
+        clock_s_ += dt;
         veto_ = edge_ = false;
         depth_class_ = frame_class_ = DepthClass::none;
         if (!in.gaze_valid) {
@@ -632,7 +691,7 @@ public:
             // The eyes landed: a new fixation, whose far distance starts afresh.
             in_saccade_ = false; landing_pending_ = true; candidate_ = Fixation::unknown; agree_s_ = 0; landing_age_s_ = 0;
             landing_window_s_ = fixation_rules::landing_window_s;
-            far_n_ = 0;
+            far_.clear();
             ++landings_;
         }
         DepthClass c = DepthClass::none;
@@ -691,8 +750,7 @@ public:
             }
         }
         if (source_ == FixSource::depth && depth_class_ == DepthClass::far_ && !veto_ && std::isfinite(in.depth.far_median_m) && in.depth.far_median_m > 0) {
-            far_[far_n_ % fixation_rules::far_median] = in.depth.far_median_m;
-            ++far_n_;
+            far_.add(clock_s_, in.depth.far_median_m);
         }
         update_target(s, cap);
     }
@@ -700,6 +758,8 @@ public:
     Fixation state() const { return state_; }
     FixSource source() const { return source_; }
     float target() const { return target_; }
+    // target() is a far fixation's, not the 1 of the cockpit still standing until the first far distance arrives.
+    bool far_target_known() const { return far_target_known_; }
     bool edge() const { return edge_; }
     bool veto() const { return veto_; }
     DepthClass depth_class() const { return depth_class_; }
@@ -711,7 +771,7 @@ public:
     bool landing_step() const { return pending_near() && landing_window(); }
     // No move towards the boost while a change is being confirmed or the gaze is on an edge (the scale holds there).
     bool hold_up() const { return landing_pending_ || in_saccade_ || pursuit_ == Fixation::near_ || edge_; }
-    float far_distance_m() const { return far_n_ ? median_far() : std::nanf(""); }
+    float far_distance_m() const { return far_.median(); }
     float depth_distance_m() const { return depth_recent() ? last_median_m_ : std::nanf(""); }
     bool depth_recent() const { return depth_age_s_ < fixation_rules::depth_memory_s; }
     unsigned changes() const { return changes_; }
@@ -732,25 +792,18 @@ private:
     void to_near() {
         commit(Fixation::near_);
         landing_pending_ = false; candidate_ = pursuit_ = Fixation::unknown; pursuit_s_ = agree_s_ = 0;
-        far_n_ = 0;
-    }
-    float median_far() const {
-        const int n = std::min(far_n_, fixation_rules::far_median);
-        float v[fixation_rules::far_median];
-        std::copy(far_, far_ + n, v);
-        std::sort(v, v + n);
-        return v[n / 2];
+        far_.clear();
     }
     void update_target(const DepthBoostSettings& s, float cap) {
-        if (state_ != Fixation::far_) { target_ = 1.0f; return; }
-        float wanted;
-        if (depth_recent()) {
-            if (!far_n_) return;  // the scene depth is there but has no far distance for this fixation yet: hold
-            wanted = far_scale(median_far(), s.far_start_m, s.far_full_m, cap);
-        } else {
-            wanted = s.mode == DepthMode::enhanced ? cap : 1.0f;
+        if (state_ != Fixation::far_) { target_ = 1.0f; far_target_known_ = false; return; }
+        const bool enhanced = s.mode == DepthMode::enhanced;
+        float wanted = enhanced ? cap : 1.0f;
+        if (depth_age_s_ < (enhanced ? fixation_rules::depth_memory_s : fixation_rules::realistic_hold_s)) {
+            if (!far_.count()) return;  // no far distance for this fixation yet: hold
+            wanted = far_scale(far_.median(), s.far_start_m, s.far_full_m, cap);
         }
         if (std::fabs(wanted - target_) >= fixation_rules::target_deadband || wanted == 1.0f || wanted == cap) target_ = wanted;
+        far_target_known_ = true;
     }
 
     Fixation state_{Fixation::near_}, candidate_{Fixation::unknown}, pursuit_{Fixation::unknown};
@@ -759,8 +812,9 @@ private:
     bool in_saccade_{}, landing_pending_{}, veto_{}, edge_{};
     float agree_s_{}, pursuit_s_{}, none_s_{}, invalid_s_{}, landing_window_s_{}, landing_age_s_{}, depth_age_s_{1e9f};
     float target_{1.0f}, last_median_m_{std::nanf("")};
-    float far_[fixation_rules::far_median]{};
-    int far_n_{};
+    bool far_target_known_{};
+    double clock_s_{};
+    MedianWindow far_;
     unsigned changes_{}, vetoes_{}, depth_over_vergence_{}, edge_frames_{}, ambiguous_frames_{}, landings_{};
 };
 
@@ -840,6 +894,61 @@ private:
     double last_ok_s_ = -1e9;
 };
 
+// The targets of the last three fixations: one far look does not raise the scale, two of three do.
+class FixationTargets {
+public:
+    void note(float target) { current_ = target; }  // while the eyes fixate
+    void finish() { ended_[n_ % 3] = current_; ++n_; }  // the fixation is over
+    void clear() { n_ = 0; }
+    // How far the scale may rise or fall now: to this fixation's target, where the median of the last three goes as far.
+    // Until two have ended it does not rise.
+    float rise_limit(float target) const { return n_ < 2 ? 1.0f : std::min(target, median()); }
+    float fall_limit(float target) const { return n_ < 2 ? target : std::max(target, median()); }
+
+private:
+    float median() const {
+        float v[3];
+        const unsigned n = std::min(n_, 3u);
+        std::copy(ended_, ended_ + n, v);
+        std::sort(v, v + n);
+        return v[n / 2];
+    }
+    float ended_[3]{1.0f, 1.0f, 1.0f}, current_{1.0f};
+    unsigned n_{};
+};
+
+// The world's scale while the engine's dual camera holds the cockpit at the true eyes: it changes as FixationTargets
+// allows, so glances between a near and a far ridge leave it alone; an object that asks for x1 (an aircraft within
+// FarStartM) gets it at once. A cockpit glance keeps the scale and does not count as a fixation. A look that stays
+// counts again every kDwellS: a long stare confirms itself.
+class DualFarTarget {
+public:
+    static constexpr float kDwellS = 1.0f;
+    // far_known: the eyes fixate far and target is theirs (FixationDecider::far_target_known).
+    float update(bool far_known, bool saccade, bool settled, float target, float dt) {
+        if (far_known) {
+            if (saccade && !in_saccade_) finish();
+            if (settled) {
+                targets_.note(target);
+                if ((dwell_s_ += dt) >= kDwellS) finish();
+            }
+            held_ = target <= 1.0f ? 1.0f : std::min(held_, targets_.fall_limit(target));
+            if (settled) held_ = std::max(held_, targets_.rise_limit(target));
+        }
+        in_saccade_ = saccade;
+        return held_;
+    }
+    // Outside the dual mode: the next one starts from where the scale is.
+    void restart(float scale) { *this = DualFarTarget{}; held_ = scale; }
+    float held() const { return held_; }
+
+private:
+    void finish() { targets_.finish(); dwell_s_ = 0; }
+    FixationTargets targets_;
+    float held_{1.0f}, dwell_s_{};
+    bool in_saccade_{};
+};
+
 class DepthBoostController {
 public:
     struct Input {
@@ -866,7 +975,9 @@ public:
     float step(const Input& in, const DepthBoostSettings& s) {
         const float base_mm = in.base_ipd_m * 1000.0f;
         if (!in.active || !(base_mm >= 40.0f && base_mm <= 90.0f)) {
-            scale_ = 1.0f; budget_mm_ = 0; invalid_s_ = 0; target_ = 1.0f; fixation_targets_n_ = 0; in_saccade_ = false; return scale_;
+            invalid_s_ = 0; in_saccade_ = false;
+            snap_to_one();
+            return scale_;
         }
         if (s.stepped) return step_stepped(in, s, base_mm);
         const float dt = std::isfinite(in.dt) ? std::clamp(in.dt, 0.0f, 0.05f) : 0.0f;
@@ -909,9 +1020,23 @@ public:
         return scale_;
     }
 
+    // Without gaze-timed steps (the engine's dual camera, or waiting for it): towards the target at mm_per_s, in equal
+    // steps of at most kSlideStepMm per frame. The engine may pair a frame with the eye distance of the one before; each
+    // eye is then off by half a step. frame_s: the mean frame period, not one display time's delta, which alternates with
+    // the runtime's pacing (the world's apparent speed would then jitter in DLSS's history along cockpit edges).
+    static constexpr float kSlideStepMm = 0.5f;
+    float slide(bool active, float base_ipd_m, float target, float mm_per_s, float frame_s) {
+        const float base_mm = base_ipd_m * 1000.0f;
+        if (!active || !(base_mm >= 40.0f && base_mm <= 90.0f)) { snap_to_one(); return scale_; }
+        target_ = std::max(1.0f, target);
+        const float step = std::min(mm_per_s * std::clamp(frame_s, 0.002f, 0.05f), kSlideStepMm) / base_mm;
+        scale_ += std::clamp(target_ - scale_, -step, step);
+        return scale_;
+    }
+
     float scale() const { return scale_; }
     // The world back to x1 at once (the engine stopped holding the cockpit at the true eye: StereoAck stopped).
-    void snap_to_one() { scale_ = 1.0f; budget_mm_ = 0; target_ = 1.0f; fixation_targets_n_ = 0; }
+    void snap_to_one() { scale_ = 1.0f; budget_mm_ = 0; target_ = 1.0f; fixation_targets_.clear(); }
     float target() const { return target_; }
 
 private:
@@ -920,10 +1045,12 @@ private:
     // moves the near field's disparity by dI/Z (5 mm/s is 25-34 arcmin/s at the 0.5-0.7 m canopy, against GazeStereo3D's
     // ~6 arcmin/s for depth scaling), seen as the foreground "breathing". So:
     // - while the eyes fixate, at most fixation_drift_mm_per_s either way (0.5 mm/s: ~3 arcmin/s at 0.5 m);
-    // - during a saccade (and the short landing window after it, still suppressed), a step: up to saccade_step_mm
+    // - during a saccade (and the short landing window after it), a step: up to saccade_step_mm
     //   upwards, up to step_down_mm downwards (back to the cockpit too: two saccades from x1.25);
     // - upwards only towards the median of the last three fixations' targets (one far glance does not start it; two
     //   of three do), downwards towards the current one.
+    // A step is on the display only after the eyes have landed (130 ms at 90 frames per second, 300 ms at 30), so it can
+    // be seen, the return to the cockpit most of all (16 mm at once).
     float step_stepped(const Input& in, const DepthBoostSettings& s, float base_mm) {
         const float dt = std::isfinite(in.dt) ? std::clamp(in.dt, 0.0f, 0.05f) : 0.0f;
         const float cap = std::max(1.0f, depth_boost_cap(s, base_mm));
@@ -938,32 +1065,21 @@ private:
         }
         // A new saccade: the fixation that ends gives its target to the history, and a fresh step budget.
         if (in.saccade && !in_saccade_) {
-            fixation_targets_[fixation_targets_n_ % 3] = last_fixation_target_;
-            ++fixation_targets_n_;
+            fixation_targets_.finish();
             up_budget_mm_ = std::max(0.0f, s.saccade_step_mm);
             down_budget_mm_ = std::max(0.0f, s.step_down_mm);
         }
         in_saccade_ = in.saccade;
-        if (!in.saccade && in.settled) last_fixation_target_ = target_;
+        if (!in.saccade && in.settled) fixation_targets_.note(target_);
         const bool suppressed = (in.saccade || in.landing_window) && !in.no_saccade_step;
         if (!suppressed) up_budget_mm_ = down_budget_mm_ = 0;
         // A predictive step: during the saccade, at once, no larger than a saccade step upwards.
         if (in.gaze_valid && std::isfinite(in.jump_mm) && in.jump_mm != 0.0f)
             scale_ = std::clamp(scale_ + std::min(in.jump_mm, std::max(0.0f, s.saccade_step_mm)) / base_mm, 1.0f, cap);
-        // The upward target: the median of the last three fixations' targets and this one's (never above this one's).
-        float up_target = target_;
-        if (fixation_targets_n_ >= 2) {
-            float v[3];
-            const int n = std::min(fixation_targets_n_, 3);
-            for (int i = 0; i < n; ++i) v[i] = fixation_targets_[i];
-            std::sort(v, v + n);
-            up_target = std::min(target_, v[n / 2]);
-        } else {
-            up_target = 1.0f;  // no history yet: nothing to confirm a far fixation with
-        }
+        const float up_target = fixation_targets_.rise_limit(target_);
         const float drift = std::max(0.0f, s.fixation_drift_mm_per_s) * dt;
         // The eyes landed on something near (the scene depth at the landing) while the state still says far: with
-        // FullNearReturn, x1 now, inside the landing window (the tail of saccadic suppression), ahead of the confirmation
+        // FullNearReturn, x1 now, inside the landing window, ahead of the confirmation
         // that would come after it. No step up in this window any more: the confirmation keeps it at 1.
         if (s.full_near_return && in.landing_step && suppressed && scale_ > 1.0f) {
             scale_ = 1.0f;
@@ -982,7 +1098,7 @@ private:
             up_budget_mm_ = std::max(0.0f, up_budget_mm_ - std::max(0.0f, move - drift));
         } else if (delta_mm < 0 && s.full_near_return && target_ <= 1.0f + 1e-5f) {
             // Back to the cockpit (target x1): the whole way inside the saccade or landing window that brings the eyes
-            // there, under saccadic suppression; confirmed only after it, a quick return at near_return_mm_per_s rather
+            // there; confirmed only after it, a quick return at near_return_mm_per_s rather
             // than a miniature cockpit until the next saccade (which finishes it at once).
             move = suppressed ? delta_mm : -std::min(-delta_mm, std::max(drift, std::max(0.0f, s.near_return_mm_per_s) * dt));
         } else if (delta_mm < 0) {
@@ -997,9 +1113,8 @@ private:
     }
 
     float scale_{1.0f}, target_{1.0f}, budget_mm_{}, invalid_s_{};
-    float up_budget_mm_{}, down_budget_mm_{}, last_fixation_target_{1.0f};
-    float fixation_targets_[3]{1.0f, 1.0f, 1.0f};
-    int fixation_targets_n_{};
+    float up_budget_mm_{}, down_budget_mm_{};
+    FixationTargets fixation_targets_;
     bool in_saccade_{};
 };
 

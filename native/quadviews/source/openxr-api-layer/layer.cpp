@@ -2923,13 +2923,6 @@ namespace openxr_api_layer {
             input.enabled = enabled;
             input.depthValid = depthValid;
             input.fieldReusable = reusable;
-            input.tracker = m_trackerType != Tracker::None;
-            input.gazeValid = gaze.valid;
-            input.inSaccade = gaze.valid && gaze.inSaccade;
-            const dcsvr::GazeEventCounters& events = dcsvr::GazeEvents();
-            input.externalEvents = events.any.load(std::memory_order_relaxed) != 0;
-            input.saccadeEvents = events.saccades.load(std::memory_order_relaxed);
-            input.blinkEvents = events.blinks.load(std::memory_order_relaxed);
             // A switch back on counts as a scene cut: the full effect at once, as the A/B asks.
             input.sceneCuts = dcsvr::SceneCuts().load(std::memory_order_relaxed) + m_dcsvrFarToggles;
             m_dcsvrFarDecision = m_dcsvrFarControl.BeginFrame(input, m_dcsvrFarDepth);
@@ -2992,11 +2985,11 @@ namespace openxr_api_layer {
             if (statsNow - m_dcsvrFarStatsAt >= std::chrono::seconds(30) && stats.frames > 0) {
                 using Reject = dcsvr::DepthReject;
                 Log(fmt::format("DCSVR Far depth: {} frames, {} warped ({} held), skipped {} without depth and {} at gain 0, gain {:.2f}, "
-                                "steps saccade {} blink {} cut {}; engine since start: {} pushes accepted, frames rejected missing {} "
+                                "{} scene cuts; engine since start: {} pushes accepted, frames rejected missing {} "
                                 "frame {} generation {} flags {} projection {} aspect {} time {} swap {} coverage {}; overlay coverage {} frames, "
                                 "{:.2f}%% of the focus view drawn by overlays ({} samples, {} above {:.0f}%%), {} frames without it, copy read {}\n",
                                 stats.frames, stats.warped, stats.reused, stats.skipDepth, stats.skipGain, m_dcsvrFarControl.Gain(),
-                                stats.saccadeSteps, stats.blinkSteps, stats.cutSteps, depthImport.Accepted(),
+                                stats.cutSteps, depthImport.Accepted(),
                                 depthImport.Rejects(Reject::Missing), depthImport.Rejects(Reject::Frame),
                                 depthImport.Rejects(Reject::Generation), depthImport.Rejects(Reject::Flags),
                                 depthImport.Rejects(Reject::Projection), depthImport.Rejects(Reject::Aspect),
@@ -5823,14 +5816,11 @@ namespace openxr_api_layer {
                     } else if (name == "dcsvr_far_depth_outer_deg") {
                         m_dcsvrFarDepth.outerDeg = std::clamp(std::stof(value), 0.f, 90.f);
                         parsed = true;
-                    } else if (name == "dcsvr_far_depth_saccade_step") {
-                        m_dcsvrFarDepth.saccadeStep = std::clamp(std::stof(value), 0.f, 1.f);
-                        parsed = true;
                     } else if (name == "dcsvr_far_depth_drift_per_s") {
                         m_dcsvrFarDepth.driftPerS = std::clamp(std::stof(value), 0.f, 1.f);
                         parsed = true;
                     } else if (name == "dcsvr_far_depth_gating") {
-                        // gated: the gain changes only where a change cannot be seen; immediate: live A/B only.
+                        // gated: the gain drifts too slowly to be seen; immediate: live A/B only.
                         const std::string gating = dcsvrSettingWord(value);
                         if (gating == "gated" || gating == "1") {
                             m_dcsvrFarDepth.gated = true;

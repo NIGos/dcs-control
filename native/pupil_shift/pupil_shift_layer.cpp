@@ -157,7 +157,12 @@ dcsvr_edge_lead::Mapping edge_turns;
 unsigned shm_retry{};
 XrTime gaze_out_time{};
 // The gaze Depth boost used for a display time (world space), kept for the GazeOut block.
-struct DepthGaze { bool valid{}, per_eye{}, saccade{}; GazeSource source{GazeSource::none}; Vec3 world[2]{{0, 0, -1}, {0, 0, -1}}; Vec3 head_dir{0, 0, -1}; };
+struct DepthGaze {
+    bool valid{}, per_eye{}, saccade{};
+    GazeSource source{GazeSource::none};
+    Vec3 world[2]{{0, 0, -1}, {0, 0, -1}};
+    DepthMatcher::Line line;  // the mean of the two
+};
 DepthGaze depth_gaze;
 GazeSaccade published_saccade;  // the saccade flag of a PVR gaze published without Depth boost (write_gaze_out_locked)
 // How the pupil correction follows the gaze, what it gave last (world), and the display time it last advanced.
@@ -184,7 +189,7 @@ unsigned stereo_retry{};
 bool stereo_acked{};
 StereoAck stereo_ack;          // perception audit 2026-11-28: pure acknowledgement state (pupil_math.hpp)
 bool stereo_stop_snap{};       // an explicit stop seen: the next non-dual depth step jumps to x1
-float dual_far_target{1.0f};    // the last far fixation's target while the dual camera is acknowledged
+DualFarTarget dual_far_target;  // the world's scale while the dual camera is acknowledged
 // [DepthBoost] Legacy=1 (diagnostics only): the gaze-driven Depth boost without the engine's dual camera, the cockpit
 // returning to x1 in saccades (PERCEPTION.md "Stepped"). Default 0: Depth boost only with the dual camera.
 bool depth_legacy{};
@@ -1364,8 +1369,8 @@ void write_gaze_out_locked(XrTime time, const XrView* views, const XrView* given
     const float w = fixation.inverse_distance();
     out.vergenceM = depth_settings.enabled && fixation.source() == DepthSource::vergence && std::isfinite(w) ? (w < 0.001f ? 1000.0f : 1.0f / w) : 0.0f;
     dcsvr_perception::seqlock_write(gaze_block.get(), out);
-    // The matcher pairs the engine's summaries with this gaze (its head-frame direction).
-    matcher.note_gaze(time, display_frames, depth_settings.enabled && depth_gaze.valid, depth_gaze.head_dir, depth_gaze.saccade);
+    // The matcher pairs the engine's summaries with this gaze.
+    matcher.note_gaze(time, display_frames, depth_settings.enabled && depth_gaze.valid, depth_gaze.line, depth_gaze.saccade);
 }
 
 // Depth boost, once per display time. The gaze (Depth boost never uses SimulateGaze): Pimax's PVR per-eye gaze when it
@@ -1524,11 +1529,11 @@ void update_depth_locked(const XrView* views, const XrView* drawn, std::uint32_t
     depth_gaze.per_eye = per_eye;
     depth_gaze.source = source;
     depth_gaze.world[0] = gl; depth_gaze.world[1] = gr;
-    depth_gaze.head_dir = cyclopean;
+    depth_gaze.line = {c, cyclopean};
     depth_gaze.saccade = fixation.saccade();
 
     // The scene depth for this gaze, from the engine module.
-    const DepthMatcher::State scene = matcher.evaluate(read_depth_block_locked(), display_frames, cyclopean, fixation.valid());
+    const DepthMatcher::State scene = matcher.evaluate(read_depth_block_locked(), display_frames, depth_gaze.line, fixation.valid());
     if (scene == DepthMatcher::State::fresh) last_fresh_scene_frame = display_frames;
     // The engine's dual camera acknowledged (perception_shm.h CockpitStereo): the cockpit stays at the true eyes, so no
     // fast return is ever needed and the cap is MaxScale itself (not limited by DownMmPerS x RecoverMs).
@@ -1590,36 +1595,16 @@ void update_depth_locked(const XrView* views, const XrView* drawn, std::uint32_t
     const float scale_before = depth.scale();
     if (dual) {
         // The engine keeps the cockpit at the true eye distance. The world's scale still follows the gaze (the usual far
-        // target and curve), but a cockpit fixation keeps the last far target (the world does not breathe at every glance
-        // at the instruments), and the scale moves only smoothly, both ways, at DualCameraMmPerS: no saccade or landing
-        // steps, no predictive jumps, so a one-frame mis-pairing in the engine stays under 0.25 mm.
-        if (decider.state() == Fixation::far_ && std::isfinite(decider.target())) dual_far_target = decider.target();
-        DepthBoostSettings slow = depth_settings;
-        slow.stepped = false;
-        slow.full_near_return = false;
-        slow.saccade_step_mm = 0;
-        slow.up_mm_per_s = slow.down_mm_per_s = dual_camera_mm_per_s;
-        slow.recover_ms = 1e6f;  // the cap is MaxScale (depth_boost_cap)
-        slow.hold_ms = 1e6f;     // a lost gaze holds the scale
-        // Equal steps on every frame: the mean frame period, not this display time's delta (it alternates with the
-        // runtime's pacing, and the world's apparent speed then jitters into DLSS's history along cockpit edges).
-        in.dt = std::clamp(frame_period_s, 0.002f, 0.05f);
-        in.gaze_valid = true;
-        in.settled = true;
-        in.target = low_altitude ? 1.0f : std::clamp(dual_far_target, 1.0f, cap);
-        in.far_rates = true;
-        in.saccade = false;
-        in.saccade_started = false;
-        in.landing_window = false;
+        // target and curve, DualFarTarget), but a cockpit fixation keeps the last far target (the world does not breathe
+        // at every glance at the instruments), and the scale only slides, both ways, at DualCameraMmPerS.
+        const float held = dual_far_target.update(decider.far_target_known(), in.saccade, in.settled, decider.target(), dt);
+        in.target = low_altitude ? 1.0f : std::min(held, cap);
         in.landing_step = false;
-        in.jump_mm = std::nanf("");
-        in.hold = 0;
-        depth.step(in, slow);
+        depth.slide(in.active, base_ipd, in.target, dual_camera_mm_per_s, frame_period_s);
         if (++dual_log_frames % 90 == 1)
-            log("depth: dual camera: target %.3f (far %.3f, state %s) scale %.3f, cap %.2f\n", in.target, dual_far_target,
+            log("depth: dual camera: target %.3f (far %.3f, state %s) scale %.3f, cap %.2f\n", in.target, dual_far_target.held(),
                 decider.state() == Fixation::far_ ? "far" : decider.state() == Fixation::near_ ? "near" : "unknown", depth.scale(), cap);
     } else if (depth_legacy) {
-        dual_far_target = depth.scale();  // entering the dual mode starts from where the scale is
         if (low_altitude) in.target = 1.0f;
         depth.step(in, depth_settings);
     } else {
@@ -1631,27 +1616,10 @@ void update_depth_locked(const XrView* views, const XrView* drawn, std::uint32_t
             stereo_stop_snap = false;
             depth.snap_to_one();
         }
-        DepthBoostSettings slow = depth_settings;
-        slow.stepped = false;
-        slow.full_near_return = false;
-        slow.saccade_step_mm = 0;
-        slow.up_mm_per_s = slow.down_mm_per_s = dual_camera_mm_per_s;
-        slow.recover_ms = 1e6f;
-        slow.hold_ms = 1e6f;
-        in.dt = std::clamp(frame_period_s, 0.002f, 0.05f);
-        in.gaze_valid = true;
-        in.settled = true;
-        in.target = 1.0f;
-        in.far_rates = true;
-        in.saccade = false;
-        in.saccade_started = false;
-        in.landing_window = false;
         in.landing_step = false;
-        in.jump_mm = std::nanf("");
-        in.hold = 0;
-        depth.step(in, slow);
-        dual_far_target = depth.scale();
+        depth.slide(in.active, base_ipd, 1.0f, dual_camera_mm_per_s, frame_period_s);
     }
+    if (!dual) dual_far_target.restart(depth.scale());
     if (const int path = dual ? 1 : depth_legacy ? 2 : 0; path != depth_path_logged) {
         log("depth: path %s\n", path == 1 ? "dual camera (the engine keeps the cockpit at the true eye distance)" :
             path == 2 ? "legacy (Legacy=1: gaze-driven, the cockpit returns to x1 in saccades)" :
@@ -1686,10 +1654,11 @@ void update_depth_locked(const XrView* views, const XrView* drawn, std::uint32_t
 // ---- Head pose for binaural audio (Local\DcsVrHeadPose_v1, native/binaural/include/head_pose_shm.h) ------------------
 // PupilShift.ini [HeadPose] Publish=1 (the app writes it with 3D headphone audio and "Follow the head between frames"):
 // at each xrLocateViews with a new display time the layer locates its own VIEW reference space in DCS's base space at
-// that display time, with XrSpaceVelocity, and publishes the head pose (head_pose_publisher.hpp). When the VIEW space
-// cannot be located, the head is taken from the runtime's two primary eye views (from_views). The display time in QPC
+// that display time (what DCS draws with) and at the moment of the call (where the head is: a runtime's prediction ends
+// where it likes, Pimax's about 20 ms on), and publishes the head pose (head_pose_publisher.hpp). When the VIEW space
+// cannot be located, the head is taken from the runtime's two primary eye views (from_views). The runtime's clock
 // comes from XR_KHR_win32_convert_performance_counter_time, which the layer adds at instance creation when Publish=1
-// and the runtime offers it (else qpcDisplay stays 0 and readers use the locate time). Publish=0 (default): no mapping,
+// and the runtime offers it (else readers take the call's time for the head's). Publish=0 (default): no mapping,
 // no VIEW space, no runtime call, one atomic load per xrLocateViews. Live: re-read with the rest of the ini. The poses
 // published are the runtime's own, before the layer moves any view; nothing the layer hands DCS changes.
 // The mapping is created at the first publish and closed when the layer unloads (readers keep their own view of it).
@@ -1700,6 +1669,7 @@ struct HeadPoseFeed {
     PFN_xrDestroySpace destroy_space{};
     PFN_xrLocateSpace locate_space{};
     PFN_xrConvertTimeToWin32PerformanceCounterKHR to_qpc{};  // only with the extension enabled on the instance
+    PFN_xrConvertWin32PerformanceCounterToTimeKHR to_time{};  // the same
     const char* qpc_how{"not enabled"};
     XrSession session{XR_NULL_HANDLE};
     XrSpace view{XR_NULL_HANDLE};
@@ -1724,6 +1694,49 @@ std::int64_t qpc_now() {
     return c.QuadPart;
 }
 
+// The VIEW space in `space` at `time`, with the runtime's velocities; `flags` as the runtime gave them, 0 after a failure.
+XrResult locate_head(const HeadPoseFeed& f, XrSpace space, XrTime time, head_pose::Sample& s, XrSpaceLocationFlags& flags) {
+    XrSpaceVelocity velocity{XR_TYPE_SPACE_VELOCITY};
+    XrSpaceLocation location{XR_TYPE_SPACE_LOCATION};
+    location.next = &velocity;
+    const XrResult r = f.locate_space(f.view, space, time, &location);
+    flags = XR_SUCCEEDED(r) ? location.locationFlags : 0;
+    const XrPosef& p = location.pose;
+    s.orientation[0] = p.orientation.x; s.orientation[1] = p.orientation.y; s.orientation[2] = p.orientation.z; s.orientation[3] = p.orientation.w;
+    s.position[0] = p.position.x; s.position[1] = p.position.y; s.position[2] = p.position.z;
+    s.angular_velocity[0] = velocity.angularVelocity.x; s.angular_velocity[1] = velocity.angularVelocity.y; s.angular_velocity[2] = velocity.angularVelocity.z;
+    s.linear_velocity[0] = velocity.linearVelocity.x; s.linear_velocity[1] = velocity.linearVelocity.y; s.linear_velocity[2] = velocity.linearVelocity.z;
+    namespace ef = dcsvr_headpose::entry_flags;
+    s.flags = (flags & XR_SPACE_LOCATION_ORIENTATION_VALID_BIT ? ef::orientation_valid : 0u) |
+        (flags & XR_SPACE_LOCATION_POSITION_VALID_BIT ? ef::position_valid : 0u) |
+        (flags & XR_SPACE_LOCATION_ORIENTATION_TRACKED_BIT ? ef::orientation_tracked : 0u) |
+        (flags & XR_SPACE_LOCATION_POSITION_TRACKED_BIT ? ef::position_tracked : 0u) |
+        (velocity.velocityFlags & XR_SPACE_VELOCITY_ANGULAR_VALID_BIT ? ef::angular_velocity_valid : 0u) |
+        (velocity.velocityFlags & XR_SPACE_VELOCITY_LINEAR_VALID_BIT ? ef::linear_velocity_valid : 0u);
+    return r;
+}
+
+// The head at the moment of the call (QPC) goes into `s`, the runtime's answer for the display time. Nothing without the
+// time conversion or when the runtime does not answer for that moment: readers then take the display time for the head's.
+void add_head_at_call(const HeadPoseFeed& f, XrSpace space, std::int64_t call, head_pose::Sample& s) {
+    XrTime now{};
+    LARGE_INTEGER counter{};
+    counter.QuadPart = call;
+    if (!f.to_time || XR_FAILED(f.to_time(f.instance, &counter, &now))) return;
+    const auto locate = [&](XrTime time, head_pose::Sample& out) {
+        XrSpaceLocationFlags flags{};
+        return XR_SUCCEEDED(locate_head(f, space, time, out, flags)) &&
+            ((s.flags & ~out.flags) & (dcsvr_headpose::entry_flags::orientation_valid | dcsvr_headpose::entry_flags::position_valid)) == 0;
+    };
+    head_pose::Sample at_call;
+    if (!locate(now, at_call)) return;
+    constexpr XrDuration kBefore = 20'000'000;
+    if (!head_pose::answers_for_the_call(at_call, s, [&](head_pose::Sample& before) { return locate(now - kBefore, before); })) return;
+    s.at_call = true;
+    std::copy(at_call.orientation, at_call.orientation + 4, s.call_orientation);
+    std::copy(at_call.position, at_call.position + 3, s.call_position);
+}
+
 // At xrLocateViews, right after the runtime's call (views as the runtime returned them), only with Publish=1.
 void publish_head_pose(XrSession session, const XrViewLocateInfo* info, const XrViewState* state, std::uint32_t count, const XrView* views) {
     // A size query (the two-call idiom: no views) publishes nothing and must not take the display time from the real
@@ -1731,6 +1744,7 @@ void publish_head_pose(XrSession session, const XrViewLocateInfo* info, const Xr
     if (views == nullptr || count == 0) return;
     if (!head_publisher.claim(info->displayTime)) return;  // once per display time
     std::lock_guard lock(head_mutex);
+    const std::int64_t call = qpc_now();
     HeadPoseFeed& f = head_feed;
     if (!head_block.get()) {
         if (f.block_failed) return;
@@ -1773,28 +1787,12 @@ void publish_head_pose(XrSession session, const XrViewLocateInfo* info, const Xr
     head_pose::Sample s;
     bool have{};
     if (f.view != XR_NULL_HANDLE && f.locate_space) {
-        XrSpaceVelocity velocity{XR_TYPE_SPACE_VELOCITY};
-        XrSpaceLocation location{XR_TYPE_SPACE_LOCATION};
-        location.next = &velocity;
-        const XrResult r = f.locate_space(f.view, info->space, info->displayTime, &location);
-        if (XR_SUCCEEDED(r) && (location.locationFlags & XR_SPACE_LOCATION_ORIENTATION_VALID_BIT)) {
-            const XrPosef& p = location.pose;
-            s.orientation[0] = p.orientation.x; s.orientation[1] = p.orientation.y; s.orientation[2] = p.orientation.z; s.orientation[3] = p.orientation.w;
-            s.position[0] = p.position.x; s.position[1] = p.position.y; s.position[2] = p.position.z;
-            s.angular_velocity[0] = velocity.angularVelocity.x; s.angular_velocity[1] = velocity.angularVelocity.y; s.angular_velocity[2] = velocity.angularVelocity.z;
-            s.linear_velocity[0] = velocity.linearVelocity.x; s.linear_velocity[1] = velocity.linearVelocity.y; s.linear_velocity[2] = velocity.linearVelocity.z;
-            namespace ef = dcsvr_headpose::entry_flags;
-            const XrSpaceLocationFlags lf = location.locationFlags;
-            s.flags = ef::orientation_valid | (lf & XR_SPACE_LOCATION_POSITION_VALID_BIT ? ef::position_valid : 0u) |
-                (lf & XR_SPACE_LOCATION_ORIENTATION_TRACKED_BIT ? ef::orientation_tracked : 0u) |
-                (lf & XR_SPACE_LOCATION_POSITION_TRACKED_BIT ? ef::position_tracked : 0u) |
-                (velocity.velocityFlags & XR_SPACE_VELOCITY_ANGULAR_VALID_BIT ? ef::angular_velocity_valid : 0u) |
-                (velocity.velocityFlags & XR_SPACE_VELOCITY_LINEAR_VALID_BIT ? ef::linear_velocity_valid : 0u);
-            have = true;
-        } else if (f.locate_failures++ < 3) {
-            log("head pose: VIEW space not located (%d, flags 0x%llx); the eye views stand in\n", r,
-                static_cast<unsigned long long>(XR_SUCCEEDED(r) ? location.locationFlags : 0));
-        }
+        XrSpaceLocationFlags flags{};
+        const XrResult r = locate_head(f, info->space, info->displayTime, s, flags);
+        have = XR_SUCCEEDED(r) && (flags & XR_SPACE_LOCATION_ORIENTATION_VALID_BIT);
+        if (have) add_head_at_call(f, info->space, call, s);
+        else if (f.locate_failures++ < 3)
+            log("head pose: VIEW space not located (%d, flags 0x%llx); the eye views stand in\n", r, static_cast<unsigned long long>(flags));
     }
     if (!have && views && count >= 2 && state) {
         const XrViewStateFlags vf = state->viewStateFlags;
@@ -1810,10 +1808,9 @@ void publish_head_pose(XrSession session, const XrViewLocateInfo* info, const Xr
         if (have && dcsvr_edge_lead::find(edge_turns.get(), info->displayTime, turned)) std::copy(turned.turn, turned.turn + 4, s.turn);
     }
     if (!have) return;
-    const std::int64_t qpc_locate = qpc_now();
     LARGE_INTEGER display{};
     const std::int64_t qpc_display = f.to_qpc && XR_SUCCEEDED(f.to_qpc(f.instance, info->displayTime, &display)) ? display.QuadPart : 0;
-    if (!head_publisher.publish(head_block.get(), info->displayTime, qpc_locate, qpc_display,
+    if (!head_publisher.publish(head_block.get(), info->displayTime, call, qpc_display,
             static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(info->space)), s) && f.refused++ < 3)
         log("head pose: a pose was refused (not a rotation, or older than the last one published)\n");
 }
@@ -2608,7 +2605,10 @@ XRAPI_ATTR XrResult XRAPI_CALL hook_CreateApiLayerInstance(const XrInstanceCreat
             load("xrCreateReferenceSpace", head_feed.create_reference_space);
             load("xrDestroySpace", head_feed.destroy_space);
             load("xrLocateSpace", head_feed.locate_space);
-            if (app_time || inject_time) load("xrConvertTimeToWin32PerformanceCounterKHR", head_feed.to_qpc);
+            if (app_time || inject_time) {
+                load("xrConvertTimeToWin32PerformanceCounterKHR", head_feed.to_qpc);
+                load("xrConvertWin32PerformanceCounterToTimeKHR", head_feed.to_time);
+            }
             head_feed.qpc_how = head_feed.to_qpc ? (app_time ? "yes, the application's extension" : "yes, extension added by the layer") :
                 time_refused ? "no, the runtime refused the extension" : !head_pose_at_create ? "no, Publish was 0 at instance creation" :
                 inject_time ? (time_avail == Availability::unknown ? "no, the chain below could not be queried and gave no xrConvertTimeToWin32PerformanceCounterKHR" :

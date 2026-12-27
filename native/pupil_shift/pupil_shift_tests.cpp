@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <cstring>
 #include <fstream>
+#include <functional>
 #include <iterator>
 #include <atomic>
 #include <map>
@@ -23,6 +24,7 @@
 #include "pupil_math.hpp"
 #include "pvr_gaze.hpp"
 #include "settings_io.hpp"
+#include "../dcsqvcull/src/fixation_depth/far_object.h"
 #include "../../tests/quadviews-locate/view_layouts.h"
 
 using namespace pupil_shift;
@@ -444,11 +446,14 @@ static void fixation_depth_tests() {
           far_scale(100, 3, 50, 1.0f) == 1.0f, "enhanced curve, NaN and cap 1");
 
     // The matcher: absent before any summary; fresh on arrival for at most 3 frames; the gaze it was taken for must be
-    // valid, not in a saccade, at most 8 frames old and within 2 degrees of the current gaze; a time the layer never
+    // valid, not in a saccade, at most 8 frames old and within 2 degrees of the current gaze, in the world or in the head; a time the layer never
     // wrote is accepted on arrival; an invalid summary or a failed read never refreshes.
     {
         DepthMatcher m;
-        const Vec3 ahead{0, 0, -1};
+        const auto side = [](float world_deg, float head_deg) {
+            return DepthMatcher::Line{{std::tan(world_deg / 57.29578f), 0, -1}, {std::tan(head_deg / 57.29578f), 0, -1}};
+        };
+        const DepthMatcher::Line ahead;
         DepthMatcher::Read r;
         check(m.evaluate(r, 1, ahead, true) == DepthMatcher::State::absent, "matcher: absent");
         for (std::uint64_t f = 1; f <= 10; ++f) m.note_gaze(static_cast<std::int64_t>(f) * 100, f, f != 4, ahead, f == 5);
@@ -463,10 +468,12 @@ static void fixation_depth_tests() {
         r.seq = 8; r.display_time = 300;
         check(m.evaluate(r, 14, ahead, true) == DepthMatcher::State::stale && m.reason() == DepthMatcher::Reason::old, "matcher: its gaze 11 frames old");
         r.seq = 10; r.display_time = 1000;
-        check(m.evaluate(r, 12, normalized({std::tan(2.5f / 57.29578f), 0, -1}), true) == DepthMatcher::State::stale && m.reason() == DepthMatcher::Reason::moved,
+        check(m.evaluate(r, 12, side(2.5f, 2.5f), true) == DepthMatcher::State::stale && m.reason() == DepthMatcher::Reason::moved,
             "matcher: the gaze moved 2.5 degrees since");
         r.seq = 12;
-        check(m.evaluate(r, 12, normalized({std::tan(1.5f / 57.29578f), 0, -1}), true) == DepthMatcher::State::fresh, "matcher: 1.5 degrees is the same fixation");
+        check(m.evaluate(r, 12, side(1.5f, 1.5f), true) == DepthMatcher::State::fresh, "matcher: 1.5 degrees is the same fixation");
+        check(m.evaluate(r, 12, side(0, 6), true) == DepthMatcher::State::fresh, "matcher: the head turned under a gaze that stays on its object");
+        check(m.evaluate(r, 12, side(6, 0), true) == DepthMatcher::State::fresh, "matcher: the head follows a moving object with the gaze");
         r.seq = 14; r.display_time = 123456;
         check(m.evaluate(r, 12, ahead, true) == DepthMatcher::State::fresh && !m.matched(), "matcher: an unknown time is accepted on arrival");
         r.seq = 16; r.valid = false;
@@ -617,9 +624,9 @@ static void fixation_depth_tests() {
         const float at250 = t.d.target();
         t.depth(summary(0, 1, 0, 0, 255)); t.frames(30);
         check(t.d.target() == at250 && at250 > 1.0f && at250 < 1.25f, "deadband: 250 m -> 255 m does not move the target", t.d.target(), at250);
-        // Depth gone, vergence far: the target is held for 2 s, then Realistic returns to 1.
+        // Depth gone, vergence far: the target is held for 5 s, then Realistic returns to 1.
         t.in.depth_fresh = false; t.in.vergence_ok = true; t.in.vergence = Fixation::far_; t.in.vergence_w = 0;
-        t.frames(170);
+        t.frames(440);
         check(t.d.target() == at250, "depth memory: target held", t.d.target(), at250);
         t.frames(20);
         check(t.d.target() == 1.0f && t.d.state() == Fixation::far_, "realistic on vergence alone: 1", t.d.target(), 1);
@@ -1562,6 +1569,8 @@ static void settings_io_tests() {
     }
 }
 
+#include "frame_rate_tests.inc"
+
 int main() {
     // GazeOut: written for Depth boost, SimulateGaze or PublishGaze (Visual realism without Depth boost), never otherwise.
     check(!gaze_out_wanted(false, false, false), "no GazeOut with all three off");
@@ -1609,83 +1618,7 @@ int main() {
         check(std::fabs(o.x - r * s) < 1e-7f, "offset x", o.x, r * s);
         check(std::fabs(o.z - r * (1 - c)) < 1e-7f, "offset z", o.z, r * (1 - c));
     }
-    // How the pupil follows the eyes (PupilFollow), at 30, 45 and 90 fps alike.
-    for (const float fps : {30.0f, 45.0f, 90.0f}) {
-        const float dt = 1.0f / fps, r = 0.0105f;
-        const auto dir = [](float x, float y) { return normalized({tan_deg(x), tan_deg(y), -1}); };
-        const auto deg = [](Vec3 a, Vec3 b) { return std::atan2(length(cross(a, b)), dot(a, b)) * 57.29578f; };
-        const auto yaw = [](float d) { return Quat{0, std::sin(d / 114.59156f), 0, std::cos(d / 114.59156f)}; };
-        const Quat ahead = yaw(0);
-        const Vec3 forward{0, 0, -1};
-        Vec3 out[2];
-        const auto step = [&](PupilFollow& f, Vec3 g, Quat head) {
-            const Vec3 in[2] = {g, g};
-            return f.update(in, head, rotate(head, forward), dt, 0.25f, 35.0f, out);
-        };
-        const auto settle = [&](PupilFollow& f, Vec3 g) { for (int i = 0; i < static_cast<int>(12 * fps); ++i) step(f, g, ahead); };
-        // A 20-degree jump of the eyes: the pupil never moves faster than 1 mm/s (the panel at 0.6 m by 0.06 deg/s), and arrives.
-        {
-            PupilFollow f;
-            settle(f, forward);
-            Vec3 last = out[0];
-            float worst = 0;
-            for (int i = 0; i < static_cast<int>(8 * fps); ++i) { step(f, dir(20, 0), ahead); worst = std::max(worst, length(out[0] - last) * r / dt); last = out[0]; }
-            check(worst < 0.001f, "pupil follow: the eyes' jump moves the pupil slowly", worst * 1000, 1);
-            check(deg(out[0], dir(20, 0)) < 0.5f, "pupil follow: it arrives", deg(out[0], dir(20, 0)), 0.5);
-        }
-        // The head turns 30 degrees at 60 deg/s with the eyes on a point: the pupil turns back in the head with no lag.
-        {
-            PupilFollow f;
-            settle(f, forward);
-            float worst = 0;
-            for (int i = 0; i < static_cast<int>(1.5f * fps); ++i) { step(f, forward, yaw(std::min(30.0f, 60.0f * i * dt))); worst = std::max(worst, deg(out[0], forward)); }
-            check(worst < 0.05f, "pupil follow: a head turn with the eyes on a point has no lag", worst, 0.05);
-        }
-        // Three degrees of tracker noise, then a spike and a pair of bad samples: under 0.03 mm from frame to frame.
-        {
-            Random rng;
-            PupilFollow f;
-            settle(f, dir(0, -20));
-            Vec3 last = out[0];
-            float worst = 0;
-            for (int i = 0; i < static_cast<int>(6 * fps); ++i) { step(f, dir(rng.gauss() * 3, -20 + rng.gauss() * 3), ahead); worst = std::max(worst, length(out[0] - last) * r); last = out[0]; }
-            check(worst < 0.00004f, "pupil follow: tracker noise does not show", worst * 1000, 0.04);
-            settle(f, dir(0, -20));
-            last = out[0];
-            for (int i = 0; i < 40; ++i) step(f, i == 5 || i == 20 || i == 21 ? dir(15, -20) : dir(0, -20), ahead);
-            check(deg(out[0], last) < 0.05f, "pupil follow: single and paired tracker spikes never move the pupil", deg(out[0], last), 0.05);
-        }
-        // A blink keeps the direction; a gaze lost for good takes the pupil slowly to rest, along with the head, and then stops.
-        {
-            PupilFollow f;
-            settle(f, dir(10, -10));
-            const auto none = [&](Quat head) { return f.update(nullptr, head, rotate(head, forward), dt, 0.25f, 35.0f, out); };
-            bool held = true;
-            for (int i = 0; i < static_cast<int>(0.25f * fps); ++i) held = none(ahead) && held && deg(out[0], dir(10, -10)) < 0.5f;
-            check(held, "pupil follow: a blink keeps the gaze", deg(out[0], dir(10, -10)), 0.5);
-            Vec3 last = out[0];
-            float worst = 0;
-            int frames = 0;
-            while (frames < static_cast<int>(20 * fps) && none(ahead)) { worst = std::max(worst, length(out[0] - last) * r / dt); last = out[0]; ++frames; }
-            check(worst < 0.001f && frames < static_cast<int>(10 * fps), "pupil follow: a lost gaze takes the pupil slowly to rest", worst * 1000, frames * dt);
-            check(!none(ahead), "pupil follow: at rest without a gaze there is no shift", 0, 0);
-        }
-        // The space recentred by 40 degrees: the pupil stays where it is in the head.
-        {
-            PupilFollow f;
-            settle(f, dir(10, 0));
-            const Vec3 in[2] = {rotate(yaw(40), dir(10, 0)), rotate(yaw(40), dir(10, 0))};
-            f.update(in, yaw(40), rotate(yaw(40), forward), 0.011f, 0.25f, 35.0f, out);
-            check(deg(out[0], in[0]) < 0.1f && f.take_stats().jumps == 1, "pupil follow: recentring the space does not move the pupil", deg(out[0], in[0]), 0.1);
-        }
-        // Never beyond the limit, however far the head turns away from the point.
-        {
-            PupilFollow f;
-            settle(f, forward);
-            step(f, forward, yaw(20)); step(f, forward, yaw(40)); step(f, forward, yaw(60));
-            check(deg(out[0], rotate(yaw(60), forward)) < 35.1f, "pupil follow: the gaze limit holds", deg(out[0], rotate(yaw(60), forward)), 35);
-        }
-    }
+    pupil_follow_tests();
     // A gaze no eye can hold is no gaze: the (5.9, 34.7) degree placeholder, or 55 degrees off; 25 degrees down is kept.
     {
         EyeGazes g; g.source = GazeSource::qv;
@@ -1806,6 +1739,9 @@ int main() {
     depth_boost_tests();
     agl_gate_tests();
     stereo_ack_tests();
+    frame_rate_tests();
+    dual_camera_tests();
+    far_object_tests();
     settings_io_tests();
     settings_io_torn_parse_tests();
     settings_io_held_file_tests();

@@ -384,12 +384,15 @@ Pass: `0 failure(s)`.
 
 ### 8.4 Head pose (`native/pupil_shift`)
 1. **Writer:**
-   - with the fake runtime, each new display time publishes exactly one entry: VIEW-in-base pose, velocities and flags;
+   - with the fake runtime, each new display time publishes exactly one entry: VIEW-in-base pose, the head at the call, velocities and flags;
+   - a runtime that refuses the call's time or answers it with the display time's pose: that pose with its own time;
    - `[HeadPose] Publish=0` publishes nothing and creates no mapping;
    - a failed VIEW locate falls back to the eye-view average with `from_views`.
 2. **Harness:**
    - a scripted 90°/s head yaw through the fake runtime;
    - a reader thread at 100 Hz predicting to "now + 20 ms" stays within 0.5° of the scripted truth;
+   - at 45 and 30 pictures per second, with the display time 85 and 105 ms on and a runtime that predicts nothing, 17 ms or
+     everything, a 90°/s head is read within 0.05° for 10 to 40 ms after the call;
    - torn reads are never accepted in a 10 s writer/reader stress (orientation norm checked on every read).
 3. **Cost:** added time per xrLocateViews < 20 µs (p99) in the harness.
 
@@ -519,10 +522,14 @@ others only append.
 ### Head pose publisher: `feat/hrtf-pose`
 - **`native/pupil_shift/pupil_shift_layer.cpp`:**
   - create a VIEW reference space per session;
-  - at each xrLocateViews with a new display time, `xrLocateSpace(view, info->space, displayTime)` with
-    `XrSpaceVelocity`;
+  - at each xrLocateViews with a new display time, `xrLocateSpace` of the VIEW space in `info->space` twice: for the display
+    time (the pose DCS uses) and for the moment of the call (where the head is). A runtime's prediction does not reach the
+    display time (Pimax: about 20 ms of 85 to 105), so a pose taken for the display time's would send the sound back;
   - publish per `head_pose_shm.h`;
-  - `qpcDisplay` through `XR_KHR_win32_convert_performance_counter_time`: the application's when it enabled it, else
+  - the entry's time is the call's (`qpcLocate`, `qpcDisplay` 0), and `turn` leads from the head to the pose DCS uses; the
+    velocities are those between two calls, also where a layer below amplifies the head's turns (VectorXR);
+  - without an answer for the call: the display time's pose, dated `qpcDisplay`, with the runtime's velocity;
+  - both times through `XR_KHR_win32_convert_performance_counter_time`: the application's when it enabled it, else
     added by the layer at instance creation when `Publish=1` then and the runtime lists it (only then; a refusal retries
     without it, the rest unchanged); otherwise 0 (`writer_flags::qpc_display` says which);
   - the fallback with `from_views`; a velocity the runtime does not give is derived from the previous entry (same base

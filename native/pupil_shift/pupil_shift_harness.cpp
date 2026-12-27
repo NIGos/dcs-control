@@ -74,6 +74,7 @@
 #include "predictive_depth.hpp"  // the main sequence, for the synthetic saccades
 #include "pvr_gaze.hpp"    // the PVR ABI (the fake client's table)
 #include "../../tests/native/fake_keys.h"
+#include "../dcsqvcull/src/fixation_depth/far_object.h"  // the engine module's rule for DepthIn farMedianM
 
 namespace fs = std::filesystem;
 using pupil_shift::Vec3;
@@ -265,6 +266,7 @@ struct RuntimeFrame { std::array<XrView, 4> views{}; };
 struct QvSample { std::uint32_t flags{}; Vec3 local[2]{}; Vec3 world{0, 0, -1}; };
 struct Fake {
     const Script* script{};
+    float turn_from{}, turn_deg_per_s{};      // the head turns right at this rate from turn_from (s) on
     std::map<XrTime, RuntimeFrame> located;   // what the runtime returned, per display time
     std::mt19937 rng{12345};
     std::normal_distribution<float> gauss{0.0f, 1.0f};
@@ -318,6 +320,12 @@ struct Fake {
     void (*pose)(XrTime, dcsvr_headpose::Quat&, dcsvr_headpose::Vec3&, dcsvr_headpose::Vec3&, dcsvr_headpose::Vec3&){};
     bool time_offered{};                      // the runtime lists the time conversion extension
     bool view_fails{};                        // the VIEW space never locates (flags 0)
+    // Which times the VIEW space is located for: every one; up to horizon_ns from now, whatever is asked (Pimax); the
+    // last display time alone: any other is refused, or answered with that one's head.
+    enum class Times { every, horizon, refuses_others, clamps_others } times{Times::every};
+    XrDuration horizon_ns{};
+    XrTime view_display{};                    // the display time of the last xrLocateViews
+    float velocity_scale{1};                  // the runtime's velocities against the head it shows (a layer that amplifies turns)
     XrSpace view_space{XR_NULL_HANDLE};
     unsigned view_spaces_created{}, view_spaces_destroyed{}, view_locates{}, view_wrong{};
     std::int64_t qpc_base{}, qpc_frequency{1};
@@ -328,9 +336,10 @@ const XrSession kSession = reinterpret_cast<XrSession>(static_cast<std::uintptr_
 XrTime t0 = 1'000'000'000'000LL;
 float seconds_of(XrTime t) { return static_cast<float>(static_cast<double>(t - t0) * 1e-9); }
 
-// The head pose at time t: turns +-15 deg at 0.1 Hz and sways a few cm (world space, metres).
+// The head pose at time t: turns +-15 deg at 0.1 Hz and sways a few cm (world space, metres), beside fake.turn_deg_per_s.
 void head_pose(float t, Quat& q, Vec3& p) {
-    q = multiply(yaw_quat(rad(15.0f) * std::sin(0.6283f * t)), Quat{std::sin(rad(4.0f) * std::sin(0.4f * t) / 2), 0, 0, std::cos(rad(4.0f) * std::sin(0.4f * t) / 2)});
+    const float turn = rad(fake.turn_deg_per_s * std::max(0.0f, t - fake.turn_from));
+    q = multiply(yaw_quat(rad(15.0f) * std::sin(0.6283f * t) - turn), Quat{std::sin(rad(4.0f) * std::sin(0.4f * t) / 2), 0, 0, std::cos(rad(4.0f) * std::sin(0.4f * t) / 2)});
     p = {0.03f * std::sin(0.5f * t), 1.2f + 0.01f * std::sin(0.9f * t), 0.02f * std::cos(0.3f * t)};
 }
 
@@ -346,6 +355,7 @@ XrResult head_views(const XrViewLocateInfo* info, XrViewState* state, uint32_t c
     *count = 2;
     if (capacity < 2) return XR_ERROR_SIZE_INSUFFICIENT;
     dcsvr_headpose::Quat q; dcsvr_headpose::Vec3 p, w, v;
+    fake.view_display = info->displayTime;
     fake.pose(info->displayTime, q, p, w, v);
     const Quat qh = to_f(q);
     const Vec3 ph = to_f(p), right = rotate(qh, {1, 0, 0});
@@ -612,7 +622,13 @@ XRAPI_ATTR XrResult XRAPI_CALL fake_convert_time(XrInstance, XrTime time, LARGE_
     counter->QuadPart = qpc_of(time);
     return XR_SUCCESS;
 }
-// The VIEW space in the base space at a display time: fake.pose's head, its velocities when asked for.
+XRAPI_ATTR XrResult XRAPI_CALL fake_convert_counter(XrInstance, const LARGE_INTEGER* counter, XrTime* time) {
+    CHECK(time_enabled(), "the time conversion is called only with its extension enabled", 0, 0, -1);
+    if (!time_enabled()) return XR_ERROR_FUNCTION_UNSUPPORTED;
+    *time = xrtime_of(counter->QuadPart);
+    return XR_SUCCESS;
+}
+// The VIEW space in the base space at a time (fake.times): fake.pose's head, its velocities when asked for.
 XrResult locate_view(XrSpace base, XrTime time, XrSpaceLocation* location) {
     ++fake.view_locates;
     location->locationFlags = 0;
@@ -622,14 +638,19 @@ XrResult locate_view(XrSpace base, XrTime time, XrSpaceLocation* location) {
         if (next->type == XR_TYPE_SPACE_VELOCITY) velocity = reinterpret_cast<XrSpaceVelocity*>(next);
     if (velocity) velocity->velocityFlags = 0;
     if (fake.view_fails || !fake.pose) return XR_SUCCESS;
+    LARGE_INTEGER counter{};
+    if (fake.times == Fake::Times::refuses_others && time != fake.view_display) return XR_ERROR_TIME_INVALID;
+    if (fake.times == Fake::Times::clamps_others) time = fake.view_display;
+    if (fake.times == Fake::Times::horizon && QueryPerformanceCounter(&counter)) time = std::min(time, xrtime_of(counter.QuadPart) + fake.horizon_ns);
     dcsvr_headpose::Quat q; dcsvr_headpose::Vec3 p, w, v;
     fake.pose(time, q, p, w, v);
     location->pose = {xr(to_f(q)), xr(to_f(p))};
     location->locationFlags = XR_SPACE_LOCATION_ORIENTATION_VALID_BIT | XR_SPACE_LOCATION_ORIENTATION_TRACKED_BIT |
         XR_SPACE_LOCATION_POSITION_VALID_BIT | XR_SPACE_LOCATION_POSITION_TRACKED_BIT;
     if (velocity) {
-        velocity->angularVelocity = xr(to_f(w));
-        velocity->linearVelocity = xr(to_f(v));
+        const double k = fake.velocity_scale;
+        velocity->angularVelocity = xr(to_f(dcsvr_headpose::Vec3{w.x * k, w.y * k, w.z * k}));
+        velocity->linearVelocity = xr(to_f(dcsvr_headpose::Vec3{v.x * k, v.y * k, v.z * k}));
         velocity->velocityFlags = XR_SPACE_VELOCITY_ANGULAR_VALID_BIT | XR_SPACE_VELOCITY_LINEAR_VALID_BIT;
     }
     return XR_SUCCESS;
@@ -709,6 +730,7 @@ XRAPI_ATTR XrResult XRAPI_CALL fake_get_instance_proc_addr(XrInstance, const cha
         {"xrCreateReferenceSpace", reinterpret_cast<PFN_xrVoidFunction>(fake_create_reference_space)},
         {"xrDestroySpace", reinterpret_cast<PFN_xrVoidFunction>(fake_destroy_space)},
         {"xrConvertTimeToWin32PerformanceCounterKHR", reinterpret_cast<PFN_xrVoidFunction>(fake_convert_time)},
+        {"xrConvertWin32PerformanceCounterToTimeKHR", reinterpret_cast<PFN_xrVoidFunction>(fake_convert_counter)},
     };
     for (const auto& [n, f] : table)
         if (std::strcmp(name, n) == 0) { *function = f; return XR_SUCCESS; }
@@ -890,6 +912,7 @@ Status decode(unsigned long long w) {
     return s;
 }
 
+float segment_start(const std::vector<Segment>& s, const std::string& label);
 // ---- One scenario ---------------------------------------------------------------------------------------------------
 struct Options {
     std::string name, description;
@@ -922,6 +945,8 @@ struct Options {
     bool simulate{};                 // SimulateGaze=1 at (10, -5) degrees
     bool publish_gaze{};             // [PupilShift] PublishGaze=1 (GazeOut for the engine module's Visual realism)
     unsigned seed{12345};            // the tracker noise's generator
+    int fps{90};
+    float turn_deg_per_s{};          // the head turns right during the "far head turn" segments, the eyes on one point
     bool trace{};                    // [DepthBoost] Trace=1 (the layer logs every display time)
 };
 
@@ -949,7 +974,7 @@ struct Summary {
     // the largest per-frame IPD step outside and inside a saccade's window, summaries published, frames per fixation
     // source, edge and veto frames, GazeOut blocks checked; Pimax PVR: valid queries.
     double hold_range_mm{}, hold_span_mm{}, x1_return_s{-1}, max_step_mm{}, max_window_step_mm{}, max_scale{1};
-    unsigned hold_changes{}, hold_segments{}, published{}, src_depth{}, src_vergence{}, edge_frames{}, veto_frames{}, gaze_out_checked{};
+    unsigned hold_changes{}, hold_segments{}, published{}, turn_frames{}, turn_depth{}, src_depth{}, src_vergence{}, edge_frames{}, veto_frames{}, gaze_out_checked{};
     unsigned gaze_out_saccade{};  // GazeOut blocks with the saccade flag (layers finding 2)
     unsigned boost_stop_checked{};  // BoostOut records checked after Depth boost was switched off
     // Local\DcsVrPupilFov_v1: entries checked at xrLocateViews and at xrEndFrame, frames read with enabled=0.
@@ -1051,7 +1076,7 @@ dcsvr_perception::DepthIn engine_summary(const dcsvr_perception::GazeOut& go, co
     std::sort(sorted.begin(), sorted.end());
     d.medianM = sorted[sorted.size() / 2]; d.nearestM = sorted.front();
     for (float m : sorted) if (m > 3.0f) far_samples.push_back(m);
-    d.farMedianM = far_samples.empty() ? 0.0f : far_samples[far_samples.size() / 2];
+    d.farMedianM = dcsvr_far_object::Distance(far_samples, static_cast<int>(cone.size()));
     for (float m : cone) {
         const int bin = std::clamp(static_cast<int>(std::log(m / dp::histogram_min_m) / std::log(dp::histogram_max_m / dp::histogram_min_m) * dp::histogram_bins), 0, dp::histogram_bins - 1);
         ++d.histogram[bin];
@@ -1101,6 +1126,8 @@ Summary run(const fs::path& dll, const fs::path& out, const Options& o) {
     Summary sum; sum.name = o.name;
     fake = Fake{};
     fake.script = &o.script;
+    fake.turn_deg_per_s = o.turn_deg_per_s;
+    fake.turn_from = segment_start(o.script.segments, "far head turn");
     fake.rng.seed(o.seed);
     fake.qv_style = o.qv_style;
     fake.qv_export = o.qv_export;
@@ -1180,9 +1207,10 @@ Summary run(const fs::path& dll, const fs::path& out, const Options& o) {
     struct Point { float t, scale, distance, estimate; bool cockpit, blink; };
     std::vector<Point> points;
 
-    const XrTime frame_ns = 11'111'111;  // 90 Hz
+    const XrTime frame_ns = 1'000'000'000 / o.fps;
+    const double frame_s = 1.0 / o.fps;
     const float total = duration(o.script);
-    const int frames = static_cast<int>(total * 90.0f);
+    const int frames = static_cast<int>(total * static_cast<float>(o.fps));
     const float base_mm = o.ini_ipd_mm > 0 ? o.ini_ipd_mm : kRuntimeIpd * 1000;
     double last_scale = 1.0, last_processed = -1;
     float landing_cockpit = -1, landing_far = -1, saccade_until = -1, previous_distance = 0;
@@ -1486,6 +1514,8 @@ Summary run(const fs::path& dll, const fs::path& out, const Options& o) {
         if (st.depth_source) sum.source_proven = true;
         // (With the dual camera acknowledged the world scale needs no fixation depth: the cockpit stays at the true eyes.)
         if (!st.depth_source && !o.scene && !o.dual_ack) CHECK(st.scale == 1.0, "no proven vergence source: scale 1", st.scale, 1, t);
+        // The frames of a head turn after the 0.2 s that follow the saccade before it.
+        if (eyes.label == "far head turn" && t - eyes.segment_start > 0.2f) { ++sum.turn_frames; sum.turn_depth += st.fix_source == 2; }
         if (st.fix_source == 2) ++sum.src_depth; else if (st.fix_source == 1) ++sum.src_vergence;
         if (st.edge) ++sum.edge_frames;
         if (st.veto) ++sum.veto_frames;
@@ -1531,7 +1561,7 @@ Summary run(const fs::path& dll, const fs::path& out, const Options& o) {
             // The dual camera acknowledged: one world scale, approached at DualCameraMmPerS (20 mm/s) both ways, through
             // cockpit fixations and saccades alike (a one-frame mis-pairing then moves the cockpit by under 0.5 mm).
             const double delta_mm = (st.scale - last_scale) * base_mm, dt = t - last_processed, quant = 0.0002 * base_mm;
-            CHECK(std::fabs(delta_mm) <= 20.0 * std::max(dt, 1.0 / 90.0) + quant, "dual camera: the scale changes at most 20 mm/s",
+            CHECK(std::fabs(delta_mm) <= 20.0 * std::max(dt, frame_s) + quant, "dual camera: the scale changes at most 20 mm/s",
                   std::fabs(delta_mm) / std::max(dt, 1e-3), 20, t);
             // The world's scale follows the far fixations but never returns to 1 for the cockpit (its last far target is
             // kept there): boosted from 10 s on, through every cockpit glance of the flight.
@@ -1543,7 +1573,7 @@ Summary run(const fs::path& dll, const fs::path& out, const Options& o) {
             // the late cockpit return (NearReturnMmPerS, 80 mm/s); within a saccade's window up at most one step
             // (SaccadeStepMm), down as far as x1 (FullNearReturn: the cockpit in one go).
             const double delta_mm = (st.scale - last_scale) * base_mm;
-            const double dt = last_processed >= 0 ? t - last_processed : 1.0 / 90.0, quant = 0.0002 * base_mm;
+            const double dt = last_processed >= 0 ? t - last_processed : frame_s, quant = 0.0002 * base_mm;
             if (t > saccade_until) {
                 if (delta_mm > 0) CHECK(delta_mm <= 0.5 * dt + quant, "stepped: no rise while fixating beyond the drift", delta_mm / dt, 0.5, t);
                 else CHECK(-delta_mm <= 80.0 * dt + quant, "stepped: no fall while fixating beyond the late cockpit return", -delta_mm / dt, 80, t);
@@ -1557,7 +1587,7 @@ Summary run(const fs::path& dll, const fs::path& out, const Options& o) {
         if (!eyes.lost && st.depth_on && !o.stepped) {
             // Over the display time since the last frame the layer processed (lost tracking skips frames).
             const double delta_mm = (st.scale - last_scale) * base_mm;
-            const double dt = last_processed >= 0 ? t - last_processed : 1.0 / 90.0, quant = 0.0002 * base_mm;
+            const double dt = last_processed >= 0 ? t - last_processed : frame_s, quant = 0.0002 * base_mm;
             const bool in_window = t <= saccade_until;
             if (delta_mm > 0) {
                 const double extra = std::max(0.0, delta_mm - o.up * dt - quant);
@@ -1969,6 +1999,29 @@ float target_scene(Vec3 d, const Eyes&) {
     const float yaw = yaw_of(d), pitch = pitch_of(d);
     if ((yaw - 10) * (yaw - 10) + (pitch - 3) * (pitch - 3) < 16.0f) return 500.0f;
     return panel_or(d, kSky);
+}
+// A fighter from behind at 100 m (fuselage, wings, tail) at 10 deg right, 3 deg up, against the sky.
+float fighter_scene(Vec3 d, const Eyes&) {
+    const float x = std::fabs(rad(yaw_of(d) - 10)) * 100, y = rad(pitch_of(d) - 3) * 100;
+    if (x * x + y * y / 0.9f < 1 || (x < 4.7f && std::fabs(y - 0.1f) < 0.1f) || (x < 0.12f && y > 0 && y < 3.2f)) return 100.0f;
+    return panel_or(d, kSky);
+}
+std::vector<Segment> fighter_script() {
+    return {
+        expect(fix("cockpit start", 2.0f, cockpit(-10, -25)), Expect::exact1),
+        // 0.5 deg beside it: the tracker's constant error.
+        jump("far saccade", outside(10.5f, 3, 100)), expect(fix("far fighter 100 m", 7.0f, outside(10.5f, 3, 100)), Expect::exact1),
+        jump("far saccade to the sky", outside(-10, 3)), expect(fix("far sky", 7.0f, outside(-10, 3)), Expect::rise),
+    };
+}
+// The eyes on one point of the sky while the head turns: they counter-turn 40 degrees, then a saccade catches up.
+std::vector<Segment> head_turn_script(float deg_per_s) {
+    std::vector<Segment> s{fix("cockpit start", 2.0f, cockpit(-10, -25)), jump("far saccade", outside(20, 3)), fix("far look", 3.0f, outside(20, 3))};
+    for (int beat = 0; beat < 6; ++beat) {
+        s.push_back(pursue("far head turn", 40 / deg_per_s, outside(-20, 3)));
+        s.push_back(jump("far catch-up saccade", outside(20, 3), 0.1f));
+    }
+    return s;
 }
 std::vector<Segment> realistic_target_script() {
     return {
@@ -2481,7 +2534,19 @@ double quat_angle(const hp::Quat& a, const hp::Quat& b) {
     const hp::Quat r = hp::Mul(hp::Conj(hp::Normalize(a)), hp::Normalize(b));
     return 2.0 * std::atan2(std::sqrt(r.x * r.x + r.y * r.y + r.z * r.z), std::fabs(r.w));
 }
-// The entry against fake.pose's truth for its display time (orientation within float rounding, the rest exact).
+// The entry of a head known at the call: DCS's pose is the display time's, the head's own is that of qpcLocate.
+bool hp_matches_call(const hp::Entry& e, PoseFn pose) {
+    hp::Quat drawn, head; hp::Vec3 p, w, v;
+    pose(xrtime_of(e.qpcLocate), head, p, w, v);
+    const double speed = std::sqrt(w.x * w.x + w.y * w.y + w.z * w.z);
+    pose(e.displayTime, drawn, p, w, v);
+    const Vec3 pf = to_f(p);
+    // The runtime's clock is told in whole counts: 1e-6 s of the head's turn.
+    return e.baseSpace == base_value() && e.qpcDisplay == 0 && quat_angle(hp::OrientationOf(e), drawn) < 2e-6 &&
+        quat_angle(hp::HeadOf(e), head) < 2e-6 + speed * 1e-6 && e.position[0] == pf.x && e.position[1] == pf.y && e.position[2] == pf.z;
+}
+// The entry of a head known for the display time alone, against fake.pose's truth for that time (orientation within float
+// rounding, the rest exact).
 bool hp_matches(const hp::Entry& e, PoseFn pose, bool with_qpc) {
     hp::Quat q; hp::Vec3 p, w, v;
     pose(e.displayTime, q, p, w, v);
@@ -2497,6 +2562,7 @@ bool hp_matches(const hp::Entry& e, PoseFn pose, bool with_qpc) {
     return ok && std::fabs(n - 1.0) < 1e-5;
 }
 constexpr std::uint32_t kAllFlags = 63;  // valid and tracked, both velocities; not from_views
+constexpr std::uint32_t kVelocities = hp::entry_flags::angular_velocity_valid | hp::entry_flags::linear_velocity_valid;
 
 // The I/O worker across two instances in one load of the DLL (review of the 0.7.3 candidate, layers finding 4): the last
 // xrDestroyInstance tells the worker to stop and does not wait for it; the worker writes the queue as it ends; a later
@@ -2542,368 +2608,7 @@ void io_scenarios(const fs::path& dll, const fs::path& out) {
     FreeLibrary(r.layer.module);
 }
 
-void head_pose_scenarios(const fs::path& dll, const fs::path& out) {
-    const XrTime frame_ns = 11'111'111;
-    const std::uint32_t pid = GetCurrentProcessId();
-    std::array<XrView, 4> views{};
-    std::uint32_t n{};
-
-    // Off (no [HeadPose] key, the default): no mapping, no VIEW space, no runtime call, no extension added.
-    if (mine("head_pose_off")) {
-        fake = Fake{};
-        fake.pose = pose_slow;
-        fake.time_offered = true;
-        HpRun r;
-        if (hp_start(dll, out, "head_pose_off", -1, r)) {
-            for (int i = 1; i <= 200; ++i) hp_locate(r, t0 + i * frame_ns, views, n);
-            HpView v;
-            CHECK(!v.open(r.suffix), "off: no shared memory exists", 0, 0, -1);
-            CHECK(fake.view_spaces_created == 0 && fake.view_locates == 0, "off: no VIEW space, no locate", fake.view_spaces_created, fake.view_locates, -1);
-            CHECK(!time_enabled(), "off: the time extension is not added", 0, 0, -1);
-            const std::string log = hp_finish(r);
-            CHECK(contains(log, "head pose: off (PupilShift.ini [HeadPose] Publish=0)") && !contains(log, "head pose: publishing"), "off: log line", 0, 0, -1);
-        }
-    }
-
-    // A runtime that lists the eye gaze but refuses it at instance creation, with the time extension offered and
-    // asked for: the refusal does not say which extension it was; only the eye gaze is dropped, the head pose keeps its
-    // display time in QPC.
-    if (mine("head_pose_gaze_refused")) {
-        fake = Fake{};
-        fake.pose = pose_slow;
-        fake.time_offered = true;
-        fake.xr_offered = true;
-        fake.xr_refused = true;
-        hp_eye_gaze = true;
-        HpRun r;
-        if (hp_start(dll, out, "head_pose_gaze_refused", 1, r)) {
-            CHECK(time_enabled() && !gaze_enabled(), "gaze refused: the instance keeps the time extension, without the eye gaze",
-                time_enabled(), gaze_enabled(), -1);
-            for (int i = 1; i <= 3; ++i) hp_locate(r, t0 + i * frame_ns, views, n);
-            const std::string log = hp_finish(r);
-            CHECK(contains(log, "head pose: publishing (display time in QPC: yes, extension added by the layer)"),
-                "gaze refused: the head pose publishes with the display time in QPC", 0, 0, -1);
-        }
-        hp_eye_gaze = false;
-    }
-
-    // On: one entry per new display time (a repeated or older time adds none), the VIEW space's pose and velocities,
-    // the display time in QPC through the extension the layer added; the views DCS gets are the runtime's.
-    for (int qpc_case = 0; qpc_case < 2; ++qpc_case) {
-        if (!mine(qpc_case == 0 ? "head_pose_on" : "head_pose_no_qpc")) continue;
-        fake = Fake{};
-        fake.pose = pose_slow;
-        fake.time_offered = qpc_case == 0;
-        HpRun r;
-        if (!hp_start(dll, out, qpc_case == 0 ? "head_pose_on" : "head_pose_no_qpc", 1, r)) continue;
-        HpView v;
-        std::uint64_t expected = 0;
-        unsigned mismatches = 0, count_errors = 0, view_changes = 0, qpc_errors = 0;
-        XrTime newest = 0;
-        for (int i = 1; i <= 300; ++i) {
-            XrTime t = t0 + i * frame_ns;
-            int repeats = 1;
-            if (i % 3 == 0) repeats = 2;        // DCS locates the same display time again
-            if (i % 50 == 0) t -= 3 * frame_ns;  // an older display time after a newer one
-            for (int k = 0; k < repeats; ++k) {
-                const std::int64_t before = hp_qpc();
-                CHECK(XR_SUCCEEDED(hp_locate(r, t, views, n)) && n == 2, "on: xrLocateViews", 0, 0, -1);
-                const std::int64_t after = hp_qpc();
-                if (!v.block && !v.open(r.suffix)) { fail("on: the layer created the shared memory"); break; }
-                const bool fresh = t > newest;
-                if (fresh) { ++expected; newest = t; }
-                if (v.block->writeCount != expected) ++count_errors;
-                hp::Entry e{};
-                if (fresh) {
-                    if (!hp::ReadLatest(v.block, e) || e.displayTime != t || !hp_matches(e, pose_slow, qpc_case == 0) || e.flags != kAllFlags ||
-                        e.frame != expected)
-                        ++mismatches;
-                    if (e.qpcLocate < before || e.qpcLocate > after) ++qpc_errors;
-                }
-                // Publishing reads the views only: DCS gets exactly the runtime's.
-                std::array<XrView, 4> truth{};
-                XrViewState st{XR_TYPE_VIEW_STATE};
-                XrViewLocateInfo li{XR_TYPE_VIEW_LOCATE_INFO};
-                li.displayTime = t;
-                std::uint32_t tn{};
-                head_views(&li, &st, 4, &tn, truth.data());
-                for (int eye = 0; eye < 2; ++eye)
-                    if (!bitwise_equal(views[eye].pose, truth[eye].pose) || !bitwise_equal(views[eye].fov, truth[eye].fov)) ++view_changes;
-            }
-        }
-        CHECK(count_errors == 0, "on: exactly one entry per new display time", count_errors, 0, -1);
-        CHECK(mismatches == 0, "on: each entry is the VIEW pose, velocities and flags of its display time", mismatches, 0, -1);
-        CHECK(qpc_errors == 0, "on: qpcLocate is taken during the call", qpc_errors, 0, -1);
-        CHECK(view_changes == 0, "on: the views DCS gets are the runtime's, bit for bit", view_changes, 0, -1);
-        if (v.block) {
-            CHECK(v.block->magic == hp::kMagic && v.block->version == hp::kVersion && v.block->writerPid == pid && v.block->qpcFrequency == fake.qpc_frequency,
-                "on: block header", v.block->writerPid, pid, -1);
-            CHECK(v.block->writerFlags == (qpc_case == 0 ? hp::writer_flags::qpc_display : 0u), "on: writer flags say whether qpcDisplay is known",
-                v.block->writerFlags, qpc_case == 0, -1);
-            // The audio module's path: the newest pose predicted 20 ms ahead.
-            hp::ReaderLimits limits;
-            limits.expectedPid = pid;
-            hp::PredictedPose p;
-            CHECK(hp::ReadPredicted(v.block, hp_qpc(), hp_qpc() + fake.qpc_frequency / 50, limits, p) == hp::PoseStatus::kOk && p.rotated && p.translated,
-                "on: the reader predicts from the newest entry", 0, 0, -1);
-            hp::Entry used{};
-            CHECK(hp::ReadUsed(v.block, newest - frame_ns, limits, used) == hp::PoseStatus::kOk && used.displayTime == newest - frame_ns, "on: the reader finds a used display time", 0, 0, -1);
-        }
-        const auto time_count = std::count(fake.enabled.begin(), fake.enabled.end(), std::string(XR_KHR_WIN32_CONVERT_PERFORMANCE_COUNTER_TIME_EXTENSION_NAME));
-        CHECK(time_count == (qpc_case == 0 ? 1 : 0), "on: the time extension added once when offered, else not", static_cast<double>(time_count), qpc_case == 0, -1);
-        CHECK(fake.view_spaces_created == 1 && fake.view_wrong == 0, "on: one VIEW space, located in DCS's base space", fake.view_spaces_created, fake.view_wrong, -1);
-        CHECK(fake.locate_space_calls == 0, "on: no other space located (no eye gaze here)", fake.locate_space_calls, 0, -1);
-        const std::string log = hp_finish(r);
-        CHECK(fake.view_spaces_destroyed == 1 && fake.view_space == XR_NULL_HANDLE, "on: the VIEW space is destroyed with the session", fake.view_spaces_destroyed, 1, -1);
-        CHECK(contains(log, "head pose: VIEW space created") && contains(log, "head pose: shared memory"), "on: log VIEW space and shared memory", 0, 0, -1);
-        CHECK(contains(log, qpc_case == 0 ? "head pose: publishing (display time in QPC: yes, extension added by the layer)"
-                                          : "head pose: publishing (display time in QPC: no, the runtime does not offer the extension)"), "on: log publishing", 0, 0, -1);
-        // The once-a-second stats line counts gaze samples "refused as implausible": a slow run (a loaded machine) writes
-        // one, and its counter is not a refusal of the head pose.
-        std::string refusals = log;
-        for (const char* counter : {"refused as implausible", "last refused"})
-            for (std::size_t at; (at = refusals.find(counter)) != std::string::npos;) refusals.erase(at, std::strlen(counter));
-        CHECK(!contains(refusals, "refused") && !contains(refusals, "FAILED"), "on: nothing refused or failed in the log", 0, 0, -1);
-    }
-
-    // The VIEW space never locates: the head from the eye views (from_views), velocity derived from the previous entry.
-    if (mine("head_pose_from_views")) {
-        fake = Fake{};
-        fake.pose = pose_slow;
-        fake.time_offered = true;
-        fake.view_fails = true;
-        HpRun r;
-        if (hp_start(dll, out, "head_pose_from_views", 1, r)) {
-            HpView v;
-            unsigned bad = 0, bad_velocity = 0;
-            double worst_deg = 0, worst_mm = 0;
-            for (int i = 1; i <= 120; ++i) {
-                const XrTime t = t0 + i * frame_ns;
-                hp_locate(r, t, views, n);
-                if (!v.block && !v.open(r.suffix)) { fail("from views: shared memory"); break; }
-                hp::Entry e{};
-                if (!hp::ReadLatest(v.block, e) || e.displayTime != t) { ++bad; continue; }
-                hp::Quat q; hp::Vec3 p, w, lv;
-                pose_slow(t, q, p, w, lv);
-                namespace ef = hp::entry_flags;
-                const std::uint32_t want = ef::orientation_valid | ef::position_valid | ef::orientation_tracked | ef::position_tracked | ef::from_views |
-                    (i > 1 ? ef::angular_velocity_valid | ef::linear_velocity_valid : 0u);
-                if (e.flags != want || e.qpcDisplay != qpc_of(t)) ++bad;
-                worst_deg = std::max(worst_deg, quat_angle(hp::OrientationOf(e), q) * 57.29578);
-                worst_mm = std::max(worst_mm, 1000.0 * std::sqrt((e.position[0] - p.x) * (e.position[0] - p.x) + (e.position[1] - p.y) * (e.position[1] - p.y) +
-                    (e.position[2] - p.z) * (e.position[2] - p.z)));
-                if (i > 1 && (std::fabs(e.angularVelocity[1] - w.y) > 0.01 || std::fabs(e.linearVelocity[0] - lv.x) > 0.005)) ++bad_velocity;
-            }
-            std::printf("head_pose_from_views: worst orientation error %.6f deg, position %.4f mm\n", worst_deg, worst_mm);
-            CHECK(bad == 0, "from views: one entry per display time, from_views and the view state's flags", bad, 0, -1);
-            CHECK(worst_deg < 1e-3 && worst_mm < 1e-3, "from views: the head between the canted eye views", worst_deg, worst_mm, -1);
-            CHECK(bad_velocity == 0, "from views: velocities derived from the previous entry", bad_velocity, 0, -1);
-            const std::string log = hp_finish(r);
-            CHECK(contains(log, "head pose: VIEW space not located") && contains(log, "head pose: from the eye views"), "from views: log", 0, 0, -1);
-        }
-    }
-
-    // Live: Publish=0 at instance creation, 1 from frame 100, 0 again from frame 400. Every 0.5 s of the layer's clock (here
-    // the display time, 11.1 ms a frame: frames 46, 92, 138, ...) xrLocateViews asks the I/O worker to check the ini; the
-    // next xrLocateViews takes the result, publishing before it: entries for frames 140..415, then none (blind-spot audit
-    // B1: no file call on the frame thread). No time extension.
-    if (mine("head_pose_live")) {
-        fake = Fake{};
-        fake.pose = pose_slow;
-        fake.time_offered = true;
-        HpRun r;
-        if (hp_start(dll, out, "head_pose_live", 0, r)) {
-            HpView v;
-            bool early = false;
-            int first = -1, last = -1;
-            std::uint64_t seen = 0;
-            for (int i = 0; i < 600; ++i) {
-                if (i == 100) hp_rewrite_ini(r, 1);
-                if (i == 400) hp_rewrite_ini(r, 0);
-                hp_locate(r, t0 + (i + 1) * frame_ns, views, n);
-                if (!v.block) {
-                    if (v.open(r.suffix) && i < 140) early = true;
-                    if (!v.block) continue;
-                }
-                if (v.block->writeCount != seen) {
-                    seen = v.block->writeCount;
-                    if (first < 0) first = i;
-                    last = i;
-                }
-            }
-            std::printf("head_pose_live: published at frames %d..%d (%llu entries)\n", first, last, static_cast<unsigned long long>(seen));
-            CHECK(!early && first == 140 && last == 415 && seen == 276, "live: publishing follows the ini on the frame after the worker's check (frames 140..415)", first, last, -1);
-            if (v.block) CHECK(v.block->ring[(seen - 1) % hp::kRing].qpcDisplay == 0, "live: no display time in QPC (Publish was 0 at creation)", 0, 0, -1);
-            CHECK(!time_enabled(), "live: no time extension added", 0, 0, -1);
-            const std::string log = hp_finish(r);
-            CHECK(contains(log, "head pose: off (PupilShift.ini [HeadPose] Publish=0)") &&
-                contains(log, "head pose: publishing (PupilShift.ini [HeadPose] Publish=1, Live)") &&
-                contains(log, "head pose: off (PupilShift.ini [HeadPose] Publish=0, Live)") &&
-                contains(log, "display time in QPC: no, Publish was 0 at instance creation"), "live: log lines", 0, 0, -1);
-        }
-    }
-
-    // Real time: a 90 deg/s yaw located at 90 Hz, 25 ms before each display time; a reader at 100 Hz predicts the head for
-    // now + 20 ms. Then DCS stops for 500 ms: the reader must call it stale, never extrapolate past the horizon.
-    if (mine("head_pose_yaw_realtime", true)) {
-        const Stopwatch watch{"head_pose_yaw_realtime"};
-        fake = Fake{};
-        fake.pose = pose_yaw90;
-        fake.time_offered = true;
-        HpRun r;
-        if (hp_start(dll, out, "head_pose_yaw_realtime", 1, r)) {
-            struct Read { std::int64_t qpc; hp::PoseStatus status; double err_deg, age_s; };
-            std::vector<Read> reads;
-            reads.reserve(2000);
-            std::atomic<bool> stop{false};
-            const std::int64_t f = fake.qpc_frequency;
-            const std::wstring suffix = r.suffix;
-            std::thread reader([&] {
-                HpView v;
-                hp::ReaderLimits limits;
-                limits.expectedPid = pid;
-                while (!stop.load()) {
-                    if (!v.block) v.open(suffix);
-                    const std::int64_t now = hp_qpc(), target = now + f / 50;
-                    hp::PredictedPose p;
-                    const hp::PoseStatus s = v.block ? hp::ReadPredicted(v.block, now, target, limits, p) : hp::PoseStatus::kNoBlock;
-                    double err = -1;
-                    if (s == hp::PoseStatus::kOk) err = quat_angle(p.orientation, hp_yaw(kYawRate * hp_seconds(xrtime_of(target)))) * 57.29578;
-                    reads.push_back({now, s, err, p.ageS});
-                    Sleep(10);
-                }
-            });
-            const auto run_for = [&](double seconds) {
-                const std::int64_t end = hp_qpc() + static_cast<std::int64_t>(seconds * f);
-                std::int64_t next = hp_qpc();
-                while (hp_qpc() < end) {
-                    hp_locate(r, xrtime_of(hp_qpc()) + 25'000'000, views, n);
-                    next += f / 90;
-                    while (hp_qpc() < next) Sleep(hp_qpc() + f / 500 < next ? 1 : 0);
-                }
-            };
-            run_for(3.0);
-            const std::int64_t pause_start = hp_qpc();
-            Sleep(500);
-            const std::int64_t pause_end = hp_qpc();
-            run_for(0.3);
-            stop = true;
-            reader.join();
-            unsigned ok = 0, timely = 0, late = 0, over = 0, paused = 0, paused_ok = 0;
-            double worst = 0;
-            for (const Read& x : reads) {
-                const bool in_pause = x.qpc > pause_start + f * 16 / 100 && x.qpc < pause_end;
-                if (in_pause) { ++paused; if (x.status != hp::PoseStatus::kStale) ++paused_ok; continue; }
-                if (x.status != hp::PoseStatus::kOk) continue;
-                ++ok;
-                if (x.age_s > 0.040) { ++late; continue; }  // the harness's own frame came late (the scheduler), not the layer
-                ++timely;
-                worst = std::max(worst, x.err_deg);
-                if (x.err_deg > 0.5) ++over;
-            }
-            std::printf("head_pose_yaw_realtime: %zu reads, %u ok (%u with a frame <= 40 ms old: worst error %.4f deg; %u late frames), %u in the pause, %u not stale\n",
-                reads.size(), ok, timely, worst, late, paused, paused_ok);
-            CHECK(timely >= 150 && over == 0, "realtime: predicted head within 0.5 deg of the scripted yaw (now + 20 ms)", worst, 0.5, -1);
-            CHECK(late * 10 <= ok, "realtime: at most 10% of reads behind a late harness frame", late, ok, -1);
-            CHECK(paused >= 10 && paused_ok == 0, "realtime: DCS paused: every read stale after 160 ms", paused, paused_ok, -1);
-            const std::string log = hp_finish(r);
-            CHECK(contains(log, "head pose: publishing (display time in QPC: yes"), "realtime: log", 0, 0, -1);
-        }
-    }
-
-    // Stress: xrLocateViews as fast as the layer takes them (a new display time every 1 ms of XrTime) against three
-    // readers; every accepted read is checked whole (truth of its display time, unit orientation). It runs 10 s, and on a
-    // busy PC until the traffic is enough (60 s at most): other load only mixes the threads more, so not in the clock part.
-    // No frame waits for the ini's check: nobody edits it here, and the worker comes late beside the readers.
-    if (mine("head_pose_stress")) {
-        const Stopwatch watch{"head_pose_stress"};
-        fake = Fake{};
-        fake.pose = pose_stress;
-        fake.time_offered = true;
-        HpRun r;
-        if (hp_start(dll, out, "head_pose_stress", 1, r)) {
-            std::atomic<bool> stop{false};
-            std::atomic<std::uint64_t> accepted{0}, used{0}, torn{0}, order{0};
-            const std::wstring suffix = r.suffix;
-            hp_locate(r, t0 + 1'000'000, views, n);  // creates the block
-            std::vector<std::thread> readers;
-            for (int k = 0; k < 3; ++k)
-                readers.emplace_back([&, k] {
-                    HpView v;
-                    if (!v.open(suffix)) { torn.fetch_add(1000000); return; }
-                    hp::ReaderLimits limits;
-                    limits.expectedPid = pid;
-                    std::uint64_t last_index = 0;
-                    std::int64_t last_time = 0;
-                    unsigned x = 7u + k;
-                    while (!stop.load(std::memory_order_relaxed)) {
-                        hp::Entry e{};
-                        if (hp::ReadNewest(v.block, limits, e) != hp::PoseStatus::kOk) continue;
-                        accepted.fetch_add(1, std::memory_order_relaxed);
-                        if (!hp_matches(e, pose_stress, true) || e.flags != kAllFlags) torn.fetch_add(1);
-                        if (e.index < last_index || (e.index > last_index && e.displayTime <= last_time)) order.fetch_add(1);
-                        last_index = e.index;
-                        last_time = e.displayTime;
-                        x = x * 1664525u + 1013904223u;
-                        const XrTime want = e.displayTime - static_cast<XrTime>((x >> 16) % 12) * 1'000'000;
-                        hp::Entry u{};
-                        if (hp::ReadUsed(v.block, want, limits, u) == hp::PoseStatus::kOk) {
-                            used.fetch_add(1, std::memory_order_relaxed);
-                            if (u.displayTime != want || !hp_matches(u, pose_stress, true)) torn.fetch_add(1);
-                        }
-                    }
-                });
-            const std::int64_t f = fake.qpc_frequency, begin = hp_qpc();
-            std::uint64_t frames = 1;
-            const auto enough = [&] { return frames > 10000 && accepted.load() > 10000 && used.load() > 1000; };
-            for (std::int64_t now = begin; now < begin + 10 * f || (!enough() && now < begin + 60 * f); now = hp_qpc())
-                hp_locate(r, t0 + static_cast<XrTime>(++frames) * 1'000'000, views, n, false);
-            const double seconds = static_cast<double>(hp_qpc() - begin) / static_cast<double>(f);
-            stop = true;
-            for (auto& t : readers) t.join();
-            std::printf("head_pose_stress: %llu display times in %.0f s, %llu newest reads, %llu reads by display time, %llu torn, %llu out of order\n",
-                static_cast<unsigned long long>(frames), seconds, static_cast<unsigned long long>(accepted.load()), static_cast<unsigned long long>(used.load()),
-                static_cast<unsigned long long>(torn.load()), static_cast<unsigned long long>(order.load()));
-            CHECK(enough(), "stress: enough traffic", static_cast<double>(frames), static_cast<double>(accepted.load()), -1);
-            CHECK(torn.load() == 0, "stress: no torn read accepted", static_cast<double>(torn.load()), 0, -1);
-            CHECK(order.load() == 0, "stress: entries only go forward", static_cast<double>(order.load()), 0, -1);
-            hp_finish(r);
-        }
-    }
-
-    // Cost: the time of xrLocateViews through the layer with Publish=1 against Publish=0 (the same fake runtime), in
-    // alternating rounds; the added p99 must stay below 20 us.
-    if (mine("head_pose_cost", true)) {
-        const Stopwatch watch{"head_pose_cost"};
-        std::vector<double> on, off;
-        for (int round = 0; round < 4; ++round) {
-            const bool publish = round % 2 == 1;
-            fake = Fake{};
-            fake.pose = pose_slow;
-            fake.time_offered = true;
-            HpRun r;
-            if (!hp_start(dll, out, publish ? "head_pose_cost_on" : "head_pose_cost_off", publish ? 1 : 0, r)) continue;
-            const double us = 1e6 / static_cast<double>(fake.qpc_frequency);
-            for (int i = 1; i <= 3000; ++i) {
-                const std::int64_t a = hp_qpc();
-                hp_locate(r, t0 + i * frame_ns, views, n, false);
-                const double dt = static_cast<double>(hp_qpc() - a) * us;
-                wait_settings_check(r.layer.module); // the harness's own wait, 20 ms in 1 call of 100: not the layer's time
-                if (i > 100) (publish ? on : off).push_back(dt);  // after the first frames (space and block creation)
-            }
-            hp_finish(r);
-        }
-        scenario_name = "head_pose_cost";
-        if (!on.empty() && !off.empty()) {
-            const auto pct = [](std::vector<double> v, double q) { std::sort(v.begin(), v.end()); return v[static_cast<std::size_t>(q * (v.size() - 1))]; };
-            const double on50 = pct(on, 0.5), off50 = pct(off, 0.5), on99 = pct(on, 0.99), off99 = pct(off, 0.99);
-            std::printf("head_pose_cost: xrLocateViews median %.2f us off, %.2f us on; p99 %.2f us off, %.2f us on (added p99 %.2f us)\n", off50, on50, off99, on99, on99 - off99);
-            CHECK(on99 - off99 < 20.0, "cost: added time per xrLocateViews < 20 us (p99)", on99 - off99, 20, -1);
-        } else {
-            fail("cost: both rounds ran");
-        }
-    }
-}
+#include "harness_head_pose.inc"
 
 #include "harness_keys.inc"
 
@@ -3125,6 +2830,15 @@ int main(int argc, char** argv) {
     Options rt = dh; rt.name = "realistic_target_500m"; rt.description = "Realistic: a target at 500 m rises towards x1.25 within the rate limits";
     rt.mode = "realistic"; rt.max_scale = 1.25f; rt.script.segments = realistic_target_script(); rt.scene = target_scene;
     depth_run(rt);
+    for (const int fps : {30, 45, 90}) {
+        Options rf = rt; rf.name = "realistic_fighter_" + std::to_string(fps); rf.description = "Realistic: a fighter's tail at 100 m against the sky is x1, the sky beside it boosted";
+        rf.fps = fps; rf.script.segments = fighter_script(); rf.script.noise_deg = 0.3f; rf.script.drift_deg = 0.1f; rf.scene = fighter_scene;
+        depth_run(rf);
+        Options ht = rf; ht.name = "head_turn_" + std::to_string(fps); ht.description = "Realistic: the eyes on one point while the head turns: the scene depth stays in use";
+        ht.turn_deg_per_s = fps == 30 ? 40.0f : fps == 45 ? 50.0f : 80.0f;
+        ht.script.segments = head_turn_script(ht.turn_deg_per_s); ht.scene = sky_scene;
+        depth_run(ht);
+    }
 
     Options g = a; g.name = "live_disable"; g.description = "Depth boost switched off in the ini at 22 s (during the far hold)";
     g.on_frame = [&g](const fs::path& ini, int frame) {
@@ -3223,6 +2937,8 @@ int main(int argc, char** argv) {
     if (ran("depth_hud_far_eyes_near")) CHECK(get("depth_hud_far_eyes_near").veto_frames > 0, "the vergence vetoes the far depth on the HUD", 0, 0, -1);
     if (ran("depth_hud_near_eyes_far")) CHECK(get("depth_hud_near_eyes_far").veto_frames == 0, "a far vergence never vetoes a near depth", get("depth_hud_near_eyes_far").veto_frames, 0, -1);
     if (ran("realistic_wingman_80m")) CHECK(get("realistic_wingman_80m").max_scale == 1.0, "Realistic: x1 exactly with the wingman at 80 m", get("realistic_wingman_80m").max_scale, 1, -1);
+    for (const char* name : {"head_turn_30", "head_turn_45", "head_turn_90"})
+        if (ran(name)) CHECK(get(name).turn_depth > 0.9 * get(name).turn_frames, "a head turn does not make the scene depth stale", get(name).turn_depth, get(name).turn_frames, -1);
     if (ran("realistic_target_500m")) CHECK(get("realistic_target_500m").max_scale >= 1.2 && get("realistic_target_500m").max_scale <= 1.25 + 1e-4, "Realistic: the 500 m target rises towards x1.25",
         get("realistic_target_500m").max_scale, 1.25, -1);
     if (ran("realistic_vergence_only")) CHECK(get("realistic_vergence_only").max_scale == 1.0, "Realistic without depth: x1", get("realistic_vergence_only").max_scale, 1, -1);

@@ -1,8 +1,10 @@
 // DCS Control: Local\DcsVrHeadPose_v1, the head pose at audio rate for binaural audio (docs/BINAURAL_AUDIO.md).
 //
 //   Writer: the pupil shift OpenXR layer (native/pupil_shift), at each xrLocateViews with a new display time:
-//           xrLocateSpace(VIEW space, info->space, displayTime) with XrSpaceVelocity chained. One entry per display
-//           time. Only while PupilShift.ini [HeadPose] Publish=1 (binaural_config.h kPosePublishSection/Key).
+//           xrLocateSpace(VIEW space, info->space) for that time (the pose DCS uses) and for the moment of the call
+//           (where the head is). A runtime predicts for as long as it likes, not up to the display time (Pimax: about
+//           20 ms of 85 to 105), so only the second pose has a known time. One entry per display time. Only while
+//           PupilShift.ini [HeadPose] Publish=1 (binaural_config.h kPosePublishSection/Key).
 //   Reader: the DCS audio module: on the simulation thread once per SND_process (the pose DCS used for the
 //           listener, by display time) and on the render thread once per device block (the newest pose, predicted to
 //           the block's output time). Both only read.
@@ -48,7 +50,7 @@ constexpr std::uint32_t linear_velocity_valid = 32u;
 constexpr std::uint32_t from_views = 64u;          // fallback: averaged from the two eye views (VIEW space failed)
 }  // namespace entry_flags
 namespace writer_flags {
-constexpr std::uint32_t qpc_display = 1u;          // entries carry qpcDisplay (XR_KHR_win32_convert_performance_counter_time)
+constexpr std::uint32_t qpc_display = 1u;          // the runtime tells its clock (XR_KHR_win32_convert_performance_counter_time)
 }  // namespace writer_flags
 
 #pragma pack(push, 8)
@@ -57,7 +59,7 @@ struct Entry {
     std::uint64_t index;               // the writer's entry number (1, 2, ...)
     std::int64_t displayTime;          // XrTime located
     std::int64_t qpcLocate;            // QueryPerformanceCounter when the layer located it
-    std::int64_t qpcDisplay;           // QPC equivalent of displayTime; 0 when unknown
+    std::int64_t qpcDisplay;           // the head's time when it is only known for displayTime; 0: the head's time is qpcLocate
     std::uint64_t baseSpace;           // XrSpace handle value of the base space
     std::uint32_t flags;               // entry_flags
     std::uint32_t frame;               // the layer's located-frame counter
@@ -65,9 +67,9 @@ struct Entry {
     float position[3];                 // metres
     float angularVelocity[3];          // rad/s, axes of the base space
     float linearVelocity[3];           // m/s, base space
-    float turn[4];                     // "Fast head-turn compensation" (docs/EDGE_LEAD.md): orientation = the head's own at displayTime * turn;
-                                       // 0, 0, 0, 0: not turned
-    float reserved;                    // 0
+    float turn[4];                     // orientation = the head's own at its time * turn: the runtime's prediction, or "Fast head-turn
+                                       // compensation" (docs/EDGE_LEAD.md); 0, 0, 0, 0: orientation is the head's own
+    float positionAheadS;              // position is where the head is this long after its time, seconds
 };
 struct Block {
     std::uint32_t magic;               // kMagic once the writer initialised it
@@ -84,7 +86,8 @@ struct Block {
 static_assert(offsetof(Entry, index) == 8 && offsetof(Entry, displayTime) == 16 && offsetof(Entry, qpcLocate) == 24 &&
                   offsetof(Entry, qpcDisplay) == 32 && offsetof(Entry, baseSpace) == 40 && offsetof(Entry, flags) == 48 &&
                   offsetof(Entry, frame) == 52 && offsetof(Entry, orientation) == 56 && offsetof(Entry, position) == 72 &&
-                  offsetof(Entry, angularVelocity) == 84 && offsetof(Entry, linearVelocity) == 96 && sizeof(Entry) == 128,
+                  offsetof(Entry, angularVelocity) == 84 && offsetof(Entry, linearVelocity) == 96 && offsetof(Entry, turn) == 108 &&
+                  offsetof(Entry, positionAheadS) == 124 && sizeof(Entry) == 128,
               "Entry layout");
 static_assert(offsetof(Block, writeCount) == 8 && offsetof(Block, qpcFrequency) == 16 && offsetof(Block, writerPid) == 24 &&
                   offsetof(Block, writerFlags) == 28 && offsetof(Block, ring) == 64 && sizeof(Block) == 64 + kRing * 128,
@@ -200,7 +203,7 @@ inline Vec3 DcsToOxr(const Vec3& v) { return {v.z, v.y, -v.x}; }
 inline Quat OrientationOf(const Entry& e) {
     return Normalize({e.orientation[0], e.orientation[1], e.orientation[2], e.orientation[3]});
 }
-// The head's own orientation at the display time: what the angular velocity goes on from.
+// The head's own orientation at the entry's time (QpcOf): what the angular velocity goes on from.
 inline Quat HeadOf(const Entry& e) {
     const Quat drawn = OrientationOf(e);
     if (e.turn[0] == 0 && e.turn[1] == 0 && e.turn[2] == 0 && e.turn[3] == 0) return drawn;
@@ -208,7 +211,7 @@ inline Quat HeadOf(const Entry& e) {
 }
 inline Vec3 PositionOf(const Entry& e) { return {e.position[0], e.position[1], e.position[2]}; }
 
-// The entry's time in QPC ticks (qpcDisplay when known, else qpcLocate).
+// The head's time in QPC ticks.
 inline std::int64_t QpcOf(const Entry& e) { return e.qpcDisplay ? e.qpcDisplay : e.qpcLocate; }
 
 // Orientation extrapolated to `qpcTarget` with the entry's angular velocity (base-space axes, so it multiplies on the

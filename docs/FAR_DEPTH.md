@@ -151,8 +151,7 @@ must match exactly once (the build stops otherwise):
    `allow_unmasked`) for an opaque layer outside the focus debug view; with valid depth, each eye's `JitterCentreEstimator` takes gProj with Quad
    Views' focus frustum as the reference.
 4. `ReuseHomography` for both eyes, from the held fields' orientation and frustum to this frame's.
-5. `DisparityController::BeginFrame`: the gaze record of the display time (valid, saccade), the tracker, the pupil shift
-   layer's event counters when it sends them, the `SceneCuts` counter.
+5. `DisparityController::BeginFrame`: the frame's time and the `SceneCuts` counter.
 6. A fresh field: both eyes' depth views (cached per texture, dropped 8 frames after their last use, so a released
    generation does not stay alive) and field textures first, then both `FieldMain` dispatches; anything that fails
    stops the warp for both eyes. The inputs: the centre from `jitterPx` when `JITTER_KNOWN`, else the estimate; the
@@ -254,8 +253,7 @@ listed ones is a parsing error in the log, and the setting keeps its value.
 | `dcsvr_far_depth_fade_start_m`, `dcsvr_far_depth_fade_end_m` | 5000, 20000 | 100-100000, 100-200000 |
 | `dcsvr_far_depth_max_arcmin` | 3 | 0-10, per eye |
 | `dcsvr_far_depth_inner_deg`, `dcsvr_far_depth_outer_deg` | 10, 25 | 0-60, 0-90: the fovea weight |
-| `dcsvr_far_depth_saccade_step` | 0.25 | 0-1 per saccade onset |
-| `dcsvr_far_depth_drift_per_s` | 0.05 | 0-1 |
+| `dcsvr_far_depth_drift_per_s` | 0.25 | 0-1: gain change per second (the whole way in 4 s) |
 | `dcsvr_far_depth_gating` | gated | `gated` (1) or `immediate` (0, live A/B only) |
 | `dcsvr_far_depth_hold_frames` | 2 | 0-8 frames without depth bridged by the held fields |
 | `dcsvr_far_depth_allow_unmasked` | 0 | 1: depth without the engine's symbology copies is used (A/B only: the HUD moves) |
@@ -270,11 +268,12 @@ The app writes `dcsvr_far_depth`, `dcsvr_far_depth_preset` and `dcsvr_far_depth_
 
 ### How the gain changes
 
-The gain changes only where a change cannot be seen:
+The gain changes too slowly to be seen, and by time only: a saccade or a blink is known one or more frames after it began, so a
+step meant for it is drawn after the eyes have landed, in full view.
 
-- up to 0.25 per saccade onset, from pupil shift's 500 Hz events or else Quad Views' saccade flag;
-- all the way on a blink (the gaze lost for 80-300 ms) or on a scene cut;
-- at most 0.05/s otherwise, and drift only without a tracker;
+- 0.25/s at every frame rate: the whole way takes 4 s. With the default preset (about 2 arcmin between the eyes) that is
+  0.5 arcmin/s, at the limit of 3 arcmin per eye 1.5 arcmin/s; a shift of disparity is seen from about 18 arcmin/s;
+- all the way at once on a scene cut and with the in-flight switch;
 - up to 2 frames without depth reuse the held fields, reprojected, at the held gain, so a skipped push does not
   flicker the far disparity;
 - a longer gap, a scene cut during it, or a change too large to reproject shows the unwarped image, so the gain is 0
@@ -428,10 +427,8 @@ the last skip reason (`DisparitySkip`: 1 off, 2 depth, 3 gain), bits 24-31 an up
 - **The engine's depth export and symbology copies (duty 8): done** (DcsQvCull, 0.5.8). The copies' interval for the
   F-16 HUD (after DLSS, before the tonemap) is verified offline and in the engine's draw trace; a live check with the
   HUD in the fovea is still open.
-- **Pupil shift events and rendered eyes (P9).** The exports `DcsVr_QuadViewsGazeEvent` and
-  `DcsVr_QuadViewsRenderedEyes` are not in the layer yet. The layer already reads their stores (`GazeEvents`,
-  `SharedRenderedEyes`); until the pupil shift layer fills them it uses Quad Views' saccade flag and gaze-loss blinks,
-  Depth boost's `BoostOut` record (patch 0039), else the engine's camera separation or the submitted eye poses for the
+- **Rendered eyes (P9).** The export `DcsVr_QuadViewsRenderedEyes` is not in the layer yet. The layer already reads its
+  store (`SharedRenderedEyes`); until the pupil shift layer fills it, it uses Depth boost's `BoostOut` record (patch 0039), else the engine's camera separation or the submitted eye poses for the
   IPD, and the eyes' separation for the baseline.
 - **App settings and UI (P10).**
 - **Live checks:**

@@ -352,8 +352,7 @@ struct DisparitySettings {
     float edgeLo{0.85f};       // edge window over the focus shape metric
     float edgeHi{0.97f};
     float clampTexels{0.9f};   // |shift| per field texel: keeps x -> q - s(x) a contraction (no holes, no fold-over)
-    float saccadeStep{0.25f};  // gain change allowed per saccade onset
-    float driftPerS{0.05f};    // and per second without one
+    float driftPerS{0.25f};    // gain change per second: the whole way in 4 s
     bool gated{true};          // false: the gain jumps to its target (A/B)
     int holdFrames{2};         // frames without depth bridged by the last field, reprojected (ReuseHomography)
     // Engine rule: HUD symbology, gunsight and GUI, drawn after the depth capture without depth, must not move. Without
@@ -547,24 +546,7 @@ inline void ReferenceShiftUv(const DisparityConstants& k, float u, float v, floa
     sv = -(oy - ty) * k.proj[1] * 0.5f;
 }
 
-// ---- Events from the pupil shift layer and the rendered eyes ------------------------------------------------------
-
-// Saccade onsets and blinks from the pupil shift layer's 500 Hz PVR feed (DcsVr_QuadViewsGazeEvent): sticky counters
-// the controller compares frame to frame, so an event between two frames is never lost.
-struct GazeEventCounters {
-    std::atomic<uint32_t> saccades{0}, blinks{0}, any{0};
-};
-inline GazeEventCounters& GazeEvents() {
-    static GazeEventCounters counters;
-    return counters;
-}
-enum GazeEventKind : uint32_t { GazeEventSaccade = 1u, GazeEventBlink = 2u };
-inline void RecordGazeEvent(uint32_t kind) {
-    if (kind == GazeEventSaccade) GazeEvents().saccades.fetch_add(1u, std::memory_order_relaxed);
-    else if (kind == GazeEventBlink) GazeEvents().blinks.fetch_add(1u, std::memory_order_relaxed);
-    else return;
-    GazeEvents().any.store(1u, std::memory_order_relaxed);
-}
+// ---- The rendered eyes --------------------------------------------------------------------------------------------
 
 // What the pupil shift layer rendered (DcsVr_QuadViewsRenderedEyes, at its xrLocateViews): the IPD DCS rendered with
 // (Depth boost included) and each eye's unit baseline (toward the right eye) in that eye's own frame. Quad Views'
@@ -813,11 +795,6 @@ struct DisparityFrameInput {
     bool enabled{false};     // the setting, an opaque projection layer, not the debug focus view
     bool depthValid{false};  // DepthImport validated both focus views of this frame (with coverage when required)
     bool fieldReusable{false};  // both eyes' fields of the last warped frame are held and ReuseHomography accepts them
-    bool tracker{false};     // an eye tracker supplies the gaze (saccades and blinks can hide a change)
-    bool gazeValid{false};
-    bool inSaccade{false};   // Quad Views' own detector, used until the pupil shift layer sends events
-    uint32_t saccadeEvents{0}, blinkEvents{0};
-    bool externalEvents{false};
     uint32_t sceneCuts{0};
 };
 
@@ -830,7 +807,7 @@ struct DisparityDecision {
 };
 
 struct DisparityStats {
-    uint64_t frames{0}, warped{0}, reused{0}, skipDepth{0}, skipGain{0}, saccadeSteps{0}, blinkSteps{0}, cutSteps{0};
+    uint64_t frames{0}, warped{0}, reused{0}, skipDepth{0}, skipGain{0}, cutSteps{0};
 };
 
 // Far depth's state for the in-headset panel (DcsVr_QuadViewsDisparityStatus): bit 0 on, bit 1 warped last frame, bit 2
@@ -875,13 +852,12 @@ inline void PublishDisparityStatus2(DisparityStatusWord w) {
 }
 
 // Once per submitted frame. The gain g (a blend between the natural and the target disparity) is what the viewer sees
-// and moves toward its target (1 when enabled) only when a change cannot be seen: up to saccadeStep per saccade onset
-// (saccadic suppression), all the way on a blink (80-300 ms without a gaze) or a scene cut, and at most driftPerS
-// otherwise (20 s for the whole way without an eye tracker). The engine skips pushes it is unsure of, so a frame
-// without depth must not show as a pop: up to holdFrames of them reuse the last frame's fields, reprojected, at the
-// held gain (never across a scene cut). A longer gap shows the unwarped image, so g is 0 from then on and climbs again
-// under the same rules once depth is back; a scene cut during the gap (a mission load stops the pushes around it) is
-// kept for that first frame.
+// and moves toward its target (1 when enabled) at driftPerS, whatever the eyes do: a saccade or a blink is known only
+// after the frame it would hide, so a step timed to one is seen. A scene cut takes it the whole way. The engine skips
+// pushes it is unsure of, so a frame without depth must not show as a pop: up to holdFrames of them reuse the last
+// frame's fields, reprojected, at the held gain (never across a scene cut). A longer gap shows the unwarped image, so g
+// is 0 from then on and climbs again once depth is back; a scene cut during the gap (a mission load stops the pushes
+// around it) is kept for that first frame.
 class DisparityController {
   public:
     DisparityDecision BeginFrame(const DisparityFrameInput& in, const DisparitySettings& s) {
@@ -890,23 +866,6 @@ class DisparityController {
         m_invalidFrames = in.depthValid ? 0 : m_invalidFrames + 1;
         const float target = in.enabled ? 1.f : 0.f;
 
-        // Events since the last frame.
-        uint32_t saccades = 0, blinks = 0;
-        if (in.tracker) {
-            if (in.externalEvents) {
-                saccades = m_started ? in.saccadeEvents - m_saccadeEvents : 0u;
-                blinks = m_started ? in.blinkEvents - m_blinkEvents : 0u;
-            } else {
-                saccades = in.inSaccade && !m_inSaccade ? 1u : 0u;
-                // A blink: the gaze lost for 80-300 ms, then back.
-                if (!in.gazeValid && m_gazeValid) m_lostAt = in.displayTime;
-                if (in.gazeValid && !m_gazeValid && m_lostAt) {
-                    const int64_t lost = in.displayTime - m_lostAt;
-                    if (lost >= 80'000'000 && lost <= 300'000'000) blinks = 1u;
-                    m_lostAt = 0;
-                }
-            }
-        }
         const bool cut = m_started && in.sceneCuts != m_sceneCuts;
         const bool reuse = in.enabled && !in.depthValid && m_haveField && in.fieldReusable && !cut && m_invalidFrames <= s.holdFrames;
         const bool shown = in.enabled && (in.depthValid || reuse);
@@ -922,13 +881,8 @@ class DisparityController {
             m_pendingCut = false;
         } else {
             const bool fullCut = cut || m_pendingCut;
-            float allowance = s.driftPerS * dt;
-            if (fullCut || blinks) allowance = 1.f;
-            else allowance += s.saccadeStep * std::min(saccades, 4u);
             if (fullCut) m_stats.cutSteps++;
-            else if (blinks) m_stats.blinkSteps++;
-            else if (saccades) m_stats.saccadeSteps++;
-            m_gain = m_gain < target ? std::min(target, m_gain + allowance) : std::max(target, m_gain - allowance);
+            m_gain = fullCut ? target : std::min(target, m_gain + s.driftPerS * dt);
             m_pendingCut = false;
         }
 
@@ -950,10 +904,6 @@ class DisparityController {
             else if (d.skip == DisparitySkip::Depth) m_stats.skipDepth++;
             else if (d.skip == DisparitySkip::Gain) m_stats.skipGain++;
         }
-        m_saccadeEvents = in.saccadeEvents;
-        m_blinkEvents = in.blinkEvents;
-        m_inSaccade = in.inSaccade;
-        m_gazeValid = in.gazeValid;
         m_sceneCuts = in.sceneCuts;
         m_time = in.displayTime;
         m_started = true;
@@ -975,9 +925,9 @@ class DisparityController {
     DisparityStats m_stats{};
     float m_gain{0.f};
     int m_invalidFrames{0};
-    int64_t m_time{0}, m_lostAt{0};
-    uint32_t m_saccadeEvents{0}, m_blinkEvents{0}, m_sceneCuts{0}, m_updates{0};
-    bool m_inSaccade{false}, m_gazeValid{false}, m_started{false}, m_haveField{false}, m_pendingCut{false};
+    int64_t m_time{0};
+    uint32_t m_sceneCuts{0}, m_updates{0};
+    bool m_started{false}, m_haveField{false}, m_pendingCut{false};
 };
 
 } // namespace dcsvr

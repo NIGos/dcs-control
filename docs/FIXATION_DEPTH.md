@@ -49,8 +49,9 @@ more pixel density; sub-pixel anti-aliasing carries disparity somewhat farther).
 already comparable to real stereo, and more IPD (hyperstereo) only falsifies distances: a wingman, a rejoin, a tanker
 look nearer than they are. Real stereoacuity is about 20–30 arcsec (1–1.5·10⁻⁴ rad), so in reality stereo keeps working
 to about 450–650 m. Realistic adds disparity only in that band, where the headset has lost it and the eyes would still
-have it, up to ×1.25 from 400 m: the aim is to bring disparity back above the display's threshold where reality would
-have it, not to add depth in general. The cockpit logic, overlap handling, vetoes and rate limits are the same in both
+have it, up to ×1.25 from 400 m, and only some of it: the disparity against infinity goes from 0.84 to 0.90 pixels at 200 m,
+0.56 to 0.66 at 300 m, 0.42 to 0.53 at 400 m. A whole pixel at 400 m would take about ×2.4, with a world that looks 2.4
+times smaller. It is a little more depth in that band, not depth in general. The cockpit logic, overlap handling, vetoes and rate limits are the same in both
 modes.
 
 Enhanced is the v1 curve: more depth from 3 m and the maximum from 50 m. It is not realistic: distant objects look nearer
@@ -68,7 +69,8 @@ it, and runs the rules below (`FixationDecider`). The controller (`DepthBoostCon
 **Summaries (DepthMatcher).** A summary counts for at most 3 frames after it arrived (a new `seq`). When its
 `displayTime` is one the layer wrote, that gaze must have been valid, not in a saccade (depth sampled mid-flight
 describes no fixation), at most 8 frames old, and within 2° of the current gaze (otherwise it describes what the eyes
-looked at before). A `displayTime` the layer never wrote (the engine had none for its frame and used the newest GazeOut)
+looked at before). The 2° count in the world or in the head, whichever moved less: eyes that stay on one point while the
+head turns, and a head that follows a moving aircraft, both still look at the same thing. A `displayTime` the layer never wrote (the engine had none for its frame and used the newest GazeOut)
 is accepted on arrival alone. A summary with `valid = 0` or a torn read is no summary.
 
 **Classes.** The engine counts each sample in the 1° cone as *near* (under 1.5 m), *far* (over 3 m) or *between*. The
@@ -89,7 +91,7 @@ values). These thresholds are fixed on the engine's side; the layer's `NearM` ap
 | Landing expiry | a landing not confirmed within 0.4 s (it rested on an edge) is a fixation: the pursuit rule applies | a landing on an edge would otherwise switch on 120 ms of tracker drift seconds later |
 | Pursuit | without a landing, a different class must hold 300 ms (ambiguous pauses, edges reset) | smooth pursuit and slow drift |
 | No source, no gaze | neither source, or no gaze, for `HoldMs` (500 ms): near | the safe side |
-| Far target | median of the last 9 far medians (`farMedianM`) of this fixation, through the mode's curve; it moves only by 0.02 of scale or more; without a summary for 2 s, Enhanced uses MaxScale on vergence, Realistic 1 | no pumping from a jittery median |
+| Far target | median of this fixation's far distances (`farMedianM`) of the last 95 ms, through the mode's curve; it moves only by 0.02 of scale or more; without a summary, Enhanced uses MaxScale on vergence after 2 s, Realistic keeps the target for 5 s (a turn of 150° at 30°/s) and then uses 1 | no pumping from a jittery median; a head turn, during which no summary fits the gaze, does not take the depth away |
 
 **Controller.** The rate limits are the v1 ones: towards the boost at most `UpMmPerS` (5 mm/s), back at most
 `DownMmPerS` (40 mm/s), and never towards the boost while a change is being confirmed or the gaze is on an edge. In the
@@ -232,7 +234,7 @@ struct DepthIn {
   uint32 view;           // which view was sampled
   float  coneDeg;        // radius actually used
   float  nearShare, farShare, edgeNearShare, edgeFarShare;   // 0..1, cone and 1.5° ring
-  float  medianM, nearestM, farMedianM;                      // metres
+  float  medianM, nearestM, farMedianM;                      // metres; farMedianM: the object among the far samples (below)
   uint16 histogram[16];  // log-distance bins, 0.2 m .. 20 km
   float  latencyFrames;  // frames between the depth read and its publication
 };
@@ -244,6 +246,12 @@ layer never assumes a window size and uses only the published shares and `coneDe
 with no stall and converts the samples with the projection DCS used for that view (reverse-Z and an infinite far plane
 detected). A frame that cannot be sampled publishes `valid = 0`. When the engine does not know the `displayTime` of the
 frame it rendered, it publishes the newest GazeOut's; the layer then accepts the summary on arrival (up to 3 frames).
+
+`farMedianM` is the distance of the object the eyes look at (`far_object.h`), not the median of all far samples: an aircraft
+fills less than half of the 1° cone, and the sky behind it would win. The far samples are sorted and split where one is 1.5
+times farther than the one before; the nearest group that holds 12 % of the cone or more gives its median. Samples nearer
+than 15 m do not count (the own aircraft), nor do fewer than 12 % (noise, a mast); HUD symbols and the canopy frame are near
+samples. Ground without gaps is one group and keeps its median.
 
 ### `Local\DcsVrDepthGrid_v1` (written by the engine module with `[Perception] DepthGrid=1`)
 
@@ -354,7 +362,7 @@ frames, invalid gaze, saccade gaze, gaze too old, moved 2.5° vs 1.5°, unknown 
 and holds the scale, leaving it needs the full 300 ms, edge frames interrupt a confirmation; landing expiry; the veto at
 0.7 m but not 1.25 m, depth near over vergence far; a far landing waits for the vergence, a near one does not; the
 vergence gap pauses; no source and no gaze for HoldMs give near; a blink arms a landing without the step; the far target
-(80 m → 1 and 500 m → cap in Realistic, the deadband, the 2 s memory, Realistic on vergence → 1, Enhanced on vergence →
+(80 m → 1 and 500 m → cap in Realistic, the deadband, the 2 s memory (5 s in Realistic), Realistic on vergence → 1 after it, Enhanced on vergence →
 cap, the median ignores an outlier); the controller (far-state reduction at UpMmPerS, the landing step once, no step after
 a gap); the status bits; PVR validity (time 0, repeated time, stall, one bad eye, an eye beyond 84°, head frame to world,
 vergence from per-eye tangents); the seqlock (never written, round trip, sequence, odd, repaired writer).
