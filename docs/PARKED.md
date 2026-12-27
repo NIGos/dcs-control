@@ -207,6 +207,13 @@ annotated tag `archive/2026-12-21/<branch with - for />` at its tip before `git 
   afternoon); `feat/video-ui` (merged; its worktree serves the presentation film work); `r12/cand-r12p` (`tools/live`
   points at its worktree `r12-integ`); `codex/building-packets`, `hermes/workspace`, `research/fable-2026-12-13`.
 
+### Cleanup 2026-12-27
+
+After 0.8.2, with the pilot's OK: 74 merged worktrees and their branches removed with `scripts/prune-worktrees.ps1 -Integ
+integ/refactor-1225 -Apply`; heads before it: `artifacts/worktree-reports/branches-before-2026-12-27.txt`. In the flight runs'
+`state-backup` folders each file that an earlier run holds byte for byte is kept once; what went and where the copy is:
+`artifacts/motion-study/fg-diag/state-backup-dedup-2026-12-27.tsv`.
+
 ## Removed from the module on 2026-12-25
 
 Closed levers, counters and benches of DcsQvCull whose verdict is in: the code went, the old state is tag `archive/2026-12-25/before-cleanup` (58dc5e5c).
