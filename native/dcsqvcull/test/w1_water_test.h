@@ -77,6 +77,40 @@ ReplayOut Replay(const FxRun (&runs)[N], int lat) {
   return o;
 }
 
+// Mode 3 with a still camera proven dry, water appearing in one view: the most frames in a row drawn without it, over
+// every view and every phase of the probes.
+int StillWorst(int every, int lat) {
+  int worst = 0;
+  for (int view = 0; view < 4; ++view)
+    for (int phase = 0; phase < 16; ++phase) {
+      w1::Gate g;
+      std::vector<bool> seen;
+      int missing = 0;
+      for (int i = 0; i < 64; ++i) {
+        if (i >= lat) g.OnFrameRead(seen[i - lat]);
+        const w1::ViewPlan p = w1::PlanFor(g, 3, phase + i, view, every);
+        seen.push_back(p != w1::kPlanSkip);
+        missing += w1::NoSubmitWrong(p, 1);
+      }
+      worst = (std::max)(worst, missing);
+    }
+  return worst;
+}
+void Times() {
+  bool ok = w1::ProbeInterval(4, 0) == 4 && w1::ProbeInterval(1, 5) == 1 && w1::ProofAge(4) == 8;
+  const struct { double fps; int every, age; } want[] = {{120, 4, 8}, {90, 4, 8}, {72, 3, 7}, {45, 2, 4}, {30, 1, 3}, {15, 1, 3}};
+  for (const auto& x : want) {
+    const double ms = 1000 / x.fps;
+    const int every = w1::ProbeInterval(4, ms), age = w1::ProofAge(every, ms);
+    printf("     still camera, water appears, %3.0f fps, read back 2 frames later: %.0f ms without it (a fixed interval: %.0f ms); probe every %d, proofs %d frames\n",
+           x.fps, StillWorst(every, 2) * ms, StillWorst(4, 2) * ms, every, age);
+    ok = ok && every == x.every && age == x.age && StillWorst(every, 2) == every + 1 && age >= every + 2;
+    if (x.fps >= 30) ok = ok && StillWorst(every, 2) * ms < 70;
+  }
+  Check(ok, "W1 no-submit: the probe interval and the proofs' age follow the frame time: from 90 to 30 fps water before a still camera is missing for less than 70 ms");
+  Check(w1::ViewsKnown(4, 0) && !w1::ViewsKnown(5, 0) && !w1::ViewsKnown(4, 1), "W1 no-submit: a frame with a fifth view, or soon after another number of mask passes, is not told apart by order");
+}
+
 void Pure() {
   w1::Gate g;
   g.Start();
@@ -594,6 +628,7 @@ inline uint32_t MaskTag(uint32_t texel) { return texel & 0xffff; }  // M draws (
 
 bool Setup() {
   Rig& r = g_rig;
+  w1::g_probeFrameMs = 1e9;  // frames of any length here: the interval counts frames, as at 90 fps
   D3D_FEATURE_LEVEL fl = D3D_FEATURE_LEVEL_11_0;
   if (!r.dev && (getenv("QV_W1_WARP") ||  // no hardware device: beside a user of the GPU
        FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, &fl, 1, D3D11_SDK_VERSION, &r.dev, nullptr,
@@ -651,6 +686,9 @@ bool Setup() {
 // The cameras the collect hook would publish (modes 3 / 4): a still head unless a check turns it.
 double g_camPitch = 0;
 UploadCapture* g_capture = nullptr;  // armed at every pass begin
+int g_hmdViews = 4;
+bool g_sensor = false, g_sensorOwnCall = false;  // a view with water in it before the headset's; culled in a call of its own
+uint32_t g_sensorMask = 0;  // the mask right behind that view
 void Frame(bool otherBetween = false) {
   ++g_rig.tag;
   ++g_quadFrame;
@@ -663,8 +701,17 @@ void Frame(bool otherBetween = false) {
     if (g_capture) g_capture->Arm();
     ptiming::Hook(p, 0);
   };
+  perfgov::g_views = g_hmdViews + (g_sensor && !g_sensorOwnCall ? 1 : 0);
   pass(&g_pTerrain);
-  for (int v = 0; v < 4; ++v) {
+  if (g_sensor) {
+    const float depth = g_rig.waterDepth;
+    g_rig.waterDepth = 0.7f;
+    pass(&g_pM), pass(&g_pR), pass(&g_pRiv), pass(&g_pSea);
+    g_sensorMask = MaskTag(ReadTexel(g_rig.mask));
+    g_rig.waterDepth = depth;
+    pass(&g_pTerrain);
+  }
+  for (int v = 0; v < g_hmdViews; ++v) {
     if (g_rig.flushBeforeM) g_rig.ctx->Flush();
     pass(&g_pM);
     pass(&g_pR);
@@ -1078,6 +1125,64 @@ void Device() {
              (unsigned long long)(w1::g_cUpdLost.load() - lost10));
   }
   g_camPitch = 0;
+  // 11. Another view (a sensor picture, water in it) before the headset's. Head still, the headset's views dry. The uploads
+  //     come from DCS's buffer class, as live (WARP switches its table inside every block).
+  {
+    const auto cbSave = eiguard::g_cbUpdate;
+    const bool hookedSave = eiguard::g_hooked.exchange(true);
+    eiguard::g_cbUpdate = &ClassUpdate;
+    r.viaClass = true;
+    w1::g_sawOther = false;
+    w1::g_mode = 3;
+    r.waterDepth = 0.3f;
+    Frame();
+    untilTested();
+    for (int i = 0; i < 8; ++i) Frame();
+    const auto sensor = [&] {
+      g_sensor = true, Frame(), g_sensor = false;
+      return g_sensorMask == (r.tag & 0xffff);  // its own mask pass ran
+    };
+    int wrong = 0, drawnOften = 0;
+    uint64_t sk = Sum(w1::g_cSkipped);
+    const uint64_t toStock = w1::g_gate.toStock, other = w1::g_cOtherView.load();
+    for (int i = 0; i < 40; ++i) {  // on every other frame
+      wrong += !sensor();
+      Frame();
+      drawnOften += w1::g_gate.stock;
+    }
+    const uint64_t skipped = Sum(w1::g_cSkipped) - sk;
+    printf("     sensor view on every other frame: %d of 40 without its water, %llu views of the 40 frames between left out\n", wrong, (unsigned long long)skipped);
+    Check(!wrong && !drawnOften && w1::g_gate.toStock == toStock && w1::g_cOtherView.load() == other + 40 && skipped >= 80,
+          "W1 device: a sensor view first on every other frame: always drawn, its water is no news for the headset's views, which are still left out between");
+    sk = Sum(w1::g_cSkipped);
+    for (int i = 0; i < 20; ++i) wrong += !sensor();
+    Frame();
+    Check(!wrong && Sum(w1::g_cSkipped) - sk <= 4, "W1 device: five views in every frame: all of them are DCS's own");
+    // Culled in a call of its own: seen by the number of mask passes, one frame late.
+    untilTested();
+    for (int i = 0; i < 8; ++i) Frame();
+    g_sensorOwnCall = true;
+    int late = 0;
+    for (int i = 0; i < 20; ++i) late += !sensor(), Frame();
+    sk = Sum(w1::g_cSkipped);
+    for (int i = 0; i < 40; ++i) Frame();
+    const bool held = Sum(w1::g_cSkipped) == sk;
+    g_sensorOwnCall = false;
+    for (int i = 0; i < 70; ++i) Frame();
+    Check(late <= 1 && held && Sum(w1::g_cSkipped) > sk, "W1 device: a view the culling hook did not count: at most its first frame is judged as another view, then 90 frames are DCS's own");
+    // A monitor: one view, no Quad Views, no cameras.
+    g_hmdViews = 1;
+    sk = Sum(w1::g_cSkipped);
+    int gone = 0;
+    for (int i = 0; i < 12; ++i) {
+      Frame();
+      if (i > 1) gone += MaskTag(ReadTexel(r.mask)) != (r.tag & 0xffff);
+    }
+    Check(!gone, "W1 device: one view (a monitor): drawn as DCS has it");
+    g_hmdViews = 4;
+    r.viaClass = false;
+    eiguard::g_cbUpdate = cbSave, eiguard::g_hooked = hookedSave;
+  }
   Check(g10 && g10v, "W1 device spatial guard: a still camera keeps skipping; water appearing as the camera turns is "
                      "drawn in that very frame (mode 3), and mode 4 counts it as prevented, not as an error");
 
@@ -1104,6 +1209,8 @@ void Device() {
   sfilt::g_opMask = opSave;
   w1::g_vtKind.clear();
   w1::g_gapMs = 500;
+  w1::g_probeFrameMs = 12.5;
+  perfgov::g_views = -1;
   for (auto* p : {&r.ds, &r.gb, &r.mask, &r.refr}) if (*p) (*p)->Release(), *p = nullptr;
   if (r.dsv) r.dsv->Release();
   for (auto* p : {r.gbRtv, r.maskRtv, r.refrRtv}) if (p) p->Release();
@@ -1188,6 +1295,7 @@ void Refusals() {
 
 void Run() {
   Refusals();
+  Times();
   Pure();
   Fixtures();
   Fixtures3();

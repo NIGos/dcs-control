@@ -207,6 +207,55 @@ void WriteBlob(const std::wstring& dir, const wchar_t* name, const std::vector<u
   }
 }
 
+// Issue 101 (a ghost image with MSAA on the monitor): DCS's MSAA build of the kernel passes the synthetic cases, which are
+// single-sample, as the plain one. So the identity alone does not allow the swap.
+void MsaaBuildTests(Warp& w) {
+  std::string src, err;
+  std::vector<uint8_t> code;
+  ID3D11PixelShader* msaa = nullptr;
+  TreeInclude::ReadAll(dcsinstall::Shaders() + L"deferred\\SSAO.fx", &src);
+  if (CompileSsao("#define MSAA 2\n" + src + kSsaoEntries, dcsinstall::Shaders(), kSsaoEntry[1], &code, &err)) w.d->CreatePixelShader(code.data(), code.size(), nullptr, &msaa);
+  Check(msaa && RunJob(w, msaa) == 1, "early: DCS's MSAA build of SSAO 128 cannot be told from the plain one by the synthetic cases (WARP)");
+  if (msaa) msaa->Release();
+}
+// The draws that are left to DCS: multisampled views, another view type. One swap here, the last draw.
+void OutsideTests(Warp& w, ID3D11PixelShader* known) {
+  ID3D11Texture2D* tex[4] = {};
+  ID3D11ShaderResourceView* v[4] = {};  // multisampled array, multisampled, array, plain
+  bool made = true;
+  for (int i = 0; i < 4 && made; ++i) {
+    D3D11_TEXTURE2D_DESC td{16, 16, 1, i % 2 ? 1u : 2u, DXGI_FORMAT_R8G8B8A8_UNORM, {i < 2 ? 4u : 1u, 0}, D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET};
+    made = SUCCEEDED(w.d->CreateTexture2D(&td, nullptr, &tex[i])) && SUCCEEDED(w.d->CreateShaderResourceView(tex[i], nullptr, &v[i]));
+  }
+  const auto swapped = [&](ID3D11PixelShader* ps, int a, int b) {
+    ID3D11ShaderResourceView* three[3] = {v[a], v[b], v[b]};
+    w.c->PSSetShaderResources(0, 3, three);
+    w.c->PSSetShader(ps, nullptr, 0);
+    const uint64_t was = g_swaps.load();
+    w.c->Draw(4, 0);
+    return g_swaps.load() != was;
+  };
+  if (made) {
+    const uint64_t out0 = g_ssaoOutside.load();
+    const bool ms = swapped(known, 0, 1), msSaid = g_msaa.load(), plainArray = swapped(known, 2, 2), array = swapped(known, 3, 3);
+    Check(!ms && msSaid && !plainArray && !array && g_ssaoOutside.load() == out0 + 3,
+          "early: an identified SSAO draw with multisampled views or with other view types is DCS's own");
+    ID3D11PixelShader* fresh = nullptr;
+    w.d->CreatePixelShader(g_ssao.blobs.stock[1].data(), g_ssao.blobs.stock[1].size(), nullptr, &fresh);
+    const size_t probed = g_ssao.probed.size();
+    const bool swap = swapped(fresh, 0, 1);
+    Check(!swap && g_ssao.probed.size() == probed, "early: a shader seen with multisampled views is not even tried as an SSAO kernel");
+    if (fresh) fresh->Release();
+    Check(swapped(known, 2, 3) && !g_msaa.load(), "early: with the views our builds declare it is swapped again");
+  } else {
+    Check(false, "early: multisampled views on WARP");
+  }
+  ID3D11ShaderResourceView* none[3] = {};
+  w.c->PSSetShaderResources(0, 3, none);
+  for (auto* p : v) if (p) p->Release();
+  for (auto* p : tex) if (p) p->Release();
+}
+
 void InstallTests() {
   if (!dcsinstall::Found()) {
     QvSkip("early: DCS install not found: the SSAO build, identification and swap checks\n");
@@ -273,6 +322,7 @@ void InstallTests() {
     Check(badPs && RunJob(w, badPs) == -1, "early: a variant broken on purpose (cockpit instead of water) is not taken as SSAO 64");
     if (badPs) badPs->Release();
   }
+  MsaaBuildTests(w);
   // The draw-time swap through the WARP immediate context's table.
   ID3D11DeviceContext* const savedCtx = g_ctx;
   g_ctx = w.c;
@@ -290,7 +340,9 @@ void InstallTests() {
   g_armDepth = armed ? 0 : -1;
   Check(armed && vt[g_slot[kDDraw]] == kHooks[kDDraw], "early: the draw entries are armed over d3d11's own");
   g_swapPass = true;
+  const uint64_t quad = g_quadFrame.exchange(1);
   const uint64_t s0 = g_swaps.load();
+  w.c->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);  // without one WARP drops the device at the first draw
   w.c->PSSetShader(dcs64, nullptr, 0);
   w.c->VSSetShader(g_ssao.fpVs, nullptr, 0);
   w.c->Draw(4, 0);
@@ -306,10 +358,14 @@ void InstallTests() {
   printf("  early: hook %s before the unknown-shader draws; probed %zu -> %zu\n", still ? "in" : "GONE", probed0,
          g_ssao.probed.size());
   Check(g_swaps.load() == s0 + 1 && g_ssao.probed.size() == probed0 + 1, "early: an unknown SSAO-pass shader is offered once, never swapped");
+  OutsideTests(w, dcs64);
   g_mask = 0;
   w.c->PSSetShader(dcs64, nullptr, 0);
   w.c->Draw(4, 0);
-  Check(g_swaps.load() == s0 + 1, "early: with the key off nothing is swapped");
+  Check(g_swaps.load() == s0 + 2, "early: with the key off nothing is swapped");
+  g_quadFrame = quad;
+  w.c->Flush();
+  Check(w.d->GetDeviceRemovedReason() == S_OK, "early: the rig's device is still there after the draws");
   g_swapPass = false;
   Disarm();
   g_armDepth = -1;
@@ -474,6 +530,7 @@ void HeatInterceptTests() {
   auto arm = [] {  // this frame: one watched, empty heat pass seen, no compose yet
     HeatFrame(HeatFrameId());
     g_heatSeen = 1, g_composeSeen = 0, g_heatAllIdle = true;
+    g_heatScene.skip = true;  // the recorded setup
   };
   arm();
   const bool skipped = HeatIntercept(key, 0) == &HeatNoExecute;
@@ -485,7 +542,21 @@ void HeatInterceptTests() {
   const auto it = g_heatKind.find(key);
   Check(skipped && other && it != g_heatKind.end() && it->second == 0,
         "early: hot air: a compose pass is skipped; another pass at its address afterwards runs (kind re-checked)");
+  // the other way round: a heat pass or a compose pass at the address of a pass that was neither
+  const auto stale = [&](const char* now, int was) {
+    memset(p.name, 0, sizeof(p.name));
+    memcpy(p.name, now, strlen(now));
+    p.len = strlen(now);
+    g_heatKind[key] = was, g_passLabel[key] = "of the pass before", g_passSsao[key] = false;
+    arm();
+    HeatIntercept(key, 0);
+    const auto l = g_passLabel.find(key);
+    return l != g_passLabel.end() && l->second != "of the pass before";
+  };
+  Check(stale("HotAirPass", 0) && stale("SomeOtherPass", 1) && stale("HotAirComposePass", 0) && stale("HotAirPass", 3) && !stale("SomeOtherPass", 0) && !stale("HotAirPass", 1),
+        "early: hot air: a stale kind of any sort is classed afresh by the pass's own name, a right one is kept");
   g_heatKind.erase(key), g_passLabel.erase(key), g_passSsao.erase(key);
+  g_heatScene = HeatScene{};
   g_mask = savedMask;
 }
 
@@ -757,43 +828,69 @@ void ArmTests() {
   d3ds::WriteTablePointer(&vt[g_slot[kDIdx]], idx);
   Check(partial && !watched && !idle && !AnyArmed(),
         "early: hot air: a pass armed only in part (DrawIndexed held by another hook) is not watched; the frame is not idle");
-  // Without Quad Views the pass execute's argument never changes: DCS's next height map or cascade pass opens a frame.
+  // Frames of one heat pass and one compose pass. A skip needs Quad Views and a scene target read as single-sample.
   {
-    struct Named {
-      uint8_t b[0x40] = {};
-      explicit Named(const char* name) {
-        const uint64_t n = strlen(name);
-        memcpy(b + 8, &n, 8);
-        memcpy(b + 0x10, name, n);
-      }
-    };
-    Named height("HeightMapPass"), gbuf("GBufferPass");
     FakeHeatPass compose{&g_fakeVt[0], 17, "HotAirComposePass"};
-    for (void* p : {static_cast<void*>(height.b), static_cast<void*>(gbuf.b), static_cast<void*>(&compose)})
-      g_heatKind[p] = p == &compose ? 3 : 0, g_passLabel[p] = "x", g_passSsao[p] = false;
-    const uint64_t quad = g_quadFrame.load(), exec = ptiming::g_execFrame.load();
-    const mkit::FrameTrack track = g_vbTrack;
-    g_vbTrack = mkit::FrameTrack{};
-    g_quadFrame = 0;
-    ptiming::g_execFrame = 5;
+    g_heatKind[&compose] = 3, g_passLabel[&compose] = "x", g_passSsao[&compose] = false;
+    const uint64_t quad = g_quadFrame.exchange(1), exec = ptiming::g_execFrame.load();
     const int ecl = DcsQv_ContextSlot("ExecuteCommandList");
     void* const eclWas = vt[ecl];
     d3ds::WriteTablePointer(&vt[ecl], reinterpret_cast<void*>(&sfilt::H_ExecuteCommandList));  // watched, as in DCS
+    ID3D11Texture2D* tex[2] = {};
+    ID3D11RenderTargetView* rtv[2] = {};  // the scene without and with MSAA
+    bool made = true;
+    for (int i = 0; i < 2; ++i) {
+      D3D11_TEXTURE2D_DESC td{16, 16, 1, 1, DXGI_FORMAT_R8G8B8A8_UNORM, {i ? 4u : 1u, 0}, D3D11_USAGE_DEFAULT, D3D11_BIND_RENDER_TARGET};
+      made = made && SUCCEEDED(w.d->CreateTexture2D(&td, nullptr, &tex[i])) && SUCCEEDED(w.d->CreateRenderTargetView(tex[i], nullptr, &rtv[i]));
+    }
+    int scene = 0;
     const auto skipped = [&](bool drawn) {
-      for (void* p : {static_cast<void*>(height.b), static_cast<void*>(gbuf.b)}) OnBoundaryBody(p, true, 0), OnBoundaryBody(p, false, 0);
+      ++ptiming::g_execFrame;
       OnBoundaryBody(pass, true, 0);
       if (drawn) w.c->Draw(3, 0);
       OnBoundaryBody(pass, false, 0);
-      return HeatIntercept(&compose, 0) == &HeatNoExecute;
+      const bool skip = HeatIntercept(&compose, 0) == &HeatNoExecute;
+      OnBoundaryBody(&compose, true, 0);
+      if (!skip) w.c->OMSetRenderTargets(1, &rtv[scene], nullptr), w.c->Draw(3, 0);
+      OnBoundaryBody(&compose, false, 0);
+      return skip;
     };
-    const bool first = skipped(false), hot = skipped(true), idleAgain = skipped(false), still = skipped(false);
-    Check(first && !hot && idleAgain && still, "early: hot air without Quad Views: one frame with heat drawn, and the next idle one is skipped again");
+    const auto event = [&] {
+      NoteMissionEvent(), TakeCacheReset();
+      g_heatKind[pass] = 1, g_passLabel[pass] = "SimplePassData:HotAirPass", g_passSsao[pass] = false;
+      g_heatKind[&compose] = 3, g_passLabel[&compose] = "x", g_passSsao[&compose] = false;
+    };
+    event();
+    const bool first = skipped(false), idle = skipped(false), hot = skipped(true), again = skipped(false);
+    Check(made && !first && idle && !hot && again, "early: hot air: the first frame is drawn and its target read, then idle frames are skipped; heat drawn runs DCS's passes");
+    scene = 1, event();
+    bool ms = false;
+    for (int i = 0; i < 40; ++i) ms = skipped(false) || ms;
+    Check(!ms && g_msaa.load() && !AnyArmed(), "early: hot air: with MSAA nothing is skipped");
+    scene = 0;
+    uint32_t until = 0;
+    while (until < 2 * kSceneFrames && !skipped(false)) ++until;
+    Check(until > 100 && until <= kSceneFrames, "early: hot air: the target is read again after a while: without MSAA the skip comes back");
+    scene = 1;
+    int late = 0;
+    for (uint32_t i = 0; i < 2 * kSceneFrames; ++i) late = skipped(false) ? late + 1 : 0;
+    Check(!late, "early: hot air: ... and with MSAA switched on it goes");
+    scene = 0, event(), skipped(false);
+    const bool before = skipped(false);
+    g_quadFrame = 0;
+    const bool without = skipped(false) || skipped(false);
+    Check(before && !without, "early: hot air: without Quad Views nothing is skipped");
+    w.c->OMSetRenderTargets(0, nullptr, nullptr);
+    for (auto* p : rtv) if (p) p->Release();
+    for (auto* p : tex) if (p) p->Release();
     d3ds::WriteTablePointer(&vt[ecl], eclWas);
     g_quadFrame = quad;
     ptiming::g_execFrame = exec;
-    g_vbTrack = track;
-    for (void* p : {static_cast<void*>(height.b), static_cast<void*>(gbuf.b), static_cast<void*>(&compose)}) g_heatKind.erase(p), g_passLabel.erase(p), g_passSsao.erase(p);
+    g_heatScene = HeatScene{};
+    g_heatKind.erase(&compose), g_passLabel.erase(&compose), g_passSsao.erase(&compose);
   }
+  Check(StatusText(3, 1, 1, 0, "", true).compare(0, 7, "partial") == 0 && StatusText(3, 1, 1, 0, "") == "on",
+        "early: the status says when the setup leaves the passes to DCS");
   // fault mid-pass
   ptiming::g_topTid = GetCurrentThreadId();
   g_stopping = false;

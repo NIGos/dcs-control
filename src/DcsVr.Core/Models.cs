@@ -899,7 +899,7 @@ public sealed record VrProfile
 
     /// <summary>[D3D] EarlyShaders=3: bit 0 SSAO water skip (SSAO not computed on water pixels, where it adds nothing:
     /// proven bit-identical) and bit 1 hot-air idle skip (the heat-haze copy and compose passes skipped when no heat was
-    /// drawn that frame: the stock picture). Small gains (about 0.23 ms on open sea, 0.02-0.08 ms for hot air), so one
+    /// drawn that frame: the stock picture). The module leaves both to DCS with MSAA (GitHub #101). Small gains (about 0.23 ms on open sea, 0.02-0.08 ms for hot air), so one
     /// switch for both. On by default since the small exact levers round (2026-12-03: exact gains ship even when small);
     /// 0.7.0-0.7.4 wrote the key always (off by default then); the one-time update of the saved profiles at the first
     /// start turns their false on (pilot, 2026-12-05: <see cref="ProfileMigrations.IdleEffectSkipOn"/>).</summary>

@@ -79,9 +79,10 @@ RunOut Sequence(bool rec, uint32_t seed) {
     return (x >> 8) % n;
   };
   for (int i = 0; i < kPool; ++i) Build(i, static_cast<int>(rnd(6)));
-  const uint64_t frame0 = ptiming::g_execFrame.load();
+  const uint64_t frame0 = ptiming::g_execFrame.load(), quad0 = g_quadFrame.exchange(1);
   for (int f = 0; f < 3000; ++f) {
     ptiming::g_execFrame = 1000000 + f;
+    g_heatScene.samples = 1;  // the scene known to be without MSAA
     const uint32_t ev = rnd(100);
     if (ev < 2) {  // a mission event: every object rebuilt, the caches dropped at the next pass
       for (int i = 0; i < kPool; ++i) Build(i, static_cast<int>(rnd(6)));
@@ -118,7 +119,7 @@ RunOut Sequence(bool rec, uint32_t seed) {
   out.skipped = g_heatSkipped.load() - sk0, out.run = g_heatRun.load() - run0;
   out.lookups = g_recLookups.load(), out.memo = g_recMemo.load(), out.checks = g_recChecks.load(),
   out.diffs = g_recDiffs.load();
-  ptiming::g_execFrame = frame0;
+  ptiming::g_execFrame = frame0, g_quadFrame = quad0;
   g_recOn = false;
   g_recVerify = 0;
   NoteMissionEvent();
