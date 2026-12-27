@@ -66,7 +66,7 @@ async function initialize() {
     const digit = /^Digit([0-9])$/.exec(e.code)?.[1] ?? (/^[0-9]$/.test(e.key) ? e.key : null); if (digit === null) return;
     const section = UI.sections[digit === '0' ? 9 : Number(digit) - 1]; if (!section) return; e.preventDefault(); if (!$('nav-'+section.id).hidden) navigate(section.id);
   });
-  try { sync(await request('ready')); loadFlight(); loadHomeSide(); loadNotices(); window.uiReady = true; showWhatsNew(true).then(shown => { if (shown) return; if (!window.offlineFixture && !tourSeen(false)) openTour(); else if (!window.offlineFixture) showSupport(); }); checkUpdates(false); }
+  try { sync(await request('ready')); loadFlight(); loadHomeSide(); loadNotices(); loadCombinations(); window.uiReady = true; showWhatsNew(true).then(shown => { if (shown) return; if (!window.offlineFixture && !tourSeen(false)) openTour(); else if (!window.offlineFixture) showSupport(); }); checkUpdates(false); }
   catch(e) { showError(e); }
 }
 initialize();

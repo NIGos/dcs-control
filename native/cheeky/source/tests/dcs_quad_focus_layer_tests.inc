@@ -250,6 +250,18 @@ void dcs_quad_focus_policy_unit_test() {
     hotkey.poll(false, true, snapshot_fn, command_fn, log_fn);
     require(hotkey.poll(true, true, [](std::string&) { return false; }, command_fn, log_fn) == R::snapshot_failed &&
         commands == 2, "Toggle without runtime settings");
+    // A press handed over without the keyboard: once, only in front, and the key's own edge stays as it was.
+    {
+        cheeky::standalone::DcsNrHotkey other; const unsigned before = commands;
+        require(other.poll(false, false, snapshot_fn, command_fn, log_fn, true) == R::idle && commands == before, "A handed press in the background toggled NR");
+        require(other.poll(false, true, snapshot_fn, command_fn, log_fn, true) == R::toggled && commands == before + 1, "A handed press ignored");
+        require(other.enabled_now == (state.find("true") != std::string::npos), "The new state is not known after a handed press");
+        const bool first = other.enabled_now;
+        require(other.poll(true, true, snapshot_fn, command_fn, log_fn) == R::toggled && commands == before + 2, "The key after a handed press");
+        require(other.enabled_now != first && other.enabled_now == (state.find("true") != std::string::npos), "The new state is not known after the key");
+        require(other.poll(true, true, snapshot_fn, command_fn, log_fn) == R::idle && commands == before + 2, "A held key after a handed press");
+        commands = before;
+    }
     // After the DLSS 5 failure latch the key changes nothing and says so.
     require(cheeky::standalone::dcs_nr_latched_from_snapshot(R"({"processing":true,"DcsNrLatched":true,"settings":{}})") &&
         !cheeky::standalone::dcs_nr_latched_from_snapshot(R"({"DcsNrLatched":false,"settings":{}})") &&

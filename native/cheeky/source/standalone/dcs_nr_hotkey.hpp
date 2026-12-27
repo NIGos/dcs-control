@@ -78,13 +78,15 @@ inline std::string dcs_nr_toggle_command(std::uint64_t request, bool enable) {
 
 struct DcsNrHotkey {
     bool was_down{};
+    bool enabled_now{}; // What the last toggle made it.
     std::uint64_t request{0x5C000000ULL}; // Distinct from overlay request ids.
     enum class Result { idle, toggled, snapshot_failed, command_failed, latched };
     // down: key currently held; foreground: the press is the game's (dcs_nr_hotkey_for_dcs).
     // Snapshot(std::string&) -> bool, Command(const char*) -> bool, Log(const char*).
+    // handed: a whole press from the app's reader of the joystick combinations, without the keyboard.
     template<class Snapshot, class Command, class Log>
-    Result poll(bool down, bool foreground, Snapshot snapshot, Command command, Log log) {
-        const bool pressed = down && !was_down;
+    Result poll(bool down, bool foreground, Snapshot snapshot, Command command, Log log, bool handed = false) {
+        const bool pressed = (down && !was_down) || handed;
         was_down = down;
         if (!pressed || !foreground) return Result::idle;
         std::string json;
@@ -103,6 +105,7 @@ struct DcsNrHotkey {
             log("DLSS-NR hotkey rejected by the runtime");
             return Result::command_failed;
         }
+        enabled_now = !enabled;
         log(!enabled ? "DLSS-NR hotkey toggled enabled=yes" : "DLSS-NR hotkey toggled enabled=no");
         return Result::toggled;
     }

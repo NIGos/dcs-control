@@ -89,6 +89,8 @@ DcsVr.Tests.NextUpdateTests.Register(Test, Require, ReleaseFixture, root, worksp
 DcsVr.Tests.LaunchNoticeTests.Register(Test, Require, root);
 // The diagnostic summary's frame generation part, from the whole OFXR log of the last session (OfxrSessionTests.cs).
 DcsVr.Tests.OfxrSessionTests.Register(Test, Require, root);
+// Joystick and keyboard combinations (BindingsTests.cs).
+DcsVr.Tests.BindingsTests.Register(Test, Require, root, workspace);
 // The tests by area, one file each (what they share is in Suite.cs and SuiteFixtures.cs).
 DcsVr.Tests.FileTests.Register();
 DcsVr.Tests.OriginalsTests.Register();

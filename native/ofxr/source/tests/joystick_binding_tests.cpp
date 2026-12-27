@@ -47,6 +47,12 @@ int main() {
         require(JoystickButtons::held(1U, 1) && !JoystickButtons::held(1U, 2), "button 1");
         require(JoystickButtons::held(0x80000000U, 32) && !JoystickButtons::held(0x80000000U, 31), "button 32");
         require(!JoystickButtons::held(0xFFFFFFFFU, 0) && !JoystickButtons::held(0xFFFFFFFFU, 33), "out of range");
+        // DCS Control: a press handed over toggles the panel once, only in front, and leaves the key's edge alone.
+        DiagnosticToggle panel;
+        require(!panel.press(false) && !panel.visible(), "toggled in the background");
+        require(panel.press(true) && panel.visible(), "not toggled");
+        require(panel.poll(true, true) && !panel.visible() && !panel.poll(true, true), "the key after a press");
+        require(panel.press(true) && panel.visible() && !panel.poll(true, true), "a press while the key is held");
         std::cout << "Joystick binding parse, label and button bits passed\n";
         return 0;
     } catch (const std::exception& error) {

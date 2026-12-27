@@ -2,6 +2,7 @@
 
 #include "xrfg/fps_overlay_model.hpp"
 #include "xrfg/diagnostic_overlay_model.hpp"
+#include "xrfg/fg_mode_key.hpp"
 #include "xrfg/overlay_ini_values.hpp" // DCS Control (0149)
 #include "xrfg/steamvr_delivery.hpp"
 #include <d3d11_4.h>
@@ -57,7 +58,7 @@ public:
     // game in front; the line it returns is shown on the panel for 2.5 s (the
     // panel's first line alone while the panel is hidden). None set: the key
     // is not read.
-    using FgModeKeyHandler = std::function<std::string()>;
+    using FgModeKeyHandler = std::function<FgMode()>; // the mode it switched to
     void set_fg_mode_key_handler(FgModeKeyHandler handler) noexcept;
     using HelmetKeyHandler = std::function<std::string(bool, unsigned)>;
     bool set_helmet_key_handler(HelmetKeyHandler handler) noexcept;

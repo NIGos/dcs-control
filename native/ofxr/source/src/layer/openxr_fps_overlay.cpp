@@ -4,6 +4,7 @@
 #include "xrfg/pose_drift.hpp"
 #include "xrfg/steamvr_delivery.hpp"
 #include "xrfg/joystick_buttons.hpp" // DCS Control (0227)
+#include "xrfg/dcsvr_flight_keys.h" // DCS Control
 #include <openxr/openxr_platform.h>
 #include <windows.h>
 #include <wrl/client.h>
@@ -158,6 +159,10 @@ struct OpenXrFpsOverlay::Impl {
     [[nodiscard]] bool flashing(std::int64_t now) const noexcept { return flash_until != 0 && now < flash_until; }
     // The panel is drawn: toggled on, or the key's line for a moment.
     [[nodiscard]] bool panel_shown(std::int64_t now) const noexcept { return toggle.visible() || flashing(now); }
+    // DCS Control: presses of the two keys that the app's reader of the
+    // joystick combinations hands over without the keyboard. Beside the key,
+    // never instead of it; nothing is waited for (two loads per frame).
+    dcsvr_flight_keys::Listener panel_presses, fg_presses;
     // Held now: the key with exactly its modifiers, or the bound button.
     [[nodiscard]] bool key_down(const DiagnosticHotkey& key, int joystick_slot) const noexcept {
         if (const auto test = keys_for_tests.load(std::memory_order_relaxed)) return test(key);
@@ -700,20 +705,28 @@ struct OpenXrFpsOverlay::Impl {
         application_counter.submitted(now, false);
         // Every frame, so a short press is not missed between refreshes.
         // DCS Control (0227): or its joystick button.
-        if (hotkey.set() && toggle.poll(key_down(hotkey, hotkey_joystick), for_dcs(hotkey))) {
+        // Or a press handed over (dcsvr_flight_keys.h), under the same rule.
+        const bool panel_pressed = panel_presses.Take();
+        if (hotkey.set() && (toggle.poll(key_down(hotkey, hotkey_joystick), for_dcs(hotkey)) ||
+                (panel_pressed && toggle.press(for_dcs(hotkey))))) {
             next_refresh = now;
             engine_off_tracker.panel_toggled(); // 0229: shown or hidden, the message starts over
             next_engine_off_read_ms = 0;        // and the parts are read at the next refresh
+            panel_presses.Switched(toggle.visible() ? dcsvr_flight_keys::kOn : dcsvr_flight_keys::kOff);
         }
+        panel_presses.Tell(toggle.visible() ? dcsvr_flight_keys::kOn : dcsvr_flight_keys::kOff);
         // DCS Control (0228): the frame generation key, on its press.
         if (fg_handler && fg_hotkey.set()) {
             const bool down = key_down(fg_hotkey, fg_joystick);
-            const bool pressed = down && !fg_was_down;
+            const bool handed = fg_presses.Take(); // without the keyboard
+            const bool pressed = (down && !fg_was_down) || handed;
             fg_was_down = down;
             if (pressed && for_dcs(fg_hotkey)) {
                 try {
                     helmet_flash = false;
-                    flash_text = fg_handler();
+                    const FgMode mode = fg_handler();
+                    if (mode != FgMode::none) fg_presses.Switched(static_cast<std::uint32_t>(mode) - 1); // kFgNative on
+                    flash_text = fg_mode_label(mode);
                     flash_until = now + 2'500'000'000LL;
                     next_refresh = now;
                 } catch (...) {}
@@ -1023,6 +1036,7 @@ OpenXrFpsOverlay::OpenXrFpsOverlay(XrInstance instance, XrSession session, XrSys
     if (!parse_diagnostic_hotkey(environment("DCSVR_DEPTH_HOTKEY"), impl_->depth_hotkey)) impl_->depth_hotkey = {};
     if (!parse_diagnostic_hotkey(environment("DCSVR_FARDEPTH_HOTKEY"), impl_->far_depth_hotkey)) impl_->far_depth_hotkey = {};
     impl_->toggle = DiagnosticToggle(environment("DCSVR_DIAG_OVERLAY") == "1");
+    if (impl_->hotkey.set()) (void)impl_->panel_presses.Start(dcsvr_flight_keys::kPanel); // DCS Control
     // DCS Control (0228): the frame generation key (read once a handler is set).
     if (!parse_diagnostic_hotkey(environment("DCSVR_FG_HOTKEY"), impl_->fg_hotkey)) impl_->fg_hotkey = {};
     auto key = environment("DCSVR_HELMET_HOTKEY");
@@ -1104,6 +1118,11 @@ void OpenXrFpsOverlay::application_frame(const XrFrameEndInfo* info) noexcept {
 void OpenXrFpsOverlay::set_generation_status(const GenerationStatus& status) noexcept {
     std::scoped_lock lock(impl_->mutex);
     impl_->generation = status;
+    // DCS Control: the mode as it is, by the key or not. Just after a press it can still be the one before for a few
+    // frames: what the press made it is told apart (Switched).
+    if (status.known && (status.enabled || status.native))
+        impl_->fg_presses.Tell(static_cast<std::uint32_t>(
+            current_fg_mode(status.native, status.adaptive, status.multiplier)) - 1);
 }
 void OpenXrFpsOverlay::set_vram_status(const VramStatus& status, bool show) noexcept {
     std::scoped_lock lock(impl_->mutex);
@@ -1112,8 +1131,13 @@ void OpenXrFpsOverlay::set_vram_status(const VramStatus& status, bool show) noex
 }
 // DCS Control (0228).
 void OpenXrFpsOverlay::set_fg_mode_key_handler(FgModeKeyHandler handler) noexcept {
-    try { std::scoped_lock lock(impl_->mutex); impl_->fg_handler = std::move(handler); }
-    catch (...) {}
+    try {
+        std::scoped_lock lock(impl_->mutex);
+        impl_->fg_handler = std::move(handler);
+        // DCS Control: taken only where the key would be read too.
+        if (impl_->fg_handler && impl_->fg_hotkey.set()) (void)impl_->fg_presses.Start(dcsvr_flight_keys::kFrameGen);
+        else impl_->fg_presses.Stop();
+    } catch (...) {}
 }
 bool OpenXrFpsOverlay::set_helmet_key_handler(HelmetKeyHandler handler) noexcept {
     try {

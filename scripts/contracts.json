@@ -21,6 +21,27 @@
       "sha256": "A06FFC808FBAA21E6076317738B69B3C19A64B16E76647393FC7905AA6F147AF"
     },
     {
+      "name": "dcsvr_flight_keys.h",
+      "canonical": "native/dcsqvcull/src/dcsvr_flight_keys.h",
+      "copies": [
+        "native/pupil_shift/dcsvr_flight_keys.h",
+        "native/quadviews/source/openxr-api-layer/dcsvr_flight_keys.h",
+        "native/ofxr/source/include/xrfg/dcsvr_flight_keys.h",
+        "native/cheeky/source/standalone/dcsvr_flight_keys.h"
+      ],
+      "sha256": "A6A66095D80AA860726093C5F65CCB0D334724F351E0E070F03CDE121BF1E1A4"
+    },
+    {
+      "name": "dcsvr_flight_press.h",
+      "canonical": "native/dcsqvcull/src/dcsvr_flight_press.h",
+      "copies": [
+        "native/pupil_shift/dcsvr_flight_press.h",
+        "native/quadviews/source/openxr-api-layer/dcsvr_flight_press.h",
+        "native/cheeky/source/standalone/dcsvr_flight_press.h"
+      ],
+      "sha256": "773031F21CD04B1A65D07A9C1515E54CE565D4AB6866E1A2F274C02ABFA581CC"
+    },
+    {
       "name": "dcsvr_cockpit_mask.h",
       "canonical": "native/dcsqvcull/src/dcsvr_cockpit_mask.h",
       "copies": [

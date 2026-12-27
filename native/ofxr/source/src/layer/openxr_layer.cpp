@@ -8509,9 +8509,9 @@ XrResult layer_destroy_instance_impl(XrInstance instance) {
 // on the next xrEndFrame (apply_embedded_control) and hands Auto or 2x to the
 // multiplier poll (apply_live_frame_multiplier). adaptive_switch result=228:
 // a= the new mode, b= the one before (xrfg::FgMode: 1 Native, 2 Auto, 3 2x,
-// 4 3x), c= 1 when the session can change its multiplier. Returns the line the
-// panel shows for a moment.
-std::string fg_mode_key_pressed(SessionState& state) {
+// 4 3x), c= 1 when the session can change its multiplier. Returns the new
+// mode: the panel shows its line for a moment.
+xrfg::FgMode fg_mode_key_pressed(SessionState& state) {
     const bool native = xrfg::embedded::native_requested();
     const bool adaptive = state.adaptive_active.load();
     const std::uint32_t multiplier = state.frames_per_application_frame.load();
@@ -8523,7 +8523,7 @@ std::string fg_mode_key_pressed(SessionState& state) {
     xrfg::bridge_flight_logger().event(
         xrfg::BridgeFlightOperation::adaptive_switch, 228,
         static_cast<std::uint64_t>(next), static_cast<std::uint64_t>(current), switchable ? 1U : 0U);
-    return xrfg::fg_mode_label(next);
+    return next;
 }
 
 XrResult layer_create_session_impl(
