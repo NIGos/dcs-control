@@ -16,6 +16,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 
 namespace xrfg::edge_lead {
 
@@ -91,7 +92,9 @@ struct Settings {
 struct Turn {
     bool on{};
     Quat by{};
-    double lead_ms{}, speed{}, degrees{};
+    double ahead_ms{};         // from the question to the light of its picture; 0 while the hand-over is not known
+    double lead_ms{};          // the end of it that the runtime's answer leaves to the forecast
+    double speed{}, degrees{};
 };
 
 // The turn of something fixed to the head at an angle of its own, in its own axes: `offset` is its orientation in the head
@@ -116,47 +119,83 @@ inline void turn_view(const Turn& t, Quat eye_in_head, float orientation[4]) noe
     }
 }
 
-// How much of the way to the asked display time the runtime's own answers cover: the turn between its answer for now and
-// its answer for that time, against the turn the head had really made when that time came. 1 (all of it: add nothing)
-// until a movement has shown it, and from kPredicts on: such a runtime is left alone.
-class Cover {
+// How far ahead the runtime's own answers reach, in ms. A runtime may answer for the asked time, or for a fixed time ahead at
+// most, whatever was asked (Pimax: about 20 ms). Each answer is laid beside the way the head then really made: where on it does
+// the answer lie? Fast turns count most. Until a movement has shown it the runtime is taken to predict everything: add nothing.
+//
+// A runtime that foresees the way and one that goes straight on at the head's speed are told apart by nothing in the answer, so
+// each is measured in its own way and the longer of the two horizons holds: a forecast too much is worse than one too short.
+class Horizon {
 public:
-    static constexpr double kPredicts = 0.6;
-    void step(Vec travel, double ms) noexcept {
+    // Answers that reach to within this of the asked time are answers for that time, however far ahead the next one asks.
+    static constexpr double kRest = 5.0;
+
+    // At `at` the head was `head`; for `ahead_ms` later the runtime answered `answered`, from there in the head's axes.
+    void ask(std::int64_t at, Quat head, Vec answered, double ahead_ms) noexcept {
+        if (count_ < asked_.size()) {
+            asked_[count_++] = {at, head, answered, ahead_ms};
+        }
+    }
+    // `head_at(time)`: where the head was, up to `newest`. Takes the questions whose time has come.
+    template <class HeadAt>
+    void learn(std::int64_t newest, const HeadAt& head_at) noexcept {
         for (std::size_t i = 0; i < count_;) {
-            Asked& a = asked_[i];
-            a.seen = a.seen + travel * std::min(1.0, a.left / ms);
-            a.left -= ms;
-            if (a.left > 0.0) {
+            const Asked& a = asked_[i];
+            if (a.at + ns(a.ahead_ms) > newest) {
                 ++i;
                 continue;
             }
-            along_ = along_ * 0.95 + dot(a.answered, a.seen);
-            power_ = power_ * 0.95 + dot(a.seen, a.seen);
-            if (power_ >= kEnough) {
-                share_ = std::clamp(along_ / power_, 0.0, 1.0);
-                known_ = true;
-            }
+            weigh(a, [&](double ms) { return to_vector(multiply(conjugate(a.head), head_at(a.at + ns(ms)))); });
             asked_[i] = asked_[--count_];
         }
     }
-    void ask(Vec answered, double ahead_ms) noexcept {
-        if (count_ < asked_.size()) {
-            asked_[count_++] = {answered, {}, ahead_ms};
-        }
-    }
     void drop() noexcept { count_ = 0; } // a gap or a recentre: the open questions have no answer
-    [[nodiscard]] double share() const noexcept { return known_ && share_ < kPredicts ? share_ : 1.0; }
+
+    // Infinite: as far as anyone asks, or not known yet.
+    [[nodiscard]] double ms() const noexcept {
+        return known_ && ms_ < reach_ - kRest ? ms_ : std::numeric_limits<double>::infinity();
+    }
 
 private:
     struct Asked {
+        std::int64_t at{};
+        Quat head;
         Vec answered;
-        Vec seen;
-        double left{};
+        double ahead_ms{};
     };
-    // As much movement as 15 deg/s over 50 ms.
-    static constexpr double kEnough = (15.0 / kDegreesPerRadian * 0.05) * (15.0 / kDegreesPerRadian * 0.05);
-    double along_{}, power_{}, share_{1.0};
+    static constexpr double kEnough = 0.015 / kDegreesPerRadian; // radians per ms: one question in a turn of 15 deg/s
+    [[nodiscard]] static std::int64_t ns(double ms) noexcept { return static_cast<std::int64_t>(ms * 1e6); }
+
+    // One way to measure, summed over the questions.
+    struct Fit {
+        double along{}, asked_ms{}, power{};
+        [[nodiscard]] double ms() const noexcept { return along / power; }
+        // The answer's place on the straight line that touches the way `here` ms after the question.
+        template <class Way>
+        void add(const Asked& a, const Way& way, double here) noexcept {
+            const double from = std::max(0.0, here - 6.0), to = std::min(a.ahead_ms, here + 6.0);
+            const Vec rate = (way(to) - way(from)) * (1.0 / (to - from));
+            const double weight = dot(rate, rate);
+            along = along * kKept + dot(a.answered - way(here), rate) + here * weight;
+            asked_ms = asked_ms * kKept + a.ahead_ms * weight;
+            power = power * kKept + weight;
+        }
+    };
+    static constexpr double kKept = 0.95;
+
+    template <class Way>
+    void weigh(const Asked& a, const Way& way) noexcept {
+        foreseen_.add(a, way, std::min(ms_, a.ahead_ms));
+        straight_on_.add(a, way, 0.0);
+        if (std::min(foreseen_.power, straight_on_.power) >= kEnough * kEnough) {
+            ms_ = std::max({0.0, foreseen_.ms(), straight_on_.ms()});
+            reach_ = foreseen_.asked_ms / foreseen_.power;
+            known_ = true;
+        }
+    }
+
+    Fit foreseen_, straight_on_;
+    double ms_{20.0}, reach_{};
     bool known_{};
     std::array<Asked, 16> asked_{};
     std::size_t count_{};
@@ -217,7 +256,7 @@ public:
             if (jumped(now, head)) {
                 recentred();
             } else if (ms > 100.0) {
-                samples_ = 0; // a gap: the past says nothing
+                forget_path(); // a gap: the past says nothing
             }
         }
         if (samples_ > 1) {
@@ -226,14 +265,13 @@ public:
         newest_ = (newest_ + 1) % ring_.size();
         ring_[newest_] = {now, head};
         samples_ = std::min(samples_ + 1, ring_.size());
+        horizon_.learn(now, [&](std::int64_t time) { return head_at(time); });
     }
 
     // The world was set anew (a recentre): the head's path so far does not lead to the next answer. What is known about the
     // runtime and its clock stays.
     void recentred() noexcept {
-        samples_ = 0;
-        asked_ = 0;
-        cover_.drop();
+        forget_path();
     }
 
     // `told`: the display time DCS had for this picture. Its distance to the hand-over is one constant per session (the two
@@ -261,25 +299,24 @@ public:
             recentred();
             sample(now, at_now);
         }
-        const double gap = static_cast<double>(now - asked_) * 1e-6;
-        if (asked_ != 0 && gap > 0.0 && gap <= 100.0) {
-            cover_.step(to_vector(multiply(conjugate(asked_head_), at_now)), gap);
-        } else {
-            cover_.drop();
-        }
-        asked_ = now;
-        asked_head_ = at_now;
         const double ahead = static_cast<double>(told - constant_ - now) * 1e-6 + s_.light_ms;
-        if (ready_ && ahead > 0.0) {
-            cover_.ask(to_vector(multiply(conjugate(at_now), at_told)), ahead);
-        }
-        if (!ready_ || !noise_.quiet() || cover_.share() >= Cover::kPredicts) {
+        if (!ready_ || !(ahead > 0.0)) {
             return keep(told, {});
         }
-        return keep(told, forecast(now, at_now, std::clamp(ahead * (1.0 - cover_.share()), 0.0, s_.longest_ms)));
+        if (samples_ > 0) {
+            horizon_.ask(now, at_now, to_vector(multiply(conjugate(at_now), at_told)), ahead);
+        }
+        Turn out;
+        const double left = ahead - horizon_.ms();
+        if (noise_.quiet() && left > Horizon::kRest) {
+            out = forecast(now, at_now, ahead - left, std::min(ahead, ahead - left + s_.longest_ms));
+        }
+        out.ahead_ms = ahead;
+        return keep(told, out);
     }
 
-    [[nodiscard]] double share() const noexcept { return cover_.share(); }
+    // How far ahead the runtime's own answers reach; infinite: as far as DCS asks, or not known yet.
+    [[nodiscard]] double horizon_ms() const noexcept { return horizon_.ms(); }
     [[nodiscard]] double noise_deg() const noexcept { return noise_.degrees(); }
 
 private:
@@ -296,6 +333,24 @@ private:
         kept_[kept_count_++ % kept_.size()] = {told, turn, true};
         return turn;
     }
+    void forget_path() noexcept {
+        samples_ = 0;
+        horizon_.drop();
+    }
+    // The head's path between its samples; at its ends, the end.
+    [[nodiscard]] Quat head_at(std::int64_t time) const noexcept {
+        std::size_t back = 0;
+        while (back + 1 < samples_ && at(back).t > time) {
+            ++back;
+        }
+        const Sample& from = at(back);
+        if (back == 0 || from.t >= time) {
+            return from.q;
+        }
+        const Sample& to = at(back - 1);
+        const double part = static_cast<double>(time - from.t) / static_cast<double>(to.t - from.t);
+        return multiply(from.q, to_quat(to_vector(multiply(conjugate(from.q), to.q)) * part));
+    }
     // Faster than any head since the last sample: the world was set anew and nobody said so.
     [[nodiscard]] bool jumped(std::int64_t now, Quat head) const noexcept {
         const double ms = samples_ > 0 ? static_cast<double>(now - at(0).t) * 1e-6 : 0.0;
@@ -303,11 +358,12 @@ private:
     }
     [[nodiscard]] const Sample& at(std::size_t back) const noexcept { return ring_[(newest_ + ring_.size() - back) % ring_.size()]; }
 
-    // A straight line through the turn rates of the last window; each rate weighs by the square of its step.
-    [[nodiscard]] Turn forecast(std::int64_t now, Quat at_now, double lead) const noexcept {
+    // The head's turn between two times after `now`, in ms: a straight line through the turn rates of the last window; each
+    // rate weighs by the square of its step.
+    [[nodiscard]] Turn forecast(std::int64_t now, Quat at_now, double from, double to) const noexcept {
         Turn out;
-        out.lead_ms = lead;
-        if (!(lead > 0.0) || samples_ < 2) {
+        out.lead_ms = to - from;
+        if (samples_ < 2) {
             return out;
         }
         std::array<Vec, 16> rate{};
@@ -367,15 +423,12 @@ private:
             return out;
         }
         const double along = dot(slope, v) / speed;
-        double way = 0.0;
-        if (along < 0.0 && s_.brake > 0.0) {
-            const double slow = -along * s_.brake, until = std::min(lead, speed / slow);
-            way = speed * until - 0.5 * slow * until * until;
-        } else {
-            const double faster = std::max(0.0, along) * s_.push, during = std::min(lead, s_.push_ms);
-            way = speed * lead + faster * (during * lead - 0.5 * during * during);
-        }
-        const double angle = std::min(way * gate * s_.gain, s_.cap / kDegreesPerRadian);
+        const double slow = std::max(0.0, -along) * s_.brake, faster = std::max(0.0, along) * s_.push;
+        const auto way = [&](double ms) {
+            const double braked = slow > 0.0 ? std::min(ms, speed / slow) : ms, pushed = std::min(ms, s_.push_ms);
+            return speed * braked - 0.5 * slow * braked * braked + faster * (pushed * ms - 0.5 * pushed * pushed);
+        };
+        const double angle = std::min((way(to) - way(from)) * gate * s_.gain, s_.cap / kDegreesPerRadian);
         if (!(angle > 0.0) || !std::isfinite(angle)) {
             return out;
         }
@@ -386,7 +439,7 @@ private:
     }
 
     Settings s_;
-    Cover cover_;
+    Horizon horizon_;
     RestNoise noise_;
     std::array<Sample, 32> ring_{};
     std::size_t newest_{}, samples_{};
@@ -396,8 +449,6 @@ private:
     bool ready_{};
     std::array<Kept, 16> kept_{};
     std::size_t kept_count_{};
-    std::int64_t asked_{};
-    Quat asked_head_{};
 };
 
 } // namespace xrfg::edge_lead

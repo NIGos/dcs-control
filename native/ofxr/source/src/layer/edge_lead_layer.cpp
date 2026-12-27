@@ -218,7 +218,7 @@ public:
         if (shown_head_.known && ms > 4.0 && ms < 40.0) {
             if (const Answer* const answer = find(picture.told); answer != nullptr && answer->asked_head) {
                 const double speed = length(to_vector(multiply(conjugate(shown_head_.pose), head.pose))) * kDegreesPerRadian / ms * 1e3;
-                stats_.shown(speed, missing_strip(answer->head, head.pose, sides_),
+                stats_.shown(answer->turn.speed, speed, missing_strip(answer->head, head.pose, sides_),
                              missing_strip(multiply(answer->head, answer->turn.by), head.pose, sides_));
             }
         }
@@ -245,7 +245,7 @@ private:
         bool drawn{};                  // mode 1: DCS gets the turn, it is not only counted
         Quat head{};                   // the runtime's answer for this display time
         bool asked_head{};             // it had one
-        XrTime expected{};             // when its picture should be handed over, 0 without a forecast
+        XrTime expected{};             // when its picture should be handed over, 0 while that is not known
         std::array<Given, 2> given{};  // what DCS got, in up to two spaces
     };
 
@@ -400,8 +400,8 @@ private:
         constexpr Quat kNone{0.0, 0.0, 0.0, 0.0};
         const bool whole = at_now.known && made.asked_head && have_eyes;
         made.turn = lead_.turn(told, now, whole ? at_now.pose : kNone, whole ? at_told.pose : kNone);
-        if (made.turn.lead_ms > 0.0 && made.turn.lead_ms < settings_.longest_ms) {
-            made.expected = now + static_cast<XrTime>((made.turn.lead_ms / (1.0 - lead_.share()) - settings_.light_ms) * 1e6);
+        if (made.turn.ahead_ms > 0.0) {
+            made.expected = now + static_cast<XrTime>((made.turn.ahead_ms - settings_.light_ms) * 1e6);
         }
         stats_.answer(made.turn);
         if (made.drawn && made.turn.on) {
@@ -468,7 +468,7 @@ private:
         return length < text.size() ? std::wstring(text.data(), length) : std::wstring();
     }
 
-    // edge_lead results 2 to 8 (bridge_flight_logger.hpp), under the lock.
+    // edge_lead results 2 to 8 and 10 (bridge_flight_logger.hpp), under the lock.
     void write_log() noexcept {
         logged_ms_ = GetTickCount64();
         auto& log = bridge_flight_logger();
@@ -483,20 +483,24 @@ private:
         const auto milli = [](const Angles& angles, double part) { return angles.share(part) * 1e3; };
         using Op = BridgeFlightOperation;
         log.event(Op::edge_lead, 2, pair(stats_.asked, stats_.turned), pair(mean(stats_.degrees, stats_.turned) * 1e3, stats_.most_degrees * 1e3),
-                  pair(lead_.noise_deg() * 1e6, lead_.share() * 1e3));
+                  pair(lead_.noise_deg() * 1e6, lead_.horizon_ms() * 1e3));
         log.event(Op::edge_lead, 3, pair(stats_.looked, stats_.right), pair(mean(stats_.off_ms, stats_.looked) * 1e3, stats_.most_off_ms * 1e3),
                   static_cast<std::uint32_t>(static_cast<std::int32_t>(mean(stats_.late_ms, stats_.looked) * 1e3)));
         log.event(Op::edge_lead, 4, pair(stats_.queries, stats_.refused),
                   pair(mean(static_cast<double>(stats_.query_ns), stats_.queries), static_cast<double>(stats_.most_query_ns)));
         log.event(Op::edge_lead, 5, pair(stats_.views, stats_.unknown), pair(stats_.moved, stats_.redirected),
                   pair(stats_.most_moved_um, stats_.most_redirected_deg * 1e3));
-        for (std::size_t i = 0; i < stats_.strips.size(); ++i) {
-            const auto& [today, turned] = stats_.strips[i];
+        const auto write_strips = [&](std::int64_t result, const Stats::Strips& strips) {
+            const auto& [today, turned] = strips;
             if (today.count() != 0) {
-                log.timed_event(Op::edge_lead, 6 + static_cast<std::int64_t>(i), today.count(), pair(milli(today, 0.5), milli(today, 0.9)),
+                log.timed_event(Op::edge_lead, result, today.count(), pair(milli(today, 0.5), milli(today, 0.9)),
                                 pair(milli(turned, 0.5), milli(turned, 0.9)), pair(today.most() * 1e3, turned.most() * 1e3));
             }
+        };
+        for (std::size_t i = 0; i < stats_.strips.size(); ++i) {
+            write_strips(6 + static_cast<std::int64_t>(i), stats_.strips[i]);
         }
+        write_strips(10, stats_.stopped);
     }
 
     const XrSession handle_;

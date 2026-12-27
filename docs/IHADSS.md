@@ -32,7 +32,8 @@ remain the record of that experiment. The VIEW marker is a separate study.
 At 3× only 0230 ran until 0274. It turns the generated symbols back by the whole age of the submitted pose. The real
 frame's symbols keep that lag, so the images were apart by the pose's age plus the refreshes between them.
 
-**The runtime does not predict.** Read from the pilot's flight of 2026-12-18 (`pilot-ihadss-20261218-1548`, 2×, 90 Hz,
+**The runtime predicts about 20 ms from the moment of the call, whatever display time is asked for** ([EDGE_LEAD.md](EDGE_LEAD.md#the-forecast)),
+and nothing beyond. Read from the pilot's flight of 2026-12-18 (`pilot-ihadss-20261218-1548`, 2×, 90 Hz,
 `pose_drift=1`, 3,164 pairs with the head above 5°/s). Asked at the application's xrEndFrame for two display times 11.1 ms
 apart, Pimax's runtime gave 0.07-0.16 of the turn the head then made between them. The poses follow the time of the
 call: the handoff's were 29 ms of head motion further than xrEndFrame's, and the wall clock between the two was 29 ms.

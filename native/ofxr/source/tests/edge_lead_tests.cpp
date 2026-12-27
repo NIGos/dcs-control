@@ -42,11 +42,12 @@ bool same_bits(const Turn& a, const Turn& b) { return a.on == b.on && std::memcm
 struct Drive {
     double until{3000.0};       // ms
     double lead_ms{74.0};       // from the call to the hand-over of its picture
-    bool runtime_predicts{};
+    double horizon_ms{};        // how far ahead the runtime predicts; the asked time at most
+    int refreshes{2};           // from one call to the next
     double noise{};             // degrees, per axis and answer
     double from{0.0};
 };
-// A head that follows `head(t)`, 2X at 90 Hz: one sample per refresh, one call every second refresh.
+// A head that follows `head(t)`, at 90 Hz: one sample per refresh, one call every so many.
 template <class Head>
 Turn drive(EdgeLead& e, Head head, const Drive& d = {}) {
     std::mt19937 random(7);
@@ -62,17 +63,18 @@ Turn drive(EdgeLead& e, Head head, const Drive& d = {}) {
         const auto ahead = static_cast<std::int64_t>(d.lead_ms * 1e6);
         const Quat at_now = seen(t);
         e.sample(now, at_now);
-        if (i % 2 != 0) {
+        if (i % d.refreshes != 0) {
             continue;
         }
         if (t - d.from > d.lead_ms) {
             e.shown(now + kFar, now);
         }
-        last = e.turn(now + ahead + kFar, now, at_now, d.runtime_predicts ? seen(t + d.lead_ms) : at_now);
+        last = e.turn(now + ahead + kFar, now, at_now, d.horizon_ms > 0.0 ? seen(t + std::min(d.horizon_ms, d.lead_ms)) : at_now);
     }
     return last;
 }
 const auto kSteady = [](double t) { return 0.1 * t; }; // 100 deg/s
+constexpr double kEverything = std::numeric_limits<double>::infinity();
 const auto kStill = [](double) { return 12.0; };
 
 void still_head() {
@@ -106,10 +108,59 @@ void calm_leaves_slow_looks() {
     require(std::abs(x.degrees - 0.5 * 0.9 * 27.5 * 0.074) < 0.03, "calm: half of the forecast half way, got " + std::to_string(x.degrees));
 }
 
+// A head that looks around: turns of up to 110 deg/s, that slow down, end and go back.
+double looking_around(double t) { return 20.0 * std::sin(t / 230.0) + 15.0 * std::sin(t / 610.0); }
+
 void predicting_runtime() {
+    for (const auto& [refreshes, lead_ms] : {std::pair{1, 44.0}, {2, 63.0}, {3, 84.0}}) {
+        EdgeLead steady(Settings::designed()), around(Settings::designed());
+        const Drive d{.lead_ms = lead_ms, .horizon_ms = kEverything, .refreshes = refreshes};
+        require(!drive(steady, kSteady, d).on && std::isinf(steady.horizon_ms()), "a runtime that predicts is left alone");
+        drive(around, looking_around, d);
+        require(std::isinf(around.horizon_ms()), "in every movement, got " + std::to_string(around.horizon_ms()));
+    }
+    EdgeLead near_enough(Settings::designed());
+    require(!drive(near_enough, kSteady, {.lead_ms = 44.0, .horizon_ms = 40.0}).on, "a few ms are not worth a forecast");
+}
+
+// The Pimax: 17 to 20 ms ahead, however far DCS asks.
+void fixed_horizon() {
+    constexpr double kPimax = 17.0;
+    for (const auto& [refreshes, lead_ms] : {std::pair{1, 27.0}, {1, 44.0}, {2, 63.0}, {3, 84.0}}) {
+        const std::string where = std::to_string(static_cast<int>(lead_ms)) + " ms: ";
+        EdgeLead steady(Settings::designed()), around(Settings::designed());
+        const Turn x = drive(steady, kSteady, {.lead_ms = lead_ms, .horizon_ms = kPimax, .refreshes = refreshes});
+        require(x.on && std::abs(x.lead_ms - (lead_ms - kPimax)) < 0.5 && std::abs(x.ahead_ms - lead_ms) < 0.1,
+                where + "the forecast takes over where the runtime ends, got " + std::to_string(x.lead_ms));
+        drive(around, looking_around, {.lead_ms = lead_ms, .horizon_ms = kPimax, .refreshes = refreshes});
+        require(std::abs(around.horizon_ms() - kPimax) < 1.5, where + "the horizon of a head that looks around, got " + std::to_string(around.horizon_ms()));
+    }
+    // From 90 to 30 pictures per second and back: what was learnt holds at once, for the first picture whose lead is known.
+    for (const auto& [before, after] : {std::pair{Drive{.lead_ms = 44.0, .refreshes = 1}, Drive{.lead_ms = 84.0, .refreshes = 3}},
+                                        std::pair{Drive{.lead_ms = 84.0, .refreshes = 3}, Drive{.lead_ms = 44.0, .refreshes = 1}}}) {
+        EdgeLead e(Settings::designed());
+        Drive first = before, then = after;
+        first.horizon_ms = then.horizon_ms = kPimax;
+        then.from = 3011.0;
+        then.until = 3011.0;
+        drive(e, kSteady, first);
+        const Turn x = drive(e, kSteady, then);
+        require(x.on && std::abs(x.lead_ms - (after.lead_ms - kPimax)) < 0.5, "another cadence, the same horizon, got " + std::to_string(x.lead_ms));
+    }
+}
+
+// The runtime's answer has the head at the horizon, where it already turns slower.
+void brake_from_the_horizon() {
+    constexpr double kFrom = 2940.0, kSlower = 0.002; // deg/ms per ms: from 200 deg/s to rest in 100 ms
+    const auto head = [=](double t) {
+        const double braking = std::clamp(t - kFrom, 0.0, 100.0);
+        return 0.2 * (std::min(t, kFrom) + braking) - 0.5 * kSlower * braking * braking;
+    };
     EdgeLead e(Settings::designed());
-    const Turn x = drive(e, kSteady, {.runtime_predicts = true});
-    require(!x.on && e.share() > 0.9, "a runtime that predicts is left alone");
+    const Turn x = drive(e, head, {.lead_ms = 63.0, .horizon_ms = 17.0});
+    constexpr double kAsked = 270 * 11.111; // the last call
+    const double way = head(kAsked + 63.0) - head(kAsked + 17.0);
+    require(x.on && std::abs(x.degrees - 0.9 * way) < 0.05, "nine tenths of " + std::to_string(way) + " degrees, got " + std::to_string(x.degrees));
 }
 
 void stop_and_cap() {
@@ -164,12 +215,12 @@ void announced_recentre() {
     EdgeLead e(Settings::designed());
     drive(e, kSteady);
     e.recentred();
-    const double share = e.share();
+    const double horizon = e.horizon_ms();
     e.sample(3012 * kMs, yaw(306.2));
     require(!e.turn(3086 * kMs + kFar, 3012 * kMs, yaw(306.2), yaw(306.2)).on, "after a recentre the old path says nothing");
     e.sample(3023 * kMs, yaw(307.3));
     const Turn x = e.turn(3097 * kMs + kFar, 3023 * kMs, yaw(307.3), yaw(307.3));
-    require(x.on && std::abs(x.degrees - 6.66) < 0.15 && e.share() == share, "and what is known about the runtime stays");
+    require(x.on && std::abs(x.degrees - 6.66) < 0.15 && e.horizon_ms() == horizon, "and what is known about the runtime stays");
 }
 
 // The strip of tools/strip.py of the research, and the numbers of the flight log.
@@ -177,7 +228,7 @@ void announced_recentre() {
 void silent_recentre() {
     EdgeLead e(Settings::designed());
     drive(e, kSteady);
-    const double share = e.share();
+    const double horizon = e.horizon_ms();
     e.sample(3004 * kMs, yaw(300.4));
     require(!e.turn(3083 * kMs + kFar, 3009 * kMs, yaw(330.9), yaw(330.9)).on, "a jump of the world between two samples is no head movement");
     e.sample(3020 * kMs, yaw(332.0));
@@ -190,7 +241,7 @@ void silent_recentre() {
         e.sample(now, head);
         static_cast<void>(e.turn(now + 74 * kMs + kFar, now, head, head));
     }
-    require(std::abs(e.share() - share) < 1e-6, "a jump of the world says nothing about the runtime, got " + std::to_string(e.share()));
+    require(std::abs(e.horizon_ms() - horizon) < 1e-3, "a jump of the world says nothing about the runtime, got " + std::to_string(e.horizon_ms()));
 }
 
 void strip_and_stats() {
@@ -204,12 +255,16 @@ void strip_and_stats() {
     require(std::abs(mixed - 6.6243) < 1e-3, "a turn about all axes, got " + std::to_string(mixed));
     lead::Stats stats;
     for (int i = 1; i <= 100; ++i) {
-        stats.shown(80.0, 0.1 * i, 0.05 * i);
+        stats.shown(80.0, 80.0, 0.1 * i, 0.05 * i);
         stats.handed_over(i <= 98 ? 2.0 : -12.0);
     }
-    stats.shown(10.0, 30.0, 30.0);
+    stats.shown(10.0, 10.0, 30.0, 30.0);
+    stats.shown(90.0, 10.0, 1.0, 2.0);
+    stats.shown(90.0, 30.0, 1.0, 3.0);
     require(stats.strips[1].today.count() == 100 && std::abs(stats.strips[1].today.share(0.9) - 9.0) < 0.11 &&
                 std::abs(stats.strips[1].turned.share(0.5) - 2.5) < 0.11 && stats.strips[1].today.most() == 10.0, "median, worst tenth, widest");
+    require(stats.stopped.today.count() == 1 && stats.stopped.today.most() == 1.0 && stats.stopped.turned.most() == 2.0 &&
+                stats.strips[0].turned.count() == 1, "asked for in a fast turn and shown to a head at rest: a class of its own");
     require(stats.looked == 100 && stats.right == 98 && stats.most_off_ms == 12.0, "the lead: 98 of 100 within 11 ms");
 }
 
@@ -262,7 +317,7 @@ void new_session() {
     EdgeLead e(Settings::calm());
     drive(e, kSteady);
     e.reset();
-    require(!e.turn(3090 * kMs + kFar, 3012 * kMs, yaw(301.2), yaw(301.2)).on && e.share() == 1.0, "a new session starts from nothing");
+    require(!e.turn(3090 * kMs + kFar, 3012 * kMs, yaw(301.2), yaw(301.2)).on && std::isinf(e.horizon_ms()), "a new session starts from nothing");
     require(!drive(e, [](double t) { return 0.014 * t; }).on && drive(e, kSteady, {.until = 6000.0, .from = 3022.0}).on, "with the settings it had");
 }
 
@@ -471,7 +526,8 @@ int main() {
     int failed = 0;
     const std::pair<const char*, void (*)()> tests[] = {
         {"still head", still_head}, {"steady turn", steady_turn}, {"calm settings", calm_leaves_slow_looks},
-        {"predicting runtime", predicting_runtime}, {"stop and cap", stop_and_cap}, {"one answer per time", one_answer_per_time},
+        {"predicting runtime", predicting_runtime}, {"fixed horizon", fixed_horizon}, {"brake from the horizon", brake_from_the_horizon},
+        {"stop and cap", stop_and_cap}, {"one answer per time", one_answer_per_time},
         {"asked for now", asked_for_now}, {"not ready", not_ready}, {"recentre and gap", recentre_and_gap}, {"bad poses", bad_poses},
         {"announced recentre", announced_recentre}, {"silent recentre", silent_recentre}, {"strip and stats", strip_and_stats},
         {"light and settings", light_and_settings_live}, {"noise guard", noise_guard}, {"new session", new_session},
