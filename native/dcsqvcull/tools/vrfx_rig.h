@@ -261,7 +261,8 @@ inline void Apply(const FxSet& f) {
   cpass::FxFrameIn& in = cpass::g_fxIn;
   in = cpass::FxFrameIn{};
   in.gazeValid = true;
-  for (int v = 0; v < 4; ++v) in.gaze[v][0] = f.gaze[0], in.gaze[v][1] = f.gaze[1];
+  for (int v = 0; v < 4; ++v)
+    for (int i = 0; i < 2; ++i) in.gaze[v][i] = x.centre.gaze[v][i] = x.centre.at[v][i] = f.gaze[i];
 }
 inline void Clear() {
   vrfx::g_wantDof = false, vrfx::g_wantGv = false;
@@ -269,6 +270,7 @@ inline void Clear() {
   cpass::g_fx = cpass::FxRt{};
   cpass::g_fxIn = cpass::FxFrameIn{};
   for (int v = 0; v < 4; ++v) cpass::g_fxView[v] = cpass::FxViewIn{}, cpass::g_fxProjSeen[v] = false;
+  memset(cpass::g_headForward, 0, sizeof(cpass::g_headForward));
 }
 
 // R57: the pass's prep as the GPU left it after the last draw (half-resolution texels and tile maxima), for cb's sizes.

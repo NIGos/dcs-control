@@ -41,6 +41,7 @@ void FxInputs(int v) {
       if (g.seq != lastGazeSeq) lastGazeSeq = g.seq, gazeSeqFrame = frame;
       in.gazeValid = (g.flags & kGazeValid) && frame - gazeSeqFrame <= 30;
       in.saccade = (g.flags & kGazeSaccade) != 0;
+      in.displayTime = g.displayTime;
       const uint32_t n = std::min<uint32_t>(g.viewCount, 4);
       for (uint32_t i = 0; i < n; ++i) in.gaze[i][0] = g.gazeTan[i][0], in.gaze[i][1] = g.gazeTan[i][1];
       if (n == 2) in.gaze[2][0] = in.gaze[0][0], in.gaze[2][1] = in.gaze[0][1];  // two views: the left eye's

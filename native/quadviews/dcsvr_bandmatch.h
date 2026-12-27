@@ -41,8 +41,9 @@ using std::min;
 static const int kDcsvrBandGrid = 32;
 // The gain stays within 1 +- this (Cheeky's Match brightness uses the same limit).
 static const float kDcsvrBandLimit = 0.1f;
-// Per frame toward the target: about 0.5 s to 90 % at 45 rendered frames per second. Slow enough that a gaze moving
-// over different scenery (whose ratio differs a little) does not make the focus pump; fast enough to follow a scene.
+// Per rendered frame toward the target: 45 frames to 90 %, 0.5 s at 90 per second, 1 s at 45, 1.5 s at 30. Slow
+// enough that a gaze moving over different scenery (whose ratio differs a little) does not make the focus pump; fast
+// enough to follow a scene.
 static const float kDcsvrBandRate = 0.05f;
 // Below this total weight (about 4 samples in the band's middle) the frame is not measured.
 static const float kDcsvrBandMinWeight = 4.0f;

@@ -977,8 +977,9 @@ public sealed record VrProfile
 
     /// <summary>Periphery stability (bundled Quad Views; native/quadviews/dcsvr_perception.h, docs/PERCEPTION.md): a
     /// temporal low-pass on the periphery outside the focus area, against the shimmer its enlargement makes visible.
-    /// The history follows the head's rotation and is clipped to the current neighbourhood against trails; saccades
-    /// and gaps start it over. Works with a fixed or an eye-tracked focus.</summary>
+    /// The history follows the head's rotation and is clipped to the current neighbourhood against trails; gaps
+    /// and pose jumps start it over, saccades unless <see cref="QuadKeepHistoryOnSaccade"/> applies. Works with a fixed
+    /// or an eye-tracked focus.</summary>
     public bool PeripheryStability { get; init; }
     /// <summary>0 to 1: the filter's time constant as a share of <see cref="PeripheryStabilityMaxTauMs"/> (0.5 = 40 ms).
     /// More steadies more; on content that moves on its own (outside world while the aircraft rolls) it can leave a

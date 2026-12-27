@@ -93,9 +93,10 @@
 //     the periphery, see 2), ring (cone, 1.5 cone]. Water in the cone (the
 //     stencil plane read with the depth: composition WATER or UNDERWATER)
 //     sets flag bit3; its distances are the water surface's (sampled after
-//     the water passes). near < 1.5 m, far > 3 m. medianM / nearestM / farMedianM
-//     over the cone (ranges clamped to 20 km; sky = 20 km), 16-bin log
-//     histogram 0.2 m .. 20 km of the cone. View check: DCS's FOV tangents
+//     the water passes). near < 1.5 m, far > 3 m. medianM / nearestM over the
+//     cone (ranges clamped to 20 km; sky = 20 km), farMedianM the object among
+//     its far samples (far_object.h), 16-bin log histogram 0.2 m .. 20 km of
+//     the cone. View check: DCS's FOV tangents
 //     from gProj are compared with GazeOut.fovTan of every view; a decisive
 //     best match other than the wanted view makes the frame invalid, and three
 //     in a row move the target (HMD view index by the difference, or the
@@ -134,6 +135,7 @@
 
 namespace fixdepth {
 
+#include "fixation_depth/far_object.h"  // The distance of the object in the gaze cone
 #include "fixation_depth/records.inc"  // The shared records, their names and seq guard, DCS's projection, the depth window and its summary; where the eye distance is read
 #include "fixation_depth/shaders.inc"  // The compute shaders of the cone and the grid, the grid's cells, their compilation, the depth formats
 #include "fixation_depth/state.inc"  // Statistics, the latched fault and its sites, the render thread's state (Slot, Run, State)

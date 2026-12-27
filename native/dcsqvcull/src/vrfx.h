@@ -10,10 +10,11 @@
 //    fixation distance is FixationDepth's published cone median (fixation_depth.h, DepthIn). Circle of confusion =
 //    pupil (mm, Moon & Spencer from an estimated scene luminance) x |dioptre difference| beyond the eye's depth of
 //    focus, in arcmin, converted per view to pixels from DCS's own projection: the same angular blur in all four
-//    views (no focus / periphery seam, both eyes from one fixation distance). Released at once on saccade onset, on a
-//    new fixation plane, on low confidence and on missing gaze; it returns only after a settle time, with a fade in.
+//    views (no focus / periphery seam, both eyes from one fixation distance). Faded out within 0.1 s on saccade onset, on
+//    a new fixation plane, on low confidence and on missing gaze; it returns only after a settle time, with a fade in.
 //  - GVision (effect 7): G-induced vision loss shaped as in pilots: colour and light lost from the periphery first
-//    (grey-out, tunnel), then the centre (blackout); red-out for negative G. Centred on the gaze (retinal), per eye.
+//    (grey-out, tunnel), then the centre (blackout); red-out for negative G. Centred on the gaze (retinal), per
+//    eye; without a gaze on the head's straight ahead (GazeCentre).
 //    The G load comes from the Lua hook (Export LoGetAccelerationUnits, through the loader); a first-order retinal
 //    reserve model turns it into a vision-loss level.
 #pragma once
@@ -39,7 +40,7 @@ struct Params {
   int dof = 0;                 // GazeDof: 0 off, 1 on
   double dofStrength = 0.5;    // GazeDofStrength 0..1: share of the physiological circle of confusion
   double dofMaxArcmin = 6.0;   // GazeDofMaxArcmin 1..20: blur diameter cap
-  int dofSaccadeRelease = 1;   // GazeDofSaccadeRelease 0/1: sharp at saccade onset until the eye settles
+  int dofSaccadeRelease = 1;   // GazeDofSaccadeRelease 0/1: the blur goes at saccade onset until the eye settles
   double dofSettleMs = 120;    // GazeDofSettleMs 0..500: sharp time after a saccade / new fixation plane
   double dofFadeInMs = 250;    // GazeDofFadeInMs 50..1000: blur fade-in after the settle time
   double dofToleranceD = 0.3;  // GazeDofToleranceD 0.1..1: depth of focus (no blur within +-this many dioptres)
@@ -156,7 +157,8 @@ inline double CocArcmin(double d, double f, double pupilMm, double toleranceD, d
 // Gaze-contingent focus (render thread, once per frame; the GPU only applies its result)
 // ---------------------------------------------------------------------------
 struct DofIn {
-  double dt = 0;           // s since the last frame
+  double dt = 0;           // s since the last frame (render thread: for the fades)
+  int64_t displayTime = 0; // GazeOut's display time of this gaze, ns (for its speed)
   bool gazeValid = false;  // GazeOut valid and fresh
   bool saccade = false;    // GazeOut bit1 (the Perception layer's saccade flag)
   double gazeX = 0, gazeY = 0;  // left-focus gaze tangents (for the velocity check)
@@ -167,16 +169,22 @@ struct DofIn {
 struct DofState {
   double focusD = 0;       // fixation distance in dioptres (0 = infinity)
   double gain = 0;         // 0 = no blur, 1 = full
-  double holdS = 0;        // remaining settle time (s): the gain stays 0
+  double holdS = 0;        // remaining settle time (s): the gain falls to 0 and stays there
   bool haveFocus = false;
-  bool havePrevGaze = false;
+  bool inSaccade = false;  // the last frame's verdict (counts each saccade once)
+  // the last gaze sample whose speed was judged, and the verdict
+  bool havePrevGaze = false, fastGaze = false;
+  int64_t prevTime = 0;
   double prevGx = 0, prevGy = 0;
   // diagnostics (since the last log line)
   uint64_t saccades = 0, newPlanes = 0, lowConf = 0, noGaze = 0, frames = 0, framesBlur = 0;
 };
 constexpr double kSaccadeDegPerS = 120.0;  // velocity backup when the layer's flag is missing
 constexpr double kConfMin = 0.5;
-constexpr double kFadeOutS = 0.1;          // gain fade-out on low confidence / missing gaze
+constexpr double kFadeOutS = 0.1;          // the gain's way from 1 to 0
+// Gaze samples closer than this carry mostly noise in their speed; further apart they are not one movement (both as
+// Quad Views' detector, dcsvr_gaze.h).
+constexpr double kGazeMinStepS = 0.004, kGazeGapS = 0.2;
 
 // The dominant-band share of DepthIn's 16-bin log histogram (two adjacent bins).
 inline double HistConf(const uint16_t h[16]) {
@@ -191,51 +199,54 @@ inline double GazeSpeedDps(double x0, double y0, double x1, double y1, double dt
   const double c = (1 + x0 * x1 + y0 * y1) / std::sqrt((1 + x0 * x0 + y0 * y0) * (1 + x1 * x1 + y1 * y1));
   return std::acos(std::clamp(c, -1.0, 1.0)) * (180.0 / kPi) / dt;
 }
-// One frame. Rules (R51 section 3): the blur may lag the eye, but the fixated content is never blurred: every doubt
-// sets the gain to 0 at once (saccade, new plane) or fades it out within 0.1 s (low confidence, no gaze); it comes
-// back only after SettleMs, over FadeInMs.
+// Whether the eyes move faster than a pursuit, from the display times the gaze samples were taken for: the render
+// thread's own intervals vary too much. A repeated, older or too close sample keeps the verdict and the reference.
+inline bool StepFastGaze(DofState& s, const DofIn& in) {
+  const double step = (in.displayTime - s.prevTime) * 1e-9;
+  const bool follows = s.havePrevGaze && std::fabs(step) < kGazeGapS;
+  if (follows && step < kGazeMinStepS) return s.fastGaze;
+  s.fastGaze = follows && GazeSpeedDps(s.prevGx, s.prevGy, in.gazeX, in.gazeY, step) > kSaccadeDegPerS;
+  s.prevGx = in.gazeX, s.prevGy = in.gazeY, s.prevTime = in.displayTime, s.havePrevGaze = true;
+  return s.fastGaze;
+}
+inline void FadeOut(DofState& s, double dt) { s.gain = std::max(0.0, s.gain - dt / kFadeOutS); }
+inline void Release(DofState& s, double dt, const Params& p) {
+  FadeOut(s, dt);
+  s.holdS = p.dofSettleMs / 1000.0;
+}
+// One frame. Every doubt fades the blur out by time, never in one frame: with frame generation a frame is seen
+// 45-95 ms after its gaze, so a step would light up after the saccade, when the eye sees again. Until the fade ends
+// the newly fixated plane can be blurred beyond the fovea guard; the guard itself follows the gaze. The blur comes
+// back SettleMs after the last doubt, over FadeInMs.
 inline void StepDof(DofState& s, const DofIn& in, const Params& p) {
   const double dt = std::clamp(in.dt, 0.0, 0.25);
   s.frames++;
   if (!in.gazeValid) {
-    s.havePrevGaze = false;
-    s.gain = std::max(0.0, s.gain - dt / kFadeOutS);
+    s.havePrevGaze = s.inSaccade = false;
     s.noGaze++;
-    return;
+    return FadeOut(s, dt);
   }
-  bool sac = in.saccade;
-  if (s.havePrevGaze && GazeSpeedDps(s.prevGx, s.prevGy, in.gazeX, in.gazeY, dt) > kSaccadeDegPerS) sac = true;
-  s.prevGx = in.gazeX, s.prevGy = in.gazeY, s.havePrevGaze = true;
-  if (sac && p.dofSaccadeRelease) {
-    if (s.gain > 0 || s.holdS <= 0) s.saccades++;
-    s.gain = 0;
-    s.holdS = p.dofSettleMs / 1000.0;
-    return;
-  }
-  if (!in.depthValid) {
-    s.gain = std::max(0.0, s.gain - dt / kFadeOutS);
-    return;
-  }
+  const bool fast = StepFastGaze(s, in);
+  const bool saccade = p.dofSaccadeRelease && (in.saccade || fast);
+  if (saccade && !s.inSaccade) s.saccades++;
+  s.inSaccade = saccade;
+  if (saccade) return Release(s, dt, p);
+  if (!in.depthValid) return FadeOut(s, dt);
   const double target = 1.0 / std::max(in.medianM, 0.05);
-  if (!s.haveFocus || std::fabs(target - s.focusD) > p.dofToleranceD) {
-    if (s.haveFocus) s.newPlanes++;
-    s.focusD = target;  // a new fixation plane: re-target and release at once
-    s.haveFocus = true;
-    s.gain = 0;
-    s.holdS = p.dofSettleMs / 1000.0;
+  if (!s.haveFocus) s.focusD = target, s.haveFocus = true, s.holdS = p.dofSettleMs / 1000.0;
+  if (std::fabs(target - s.focusD) > p.dofToleranceD) {
+    Release(s, dt, p);
+    if (s.gain > 0) return;  // a new fixation plane: the blur of the old one goes first
+    s.newPlanes++;
+    s.focusD = target;
     return;
   }
   s.focusD += (target - s.focusD) * std::min(1.0, dt / 0.15);  // drift within the plane
   if (in.conf < kConfMin) {
     s.lowConf++;
-    s.gain = std::max(0.0, s.gain - dt / kFadeOutS);
-    s.holdS = std::max(s.holdS, p.dofSettleMs / 1000.0);
-    return;
+    return Release(s, dt, p);
   }
-  if (s.holdS > 0) {
-    s.holdS -= dt;
-    if (s.holdS > 0) return;
-  }
+  if (s.holdS > 0 && (s.holdS -= dt) > 0) return FadeOut(s, dt);
   s.gain = std::min(1.0, s.gain + dt / (p.dofFadeInMs / 1000.0));
   if (s.gain > 0) s.framesBlur++;
 }
@@ -327,6 +338,67 @@ inline Shape ShapeOf(double loss, double red, double strength, int mode) {
 }
 
 // ---------------------------------------------------------------------------
+// The centre of the G vision field (render thread, once per frame, one state for all views)
+// ---------------------------------------------------------------------------
+// The head's straight ahead, the mean of the two eyes' axes, as tangents (x right, y up) in each eye's own frame: not
+// 0,0 where the headset's displays are canted. viewInv: DCS's gViewInv of views 0 and 1 (rows right, up, forward,
+// position) as its constant buffer holds them (column-major). False: these are not two eyes of one head.
+inline bool HeadForward(const float viewInv[2][16], float out[2][2]) {
+  double axis[2][3][3];
+  for (int e = 0; e < 2; ++e)
+    for (int r = 0; r < 3; ++r) {
+      double len = 0;
+      for (int c = 0; c < 3; ++c) axis[e][r][c] = viewInv[e][c * 4 + r], len += axis[e][r][c] * axis[e][r][c];
+      if (!(std::fabs(len - 1) < 0.02)) return false;
+    }
+  double head[3];
+  for (int c = 0; c < 3; ++c) head[c] = axis[0][2][c] + axis[1][2][c];
+  float t[2][2];
+  for (int e = 0; e < 2; ++e) {
+    double d[3] = {};
+    for (int r = 0; r < 3; ++r)
+      for (int c = 0; c < 3; ++c) d[r] += axis[e][r][c] * head[c];
+    if (!(d[2] > 1.8)) return false;  // 2 for parallel eyes; under 1.8 each is canted over 18 deg
+    for (int i = 0; i < 2; ++i) t[e][i] = static_cast<float>(d[i] / d[2]);
+  }
+  memcpy(out, t, sizeof(t));
+  return true;
+}
+// The direction a share w of the way from a to b (tangents). Both eyes' views get the same direction in the world:
+// the mean of unit vectors does not depend on the frame they are given in.
+inline void BlendDirection(const float a[2], const float b[2], double w, float out[2]) {
+  const double wa = (1 - w) / std::sqrt(1.0 + a[0] * a[0] + a[1] * a[1]);
+  const double wb = w / std::sqrt(1.0 + b[0] * b[0] + b[1] * b[1]);
+  for (int i = 0; i < 2; ++i) out[i] = static_cast<float>((wa * a[i] + wb * b[i]) / (wa + wb));
+}
+struct GazeCentre {
+  float at[4][2] = {};    // per view: the centre to draw with
+  float gaze[4][2] = {};  // the last valid gaze
+  bool begun = false;     // the first step starts at its aim
+  bool onGaze = false;    // aims at the gaze, else straight ahead
+  double lostS = 0;       // s without a gaze
+  double way = 1;         // 0..1: glided from `from` to the aim
+  float from[4][2] = {};
+};
+constexpr double kGazeHoldS = 0.3;   // a blink
+constexpr double kGazeGlideS = 0.5;
+// Holds the last gaze through a blink, then glides straight ahead; glides back to the gaze when there is one again.
+inline void StepGazeCentre(GazeCentre& s, bool gazeValid, const float gaze[4][2], const float forward[2][2], double dt) {
+  dt = std::clamp(dt, 0.0, 0.25);
+  s.lostS = gazeValid ? 0 : s.lostS + dt;
+  if (gazeValid) memcpy(s.gaze, gaze, sizeof(s.gaze));
+  const bool onGaze = gazeValid || (s.onGaze && s.lostS < kGazeHoldS);
+  if (onGaze != s.onGaze) {
+    s.onGaze = onGaze, s.way = s.begun ? 0 : 1;
+    memcpy(s.from, s.at, sizeof(s.from));
+  }
+  s.begun = true;
+  s.way = std::min(1.0, s.way + dt / kGazeGlideS);
+  const double w = SmoothStep(0, 1, s.way);
+  for (int v = 0; v < 4; ++v) BlendDirection(s.from[v], onGaze ? s.gaze[v] : forward[v & 1], w, s.at[v]);
+}
+
+// ---------------------------------------------------------------------------
 // The per-view constant buffer (HLSL cbQvFx, 8 float4) and the state layout
 // ---------------------------------------------------------------------------
 struct FxCb {
@@ -337,7 +409,7 @@ struct FxCb {
   float halfW, halfH, tilesX, tilesY;
   float tunnel, edge, outside, global;
   float desatC, colorEdge, desatP, red;
-  float projOff, depthOk, gvX, gvY;    // gvX/Y: the tunnel centre (gaze, or 0,0 straight ahead)
+  float projOff, depthOk, gvX, gvY;    // gvX/Y: the tunnel centre
 };
 static_assert(sizeof(FxCb) == 128, "FxCb layout");
 // In the colour pass's state buffer (color_pass.h): DCS's adapted luminance copied at view 0 (for the pupil), and per
@@ -346,7 +418,8 @@ constexpr unsigned kStFxLum = 48;
 // Our tone-map PS slots (R50 uses b12, t17-t21, s15; R42 b13, t16): fxCb at b11, prep / depth / tiles at t22-t24.
 constexpr unsigned kPsFxCbSlot = 11, kPsFxSrvSlot = 22;
 constexpr unsigned kStFxProj = 512;  // after R50's glare stamp / sizes (64..87) and gProj copies (256..511)
-constexpr unsigned kStFxBytes = kStFxProj + 4 * 64;
+constexpr unsigned kStFxEyes = kStFxProj + 4 * 64;  // gViewInv (byte 192 of b7) of views 0 and 1, for HeadForward
+constexpr unsigned kStFxBytes = kStFxEyes + 2 * 64;
 constexpr unsigned kTile = 16;  // full-resolution pixels per tile (prep groups of 8 x 8 half-resolution texels)
 
 // ---------------------------------------------------------------------------

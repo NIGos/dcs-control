@@ -97,6 +97,11 @@ inline std::atomic<uint64_t> g_glareTexFailed{0};  // C3: the first-use textures
 inline std::atomic<bool> g_rbFresh{false};
 inline std::atomic<float> g_rbFxLum{0};  // R51: DCS's adapted luminance copied at view 0 (pupil estimate)
 inline std::atomic<bool> g_rbWant{false};
+// The head's straight ahead per eye (vrfx::HeadForward; render thread). 0,0, each eye's own axis, until DCS's eye poses
+// were read back; the angle between the eyes does not change in flight.
+inline float g_headForward[2][2] = {};
+// The state buffer holds view 0's pose of this frame beside view 1's of the frame before (render thread).
+inline bool g_eyesSplit = true;
 
 // ---------------------------------------------------------------------------
 // Render thread
@@ -164,6 +169,7 @@ struct Rt {
   uint32_t qFrame = 0;
   // state readback
   int rbSlot = 0, rbPending = -1, rbAge = 0;
+  bool rbEyes = false;  // the pending copy holds both eyes' poses of one frame
   // verify probe (dev)
   int verifyLeft = 0;
 };

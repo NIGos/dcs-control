@@ -179,10 +179,28 @@ void MathChecks() {
         Check(c.BeginFrame(t += 22 * Ms, eyes, 2, gaze, true, s) == TemporalReset::Scene && c.BeginFrame(t += 22 * Ms, eyes, 2, gaze, true, s) == TemporalReset::None,
               "reset: a scene cut from the export, once");
         eyes[0].pose = eyes[1].pose = Yaw(12.f);
-        Check(c.BeginFrame(t += 22 * Ms, eyes, 2, gaze, true, s) == TemporalReset::Turn, "reset: a 12-degree turn in one frame");
+        Check(c.BeginFrame(t += 22 * Ms, eyes, 2, gaze, true, s) == TemporalReset::Turn, "reset: a 12-degree turn in one 22 ms frame");
         eyes[0].pose = eyes[1].pose = Yaw(16.f);
         Check(c.BeginFrame(t += 22 * Ms, eyes, 2, gaze, true, s) == TemporalReset::None, "reset: none for a 4-degree turn");
         Check(c.BeginFrame(t += 22 * Ms, eyes, 2, gaze, false, s) == TemporalReset::Inactive && c.BeginFrame(t += 22 * Ms, eyes, 2, gaze, true, s) == TemporalReset::First, "reset: after an inactive frame it starts over");
+        {
+            // The turn is judged by its speed: the same at 30, 45 and 90 rendered frames per second.
+            bool followed = true, jumped = true;
+            for (const int fps : {30, 45, 90}) {
+                TemporalController r;
+                TemporalEye e[2] = {eyes[0], eyes[1]};
+                int64_t at = 1'000'000'000;
+                float yaw = 0.f;
+                const auto turn = [&](float degPerS) {
+                    e[0].pose = e[1].pose = Yaw(yaw += degPerS / fps);
+                    return r.BeginFrame(at += 1'000'000'000 / fps, e, 1, gaze, true, s);
+                };
+                turn(0.f);
+                followed &= turn(400.f) == TemporalReset::None;
+                jumped &= turn(700.f) == TemporalReset::Turn;
+            }
+            Check(followed && jumped, "reset: at 30, 45 and 90 FPS a 400 deg/s turn keeps the history, 700 deg/s starts over");
+        }
         const auto& st = c.Stats();
         Check(st.gap == 1 && st.saccade == 1 && st.size == 1 && st.turn == 1 && st.other == 2, "statistics count each reason");
         {
