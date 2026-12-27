@@ -99,7 +99,7 @@ the amendment has a date and a commit.
 
 | File | What it is |
 |---|---|
-| `backup.ps1` | Saves the pilot's state (profile, Saved Games files, installed app, Pimax) before a round. |
+| `backup.ps1` | Saves the pilot's state (profile, Saved Games files, installed app, Pimax) before a round, without caches, old logs and downloads. |
 | `prep.ps1` | Headset awake / screen-saver / tracking preparation before each flight. |
 | `finish.ps1` | Restores everything `backup.ps1` saved and releases the quiet lock. |
 | `deploy-hashes.ps1` | Hashes deployed and Saved Games files; called by `backup.ps1` and `finish.ps1`. |
