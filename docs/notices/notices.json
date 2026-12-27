@@ -1,13 +1,37 @@
 {
-  "issued": "2026-12-23T23:02:11Z",
+  "issued": "2026-12-27T00:53:22Z",
   "schema": 1,
   "notices": [
+    {
+      "id": "holidays-head-turn-082",
+      "severity": "info",
+      "title": "Happy holidays, pilots! Try Fast head-turn compensation",
+      "body": "Thank you for flying with DCS Control this year. If you see black edges when you turn your head quickly, turn on Fast head-turn compensation under Picture: it makes them much less visible. Fly for a few minutes and tell me how it looks in your headset. Clear skies, and see you in 2027.",
+      "link": "https://github.com/NIGos/dcs-control/issues",
+      "end": "2027-01-07T00:00:00Z",
+      "filters": {
+        "app": {
+          "min": "0.8.2"
+        },
+        "routes": [
+          "pimax",
+          "steamvr",
+          "virtualdesktop",
+          "metalink"
+        ]
+      }
+    },
     {
       "id": "holidays-2026",
       "severity": "info",
       "title": "Happy holidays, pilots!",
       "body": "Thank you for flying with DCS Control, testing it and sending reports this year. Clear skies and soft landings, see you in 2027.",
-      "end": "2027-01-07T00:00:00Z"
+      "end": "2027-01-07T00:00:00Z",
+      "filters": {
+        "app": {
+          "max": "0.8.1"
+        }
+      }
     },
     {
       "id": "launch-after-update-076",
@@ -59,7 +83,7 @@
     {
       "app": {
         "min": "0.8.0",
-        "max": "0.8.1"
+        "max": "0.8.2"
       },
       "builds": [
         "2.9.34.31370"

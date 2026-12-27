@@ -6,13 +6,13 @@ City lights and stars that look right with Quad Views, better DLSS 5 colors, and
 
 - **Light fixes:** city lights, stars and sun glare now match inside and outside the Quad Views focus area. This was a DCS bug.
   On by default, under Color and vision. With Pimax's own Quad Views, a small difference in the stars remains.
-- **Compare:** see city lights and stars with and without the fix, with a slider.
+- **Compare** for city lights and stars: drag the slider to see the picture with and without the fix.
 - **SteamVR headsets:** Quad Views, frame generation and DLSS 5 for Bigscreen Beyond, Valve Index, HTC Vive, PlayStation VR2
   and others. **Experimental.**
-- **Meta Quest (Link):** the same features with the Link cable or Air Link. **Experimental.**
+- **Meta Quest (Link):** the same features for a Quest with the Link cable or Air Link, a Rift or a Rift S. **Experimental.**
 - **DLSS 5 model:** with version 310.9, choose between **Original** and **Faster**, the default, which needs less GPU time.
 - **Low-memory frame generation:** saves up to about 2 GB of video memory for a little more GPU time. Under Flight helpers.
-- **Unload the menu hangar:** frees DCS's VR menu hangar while you fly and brings it back afterwards. Under Flight helpers.
+- **Unload the menu hangar:** removes the VR menu hangar from memory while you fly and brings it back afterwards. Under Flight helpers.
 - **Fast head-turn compensation:** fewer black edges when you turn your head quickly. Under Picture.
 - **Move focus with head angle:** the fixed focus area shifts as you turn or tilt your head. For Meta Quest and SteamVR
   headsets, under Quad Views, Advanced (GitHub #84).
@@ -27,11 +27,11 @@ City lights and stars that look right with Quad Views, better DLSS 5 colors, and
 - The app tells you when the focus area is very large or when the eye tracker sends no data.
 - **Pimax through SteamVR** uses Sboys 1.3.1, with fewer black screens and crashes. To update, press **Download and verify**,
   then **Install driver** in the Sboys tool.
-- Multi-threaded shadows and G-buffer use up to 1 GB less video memory on AMD graphics cards (GitHub #92).
+- **Multi-threaded shadows** and **Multi-threaded G-buffer** use up to 1 GB less video memory on AMD graphics cards (GitHub #92).
 - Quad Views uses about 40 MB less video memory.
 - **Leave out empty terrain items** now works only on the ground and in a hover, where it helps.
-- After a DCS update they do not support yet, Depth boost and Color mode switch off and tell you.
-- In-flight keys are shown as they are on your own keyboard.
+- If a DCS update does not work with **Depth boost** or **Color mode** yet, they switch off and the app tells you.
+- In-flight keys are shown with the names on your own keyboard.
 - Diagnostic packages contain more details about stalls and startup problems.
 
 ## Fixed
@@ -42,19 +42,19 @@ City lights and stars that look right with Quad Views, better DLSS 5 colors, and
 - Crew menus, such as George's in the AH-64D, appearing twice with Pimax native Quad Views.
 - Broken cockpit edges in the right eye with Pimax native Quad Views.
 - Blocky edges around the AH-64D's monocle in head turns.
-- Helmet symbols that point at the nose, the weapon or a target trembling in head turns.
-- The world lagging or running ahead of your head for some seconds after a hitch.
+- Helmet symbols shaking in head turns, such as the ones that mark the nose, the weapon or a target.
+- The view lagging behind or running ahead of your head for a few seconds after a stutter.
 - A one-second pause whenever a kneeboard or another overlay opened.
 - **Smoothness buffer** turning off while a kneeboard was open.
 - Uneven rhythm at fixed 2× and 3× after a missed frame on SteamVR and Virtual Desktop.
 - Missing frames at fixed 2× when the graphics card was at its limit.
-- A soft right eye when its image is larger than the left one.
+- A blurred right eye when its image is larger than the left one.
 - Freezes, black frames and lost picture improvements after changing a setting in flight.
 - NVIDIA frame generation switching to FidelityFX on RTX 20 cards.
 
 **DLSS 5:**
 
-- Pale, greenish skies and white HUD symbols. Bright colors now keep their hue.
+- Blue skies turning pale green and green HUD symbols turning white.
 - An unsteady picture at dusk and at night.
 - F8 and Alt+Shift+F8 opening a window that took the mouse and keyboard away from DCS.
 - DLSS 5 pausing while the SteamVR dashboard or a headset menu was open.
@@ -72,7 +72,7 @@ City lights and stars that look right with Quad Views, better DLSS 5 colors, and
 - **Far depth** dropping out in fast head turns with frame generation.
 - **Fix canopy and aircraft trails** switching on and off at dusk.
 - **Cull hidden distant trees** switching on and off on slower graphics cards.
-- Light glare and night blur doing nothing at very high resolutions.
+- **Light glare** and **Night softness** doing nothing at very high resolutions.
 - **Sharp HUD** missing or cut off after you centered the view.
 - **G vision** going on while DCS was paused.
 - **Enhanced** colors staying too dark for some seconds after a mission restart.
@@ -83,7 +83,7 @@ City lights and stars that look right with Quad Views, better DLSS 5 colors, and
 - Freezes with Turbo mode, during startup before the headset was tracked, and when the headset software stopped answering.
 - A frozen picture or a crash when video memory ran out for a moment.
 - Crashes and a lost picture with some overlays, recorders and mods.
-- **Foveated Super Resolution** and foveated frame generation holding on to video memory.
+- **Foveated Super Resolution** and **Foveated frame generation** holding on to video memory.
 
 **App and setup:**
 
@@ -92,15 +92,15 @@ City lights and stars that look right with Quad Views, better DLSS 5 colors, and
 - In-flight keys not working with AltGr or with another window in front of DCS.
 - A blank window until the app was opened again.
 - Wrong **Live** tags, and waiting changes missing from the list in flight.
-- Pupil shift, Depth boost and 3D audio staying off when you turned them back on in the app.
+- **Pupil shift**, **Depth boost** and **3D headphone audio** staying off when you turned them back on in the app.
 - **Last flight** leaving out time in Native, assuming 90 Hz for every headset and missing some crashes.
 - Your profile replaced by the default settings after updating from 0.5.8 or a version before 0.5.0.
 - Focus settings replaced with another headset's by Guided setup or **Read settings from this PC**.
-- **Go back** failing after an interrupted setup.
+- **Go back to the previous version** failing after an interrupted setup.
 - **Back to stock DCS** leaving a DCS setting or your own `dxgi.dll` (ReShade) behind.
-- Presets with a setting under To fix that could not be opened again.
+- Presets that could not be opened again when a setting was listed under **To fix**.
 - The Steam edition starting without your profile when DCS was chosen through a link to its folder.
-- Wrong information on Home, Checks and VR add-ons in some cases, for example with Finnish, Thai or Arabic Windows (GitHub #90).
+- Wrong information on Home, Checks and VR add-ons with some Windows languages, such as Finnish, Thai and Arabic (GitHub #90).
 
 # 0.8.1 preview
 

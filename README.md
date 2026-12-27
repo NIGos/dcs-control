@@ -16,7 +16,7 @@
 Yes. Choose **Optimizations only**: Engine Optimizations, CPU Boost, DLSS improvements and 3D headphone audio all work on a monitor.
 
 **In multiplayer?**
-Many pilots report that it passes the server's Integrity Check. It is built and tested in single player and every server sets its own rules, so online use is at your own risk. [What it adds to DCS](docs/USER_GUIDE.md#multiplayer-and-integrity-check).
+Many pilots report that it passes the server's Integrity Check. I build and test it in single player, and each server sets its own rules, so you use it online at your own risk. [What it adds to DCS](docs/USER_GUIDE.md#multiplayer-and-integrity-check).
 
 **With my headset?**
 Engine Optimizations work with every headset. The VR features are made for these:
@@ -24,11 +24,11 @@ Engine Optimizations work with every headset. The VR features are made for these
 | Your setup | Choose in the app | What you get in VR |
 | --- | --- | --- |
 | **Pimax** with Pimax Play | Pimax headset | Quad Views that follow your eyes, frame generation, DLSS 5 |
-| **Pimax** with SteamVR and the Sboys driver | Pimax through SteamVR | The same |
+| **Pimax** with SteamVR and the Sboys driver | Pimax through SteamVR | Quad Views that follow your eyes, frame generation, DLSS 5 |
 | **Quest 3** with Virtual Desktop | Meta Quest 3 | Quad Views fixed in the center, frame generation, DLSS 5 |
 | **Quest Pro** with Virtual Desktop | Meta Quest Pro | Quad Views that follow your eyes, frame generation, DLSS 5 |
-| **Bigscreen Beyond**, Index, Vive, PS VR2, Reverb G2 with the Oasis driver, and others with SteamVR | SteamVR headset | Quad Views fixed in the center, or following your eyes if your headset has eye tracking, frame generation, DLSS 5. **Experimental** |
-| **Quest 2, 3, 3S, Pro** or **Rift** with Link cable or Air Link | Meta Quest (Link) | Quad Views fixed in the center, frame generation, DLSS 5. **Experimental** |
+| **Bigscreen Beyond**, Index, Vive, PS VR2, Reverb G2 with the Oasis driver, and others with SteamVR | SteamVR headset | Quad Views fixed in the center, or following your eyes if your headset shares its eye tracking, frame generation, DLSS 5. **Experimental** |
+| **Quest 2, 3, 3S, Pro** or **Rift, Rift S** with the Link cable or Air Link | Meta Quest (Link) | Quad Views fixed in the center, frame generation, DLSS 5. **Experimental** |
 | **Pico 4** | Optimizations only, or [the Quest 3 setting](docs/USER_GUIDE.md#pico-4) | No setting of its own yet |
 | **Varjo**, Windows Mixed Reality without SteamVR, and any other headset | Optimizations only | Your own VR setup stays as it is |
 
@@ -46,20 +46,20 @@ About **20–45% more frames per second** when the processor is the limit, and l
 | --- | --- |
 | **The CPU, heavy scene**: busy airfield, many units | About **35–45% more frames per second** ([tests, at reduced resolution](docs/MEASUREMENTS.md#r12-stock-vs-all)) |
 | **The CPU, lighter scene**: one aircraft parked on the ramp | About **20% more frames per second** ([tests](docs/MEASUREMENTS.md#q46)) |
-| **The graphics card** | Little or no change from the CPU savings. The parts for the graphics card save up to about 1 ms per frame each, depending on the view. |
+| **The graphics card** | Little or no gain from the processor savings. Some optimizations for the graphics card save up to about 1 ms per frame each, depending on the view. |
 | **The headset’s refresh rate**, already reached | The same frame rate with more room, so fewer late frames |
-| **AMD Radeon** | A smaller gain expected than on NVIDIA, because the multi-threaded parts run without driver support |
+| **AMD Radeon** | Expect a smaller gain than on NVIDIA from Multi-threaded shadows and Multi-threaded G-buffer |
 
-To see your own gain, turn on Engine Optimizations, look at one view and press **Alt+Shift+F11**: it switches them off and on. The gains of single parts overlap, so don't add them together.
+To see your own gain, turn on Engine Optimizations, hold one view and press **Alt+Shift+F11** to switch them off and on. The individual gains overlap, so don't add them together.
 
 ## Install and first flight
 
 1. Download `DcsControl-0.8.2-preview-Setup.exe` from the [Releases page](https://github.com/NIGos/dcs-control/releases) and open it. It adds the Microsoft components it needs if they are missing.
-2. **Monitor, or another headset?** Choose **Optimizations only** in the top bar. **Pimax, Quest or a SteamVR headset?** Choose your headset and start its software.
+2. Choose your headset in the top bar and start its software. For a monitor, or a headset that isn't listed, choose **Optimizations only**.
 3. Turn on **Engine Optimizations** on Home, then try the other features one at a time.
 4. Press **Launch DCS**. With the Steam edition, keep Steam running.
 
-Installing changes nothing in DCS; that happens when you press Launch DCS. Engine Optimizations, DLSS improvements and 3D headphone audio then stay on however you start DCS. The VR features and CPU Boost need the app to start it.
+Installing changes nothing in DCS. The app writes its changes when you press **Launch DCS** or **Apply only**. Engine Optimizations, DLSS improvements and 3D headphone audio then stay on however you start DCS. For the VR features, CPU Boost and Flight helpers, start DCS with **Launch DCS**.
 
 Prefer a portable copy? Unzip `DcsControl-0.8.2-preview-win-x64.zip` and keep the `files` folder next to `DcsControl.exe`. [More about installing](docs/USER_GUIDE.md#install).
 
@@ -69,19 +69,19 @@ Prefer a portable copy? Unzip `DcsControl-0.8.2-preview-win-x64.zip` and keep th
 
 - **Engine Optimizations** take work off the processor and the graphics card: terrain, trees, objects, shadows and shaders.
 - **CPU Boost** gives DCS priority and the best cores while it runs.
-- **DLSS improvements** leave fewer trails behind canopy frames, aircraft and lights when DCS uses DLSS, mostly at dusk and at night.
+- **DLSS improvements** reduce the trails behind canopy frames, aircraft and lights, most of all at dusk and at night. They work with DLSS or DLAA turned on in DCS.
 - **3D headphone audio** lets you hear where a sound comes from.
 - **Flight helpers** free video memory before the flight, and use less of it while you fly.
 
 **For Pimax, Meta Quest and SteamVR headsets**
 
-- **Quad Views** draws a sharp focus area and a lighter periphery, which saves graphics card time. With a Pimax, keep Quad Views on in Pimax Play: the app uses the focus area you set there.
+- **Quad Views** keeps the area you look at sharp and draws less detail around it, which saves graphics card time. With a Pimax, leave Quad Views on in Pimax Play: the app uses the focus area you set there.
 - **Frame generation** on Auto steps in only while DCS can't keep up with the headset. **Sharp HUD** keeps the symbols clean.
 - **Fast head-turn compensation** reduces the black edges you see when you turn your head quickly.
-- **DLSS 5** adds NVIDIA's neural rendering to the focus area.
+- **DLSS 5** gives light and materials a more natural look in the focus area.
 - **Light fixes** correct city lights, stars and sun glare, which DCS draws differently inside and outside the focus area.
 - **Color, night vision, glare and depth** options make the picture more natural.
-- **The headset panel** shows frame rate, frame generation, DLSS 5 and video memory while you fly.
+- **Headset panel** shows your frame rate and the active features while you fly, and video memory if you like.
 
 You can change settings while DCS runs, see how the last flight went, and keep presets for each kind of flight.
 
@@ -98,7 +98,7 @@ You can change settings while DCS runs, see how the last flight went, and keep p
 ## Common questions
 
 **Which card do I need for DLSS 5?**
-An RTX 50 card runs NVIDIA's own `nvngx_dlssnr.dll`, version 310.8 or 310.9. RTX 20, 30 and 40 cards need a copy changed by an unofficial community patch, at your own risk. You bring the file: it is not included, and we can't point you to one. Quad Views and frame generation work without it.
+An RTX 50 card runs NVIDIA's own `nvngx_dlssnr.dll`, version 310.8 or 310.9. RTX 20, 30 and 40 cards need a copy changed by an unofficial community patch, at your own risk. You need your own copy of the file: I can't include it or tell you where to get it. Quad Views and frame generation work without it.
 
 **Does it work on AMD Radeon?**
 Yes. Choose **FidelityFX** for frame generation. DLSS features need an RTX card.
@@ -110,13 +110,13 @@ The setup is digitally signed, but Windows can still warn you about a version it
 Close DCS and press **Back to stock DCS**. It puts back the files and settings the app changed and removes what it added. Do this before you update or repair DCS, and before you uninstall the app.
 
 **Why do I get 45 FPS at 90 Hz?**
-With 2× frame generation DCS renders 45 frames and the app makes the other 45. Generated frames add some latency, more in 3× than in 2×.
+With 2× frame generation, DCS draws 45 frames and the app adds the other 45. Generated frames add some latency, more at 3× than at 2×.
 
 **My frame rate didn't change. Why?**
-Your graphics card or the headset's refresh rate is probably the limit: the app mostly saves processor time. Press **Alt+Shift+F11** with one view in sight to compare.
+The app mostly saves processor time, so your graphics card or the headset's refresh rate is probably the limit. Hold one view and press **Alt+Shift+F11** to compare.
 
 **Can I keep my own Quad Views or VectorXR?**
-Yes. With **Optimizations only**, your whole VR setup stays as it is. With any other headset setting, set **Quad Views** to **Off** to use the Quad-Views-Foveated you installed yourself, and turn on **Keep VectorXR head rotation** for VectorXR's Pivot. [Quad Views](docs/USER_GUIDE.md#quad-views) and [VectorXR](docs/USER_GUIDE.md#vectorxr-head-rotation) in the guide.
+Yes. With **Optimizations only**, your whole VR setup stays as it is. With any other headset setting, set **Quad Views** to **Off** to use the Quad-Views-Foveated you installed yourself; DLSS 5 and Foveated Super Resolution don't work with it. For VectorXR's Pivot, turn on **Keep VectorXR head rotation**. [Quad Views](docs/USER_GUIDE.md#quad-views) and [VectorXR](docs/USER_GUIDE.md#vectorxr-head-rotation) in the guide.
 
 **Can I keep Process Lasso, ReShade or OpenKneeboard?**
 Yes. CPU Boost does a similar job to Process Lasso: let only one of them manage DCS. For ReShade with DLSS 5, choose **Keep it working** when the app asks. The [VR add-ons page](docs/USER_GUIDE.md#vr-add-ons) can turn an add-on off for DCS only.
@@ -125,13 +125,13 @@ Yes. CPU Boost does a similar job to Process Lasso: let only one of them manage 
 No, only in VR. NVIDIA DLSS Frame Generation is not part of the app.
 
 **How do I see if frame generation is working?**
-Press **Alt+Shift+F12** in flight: the headset panel shows the frames DCS renders and the ones the headset gets.
+Press **Alt+Shift+F12** in flight: the headset panel shows how many frames DCS draws and how many reach the headset.
 
 More answers: [Troubleshooting and FAQ](docs/USER_GUIDE.md#troubleshooting-and-faq).
 
 ## What's new
 
-**New in 0.8.2:** city lights, stars and sun glare look the same across the whole Quad Views picture, DLSS 5 keeps bright colors right, and SteamVR headsets and Meta Quest (Link) get the VR features. Frame generation can use up to about 2 GB less video memory, Engine Optimizations far less on AMD graphics cards, and the manual opens inside the app.
+**New in 0.8.2:** city lights, stars and sun glare look right across the whole Quad Views picture, and DLSS 5 keeps blue skies blue and HUD symbols green. SteamVR headsets and Meta Quest (Link) get the VR features. **Fast head-turn compensation** reduces the black edges in quick head turns, **Low-memory frame generation** saves up to about 2 GB of video memory, and the setup is digitally signed.
 
 **0.8.1** put the video tour on the Help page.
 
@@ -141,9 +141,7 @@ More answers: [Troubleshooting and FAQ](docs/USER_GUIDE.md#troubleshooting-and-f
 
 ## Support
 
-DCS Control is an early beta, tested mostly in single player with an NVIDIA RTX card and a Pimax headset, and built with an AI coding assistant. Found a problem or have an idea? Open an [issue](https://github.com/NIGos/dcs-control/issues/new/choose) and add the diagnostic package from the app's Help page.
-
-If it saves you some frames and you'd like to buy me a coffee: [ko-fi.com/nigos](https://ko-fi.com/nigos). Thank you!
+DCS Control is an early beta. I test it mostly in single player with an NVIDIA RTX card and a Pimax headset, and build it with an AI coding assistant. Found a problem or have an idea? Open an [issue](https://github.com/NIGos/dcs-control/issues/new/choose) and add the diagnostic package from the app's Help page.
 
 ## Credits and licences
 

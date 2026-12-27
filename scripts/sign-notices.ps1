@@ -65,7 +65,7 @@ foreach ($n in @($feed['notices'])) {
     if ($null -ne $filters) {
         if ($filters.Contains('app')) { Test-Range $filters['app'] $appVersion "$where app" }
         if ($filters.Contains('dcs')) { Test-Range $filters['dcs'] $dcsVersion "$where dcs" }
-        foreach ($route in @($filters['routes'])) { if ($null -ne $route -and $route -notin 'pimax', 'steamvr', 'virtualdesktop', 'desktop') { $errors.Add("${where}: unknown route '$route' (pimax, steamvr, virtualdesktop, desktop).") } }
+        foreach ($route in @($filters['routes'])) { if ($null -ne $route -and $route -notin 'pimax', 'steamvr', 'virtualdesktop', 'metalink', 'desktop') { $errors.Add("${where}: unknown route '$route' (pimax, steamvr, virtualdesktop, metalink, desktop).") } }
         foreach ($feature in @($filters['features'])) { if ($null -ne $feature -and $feature -cnotin 'engine', 'cpuOpt', 'frameGeneration', 'dlss5', 'quadViews', 'depthBoost', 'pupilShift', 'audio', 'cpuBoost') { $errors.Add("${where}: unknown feature '$feature'.") } }
     }
 }
