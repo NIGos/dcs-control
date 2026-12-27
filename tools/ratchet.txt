@@ -82,7 +82,7 @@ size	native/ofxr/source/tests/vertical_fov_tests.cpp	2424	whole upstream file wi
 size	native/pupil_shift/pupil_shift_harness.cpp	3385
 size	native/pupil_shift/pupil_shift_layer.cpp	2706
 size	native/pupil_shift/pupil_shift_tests.cpp	1821
-size	native/quadviews/source/openxr-api-layer/layer.cpp	6461	whole upstream file with our changes, or its tests: kept in one piece so that a new upstream version merges (docs/DEVELOPING.md, the three patched layers); Fast head-turn compensation: its calls, the parts are files of their own
+size	native/quadviews/source/openxr-api-layer/layer.cpp	6567	Keep the upstream layer intact for merges. The 15 new lines wire the setting, view sizing and projection to the matching logic in dcsvr_stereo.h.
 size	src/DcsVr.App/ui/smoke.js	1554
 size	tests/depthwarp/depthwarp_test.cpp	3472
 size	tools/check_levers_doc.py	1507
