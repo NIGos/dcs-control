@@ -32,7 +32,11 @@ public sealed record BoostPlan(
     long? FreeVramBytes = null,
     MonitorPlan? Monitor = null,
     string? SmallWindow = null,
-    IReadOnlyList<string>? TobiiServices = null);
+    IReadOnlyList<string>? TobiiServices = null)
+{
+    /// <summary>The priority DCS gets on this CPU (<see cref="BoostPlanner.DcsPriority"/>).</summary>
+    public BoostPriority DcsPriority { get; init; }
+}
 
 public static partial class BoostPlanner
 {

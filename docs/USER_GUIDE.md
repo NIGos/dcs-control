@@ -314,7 +314,7 @@ Each part looks for the DCS code it needs and stays off when it does not find it
 
 DCS goes first while you fly. Off by default, and undone when DCS exits.
 
-- **DCS priority**: Above normal (default), Normal or High. High can leave too little processor time for sound, input and headset services.
+- **DCS priority**: Above normal (default), Normal or High. High can leave too little processor time for sound, input and headset services. On a processor without Hyper-Threading, or with it turned off, Above normal leaves DCS at normal priority, which runs smoother there.
 - **Move Pimax services** keeps them off the main DCS cores.
 - **Move background apps** runs the programs in your list, such as browsers or OneDrive, on slower cores at lower priority. It also moves Razer programs and SimHaptic off the cores DCS renders on, with their priority unchanged, where the processor has enough other cores.
 - **Administrator rights** lets it move system services too, and SimHaptic when it runs as administrator. Windows asks at launch. DCS still runs under your user account. Turn it on only on a PC whose programs you trust: any program of your Windows account could change the helper it starts.

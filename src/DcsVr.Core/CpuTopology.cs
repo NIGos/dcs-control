@@ -43,6 +43,10 @@ public sealed partial record CpuTopology(
     /// its render and IO cores (<see cref="ApartCores"/>). Empty: those programs stay where Windows puts them.</summary>
     public IReadOnlyList<int> OtherProgramCores { get; init; } = [];
 
+    /// <summary>Each of DCS's render cores (every core without a ranking) runs one thread at a time: Hyper-Threading is
+    /// off or the CPU has none. False when not known.</summary>
+    public bool OneThreadPerRenderCore { get; init; }
+
     /// <summary>Fewer physical cores than this are never given to <see cref="BoostPlanner.OtherPrograms"/>: DCS's own
     /// workers run on the common cores too, and haptics have to keep up.</summary>
     internal const int MinimumOtherCores = 3;
@@ -69,7 +73,17 @@ public sealed partial record CpuTopology(
         }
         catch (Exception e) when (e is DllNotFoundException or EntryPointNotFoundException or OutOfMemoryException) { }
         var limited = LimitToSystem(topology, system.Groups, system.Mask, Environment.ProcessorCount);
-        return limited with { OtherProgramCores = ApartCores(limited, sets.Where(s => s.Group == 0).DistinctBy(s => s.LogicalProcessor).ToDictionary(s => s.LogicalProcessor, s => s.Core)) };
+        var physicalCore = sets.Where(s => s.Group == 0).DistinctBy(s => s.LogicalProcessor).ToDictionary(s => s.LogicalProcessor, s => s.Core);
+        return limited with { OtherProgramCores = ApartCores(limited, physicalCore), OneThreadPerRenderCore = OneThreadPerCore(limited.RenderCores, physicalCore) };
+    }
+
+    /// <summary>No physical core of <paramref name="cpus"/> (of every CPU when empty) has a second logical CPU. False when a
+    /// CPU is not in <paramref name="physicalCore"/>. Pure.</summary>
+    internal static bool OneThreadPerCore(IReadOnlyList<int> cpus, IReadOnlyDictionary<int, int> physicalCore)
+    {
+        if (physicalCore.Count == 0 || !cpus.All(physicalCore.ContainsKey)) return false;
+        var threads = physicalCore.Values.CountBy(core => core).ToDictionary();
+        return (cpus.Count > 0 ? cpus : [.. physicalCore.Keys]).All(cpu => threads[physicalCore[cpu]] == 1);
     }
 
     /// <summary>DCS's common cores, when DCS named them and they really are apart from its render and IO cores: no CPU of

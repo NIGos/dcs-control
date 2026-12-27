@@ -54,6 +54,24 @@ static class BoostTests
             Require(CpuTopology.ParseDcsLog("logical cores with performance class 0: {0, 1, 2, 3}\nrender cores: {0, 1, 2, 3}\ncommon cores: {}") is null);
             Require(CpuTopology.ParseDcsLog("no cpu information here") is null);
         });
+        Test("DCS stays at normal priority where its render cores run one thread each", () =>
+        {
+            var paired = Enumerable.Range(0, 16).ToDictionary(cpu => cpu, cpu => cpu / 2);
+            var single = Enumerable.Range(0, 16).ToDictionary(cpu => cpu, cpu => cpu);
+            // An Intel CPU with Hyper-Threading: the efficiency cores have one thread, the render cores two.
+            var hybrid = Enumerable.Range(0, 24).ToDictionary(cpu => cpu, cpu => cpu < 16 ? cpu / 2 : cpu);
+            Require(!CpuTopology.OneThreadPerCore([4, 5], paired) && CpuTopology.OneThreadPerCore([4, 5, 0, 1], single));
+            Require(!CpuTopology.OneThreadPerCore([0, 1, 2, 3], hybrid) && !CpuTopology.OneThreadPerCore([], hybrid));
+            Require(!CpuTopology.OneThreadPerCore([], paired) && CpuTopology.OneThreadPerCore([], single), "without a ranking every core counts");
+            Require(!CpuTopology.OneThreadPerCore([], new Dictionary<int, int>()) && !CpuTopology.OneThreadPerCore([40], single), "unknown is not one thread");
+            var p = new VrProfile { CpuBoost = true };
+            var oneThread = boostTopo with { OneThreadPerRenderCore = true };
+            var plan = BoostPlanner.Compose(p, oneThread, BoostFixture());
+            Require(plan.DcsPriority == BoostPriority.Normal && plan.Processes[0].Action.StartsWith("Priority Normal") && plan.Notes.Any(n => n.Contains("one thread per core")));
+            var usual = BoostPlanner.Compose(p, boostTopo, BoostFixture());
+            Require(usual.DcsPriority == BoostPriority.AboveNormal && !usual.Notes.Any(n => n.Contains("one thread per core")));
+            Require(BoostPlanner.DcsPriority(p with { BoostDcsPriority = BoostPriority.High }, oneThread) == BoostPriority.High, "High is the pilot's own choice");
+        });
         Test("Topology Detect never throws and reports a logical count", () => { var t = CpuTopology.Detect(); Require(t is not null && t.LogicalCount > 0); });
         Test("Boost plan lists Pimax services, DCS and admin need, and excludes an ancestor background app", () =>
         {
