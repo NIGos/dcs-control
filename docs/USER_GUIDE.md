@@ -634,7 +634,7 @@ A preset is a named copy of all your settings: one for day flying, one for night
 
 ### VR add-ons
 
-Other programs that add to VR in every game, such as OpenKneeboard, OpenXR Toolkit, XRNeckSafer or motion compensation, and whether each works with your settings. **Off for DCS** turns one off only when DCS starts from DCS Control; other games keep it. It shows only for programs that allow this. An OpenXR frame generation (OFXR) of your own stays off for DCS, except with **Optimizations only**; use **Frame generation** under Picture instead. For VectorXR's head rotation, see [VectorXR head rotation](#vectorxr-head-rotation).
+Other programs that add to VR in every game, such as OpenKneeboard, OpenXR Toolkit, XRNeckSafer or motion compensation, and whether each works with your settings. **Off for DCS** turns one off only when DCS starts from DCS Control; other games keep it. It shows only for programs that allow this. OpenXR Toolkit does not work with Quad Views, so Home offers to turn it off for DCS when it finds both. An OpenXR frame generation (OFXR) of your own stays off for DCS, except with **Optimizations only**; use **Frame generation** under Picture instead. For VectorXR's head rotation, see [VectorXR head rotation](#vectorxr-head-rotation).
 
 ### Help
 
@@ -719,7 +719,7 @@ With DLSS 5 or Foveated Super Resolution the app adds files to DCS's `bin` folde
 
 ### Can I use Process Lasso with CPU Boost?
 
-Yes, but let only one of them manage DCS. CPU Boost keeps the cores you chose for DCS in Process Lasso. If Process Lasso also changes DCS's priority while you fly, turn that rule off or leave CPU Boost off.
+Yes, but let only one of them manage DCS. Home and Checks remind you when Process Lasso is running with CPU Boost on. CPU Boost keeps the cores you chose for DCS in Process Lasso. If Process Lasso also changes DCS's priority while you fly, turn that rule off or leave CPU Boost off.
 
 ### My frame rate stayed the same
 
@@ -850,7 +850,7 @@ The first flights on a PC take longest. Later flights use what was prepared befo
 
 1. Install VectorXR and set up Pivot for DCS in its app (a profile for `DCS.exe`, or its Default Profile).
 2. In VectorXR, keep **Frame Generation**, **Quadviews**, **Depth** and **Turbo** off for DCS. DCS Control does those jobs. To use VectorXR's **Quadviews** instead of the bundled one, leave it on there and set **Quad Views** to **Off** here: DCS Control turns on DCS's quad views option for it. Not with DLSS 5 or Foveated Super Resolution, which need normal stereo then.
-3. Turn on **Keep VectorXR head rotation**, or press **Turn on** in the note on Home (it appears when VectorXR's Pivot is on for DCS), and press **Check this PC**. Checks reads VectorXR's settings (it never changes them) and names any VectorXR module besides Pivot that is on for DCS.
+3. Turn on **Keep VectorXR head rotation**, or press **Turn on** in the note on Home (it appears when VectorXR's Pivot is on for DCS and XRNeckSafer is not), and press **Check this PC**. Checks reads VectorXR's settings (it never changes them) and names any VectorXR module besides Pivot that is on for DCS.
 
 - Use **Bundled Quad Views**, or Quad Views off. Pivot does not work with Pimax's own Quad Views, and Checks says so.
 - DCS Control loads VectorXR itself, below Quad Views, only for the DCS it starts: DCS draws the turned view, the focus area still follows your eyes, and the headset gets your real head position, so the image stays steady. Started from Steam or a shortcut, DCS loads VectorXR where Windows registers it, above everything, and loses Quad Views.

@@ -520,10 +520,7 @@ function buildFields() {
   // where its manifest allows it (VrProfile.LayersOffForDcs). On every route: Optimizations only uses the same switches.
   $('addOnList').addEventListener('change', e => {
     const name = e.target.dataset.off; if (!name) return;
-    const now = (profile.layersOffForDcs ?? []).filter(n => n.toLowerCase() !== name.toLowerCase()); if (e.target.checked) now.push(name);
-    // The page's profile has every setting (JsonData.ProfileNode): empty is the default, saved as nothing.
-    profile.layersOffForDcs = now;
-    change();
+    setLayerOffForDcs(name, e.target.checked); change();
   });
   // VectorXR (an OpenXR layer of another program) is turned off for DCS; this keeps its head rotation (Pivot) on.
   // Without VectorXR it can only be turned off.

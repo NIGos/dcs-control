@@ -1362,13 +1362,18 @@ window.runWebSmoke = async function(userGuide) {
       check('Kept on, VectorXR never blocks the launch',ui.profile.keepVectorXrHeadRotation === true && !ui.checkItems().some(c => c.id.startsWith('vectorxr') && c.group === 'fix'));
       check('Optimizations only hides it',f.hide({...ui.profile,desktop:true}) && !f.hide(ui.profile));
       edit('keepVectorXrHeadRotation',false); await ui.run('refresh'); check('and it turns off again',!ui.profile.keepVectorXrHeadRotation);
-      { const box = $('rotationOffer'), offered = ui.state.offersHeadRotation, closed = localStorage.getItem('headRotationOfferClosed'); localStorage.removeItem('headRotationOfferClosed');
-        const offer = yes => { ui.state.offersHeadRotation = yes; ui.renderRotationOffer(); return !box.hidden; };
-        check('Home offers VectorXR head rotation only when the backend says so',!offer(false) && offer(true));
-        $('rotationOfferOn').click(); check('Turn on switches it on and the offer goes',ui.profile.keepVectorXrHeadRotation === true && f.input.checked && box.hidden);
-        edit('keepVectorXrHeadRotation',false); await ui.run('refresh'); const back = offer(true); $('rotationOfferClose').click();
-        check('Closed, the offer stays away',back && box.hidden && !offer(true));
-        if (closed === null) localStorage.removeItem('headRotationOfferClosed'); else localStorage.setItem('headRotationOfferClosed',closed); offer(offered); }
+      { const offered = ui.state.addOnOffers, keys = ['toolkitOff','oneCpuManager','headRotation'].map(id => 'addOnOfferClosed:'+id), closed = keys.map(k => localStorage.getItem(k)), layersOff = ui.profile.layersOffForDcs, boosted = ui.profile.cpuBoost; keys.forEach(k => localStorage.removeItem(k));
+        const shown = id => Boolean($('offer-'+id)), offer = (...ids) => { ui.state.addOnOffers = ids; ui.renderAddOnOffers(); }, press = (what,id) => $('offer-'+id).querySelector(`[data-offer-${what}]`).click();
+        offer(); const none = $('addOnOffers').hidden; offer('toolkitOff','headRotation');
+        check('Home offers what the backend found about the VR add-ons, and nothing else',none && shown('toolkitOff') && shown('headRotation'));
+        press('apply','headRotation'); check('Turn on switches head rotation on and its offer goes',ui.profile.keepVectorXrHeadRotation === true && f.input.checked && !shown('headRotation') && shown('toolkitOff'));
+        press('apply','toolkitOff'); check('Turn off for DCS names OpenXR Toolkit in the profile and its offer goes',JSON.stringify(ui.profile.layersOffForDcs) === '["XR_APILAYER_MBUCCHIA_toolkit"]' && $('addOnOffers').hidden);
+        ui.profile.cpuBoost = true; offer('oneCpuManager'); const lasso = shown('oneCpuManager'); press('apply','oneCpuManager');
+        check('With Process Lasso running, Home says to let one manage DCS and can turn CPU Boost off',lasso && ui.profile.cpuBoost === false && !shown('oneCpuManager'));
+        ui.profile.cpuBoost = boosted; ui.profile.layersOffForDcs = layersOff; edit('keepVectorXrHeadRotation',false); await ui.run('refresh');
+        offer('toolkitOff','headRotation'); press('close','headRotation'); offer('toolkitOff','headRotation');
+        check('Closed, an offer stays away, and only that one',!shown('headRotation') && shown('toolkitOff'));
+        keys.forEach((k,i) => closed[i] === null ? localStorage.removeItem(k) : localStorage.setItem(k,closed[i])); offer(...offered); }
       ui.state.addOns = addOnsBefore; ui.invalidate(); }
     // Other VR add-ons (OtherLayers.AddOns): one line per program; Off for DCS only where the backend offers it, kept in
     // layersOffForDcs by layer name, empty again when the last one is turned back on.

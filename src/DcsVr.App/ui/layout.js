@@ -103,7 +103,7 @@ function renderNavigation() {
     if (s.id === 'flight' && flightTrouble().length) { kind = 'warn'; label = 'Last flight, something turned off'; }
     if (s.id === 'live' && state?.dcsRunning) { kind = 'fly'; label = 'In flight, DCS is running'; }
     if (s.id === 'help') { const fix = checkItems().filter(c => c.group === 'fix').length; if (fix) { text = fix+' to fix'; kind = 'fix'; label = `Help, ${text}`; } }
-    if (s.id === 'programs' && (state?.addOns ?? []).some(a => a.state === 'warn' && !(profile.layersOffForDcs ?? []).some(n => n.toLowerCase() === a.name.toLowerCase()))) { kind = 'warn'; label = 'VR add-ons, one needs a look'; }
+    if (s.id === 'programs' && (state?.addOns ?? []).some(a => a.state === 'warn' && !layerOffForDcs(profile, a.name))) { kind = 'warn'; label = 'VR add-ons, one needs a look'; }
     const key = kind+'|'+text; if (tag.dataset.key !== key) { tag.dataset.key = key; tag.className = 'n'+(kind ? ' '+kind : ''); tag.innerHTML = kind === 'warn' ? icon('warn') : escape(text); }
     tag.hidden = !text && !kind; b.setAttribute('aria-label',label);
     s.tabs.forEach(t => { const tab = $('tab-'+t); if (tab) { tab.hidden = tabHidden(t, profile); tab.classList.toggle('on', groupOn(t, profile)); } });
@@ -432,7 +432,7 @@ function renderHomeRows() {
 /** Home: what Launch DCS does now, what is left to check, and the last flight in one line. */
 function renderDashboard() {
   if (!profile || !state) return;
-  renderLaunchNotice(); renderRotationOffer(); renderHomeRows();
+  renderLaunchNotice(); renderAddOnOffers(); renderHomeRows();
   const mode = launchState(), items = checkItems(), fix = items.filter(c => c.group === 'fix').length, check = items.filter(c => c.group === 'check').length, first = !state.appliedProfile && !state.originals?.count, stuck = mode === 'running' && stuckDcs();
   // While DCS runs, what is in DCS is what was applied: named only when the switches (the draft) say something else.
   const inDcs = mode === 'running' && state.appliedDraft && runsWith(state.appliedDraft) !== runsWith(profile) ? 'In DCS now: ' + runsWith(state.appliedDraft, state.launchNotice).split(' · ').slice(1).join(' · ') + '.' : '';

@@ -115,10 +115,11 @@ public static class VectorXr
 
     /// <summary>Home offers Keep VectorXR head rotation: VectorXR is on in Windows and turns the view in DCS by its own
     /// settings (Pivot), but this VR profile turns it off. Also when its settings are there and cannot be understood, as a
-    /// newer version's may be. Not for a version that cannot be moved below Quad Views, which Checks explains.</summary>
+    /// newer version's may be. Not for a version that cannot be moved below Quad Views, which Checks explains, nor beside
+    /// XRNeckSafer, whose turn would add to it.</summary>
     public static bool OffersHeadRotation(VrProfile profile, InventorySnapshot inventory)
     {
-        if (profile.Desktop || profile.KeepsVectorXr || !Installed(inventory) || HandTrackingLayer.PlanFor(inventory, LayerName).Load is null) return false;
+        if (profile.Desktop || profile.KeepsVectorXr || !Installed(inventory) || NeckSaferOn(profile, inventory) || HandTrackingLayer.PlanFor(inventory, LayerName).Load is null) return false;
         var path = ConfigPathProvider(); var settings = ReadSettings(path, inventory.DcsExecutable ?? "DCS.exe");
         return settings.Readable ? settings.Pivot : File.Exists(path);
     }
@@ -165,9 +166,15 @@ public static class VectorXr
             yield return new("vectorxr-modules", CheckState.Warning, "VectorXR modules", $"VectorXR has {Join(settings.OtherModules)} on for DCS. {(settings.OtherModules.Count == 1 ? "It would" : "They would")} stack on this profile's own. In VectorXR, turn {(settings.OtherModules.Count == 1 ? "it" : "them")} off for DCS{(quads ? "" : " and keep only Pivot")}.");
         if (profile.QuadViews == QuadProvider.PimaxNative)
             yield return new("vectorxr-pimax-quad", CheckState.Warning, "VectorXR head rotation", "VectorXR head rotation does not work with Pimax Quad Views. Choose Bundled Quad Views under Quad Views, or turn off Keep VectorXR head rotation.");
-        var offForDcs = OtherLayers.OffForDcs(profile, inventory.Layers);
-        if (inventory.Layers.Any(l => l.Enabled && l.LibraryExists && OtherLayers.Classify(l) == OtherLayerKind.NeckSafer && !(l.Name is { } n && offForDcs.Contains(n))))
+        if (NeckSaferOn(profile, inventory))
             yield return new("vectorxr-necksafer", CheckState.Warning, "Head rotation", "XRNeckSafer is on too. Both turn your view and the turns add up: turn one of them off.");
+    }
+
+    /// <summary>XRNeckSafer turns the view in DCS too: on in Windows and not off for DCS.</summary>
+    private static bool NeckSaferOn(VrProfile profile, InventorySnapshot inventory)
+    {
+        var offForDcs = OtherLayers.OffForDcs(profile, inventory.Layers);
+        return inventory.Layers.Any(l => l.Enabled && l.LibraryExists && OtherLayers.Classify(l) == OtherLayerKind.NeckSafer && !(l.Name is { } n && offForDcs.Contains(n)));
     }
 
     private static string Join(IReadOnlyList<string> names) => names.Count == 1 ? names[0] : string.Join(", ", names.Take(names.Count - 1)) + " and " + names[^1];

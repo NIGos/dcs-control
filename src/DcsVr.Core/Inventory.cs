@@ -29,6 +29,8 @@ public sealed record InventorySnapshot
     public IReadOnlyDictionary<string, string> DcsSettings { get; init; } = new Dictionary<string, string>();
     public IReadOnlyList<string> Observations { get; init; } = [];
     public IReadOnlyList<string> LimiterProcesses { get; init; } = [];
+    /// <summary>Process Lasso runs (<see cref="ProcessLasso"/>).</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] public bool ProcessLassoRunning { get; init; }
     public string? AutoexecPath { get; init; }
     public string? AutoexecMaxFps { get; init; }
     public bool AutoexecPacingUnknown { get; init; }

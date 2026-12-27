@@ -126,6 +126,13 @@ public static class OtherLayers
         !profile.Desktop && (profile.QuadViews != QuadProvider.None || VectorXr.RunsQuadViews(profile, inventory)
             || DeploymentPlanner.OwnQuadViewsInstall(inventory) is not null && !DeploymentPlanner.OwnQuadViewsOff(profile, inventory, perceptionLayerPresent));
 
+    /// <summary>Home offers to turn OpenXR Toolkit off for DCS: it is on, DCS gets quad views, which it does not work with,
+    /// and it can be turned off for DCS alone.</summary>
+    /// <param name="perceptionLayerPresent">As for <see cref="DeploymentPlanner.LoadsOwnLayers"/>.</param>
+    public static bool OffersToolkitOff(VrProfile profile, InventorySnapshot inventory, bool perceptionLayerPresent = true) =>
+        CanTurnOff(inventory.Layers.Where(l => string.Equals(l.Name, ToolkitLayer, StringComparison.OrdinalIgnoreCase)), profile)
+        && !OffForDcs(profile, inventory.Layers).Contains(ToolkitLayer) && QuadViewsInDcs(profile, inventory, perceptionLayerPresent);
+
     /// <summary>One line of the VR add-ons page: a registered layer as the pilot knows it.</summary>
     /// <param name="Name">The layer name (the key of <see cref="VrProfile.LayersOffForDcs"/>).</param>
     /// <param name="State">ok, warn or info: how the line is marked.</param>

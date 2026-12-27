@@ -80,7 +80,7 @@ function sendChangedSoon(keep = false) {
 function applyChanged(r) {
   if (!state || !r || !r.issues) return;
   state.issues = r.issues; if (r.activeRoute) state.activeRoute = r.activeRoute; state.foreignDxgi = r.foreignDxgi ?? null; if ('headsetRefresh' in r) state.headsetRefresh = r.headsetRefresh; if ('ownQuadViews' in r) state.ownQuadViews = r.ownQuadViews;
-  if ('offersHeadRotation' in r) { state.offersHeadRotation = r.offersHeadRotation; renderRotationOffer(); }
+  if ('addOnOffers' in r) { state.addOnOffers = r.addOnOffers; renderAddOnOffers(); }
   if (r.dcsSettings && state.inventory) state.inventory.dcsSettings = r.dcsSettings;
   if ('addOns' in r) { state.addOns = r.addOns; renderAddOns(); }
   if ('engine' in r) { state.engine = r.engine; renderFeatures(); if (engineStatus) renderEngine(); }

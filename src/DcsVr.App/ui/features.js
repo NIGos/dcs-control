@@ -279,20 +279,30 @@ function renderLaunchNotice() {
   const n = state?.launchNotice, box = $('launchNotice'), html = n ? launchNoticeHtml(n) : '';
   box.hidden = !n; if (box.innerHTML !== html) box.innerHTML = html;
 }
-/** VectorXR turns the view in other games and is off in DCS (C# VectorXr.OffersHeadRotation): Home offers to keep it, until
- *  the pilot turns it on or closes the note. */
-const ROTATION_OFFER_CLOSED = 'headRotationOfferClosed';
-function renderRotationOffer() {
-  let closed = false; try { closed = localStorage.getItem(ROTATION_OFFER_CLOSED) === '1'; } catch { }
-  $('rotationOffer').hidden = closed || !profile || !state?.offersHeadRotation || profile.desktop || Boolean(profile.keepVectorXrHeadRotation);
+const OPENXR_TOOLKIT = 'XR_APILAYER_MBUCCHIA_toolkit';
+/** What Home offers about the VR add-ons and other programs found (C# AddOnOffers), each until it is done or closed for good. */
+const ADDON_OFFERS = {
+  toolkitOff:{title:'OpenXR Toolkit found', text:'It does not work with Quad Views. Other games keep it.', action:'Turn off for DCS', done:'OpenXR Toolkit is off for DCS from the next launch.', open:['addons','addOnList'],
+    path:'layersOffForDcs', isDone:p => p.desktop || layerOffForDcs(p, OPENXR_TOOLKIT), apply:() => setLayerOffForDcs(OPENXR_TOOLKIT, true)},
+  oneCpuManager:{title:'Process Lasso is running', text:'It does a similar job to CPU Boost. Let only one of them manage DCS: turn off CPU Boost here, or the rules for DCS in Process Lasso.', action:'Turn off CPU Boost', done:'CPU Boost is off from the next launch.', open:['boost'],
+    path:'cpuBoost', isDone:p => !p.cpuBoost, apply:() => { profile.cpuBoost = false; boostChanged(); }},
+  headRotation:{title:'VectorXR found', text:'To use its head rotation in DCS, turn it on here.', action:'Turn on', done:'VectorXR head rotation is on from the next launch.', open:['addons','group-rotation'],
+    path:'keepVectorXrHeadRotation', isDone:p => p.desktop || Boolean(p.keepVectorXrHeadRotation), apply:() => { profile.keepVectorXrHeadRotation = true; }}
+};
+const offerClosedKey = id => 'addOnOfferClosed:'+id;
+const offerClosed = id => { try { return localStorage.getItem(offerClosedKey(id)) === '1'; } catch { return false; } };
+function renderAddOnOffers() {
+  const open = !profile ? [] : (state?.addOnOffers ?? []).filter(id => ADDON_OFFERS[id] && !ADDON_OFFERS[id].isDone(profile) && !offerClosed(id));
+  const html = open.map(id => { const o = ADDON_OFFERS[id]; return `<section class="notice" id="offer-${id}" aria-label="${o.title}"><button type="button" class="icon-button home-card-close" data-offer-close="${id}" aria-label="Don't show again" title="Don't show again">×</button><b>${o.title}</b><p>${o.text}</p><div class="banner-links"><button type="button" class="link-button" data-offer-apply="${id}">${o.action}</button><button type="button" class="link-button" data-offer-open="${id}">Open settings</button></div></section>`; }).join('');
+  const box = $('addOnOffers'); if (box.dataset.html !== html) { box.dataset.html = html; box.innerHTML = html; } box.hidden = !open.length;
 }
-function initializeRotationOffer() {
-  $('rotationOfferOn').addEventListener('click',() => {
-    if (busy) return; profile.keepVectorXrHeadRotation = true; showProfile(['keepVectorXrHeadRotation']); change(); renderRotationOffer();
-    say('VectorXR head rotation is on from the next launch.', undoLast);
+function initializeAddOnOffers() {
+  $('addOnOffers').addEventListener('click',e => {
+    const {offerClose, offerApply, offerOpen} = e.target.closest('button')?.dataset ?? {};
+    if (offerClose) { try { localStorage.setItem(offerClosedKey(offerClose),'1'); } catch { } renderAddOnOffers(); }
+    if (offerOpen) navigate(...ADDON_OFFERS[offerOpen].open);
+    if (offerApply && !busy) { const o = ADDON_OFFERS[offerApply]; o.apply(); showProfile([o.path]); change(); renderAddOnOffers(); say(o.done, undoLast); }
   });
-  $('rotationOfferSettings').addEventListener('click',() => navigate('addons','group-rotation'));
-  $('rotationOfferClose').addEventListener('click',() => { try { localStorage.setItem(ROTATION_OFFER_CLOSED,'1'); } catch { } renderRotationOffer(); });
 }
 function noteHtml([kind,text,path,action,keep]) { return `<div class="feature-note ${kind}"><span>${escape(text)}</span>${path ? `<button class="link-button" data-reveal="${path}"${action === 'Select file' ? ' data-browse-after="1"' : ''}>${escape(action)}</button>` : ''}${keep ? '<button type="button" class="link-button" data-keep-focus>Keep this size</button>' : ''}</div>`; }
 /** Home's rows, the presets and the facts beside the open tab. */

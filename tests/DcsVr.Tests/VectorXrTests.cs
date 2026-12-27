@@ -132,6 +132,8 @@ static class VectorXrTests
                 Require(!Offers(bundled, installed, Fixture("pivot-off.json")) && !Offers(bundled, installed, Path.Combine(root, "vectorxr-none/settings.json")) && !Offers(keep, installed, Fixture("pivot-only.json"))
                     && !Offers(bundled with { Desktop = true }, installed, Fixture("pivot-only.json")) && !Offers(bundled, new InventorySnapshot(), Fixture("pivot-only.json"))
                     && !Offers(bundled, installed with { Layers = [Layer(VectorXr.LayerName, disable: false)] }, Fixture("pivot-only.json")), "no offer: Pivot off, never set up, already on, on a monitor, not installed, a version that cannot be moved");
+                var neck = installed with { Layers = [Layer(VectorXr.LayerName), Layer("XR_APILAYER_NOVENDOR_XRNeckSafer")] };
+                Require(!Offers(bundled, neck, Fixture("pivot-only.json")) && Offers(bundled with { LayersOffForDcs = ["XR_APILAYER_NOVENDOR_XRNeckSafer"] }, neck, Fixture("pivot-only.json")), "no offer beside XRNeckSafer, whose turn would add up, unless it is off for DCS");
                 var missing = Run(keep, new InventorySnapshot { Layers = [Layer(VectorXr.LayerName) with { Enabled = false }] }, Fixture("pivot-only.json"));
                 Require(missing.Single() is { State: CheckState.Manual } m && m.Detail.Contains("not installed"), "on, but turned off in Windows");
                 var good = Run(keep, installed, Fixture("pivot-only.json"));
@@ -228,6 +230,17 @@ static class VectorXrTests
                 && Line(VectorXr.LayerName) is { CanTurnOff: false, Title: "VectorXR" } && Line(HandTrackingLayer.LayerName) is { CanTurnOff: false }
                 && Line("XR_APILAYER_SOMEONE_gone") is { CanTurnOff: false, State: "info" }, string.Join(" | ", lines));
             Require(OtherLayers.AddOns(new VrProfile { QuadViews = QuadProvider.QuadViewsFoveated }, inventory).Single(l => l.Name == "XR_APILAYER_MBUCCHIA_toolkit") is { State: "warn", Note: "Does not work with Quad Views." }, "not off: the toolkit's warning");
+            // Home offers to turn the toolkit off while DCS gets quad views.
+            var quad = new VrProfile { QuadViews = QuadProvider.QuadViewsFoveated }; var withToolkit = inventory with { Layers = [toolkit, kneeboard] };
+            Require(AddOnOffers.For(quad, withToolkit).SequenceEqual([AddOnOffers.ToolkitOff]), "the toolkit with Quad Views");
+            Require(AddOnOffers.For(quad with { LayersOffForDcs = [OtherLayers.ToolkitLayer] }, withToolkit).Count == 0 && AddOnOffers.For(quad with { QuadViews = QuadProvider.None }, withToolkit).Count == 0
+                && AddOnOffers.For(quad with { Desktop = true }, withToolkit).Count == 0 && AddOnOffers.For(quad, inventory with { Layers = [kneeboard] }).Count == 0
+                && AddOnOffers.For(quad, inventory with { Layers = [toolkit with { Enabled = false }] }).Count == 0 && AddOnOffers.For(quad, inventory with { Layers = [Layer(OtherLayers.ToolkitLayer, disable: false)] }).Count == 0,
+                "no offer: off already, no quad views, on a monitor, not there, off in Windows, no switch for DCS alone");
+            // Process Lasso next to CPU Boost, on a monitor too: Home and Checks say it.
+            var lasso = new InventorySnapshot { ProcessLassoRunning = true }; var boosted = new VrProfile { CpuBoost = true, Desktop = true };
+            Require(AddOnOffers.For(boosted, lasso).SequenceEqual([AddOnOffers.OneCpuManager]) && ProcessLasso.Check(boosted, lasso) is { Id: "process-lasso", State: CheckState.Manual }, "Process Lasso with CPU Boost");
+            Require(AddOnOffers.For(boosted with { CpuBoost = false }, lasso).Count == 0 && AddOnOffers.For(boosted, new InventorySnapshot()).Count == 0 && ProcessLasso.Check(boosted with { CpuBoost = false }, lasso) is null, "nothing with CPU Boost off or without Process Lasso");
             // Checks: the turned-off ones get one pass line instead of their warning.
             var checks = OtherLayers.Checks(profile with { QuadViews = QuadProvider.QuadViewsFoveated }, [toolkit, kneeboard]).ToArray();
             Require(checks.Single(c => c.Id == "layers-off-for-dcs") is { State: CheckState.Pass, Detail: "OpenXR Toolkit is off for DCS (VR add-ons). Other games keep it." } && !checks.Any(c => c.Id == "layer-openxr-toolkit") && checks.Any(c => c.Id == "layer-known"), string.Join("; ", checks.Select(c => c.Id)));

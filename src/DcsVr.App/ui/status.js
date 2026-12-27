@@ -257,13 +257,16 @@ function renderHeadsetSoftware() {
 }
 /** VectorXR is registered and on in Windows (a line of OtherLayers.AddOns): Keep VectorXR head rotation can be turned on only then. */
 const vectorXrFound = () => (state?.addOns ?? []).some(a => a.name.toUpperCase() === 'XR_APILAYER_DIENERTECH_VECTORXR');
+/** Off for DCS (VrProfile.LayersOffForDcs), by layer name in any case. Empty is the default, saved as nothing. */
+const layerOffForDcs = (p, name) => (p.layersOffForDcs ?? []).some(n => n.toLowerCase() === name.toLowerCase());
+function setLayerOffForDcs(name, off) { profile.layersOffForDcs = [...(profile.layersOffForDcs ?? []).filter(n => n.toLowerCase() !== name.toLowerCase()), ...(off ? [name] : [])]; }
 /** VR add-ons: the other programs' OpenXR layers (OtherLayers.AddOns) and the Off for DCS switches. */
 function renderAddOns() {
   const list = $('addOnList'); if (!list) return;
-  const items = state?.addOns ?? [], off = new Set((profile.layersOffForDcs ?? []).map(n => n.toLowerCase()));
+  const items = state?.addOns ?? [];
   const html = !items.length ? '<p class="fine">None found. Kneeboards, head rotation and similar programs show up here.</p>'
     : items.map(a => `<div class="addon-row ${escape(a.state)}"><div class="addon-text"><b>${escape(a.title)}</b><span class="fine">${escape(a.note)}</span></div>`
-      + (a.canTurnOff ? `<label class="addon-off"><input type="checkbox" class="switch" role="switch" data-off="${escape(a.name)}"${off.has(a.name.toLowerCase()) ? ' checked' : ''}${busy ? ' disabled' : ''} aria-label="${escape(a.title)}: off for DCS"><span>Off for DCS</span></label>` : '') + '</div>').join('');
+      + (a.canTurnOff ? `<label class="addon-off"><input type="checkbox" class="switch" role="switch" data-off="${escape(a.name)}"${layerOffForDcs(profile, a.name) ? ' checked' : ''}${busy ? ' disabled' : ''} aria-label="${escape(a.title)}: off for DCS"><span>Off for DCS</span></label>` : '') + '</div>').join('');
   if (list.dataset.html !== html) { list.dataset.html = html; list.innerHTML = html; }
 }
 function renderCadence() {

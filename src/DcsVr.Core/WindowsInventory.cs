@@ -198,13 +198,13 @@ public sealed class WindowsInventory
             catch (Exception e) when (e is IOException or UnauthorizedAccessException) { autoexecUnknown = true; observations.Add("Cannot inspect autoexec.cfg: " + e.Message); }
         }
         else autoexecPath = null;
-        var limiterProcesses = new List<string>();
-        foreach (var name in new[] { "RTSS", "RTSSHooksLoader", "RTSSHooksLoader64" })
+        static bool Runs(string name)
         {
             var processes = Process.GetProcessesByName(name);
-            if (processes.Length > 0) limiterProcesses.Add(name);
             foreach (var process in processes) process.Dispose();
+            return processes.Length > 0;
         }
+        var limiterProcesses = new[] { "RTSS", "RTSSHooksLoader", "RTSSHooksLoader64" }.Where(Runs).ToList();
         // Pimax Play (or EVO) by name first; "PimaxXR" (mbucchia's runtime) or another Pimax entry is not its version (audit 2026-12-13).
         var pimax = installed.Where(p => p.Name.Contains("Pimax", StringComparison.OrdinalIgnoreCase) && !p.Name.Contains("PimaxXR", StringComparison.OrdinalIgnoreCase))
             .OrderBy(p => p.Name.StartsWith("Pimax Play", StringComparison.OrdinalIgnoreCase) || p.Name.StartsWith("Pimax EVO", StringComparison.OrdinalIgnoreCase) ? 0 : 1).FirstOrDefault();
@@ -220,7 +220,8 @@ public sealed class WindowsInventory
             PimaxVersion = pimax.Version,
             DcsRunning = dcsRunning,
             Files = files, Layers = layers, Drivers = drivers, DcsSettings = settings, Observations = observations,
-            AutoexecPath = autoexecPath, AutoexecMaxFps = autoexecFps, AutoexecPacingUnknown = autoexecUnknown, AutoexecHudAfterDlss = autoexecPath is null ? null : hudAfterDlss,LimiterProcesses = limiterProcesses
+            AutoexecPath = autoexecPath, AutoexecMaxFps = autoexecFps, AutoexecPacingUnknown = autoexecUnknown, AutoexecHudAfterDlss = autoexecPath is null ? null : hudAfterDlss,
+            LimiterProcesses = limiterProcesses, ProcessLassoRunning = ProcessLasso.ProcessNames.Any(Runs)
         };
     }
 
