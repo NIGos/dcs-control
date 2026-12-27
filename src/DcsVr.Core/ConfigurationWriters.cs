@@ -608,7 +608,7 @@ public static class ConfigurationWriters
     /// <see cref="VrProfile.FrameGenTripleDepthKeep"/>, and on another SteamVR headset the hand-over that follows its compositor (0292).</summary>
     private static string FrameGenConstants(VrProfile p) => p.FrameGen == FrameGeneration.Off ? "" :
         "\nrelease_offset_unfit=1\ncold_busy_wait_us=10000\nprime_busy_wait_us=10000" + (p.FrameGen == FrameGeneration.FidelityFx ? "\nflow_input_srgb=1" : "\nflow_input_fill=1")
-        + (p.FrameGenTripleDepthKeep ? "\ntriple_depth_keep=1" : "") + (p.OnSteamVrHeadset ? "\ncompositor_pacing=1" : "");
+        + (p.FrameGenTripleDepthKeep ? "\ntriple_depth_keep=1" : "") + (p.OnSteamVrHeadset && !p.OnPicoConnect ? "\ncompositor_pacing=1" : "");
 
     /// <summary>OFXR's ini. <paramref name="cursorTemplates"/> is the folder holding DCS's Visualizer.dll (DCS.exe's own),
     /// where the smooth cursor finds the cursor images if the running game has not loaded them.</summary>

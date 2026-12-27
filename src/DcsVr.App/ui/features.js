@@ -25,6 +25,7 @@ function resolveFeatures(p) {
   // Virtual Desktop has no Pimax Play: its route uses its own focus values. A Quest 3 has no eye tracking either: a fixed focus.
   // The other two routes without Pimax Play are marks: a SteamVR headset of its own, and a Quest over Meta's Link.
   if (p.steamVrHeadset && p.runtime !== 'SboysSteamVr') p.steamVrHeadset = false;
+  if (p.picoConnect && !p.steamVrHeadset) p.picoConnect = false;
   if (p.metaLink && p.runtime !== 'VirtualDesktop') p.metaLink = false;
   if (p.questPro && (p.runtime !== 'VirtualDesktop' || p.metaLink)) p.questPro = false;
   if (p.runtime === 'VirtualDesktop' && !p.questPro && !p.metaLink) p.gaze = 'Fixed';
@@ -45,17 +46,17 @@ function setFeature(p, key, on) {
   return resolveFeatures(p);
 }
 /** The headset routes: the name shown, the profile id prefix and the headset software. */
-const ROUTES = {Pimax:{name:'Pimax',id:'pimax',software:'Pimax Play'}, SboysSteamVr:{name:'Sboys',id:'sboys',software:'SteamVR'}, VirtualDesktop:{name:'Quest 3 VD',id:'vd',software:'Virtual Desktop'}, QuestPro:{name:'Quest Pro VD',id:'vdpro',software:'Virtual Desktop'}, SteamVr:{name:'SteamVR',id:'steamvr',software:'SteamVR'}, MetaLink:{name:'Quest Link',id:'link',software:'Meta Horizon Link'}};
+const ROUTES = {Pimax:{name:'Pimax',id:'pimax',software:'Pimax Play'}, SboysSteamVr:{name:'Sboys',id:'sboys',software:'SteamVR'}, VirtualDesktop:{name:'Quest 3 VD',id:'vd',software:'Virtual Desktop'}, QuestPro:{name:'Quest Pro VD',id:'vdpro',software:'Virtual Desktop'}, SteamVr:{name:'SteamVR',id:'steamvr',software:'SteamVR'}, Pico:{name:'PICO',id:'pico',software:'PICO Connect'}, MetaLink:{name:'Quest Link',id:'link',software:'Meta Horizon Link'}};
 // <uses-rules>
 /** A streamed Quest, through Virtual Desktop or over Meta's own Link: Quest refresh rates, no Pimax Play. */
 const vdRoute = p => p.runtime === 'VirtualDesktop';
-/** The two routes that are a mark on another one (C# VrProfile.OnMetaLink, OnSteamVrHeadset). */
-const metaLinkRoute = p => Boolean(vdRoute(p) && p.metaLink), steamVrHeadsetRoute = p => Boolean(p.runtime === 'SboysSteamVr' && p.steamVrHeadset);
+/** The routes that are a mark on another one (C# VrProfile.OnMetaLink, OnSteamVrHeadset, OnPicoConnect: a mark on the SteamVR headset's). */
+const metaLinkRoute = p => Boolean(vdRoute(p) && p.metaLink), steamVrHeadsetRoute = p => Boolean(p.runtime === 'SboysSteamVr' && p.steamVrHeadset), picoRoute = p => Boolean(steamVrHeadsetRoute(p) && p.picoConnect);
 /** No Pimax headset, so none of its software (C# !VrProfile.OnPimaxHeadset). */
 const noPimax = p => vdRoute(p) || steamVrHeadsetRoute(p);
 // </uses-rules>
 /** The entry of the headset menu a profile's route is: Virtual Desktop has two headsets, a Quest 3 and a Quest Pro. */
-const headsetOf = p => metaLinkRoute(p) ? 'MetaLink' : steamVrHeadsetRoute(p) ? 'SteamVr' : vdRoute(p) && p.questPro ? 'QuestPro' : p.runtime;
+const headsetOf = p => metaLinkRoute(p) ? 'MetaLink' : picoRoute(p) ? 'Pico' : steamVrHeadsetRoute(p) ? 'SteamVr' : vdRoute(p) && p.questPro ? 'QuestPro' : p.runtime;
 const routeOf = p => ROUTES[headsetOf(p)] || ROUTES.Pimax;
 /** A Quest 3 has no eye tracking; a Quest Pro has (C# VrProfile.HeadsetWithoutGaze). Over Link and on another SteamVR
  *  headset the pilot chooses: it depends on the headset. */
@@ -63,7 +64,7 @@ const routeOf = p => ROUTES[headsetOf(p)] || ROUTES.Pimax;
 const noEyes = p => vdRoute(p) && !p.questPro && !p.metaLink, NO_EYES = 'Quest 3 has no eye tracking.';
 // </uses-rules>
 /** The headset menu: [route, name, line, tag]. Optimizations only leaves DCS's VR settings, the runtime and the headset alone. */
-const HEADSETS = [['Pimax','Pimax headset','Connected through Pimax Play'],['SboysSteamVr','Pimax through SteamVR','Needs the Sboys driver'],['VirtualDesktop','Meta Quest 3','Streamed with Virtual Desktop'],['QuestPro','Meta Quest Pro','Virtual Desktop, with eye tracking'],['MetaLink','Meta Quest (Link)','Link cable or Air Link','Experimental'],['SteamVr','SteamVR headset','Bigscreen Beyond, Index, Vive, PS VR2, Reverb G2 (Oasis)','Experimental'],['Desktop','Optimizations only','Any headset or monitor. DCS keeps its own VR settings.']];
+const HEADSETS = [['Pimax','Pimax headset','Connected through Pimax Play'],['SboysSteamVr','Pimax through SteamVR','Needs the Sboys driver'],['VirtualDesktop','Meta Quest 3','Streamed with Virtual Desktop'],['QuestPro','Meta Quest Pro','Virtual Desktop, with eye tracking'],['MetaLink','Meta Quest (Link)','Link cable or Air Link','Experimental'],['SteamVr','SteamVR headset','Bigscreen Beyond, Index, Vive, PS VR2, Reverb G2 (Oasis)','Experimental'],['Pico','PICO Connect','Pico 4, 4 Ultra and others','Experimental'],['Desktop','Optimizations only','Any headset or monitor. DCS keeps its own VR settings.']];
 const routeName = p => HEADSETS.find(h => h[0] === (p.desktop ? 'Desktop' : headsetOf(p)))?.[1] ?? 'Pimax headset';
 // <uses-rules>
 /** Quest 3 starting focus values, the same as C# HeadsetRoute.WithQuest3Focus (fixed focus 0.55 × 0.75, periphery 0.40). */
@@ -76,10 +77,10 @@ const questRefresh = (hz, rates = QUEST3_REFRESH) => rates.reduce((best, r) => M
 const QUESTPRO_FOCUS = {foveaSource:'Profile', gaze:'EyeTracked', foveaWidth:.5, foveaHeight:.5, peripheralScale:.4, quadFocusScale:1, quadEdgeBlend:.2, quadVerticalOffset:0, quadHorizontalOffset:0};
 const QUESTPRO_REFRESH = [72, 80, 90];
 const questRates = p => p.questPro ? QUESTPRO_REFRESH : QUEST3_REFRESH;
-/** The starting focus values of each route without Pimax Play (C# HeadsetRoute.WithQuest3Focus, WithQuestProFocus, WithMetaLinkFocus, WithSteamVrHeadsetFocus). */
-const ROUTE_FOCUS = {VirtualDesktop:QUEST3_FOCUS, QuestPro:QUESTPRO_FOCUS, MetaLink:QUEST3_FOCUS, SteamVr:QUEST3_FOCUS};
+/** The starting focus values of each route without Pimax Play (C# HeadsetRoute.WithQuest3Focus, WithQuestProFocus, WithMetaLinkFocus, WithSteamVrHeadsetFocus, WithPicoConnectFocus). */
+const ROUTE_FOCUS = {VirtualDesktop:QUEST3_FOCUS, QuestPro:QUESTPRO_FOCUS, MetaLink:QUEST3_FOCUS, SteamVr:QUEST3_FOCUS, Pico:QUEST3_FOCUS};
 /** The runtime each headset menu entry is saved with; its marks say the rest. */
-const ROUTE_RUNTIME = {QuestPro:'VirtualDesktop', MetaLink:'VirtualDesktop', SteamVr:'SboysSteamVr'};
+const ROUTE_RUNTIME = {QuestPro:'VirtualDesktop', MetaLink:'VirtualDesktop', SteamVr:'SboysSteamVr', Pico:'SboysSteamVr'};
 // </uses-rules>
 /** The focus values (and refresh rate) a profile had before it switched to a headset without Pimax Play, so going back to a Pimax gives them back (this session only). */
 // A session value, not keyed by the profile object: every reply replaces that object (audit 2026-12-13). A preset load
@@ -96,7 +97,7 @@ function switchRoute(p, target) {
   if (focus && !leaving) preVdFocus = (Object.fromEntries([...Object.keys(QUEST3_FOCUS), 'headsetRefreshHz'].map(k => [k, p[k]])));
   // The profile's own runtime file belongs to one runtime: kept only between Virtual Desktop's two headsets.
   if (!(runtime === 'VirtualDesktop' && vdRoute(p) && target !== 'MetaLink' && !metaLinkRoute(p))) p.runtimeManifestPath = null;
-  p.runtime = runtime; p.questPro = target === 'QuestPro'; p.metaLink = target === 'MetaLink'; p.steamVrHeadset = target === 'SteamVr';
+  p.runtime = runtime; p.questPro = target === 'QuestPro'; p.metaLink = target === 'MetaLink'; p.picoConnect = target === 'Pico'; p.steamVrHeadset = target === 'SteamVr' || p.picoConnect;
   if (focus) Object.assign(p, focus, vdRoute(p) ? {headsetRefreshHz: questRefresh(p.headsetRefreshHz, questRates(p))} : {});
   else if (leaving) {
     const before = preVdFocus; preVdFocus = null;

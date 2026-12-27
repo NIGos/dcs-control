@@ -303,8 +303,13 @@ public sealed record VrProfile
     /// <summary>A Meta headset through Meta's own Link software (Link cable, Air Link, a Rift S) and its OpenXR runtime,
     /// without Virtual Desktop. Only with <see cref="RuntimeKind.VirtualDesktop"/>; cleared on the other routes. Not flown yet.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] public bool MetaLink { get; init; }
+    /// <summary>A Pico through PICO Connect and its own OpenXR runtime. Goes with <see cref="SteamVrHeadset"/>, whose choices
+    /// fit it (any refresh rate, nothing of Pimax), and is cleared without it. A user flew it that way (GitHub #80).</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] public bool PicoConnect { get; init; }
     /// <summary>The SteamVR route of <see cref="SteamVrHeadset"/>.</summary>
     [JsonIgnore] public bool OnSteamVrHeadset => Runtime == RuntimeKind.SboysSteamVr && SteamVrHeadset;
+    /// <summary>The PICO Connect route of <see cref="PicoConnect"/>: SteamVR has no part in it.</summary>
+    [JsonIgnore] public bool OnPicoConnect => OnSteamVrHeadset && PicoConnect;
     /// <summary>The Link route of <see cref="MetaLink"/>.</summary>
     [JsonIgnore] public bool OnMetaLink => Runtime == RuntimeKind.VirtualDesktop && MetaLink;
     /// <summary>A Pimax headset, whichever way: Pimax's software runs, and its settings and logs say something about the flight.</summary>

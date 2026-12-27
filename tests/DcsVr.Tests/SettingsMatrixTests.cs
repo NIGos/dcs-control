@@ -112,7 +112,7 @@ static partial class SettingsMatrixTests
         var lua = new LuaOptions(Lua); var dcsSettings = new Dictionary<string, string>();
         foreach (var key in new[] { "VR.openxr_quadView", "graphics.Upscaling", "graphics.maxFPS", "graphics.sync", "VR.custom_IPD_enable", "VR.custom_IPD", "sound.main_layout" })
             if (lua.Get(key.Split('.')) is { } raw) dcsSettings[key] = raw;
-        var inventory = new InventorySnapshot { DcsExecutable = Path.GetFullPath(exe), OptionsPath = Path.GetFullPath(options), PimaxRuntime = Runtime("pimax"), SteamVrRuntime = Runtime("steamvr"), VirtualDesktopRuntime = Runtime("vdxr"), MetaRuntime = Runtime("oculus"), DcsSettings = dcsSettings };
+        var inventory = new InventorySnapshot { DcsExecutable = Path.GetFullPath(exe), OptionsPath = Path.GetFullPath(options), PimaxRuntime = Runtime("pimax"), SteamVrRuntime = Runtime("steamvr"), PicoRuntime = Runtime("pico"), VirtualDesktopRuntime = Runtime("vdxr"), MetaRuntime = Runtime("oculus"), DcsSettings = dcsSettings };
         return new(new ControlService(dist, Path.Combine(root, name, "state")), inventory, Path.Combine(root, name), Path.GetFullPath(neural), alt);
     }
 

@@ -67,39 +67,40 @@ public sealed class WindowsInventory
 
     /// <summary>Virtual Desktop's OpenXR runtime manifest (VDXR): under Program Files, else wherever the registered
     /// runtimes say; null when Virtual Desktop Streamer is not installed.</summary>
-    public static string? VirtualDesktopRuntimeManifest(string? activeRuntime)
-    {
-        var standard = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), @"Virtual Desktop Streamer\OpenXR\virtualdesktop-openxr.json");
-        if (File.Exists(standard)) return standard;
-        if (IsVirtualDesktopRuntime(activeRuntime) && File.Exists(activeRuntime)) return Path.GetFullPath(activeRuntime!);
-        try
-        {
-            using var runtimes = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Khronos\OpenXR\1\AvailableRuntimes");
-            if (runtimes?.GetValueNames().FirstOrDefault(p => IsVirtualDesktopRuntime(p) && File.Exists(p)) is { } found) return Path.GetFullPath(found);
-        }
-        catch (Exception e) when (e is System.Security.SecurityException or UnauthorizedAccessException or IOException) { }
-        return null;
-    }
+    public static string? VirtualDesktopRuntimeManifest(string? activeRuntime) =>
+        RuntimeManifest(@"Virtual Desktop Streamer\OpenXR\virtualdesktop-openxr.json", IsVirtualDesktopRuntime, activeRuntime);
 
     /// <summary>Meta's own OpenXR runtime manifest (Meta Horizon Link, formerly the Oculus software): in its standard folder,
     /// else wherever the registered runtimes say; null when it is not installed.</summary>
-    public static string? MetaRuntimeManifest(string? activeRuntime)
+    public static string? MetaRuntimeManifest(string? activeRuntime) =>
+        RuntimeManifest(@"Oculus\Support\oculus-runtime\" + MetaManifest, IsMetaRuntime, activeRuntime);
+
+    /// <summary>PICO Connect's OpenXR runtime manifest, looked for the same way; null when it is not installed.</summary>
+    public static string? PicoRuntimeManifest(string? activeRuntime) =>
+        RuntimeManifest(@"PICO Connect\openvr_driver\resources\ps_xrt\" + PicoManifest, IsPicoRuntime, activeRuntime);
+
+    /// <summary>A runtime's manifest: at its usual place under Program Files, else the active runtime, else a registered one.</summary>
+    private static string? RuntimeManifest(string underProgramFiles, Func<string?, bool> isIt, string? activeRuntime)
     {
-        var standard = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), @"Oculus\Support\oculus-runtime", MetaManifest);
+        var standard = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), underProgramFiles);
         if (File.Exists(standard)) return standard;
-        if (IsMetaRuntime(activeRuntime) && File.Exists(activeRuntime)) return Path.GetFullPath(activeRuntime!);
+        if (isIt(activeRuntime) && File.Exists(activeRuntime)) return Path.GetFullPath(activeRuntime!);
         try
         {
             using var runtimes = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Khronos\OpenXR\1\AvailableRuntimes");
-            if (runtimes?.GetValueNames().FirstOrDefault(p => IsMetaRuntime(p) && File.Exists(p)) is { } found) return Path.GetFullPath(found);
+            if (runtimes?.GetValueNames().FirstOrDefault(p => isIt(p) && File.Exists(p)) is { } found) return Path.GetFullPath(found);
         }
         catch (Exception e) when (e is System.Security.SecurityException or UnauthorizedAccessException or IOException) { }
         return null;
     }
-    private const string MetaManifest = "oculus_openxr_64.json";
+    private const string MetaManifest = "oculus_openxr_64.json", PicoManifest = "picostreaming-openxr.json";
     /// <summary>True for the 64-bit manifest of Meta's PC runtime (the -32 one is for 32-bit games).</summary>
     public static bool IsMetaRuntime(string? manifest) =>
         manifest is not null && Path.GetFileName(manifest).Equals(MetaManifest, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>True for PICO Connect's manifest.</summary>
+    public static bool IsPicoRuntime(string? manifest) =>
+        manifest is not null && Path.GetFileName(manifest).Equals(PicoManifest, StringComparison.OrdinalIgnoreCase);
 
     /// <summary>True for VDXR's 64-bit manifest (virtualdesktop-openxr.json; the -32 one is for 32-bit games).</summary>
     public static bool IsVirtualDesktopRuntime(string? manifest) =>
@@ -216,7 +217,7 @@ public sealed class WindowsInventory
             DcsExecutable = executable, OptionsPath = options,
             ActiveRuntime = activeRuntime, PimaxRuntime = File.Exists(pimaxManifest) ? pimaxManifest : null,
             SteamVrRuntime = steamManifest is not null && File.Exists(steamManifest) ? steamManifest : null,
-            VirtualDesktopRuntime = VirtualDesktopRuntimeManifest(activeRuntime), MetaRuntime = MetaRuntimeManifest(activeRuntime),
+            VirtualDesktopRuntime = VirtualDesktopRuntimeManifest(activeRuntime), MetaRuntime = MetaRuntimeManifest(activeRuntime), PicoRuntime = PicoRuntimeManifest(activeRuntime),
             PimaxVersion = pimax.Version,
             DcsRunning = dcsRunning,
             Files = files, Layers = layers, Drivers = drivers, DcsSettings = settings, Observations = observations,

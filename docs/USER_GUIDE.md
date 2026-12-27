@@ -97,6 +97,7 @@ What it does **not** do: it does not change Windows settings (apart from the mon
 - Or a **Meta Quest 3** or **Meta Quest Pro** with **Virtual Desktop** and its OpenXR runtime, **VDXR**.
 - Or another headset with **SteamVR**, such as a Bigscreen Beyond, Valve Index, HTC Vive or PlayStation VR2 (see [SteamVR headset](#steamvr-headset)).
 - Or a Meta headset with **Meta Horizon Link**, by cable or Air Link (see [Meta Quest (Link)](#meta-quest-link)).
+- Or a **Pico** with **PICO Connect** or Virtual Desktop (see [Pico 4](#pico-4)).
 - **DCS World 2.9**, Steam edition or standalone.
 - **Microsoft Edge WebView2 Runtime** (already on most Windows 10 and 11 PCs) and the **Microsoft Visual C++ x64 runtime 14.50 or newer**. The setup (and `Install DCS Control.cmd`) checks both and installs them from Microsoft if they are missing.
 - For DLSS 5: your own NVIDIA **`nvngx_dlssnr.dll`, version 310.8 or 310.9** (see [DLSS 5](#dlss-5)). It is not included, and NVIDIA does not offer it for download on its own. It runs on RTX 50 cards; on RTX 20, 30 and 40 cards a file changed by a community patch is accepted too.
@@ -158,7 +159,7 @@ Before the first flight on a DCS version that is new on your PC, one line says *
 
 ## First run
 
-Pick your **headset** in the top bar: **Pimax headset** (connected through Pimax Play), **Pimax through SteamVR** (needs the Sboys driver), **Meta Quest 3** or **Meta Quest Pro** (streamed with Virtual Desktop), **SteamVR headset** (any other headset that runs in SteamVR), **Meta Quest (Link)** (Link cable or Air Link) or **Optimizations only** (any headset or monitor; DCS starts as set up in DCS). **Read settings from this PC** or **Guided setup** can choose it for you and fill in the rest. Not sure what to turn on? **All features** on the [Help](#help) page explains each one in a few lines.
+Pick your **headset** in the top bar: **Pimax headset** (connected through Pimax Play), **Pimax through SteamVR** (needs the Sboys driver), **Meta Quest 3** or **Meta Quest Pro** (streamed with Virtual Desktop), **SteamVR headset** (any other headset that runs in SteamVR), **Meta Quest (Link)** (Link cable or Air Link), **PICO Connect** (a Pico with PICO's own software) or **Optimizations only** (any headset or monitor; DCS starts as set up in DCS). **Read settings from this PC** or **Guided setup** can choose it for you and fill in the rest. Not sure what to turn on? **All features** on the [Help](#help) page explains each one in a few lines.
 
 ### Read settings from this PC
 
@@ -210,12 +211,16 @@ The app does not touch DCS's VR, frame limit or vertical sync options. Choosing 
 
 ### Pico 4
 
-The headset menu has no Pico of its own. There are two ways:
+**With PICO Connect** (**Experimental**):
 
-- **Optimizations only** leaves your VR setup as it is and adds Engine Optimizations, CPU Boost and the other features for every headset.
-- **Meta Quest 3** adds the VR features. With Virtual Desktop, set it up as for a [Quest 3](#quest-3-through-virtual-desktop). With PICO Connect, also choose PICO's own OpenXR file (`.json`) under **Setup → DCS and headset → Advanced → OpenXR runtime file**. Checks still asks for Virtual Desktop then; that line does not stop the launch.
+1. Connect the Pico in PICO Connect and set its refresh rate and resolution there.
+2. In DCS Control, choose **PICO Connect** and set the same refresh rate.
 
-The focus area stays in the center. Set **Refresh rate** to the rate your headset runs at.
+SteamVR is not needed. The focus area starts fixed in the center.
+
+**With Virtual Desktop**, choose **Meta Quest 3** and set it up as for a [Quest 3](#quest-3-through-virtual-desktop).
+
+**Optimizations only** leaves your VR setup as it is and adds Engine Optimizations, CPU Boost and the other features for every headset.
 
 ### Quest Pro through Virtual Desktop
 
@@ -630,7 +635,7 @@ A preset is a named copy of all your settings: one for day flying, one for night
 - **DCS program** and **DCS settings file** are found by themselves. Change them only if you have more than one DCS.
 - **Show the DCS launcher** (off): see [The DCS launcher option](#the-dcs-launcher-option).
 - **Sboys driver**, with Pimax through SteamVR: **Download and verify** gets the official 1.3.1 release into `%LOCALAPPDATA%\Programs\CustomHeadset-1.3.1`. In its tool choose About, Install driver. SteamVR then runs the driver from that folder, so keep it. More in [SETUP.md](SETUP.md#sboys--steamvr-route).
-- **OpenXR runtime file**: leave it empty to use the runtime of the headset you chose. Choose a file only for another runtime, such as PICO's (see [Pico 4](#pico-4)).
+- **OpenXR runtime file**: leave it empty to use the runtime of the headset you chose. Choose a file only for another runtime, one your headset choice does not find.
 
 ### VR add-ons
 

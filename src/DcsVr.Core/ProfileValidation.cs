@@ -24,6 +24,7 @@ public static class ProfileValidation
     public static IReadOnlyList<string> RouteProtectedProcesses(VrProfile profile) =>
         profile.Desktop ? []
         : profile.OnMetaLink ? ["OVRServer_x64", "OVRServiceLauncher", "OVRRedir"]
+        : profile.OnPicoConnect ? []
         : profile.Runtime == RuntimeKind.SboysSteamVr ? ["vrserver", "vrcompositor", "vrmonitor"]
         : profile.Runtime == RuntimeKind.VirtualDesktop ? ["VirtualDesktop.Streamer", "VirtualDesktop.Service"] : [];
 
@@ -41,6 +42,7 @@ public static class ProfileValidation
         // Virtual Desktop has no Pimax Play: its route always uses the profile's own focus values, and on a Quest 3 (no eye
         // tracking) a fixed focus. A Quest Pro keeps the focus movement chosen.
         if (profile.SteamVrHeadset && !profile.OnSteamVrHeadset) profile = profile with { SteamVrHeadset = false };
+        if (profile.PicoConnect && !profile.OnPicoConnect) profile = profile with { PicoConnect = false };
         if (profile.MetaLink && !profile.OnMetaLink) profile = profile with { MetaLink = false };
         if (profile.QuestPro && (profile.Runtime != RuntimeKind.VirtualDesktop || profile.MetaLink)) profile = profile with { QuestPro = false };
         if (profile.HeadsetWithoutGaze && profile.Gaze != GazeMode.Fixed) profile = profile with { Gaze = GazeMode.Fixed };
@@ -521,7 +523,9 @@ public static class ProfileValidation
             // picked elsewhere would put them in a folder DCS never reads.
             else if (!IsSavedGamesOptions(inventory.OptionsPath))
                 issues.Add(new("options-location", IssueSeverity.Warning, @"The selected options.lua is not the one DCS reads. Select options.lua in Saved Games\DCS\Config."));
-            if (profile.Runtime == RuntimeKind.SboysSteamVr && !profile.Desktop && inventory.SteamVrRuntime is null && profile.RuntimeManifestPath is null)
+            if (profile.OnPicoConnect && !profile.Desktop && inventory.PicoRuntime is null && profile.RuntimeManifestPath is null)
+                Error("pico-not-found", "PICO Connect's OpenXR runtime was not found. Install PICO Connect and connect the headset once.");
+            else if (profile.Runtime == RuntimeKind.SboysSteamVr && !profile.OnPicoConnect && !profile.Desktop && inventory.SteamVrRuntime is null && profile.RuntimeManifestPath is null)
                 Error("steamvr-not-found", "SteamVR was not found on this PC, and " + (profile.OnSteamVrHeadset ? "this headset" : "Pimax through SteamVR") + " needs it. Install SteamVR and start it once.");
             if (profile.OnMetaLink && !profile.Desktop && inventory.MetaRuntime is null && profile.RuntimeManifestPath is null)
                 Error("meta-link-not-found", "Meta's OpenXR runtime was not found. Install Meta Horizon Link and connect the headset once.");

@@ -321,23 +321,23 @@ window.runWebSmoke = async function(userGuide) {
         edit('gaze','Fixed'); check('and a fixed focus can be chosen on it',ui.profile.gaze === 'Fixed' && ui.profile.questPro === true);
         check('Head angle is hidden on Quest Pro', $('setting-quadHeadFocus').hidden); }
       document.querySelector('#routeMenu [data-route="VirtualDesktop"]').click(); check('Back to the Quest 3: a fixed focus again, no eye tracking',ui.profile.questPro === false && ui.profile.gaze === 'Fixed' && ui.profile.foveaWidth === .55 && $('setting-gaze').hidden && $('input-pupilShift').disabled);
-      // The two newest routes: a mark on Virtual Desktop's and on Sboys' runtime, with one small tag in the menu and nowhere else.
-      for (const [id,name,own,mark,software] of [['MetaLink','Meta Quest (Link)','VirtualDesktop','metaLink','Quest Link'],['SteamVr','SteamVR headset','SboysSteamVr','steamVrHeadset','SteamVR']]) {
+      // The three newest routes: marks on Virtual Desktop's and on Sboys' runtime, with one small tag in the menu and nowhere else.
+      for (const [id,name,own,mark,software] of [['MetaLink','Meta Quest (Link)','VirtualDesktop','metaLink','Quest Link'],['SteamVr','SteamVR headset','SboysSteamVr','steamVrHeadset','SteamVR'],['Pico','PICO Connect','SboysSteamVr','picoConnect','PICO']]) {
         document.querySelector(`#routeMenu [data-route="${id}"]`).click(); const q = ui.profile;
         check(name+': its runtime and mark, a fixed focus of its own, nothing of Pimax or Sboys',q.runtime === own && q[mark] === true && q.questPro === false && q[mark === 'metaLink' ? 'steamVrHeadset' : 'metaLink'] === false && q.gaze === 'Fixed' && q.foveaSource === 'Profile' && q.foveaWidth === .55 && q.peripheralScale === .4 && $('setting-foveaSource').hidden && $('sboysCard').hidden && $('routeName').textContent === name && q.name.startsWith(software+' · '),q.name);
-        check(name+': the tag is in the menu only',$('routeMenu').querySelector(`[data-route="${id}"] .tag`)?.textContent === 'Experimental' && $('routeMenu').querySelectorAll('.tag').length === 2);
+        check(name+': the tag is in the menu only',$('routeMenu').querySelector(`[data-route="${id}"] .tag`)?.textContent === 'Experimental' && $('routeMenu').querySelectorAll('.tag').length === 3);
         edit('gaze','EyeTracked'); check(name+': Eye tracked can be chosen, and its options show',ui.profile.gaze === 'EyeTracked' && !$('setting-gaze').hidden && !$('setting-quadSaccadeLead').hidden && !$('input-pupilShift').disabled && $('setting-quadHeadFocus').hidden);
         edit('gaze','Fixed'); check(name+': the fixed focus can follow the head',!$('setting-quadHeadFocus').hidden); }
       // Every change of headset is one line named Headset, and its Put back gives that headset again (the marks are left out of profile.json when off).
       { const routes = ui.HEADSETS.map(h => h[0]), at = {}, wrong = [];
-        for (const id of routes) { document.querySelector(`#routeMenu [data-route="${id}"]`).click(); at[id] = JSON.parse(JSON.stringify(ui.profile)); for (const mark of ['questPro','steamVrHeadset','metaLink']) if (!at[id][mark]) delete at[id][mark]; }
+        for (const id of routes) { document.querySelector(`#routeMenu [data-route="${id}"]`).click(); at[id] = JSON.parse(JSON.stringify(ui.profile)); for (const mark of ['questPro','steamVrHeadset','picoConnect','metaLink']) if (!at[id][mark]) delete at[id][mark]; }
         const idOf = p => p.desktop ? 'Desktop' : ui.headsetOf(p);
         for (const a of routes) for (const b of routes) { if (a === b) continue;
           const lines = ui.changesBetween(at[a],at[b]), route = lines.filter(c => c.key === 'route'), back = {...at[b]}; (route[0]?.props ?? []).forEach(k => { if (at[a][k] === undefined) delete back[k]; else back[k] = at[a][k]; });
-          if (route.length !== 1 || route[0].name !== 'Headset' || lines.some(c => ['questPro','steamVrHeadset','metaLink'].includes(c.key)) || idOf(back) !== a) wrong.push(a+' to '+b); }
-        check('Every change of headset is one line named Headset, and Put back gives that headset',routes.length === 7 && !wrong.length,wrong.join(', '));
+          if (route.length !== 1 || route[0].name !== 'Headset' || lines.some(c => ['questPro','steamVrHeadset','picoConnect','metaLink'].includes(c.key)) || idOf(back) !== a) wrong.push(a+' to '+b); }
+        check('Every change of headset is one line named Headset, and Put back gives that headset',routes.length === 8 && !wrong.length,wrong.join(', '));
         document.querySelector('#routeMenu [data-route="VirtualDesktop"]').click(); }
-      document.querySelector('#routeMenu [data-route="Pimax"]').click(); check('The marks go with their route',ui.profile.metaLink === false && ui.profile.steamVrHeadset === false); check('Leaving Virtual Desktop gives back the focus, focus movement and refresh rate the profile had before it',Object.entries(preVd).every(([k,v]) => ui.profile[k] === v) && ui.profile.headsetRefreshHz === 144 && !$('setting-gaze').hidden);
+      document.querySelector('#routeMenu [data-route="Pimax"]').click(); check('The marks go with their route',ui.profile.metaLink === false && ui.profile.steamVrHeadset === false && ui.profile.picoConnect === false); check('Leaving Virtual Desktop gives back the focus, focus movement and refresh rate the profile had before it',Object.entries(preVd).every(([k,v]) => ui.profile[k] === v) && ui.profile.headsetRefreshHz === 144 && !$('setting-gaze').hidden);
       { const sboys = ui.withFeatures({...ui.profile, runtime:'VirtualDesktop', gaze:'Fixed', foveaSource:'Profile'}, {route:'SboysSteamVr', features:ui.featureState(ui.profile)});
         check('A profile that started on Virtual Desktop keeps its fixed focus on Sboys (no Pimax eye tracking forced) and follows Pimax Play',sboys.runtime === 'SboysSteamVr' && sboys.gaze === 'Fixed' && sboys.foveaSource === 'PimaxPlay'); }
       document.querySelector(`#routeMenu [data-route="${before.runtime}"]`).click(); Object.assign(ui.profile,before); ui.invalidate(); ui.showProfile(); }

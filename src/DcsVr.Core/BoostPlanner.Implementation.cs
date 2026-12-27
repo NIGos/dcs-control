@@ -126,7 +126,7 @@ public static partial class BoostPlanner
                 ? "Only DCS priority is applied; no process is moved between cores." : "Headset services and background apps are not moved between cores."));
 
         // VR runtime services.
-        if (profile.Runtime == RuntimeKind.SboysSteamVr && !profile.Desktop)
+        if (profile.Runtime == RuntimeKind.SboysSteamVr && !profile.OnPicoConnect && !profile.Desktop)
             notes.Add("SteamVR route: the OpenXR compositor (vrcompositor) and vrserver are left untouched. Confining them has not been shown to be safe and can stall presentation.");
         if (profile.Runtime == RuntimeKind.VirtualDesktop && !profile.Desktop)
             notes.Add(profile.MetaLink ? HeadsetRoute.MetaLinkName + ": Meta's Link services are never moved; confining them can make the stream stutter."

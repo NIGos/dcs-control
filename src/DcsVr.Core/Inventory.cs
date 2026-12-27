@@ -17,6 +17,8 @@ public sealed record InventorySnapshot
     public string? VirtualDesktopRuntime { get; init; }
     /// <summary>Meta's own OpenXR runtime manifest (the Link software, oculus_openxr_64.json); null when not installed.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? MetaRuntime { get; init; }
+    /// <summary>PICO Connect's OpenXR runtime manifest; null when it is not installed.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? PicoRuntime { get; init; }
     public string? PimaxVersion { get; init; }
     /// <summary>The active OpenXR runtime's name when it is neither Pimax's nor SteamVR's (Varjo, Meta, Virtual Desktop,
     /// Windows Mixed Reality…); null for those two or when none is registered.</summary>

@@ -90,6 +90,7 @@ function renderFlight() {
   if (f.eyeTracking && eyeTrackedVr(profile) && profile.quadViews === 'QuadViewsFoveated')
   {
     const came = f.eyeTracking.supported && !f.eyeTracking.noGaze, fix = {SteamVr:'Turn on eye tracking in the headset\'s software and share it with SteamVR. Without an eye tracker, set Focus movement to Fixed.',
+      Pico:'PICO Connect sent no eye tracking. Set Focus movement to Fixed.',
       MetaLink:'Eye tracking over Link needs a Quest Pro and a Meta developer account. Otherwise set Focus movement to Fixed.',
       QuestPro:'Turn on Forward tracking data to PC in Virtual Desktop, then start DCS again.'}[headsetOf(profile)]
       ?? 'Restart the headset in Pimax Play, then start DCS again. Desktop Tobii software can hold its eye tracker.';

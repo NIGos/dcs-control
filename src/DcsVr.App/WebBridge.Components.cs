@@ -20,6 +20,7 @@ internal sealed partial class WebBridge
             "pimax" => "https://pimax.com/pages/downloads",
             "steamvr" => "https://store.steampowered.com/app/250820/SteamVR/",
             "virtualdesktop" => "https://www.vrdesktop.net/",
+            "pico" => "https://www.picoxr.com/global/software/pico-link",
             "metalink" => "https://www.meta.com/help/quest/140991407990979/",
             "eyetracking" => "https://github.com/mbucchia/Quad-Views-Foveated/wiki/Using-Eye-Tracking",
             "vcredist" => "https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist",

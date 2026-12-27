@@ -257,7 +257,7 @@ function renderHeadsetSoftware() {
   const other = state?.inventory?.otherOpenXrRuntime, otherLine = $('otherRuntime');
   // These routes run on their own runtime by design: the line is for headsets without a route of their own.
   otherLine.hidden = !other || noPimax(profile);
-  otherLine.textContent = !otherLine.hidden ? `Your OpenXR runtime is ${other}. Engine Optimizations and CPU Boost work with it; the VR features need Pimax Play, SteamVR, Virtual Desktop or Meta Horizon Link.` : '';
+  otherLine.textContent = !otherLine.hidden ? `Your OpenXR runtime is ${other}. Engine Optimizations and CPU Boost work with it; the VR features need Pimax Play, SteamVR, Virtual Desktop, Meta Horizon Link or PICO Connect.` : '';
 }
 /** VectorXR is registered and on in Windows (a line of OtherLayers.AddOns): Keep VectorXR head rotation can be turned on only then. */
 const vectorXrFound = () => (state?.addOns ?? []).some(a => a.name.toUpperCase() === 'XR_APILAYER_DIENERTECH_VECTORXR');
@@ -304,7 +304,7 @@ function renderCadence() {
 const derivedField = k => /^uses[A-Z]/.test(k) || ['quadSaccadeLeadMs','quadSaccadeHoldMs','quadSaccadeMaxExtend','depthBoostActiveMax','neuralEdgeFeather','boostHelperElevated'].includes(k);
 /** Settings profile.json holds only when set ([JsonIgnore(WhenWritingDefault)] in Models.cs), each with the default a
  *  missing key means: the default written out compares equal to the key left out. */
-const SAVED_WHEN_SET = {developerOptions:false,questPro:false,steamVrHeadset:false,metaLink:false,frameGenSkyOcclusion:false,frameGenCover:false,frameGenHudGuard:false,frameGenEdgeChoice:false,frameGenMaskBand:false};
+const SAVED_WHEN_SET = {developerOptions:false,questPro:false,steamVrHeadset:false,picoConnect:false,metaLink:false,frameGenSkyOcclusion:false,frameGenCover:false,frameGenHudGuard:false,frameGenEdgeChoice:false,frameGenMaskBand:false};
 const canonical = value => Array.isArray(value) ? value.map(canonical) : value && typeof value === 'object'
   ? Object.fromEntries(Object.keys(value).filter(k => k !== 'id' && k !== 'name' && !derivedField(k) && !(k in SAVED_WHEN_SET && value[k] === SAVED_WHEN_SET[k])).sort().map(k => [k, canonical(value[k])])) : value;
 /** The same file, as ControlService.SamePaths compares them: an empty side (detected automatically, or a profile that

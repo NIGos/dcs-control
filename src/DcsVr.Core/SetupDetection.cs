@@ -13,9 +13,10 @@ public sealed record ActiveRouteState(RuntimeKind? Route, string Summary, Tracki
     /// <summary>The route as the page's headset menu knows it (ui/features.js HEADSETS).</summary>
     public string? Id => SteamVrHeadset ? "SteamVr" : MetaLink ? "MetaLink" : Route?.ToString();
     /// <summary>What runs is the headset software of <paramref name="profile"/>'s route.</summary>
-    public bool Runs(VrProfile profile) => Route == profile.Runtime && SteamVrHeadset == profile.OnSteamVrHeadset && MetaLink == profile.OnMetaLink;
-    /// <summary>Another route's headset software runs. Meta's service always runs once it is installed: it contradicts nothing.</summary>
-    public bool Contradicts(VrProfile profile) => Route is not null && !MetaLink && !Runs(profile);
+    public bool Runs(VrProfile profile) => Route == profile.Runtime && SteamVrHeadset == profile.OnSteamVrHeadset && MetaLink == profile.OnMetaLink && !profile.OnPicoConnect;
+    /// <summary>Another route's headset software runs. Meta's service always runs once it is installed: it contradicts nothing.
+    /// Nor does SteamVR with PICO Connect, which has a SteamVR driver too.</summary>
+    public bool Contradicts(VrProfile profile) => Route is not null && !MetaLink && !(SteamVrHeadset && profile.OnPicoConnect) && !Runs(profile);
 }
 public sealed record SetupDetectionResult(VrProfile Profile, IReadOnlyList<DetectedSetting> Detected, IReadOnlyList<string> Notes, ActiveRouteState Active);
 
@@ -108,16 +109,18 @@ public static class SetupDetection
         const string none = "No running headset software was detected. Start Pimax Play, SteamVR, Virtual Desktop (VDXR) or Meta Horizon Link, then press Read settings from this PC again.";
         if (WindowsInventory.IsMetaRuntime(activeRuntime))
             return new(null, none + " Your OpenXR runtime is Meta's: if you fly with a Quest over Link, choose " + HeadsetRoute.MetaLinkName + " under Headset.", TrackingKind.Unknown);
+        if (WindowsInventory.IsPicoRuntime(activeRuntime))
+            return new(null, none + " Your OpenXR runtime is PICO Connect's: if you fly with a Pico, choose " + HeadsetRoute.PicoConnectName + " under Headset.", TrackingKind.Unknown);
         if (OpenXrRuntimeNames.Other(activeRuntime) is { } other && !WindowsInventory.IsVirtualDesktopRuntime(activeRuntime))
             return new(null, none + " Your OpenXR runtime is " + other + ". " + OtherHeadsetAdvice, TrackingKind.Unknown);
         return new(null, none, TrackingKind.Unknown);
     }
 
     /// <summary>What a headset on a runtime without a route (Varjo's own, Windows Mixed Reality...) should pick.</summary>
-    public const string OtherHeadsetAdvice = "If that is your headset, choose Optimizations only under Headset: Engine Optimizations and CPU Boost work with it. The VR pages need Pimax Play, SteamVR, Virtual Desktop or Meta Horizon Link.";
+    public const string OtherHeadsetAdvice = "If that is your headset, choose Optimizations only under Headset: Engine Optimizations and CPU Boost work with it. The VR pages need Pimax Play, SteamVR, Virtual Desktop, Meta Horizon Link or PICO Connect.";
 
     /// <summary>The route as the interface names it.</summary>
-    public static string RouteName(VrProfile profile) => profile.OnSteamVrHeadset ? HeadsetRoute.SteamVrHeadsetName : profile.OnMetaLink ? HeadsetRoute.MetaLinkName
+    public static string RouteName(VrProfile profile) => profile.OnPicoConnect ? HeadsetRoute.PicoConnectName : profile.OnSteamVrHeadset ? HeadsetRoute.SteamVrHeadsetName : profile.OnMetaLink ? HeadsetRoute.MetaLinkName
         : profile.QuestPro ? "Meta Quest Pro" : RouteName(profile.Runtime);
     public static string RouteName(RuntimeKind route) => route switch
     {
@@ -144,7 +147,7 @@ public static class SetupDetection
             // A running Pimax or SteamVR route is what this PC flies with: it replaces Optimizations only, whose VR settings
             // were kept in the profile and come back with it.
             var same = route == profile.Runtime && active.MetaLink == profile.OnMetaLink;
-            profile = profile with { Desktop = false, Runtime = route, SteamVrHeadset = active.SteamVrHeadset, MetaLink = active.MetaLink,
+            profile = profile with { Desktop = false, Runtime = route, SteamVrHeadset = active.SteamVrHeadset, PicoConnect = false, MetaLink = active.MetaLink,
                 QuestPro = profile.QuestPro && route == RuntimeKind.VirtualDesktop && !active.MetaLink, RuntimeManifestPath = same ? profile.RuntimeManifestPath : null };
             // PICO's own file, say, set by hand for its streaming software: kept (that may still be the one in use), but named.
             if (route == RuntimeKind.VirtualDesktop && !active.MetaLink && OpenXrRuntimeNames.Name(profile.RuntimeManifestPath) is { } file && !WindowsInventory.IsVirtualDesktopRuntime(profile.RuntimeManifestPath))

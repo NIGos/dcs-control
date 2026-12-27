@@ -11,7 +11,7 @@ namespace DcsVr.Core;
 public sealed record VersionRange(string? Min, string? Max);
 
 /// <summary>Who a notice is for. Every filter that is set must match; one left out matches everything.</summary>
-/// <param name="Routes">Headset routes: "pimax", "steamvr" (any headset on it), "virtualdesktop", "metalink" or "desktop" (2D).</param>
+/// <param name="Routes">Headset routes: "pimax", "steamvr" (any headset on it), "virtualdesktop", "metalink", "pico" or "desktop" (2D).</param>
 /// <param name="Features">Parts of the applied profile (<see cref="Notices.FeatureKeys"/>): the notice shows when any of them runs.</param>
 public sealed record NoticeFilters(VersionRange? App = null, VersionRange? Dcs = null, IReadOnlyList<string>? Routes = null, IReadOnlyList<string>? Features = null);
 

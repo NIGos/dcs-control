@@ -187,7 +187,7 @@ const CHECK_INFO = {
   'framegen-factor':['Generated frames',{reveal:'frameGenFactor',label:'Open'}], 'flow-preset':['Motion quality',{reveal:'flowPreset',label:'Open'}], 'flow-scale':['Motion resolution',{reveal:'nvidiaFlowScale',label:'Open'}],
   'fps-mode':['Frame limit',{reveal:'fpsLimit',label:'Open'}], 'fps-under-target':['Frame limit',{reveal:'fpsLimit',label:'Open'}], 'adaptive-cadence-cap':['Frame limit',{reveal:'fpsLimit',label:'Open'}],
   'refresh-rate':['Refresh rate',{reveal:'refreshFromHeadset',label:'Open'}], 'external-limiters':['Other FPS limits',null], 'runtime-reprojection':['Motion smoothing',null], 'native-quad-buffer':['Smoothness buffer',{reveal:'frameGenDeepPipeline',label:'Open'}],
-  'route-mismatch':['Headset',{page:'setup',label:'Open'}], 'steamvr-not-found':['SteamVR',{guide:'steamvr',label:'Guide'}],
+  'route-mismatch':['Headset',{page:'setup',label:'Open'}], 'steamvr-not-found':['SteamVR',{guide:'steamvr',label:'Guide'}], 'pico-not-found':['PICO Connect',{guide:'pico',label:'Guide'}],
   'gaze-bridge-missing':['Eye tracking',{guide:'gaze',label:'Guide'}], 'runtime':['OpenXR runtime',{page:'setup',label:'Open'}],
   'active-backup':['Applied profile',{page:'recovery',label:'Stock DCS'}], 'deployment':['Files and components',{page:'diagnostics',label:'Review',review:true}],
   'write-access':['Write access to game folders',{action:'grantWriteAccess',label:'Grant access'}], 'write-blocked':['Write access to game folders',null],

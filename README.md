@@ -29,7 +29,8 @@ Engine Optimizations work with every headset. The VR features are made for these
 | **Quest Pro** with Virtual Desktop | Meta Quest Pro | Quad Views that follow your eyes, frame generation, DLSS 5 |
 | **Bigscreen Beyond**, Index, Vive, PS VR2, Reverb G2 with the Oasis driver, and others with SteamVR | SteamVR headset | Quad Views fixed in the center, or following your eyes if your headset shares its eye tracking, frame generation, DLSS 5. **Experimental** |
 | **Quest 2, 3, 3S, Pro** or **Rift, Rift S** with the Link cable or Air Link | Meta Quest (Link) | Quad Views fixed in the center, frame generation, DLSS 5. **Experimental** |
-| **Pico 4** | Optimizations only, or [the Quest 3 setting](docs/USER_GUIDE.md#pico-4) | No setting of its own yet |
+| **Pico 4** with PICO Connect | PICO Connect | Quad Views fixed in the center, frame generation, DLSS 5. **Experimental** |
+| **Pico 4** with Virtual Desktop | Meta Quest 3 | Quad Views fixed in the center, frame generation, DLSS 5 |
 | **Varjo**, Windows Mixed Reality without SteamVR, and any other headset | Optimizations only | Your own VR setup stays as it is |
 
 [Every headset in one table](docs/HEADSETS.md)

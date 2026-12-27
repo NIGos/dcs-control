@@ -236,7 +236,7 @@ function putBack(props, base) {
   takeSettings(next, `${listNames(props)} put back.`, () => { undoSteps.pop(); shownProfile = null; takeSettings(before); });
 }
 /** The properties that together say which headset: one line, and put back together. */
-const ROUTE_PROPS = ['desktop','runtime','questPro','steamVrHeadset','metaLink'];
+const ROUTE_PROPS = ['desktop','runtime','questPro','steamVrHeadset','picoConnect','metaLink'];
 /** What a property of the profile is called: {key, name, group, text(profile)}; null for values that only follow others. */
 function describeProp(prop) {
   if (['id','name','schemaVersion','quadFocusAdapter','savedAt','updatedAt'].includes(prop)) return null;

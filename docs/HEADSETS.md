@@ -35,7 +35,7 @@ headset; *not possible*: with the reason.
 | **Somnium VR1** | SteamVR, or Somnium's own OpenXR | Optimizations only | **SteamVR headset** through SteamVR: all; eye tracked if fitted | Built, untested | With its own runtime: Optimizations only; DCS then uses that runtime's own quad views |
 | **Varjo Aero, XR-3, XR-4** | Varjo Base; Varjo's OpenXR | Optimizations only: DCS uses Varjo's own quad views, eye tracked | The same | Not built | Little to win: Varjo's runtime already gives eye-tracked quad views, and frame generation and DLSS 5 with it are unknown. Varjo ended support for the Aero and XR-3 on 1 January 2026. Through SteamVR: **SteamVR headset**, eye tracked with Varjo-EyeTracker-SteamVR |
 | **Pico 4, 4 Ultra, Neo 3** | Virtual Desktop; VDXR | Meta Quest 3; Meta Quest Pro for a Pico 4 Pro or Enterprise | The same | Unknown | No choice of its own |
-| **Pico** | PICO Connect; PICO's OpenXR | Meta Quest 3 with PICO's OpenXR file | The same | Flown by a user | No eye tracking this way |
+| **Pico** | PICO Connect; PICO's OpenXR | Meta Quest 3 or SteamVR headset, with PICO's OpenXR file | **PICO Connect**: Quad Views fixed, frame generation, DLSS 5 | Flown by a user with PICO's file chosen by hand; the choice itself built, untested | No eye tracking this way. Frame generation hands frames over as on Virtual Desktop, not as on SteamVR |
 
 ## The headsets
 

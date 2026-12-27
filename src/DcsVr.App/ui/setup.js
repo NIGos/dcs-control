@@ -19,7 +19,7 @@
     // The same features as the checklist on Home, starting from the current draft.
     // Meta's Link service always runs once installed: it decides only while no profile is in use yet.
     const route = source.desktop ? 'Desktop' : source.questPro && (!running || running === 'VirtualDesktop') ? 'QuestPro' : !running || running === 'MetaLink' && activeProfile() ? own : running;
-    choices = {route,features:ui().featureState(source),gaze:route !== own && ['SteamVr','MetaLink'].includes(route) ? 'Fixed' : ui().gazeBefore(source,route) ?? source.gaze};
+    choices = {route,features:ui().featureState(source),gaze:route !== own && ['SteamVr','Pico','MetaLink'].includes(route) ? 'Fixed' : ui().gazeBefore(source,route) ?? source.gaze};
     message(''); render(); el('setupDialog').showModal();
   }
   /** The candidate profile for the current choices; quality values are kept, the alternative Quad Views folder is cleared. */
@@ -57,7 +57,7 @@
       for (const [id,key] of [['setupRoute','route'],['setupGaze','gaze']]) el(id).addEventListener('change',e => {
         choices[key] = e.target.value;
         // Each route starts with its own focus movement: a Quest Pro follows the eyes, a SteamVR headset or Link is fixed until the pilot chooses.
-        if (key === 'route' && ['QuestPro','SteamVr','MetaLink'].includes(choices.route)) { choices.gaze = choices.route === 'QuestPro' ? 'EyeTracked' : 'Fixed'; el('setupGaze').value = choices.gaze; }
+        if (key === 'route' && ['QuestPro','SteamVr','Pico','MetaLink'].includes(choices.route)) { choices.gaze = choices.route === 'QuestPro' ? 'EyeTracked' : 'Fixed'; el('setupGaze').value = choices.gaze; }
         // Back to a Pimax: the focus movement it had, with the focus area it gets back.
         else if (key === 'route' && ui().gazeBefore(source,choices.route)) { choices.gaze = ui().gazeBefore(source,choices.route); el('setupGaze').value = choices.gaze; }
         renderChoose();

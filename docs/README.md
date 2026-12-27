@@ -150,9 +150,6 @@ release 0.8.2-preview):
   against adaptive 2X is NOT RESOLVED: the scene had no headroom to gain ([Q6](MEASUREMENTS.md#q6)).
 - **MEASUREMENTS, 0.7.8 waivers**: 0.7.8-preview shipped on 12-21 with the pilot's waivers for the release matrix, Q48,
   Q81 and Q82. The Q82 row says so; the [Q48](MEASUREMENTS.md#q48) and [Q81](MEASUREMENTS.md#q81) rows do not yet.
-- **USER_GUIDE, PICO headsets**: the entry "Pico 4" gives two ways, Optimizations only and the Meta Quest 3 choice (with
-  OpenXR runtime file for PICO Connect), as reported in GitHub #80. Update it when a PICO route exists or the setup is
-  confirmed here.
 
 Checked and still accurate:
 the files in [archive/](archive/README.md) and tools/rig/RIG.md carry their historical-record notes; the DCS
