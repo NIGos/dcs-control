@@ -300,7 +300,8 @@ public static class ProfileValidation
             && Math.Abs(profile.QuadVerticalOffset) is > 0 and <= .5 && Math.Abs(profile.QuadVerticalOffset) >= VrProfile.QuadSharpHalfHeight(profile) - 1e-9)
             issues.Add(new("quad-offset-gaze", IssueSeverity.Warning, FormattableString.Invariant($"Vertical position {PimaxPlayUnits.JsRound(PimaxPlayUnits.OffsetFromStored(profile.QuadVerticalOffset))} moves the focus area so far that {(profile.Gaze == GazeMode.EyeTracked ? "the point you look at" : "the middle of the view")} is no longer in full detail. With this Focus height and Focus edge blending, stay within ±{Math.Max(0, Math.Ceiling(PimaxPlayUnits.OffsetFromStored(VrProfile.QuadSharpHalfHeight(profile)) - 1e-6) - 1)}.")));
         // The same across, for a fixed focus moved sideways: beyond the sharp half-width the middle of the view is not sharp.
-        if (profile.UsesBundledQuadViews && !PimaxFovea.UsesPimaxPlay(profile) && profile.Gaze == GazeMode.Fixed && double.IsFinite(profile.QuadHorizontalOffset)
+        if (profile.UsesBundledQuadViews && !PimaxFovea.UsesPimaxPlay(profile) && profile.Gaze == GazeMode.Fixed && !profile.UsesStereoFocus
+            && double.IsFinite(profile.QuadHorizontalOffset)
             && Math.Abs(profile.QuadHorizontalOffset) is > 0 and <= .5 && Math.Abs(profile.QuadHorizontalOffset) >= VrProfile.QuadSharpHalfWidth(profile) - 1e-9)
             issues.Add(new("quad-offset-side", IssueSeverity.Warning, FormattableString.Invariant($"Horizontal position {PimaxPlayUnits.JsRound(PimaxPlayUnits.OffsetFromStored(profile.QuadHorizontalOffset))} moves the focus area so far that the middle of the view is no longer in full detail. With this Focus width and Focus edge blending, stay within ±{Math.Max(0, Math.Ceiling(PimaxPlayUnits.OffsetFromStored(VrProfile.QuadSharpHalfWidth(profile)) - 1e-6) - 1)}.")));
         if (profile.FrameGenFactor is not (VrProfile.FrameGenAuto or VrProfile.FrameGenNative or 2 or 3))

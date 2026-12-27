@@ -18,6 +18,7 @@
 #include "dcsvr_focus_area.h"
 #include "dcsvr_gaze.h"
 #include "dcsvr_headtrack.h"
+#include "dcsvr_stereo.h"
 #include "reference/dcsvr_gaze_before_tail.h"
 
 namespace {
@@ -110,6 +111,26 @@ int main() {
             dcsvr::HeadFocus::Move(all[0], all[1], -0.6194f, 1.0f, angle);
             Check(std::abs(all[0] + 0.6194f) < 1e-5f && std::abs(all[1] - 1.0f) < 1e-5f, "Head offset leaves an inset as large as the view");
         }
+    }
+    {
+        struct Fov { float angleLeft, angleRight, angleUp, angleDown; };
+        struct View {
+            struct { struct { float x, y, z, w; } orientation; struct { float x, y, z; } position; } pose;
+            Fov fov;
+        } views[4]{};
+        views[0].pose.orientation.w = views[1].pose.orientation.w = 1.f;
+        views[1].pose.position.x = .064f;
+        const Fov fovs[]{{-.9f, .8f, .9f, -.8f}, {-.8f, .9f, .9f, -.8f},
+                         {-.2f, .2f, .1f, -.3f}, {-.2f, .2f, .1f, -.3f}};
+        const auto& l = views[2].fov;
+        const auto& r = views[3].fov;
+        auto near = [](float a, float b) { return std::abs(a - b) < 1e-5f; };
+        Check(near(dcsvr::StereoWidth(.15f, 0.f), .20935f), "Reserve the stereo union at launch");
+        Check(dcsvr::MatchStereo(views, fovs, 2.f, -.1f) && near(l.angleRight, .8f) &&
+                  near(std::tan(l.angleRight), std::tan(r.angleRight) + .128f) &&
+                  near(std::tan(l.angleLeft), std::tan(r.angleLeft) + .128f) && near(l.angleUp, r.angleUp) &&
+                  near(l.angleDown, r.angleDown) && l.angleDown < -.3f,
+              "Both eyes stop together at the outer edge at half a metre");
     }
     dcsvr::GazeSettings on;
     on.widening = true;

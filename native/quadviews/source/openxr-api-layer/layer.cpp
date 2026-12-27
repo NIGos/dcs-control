@@ -42,6 +42,7 @@
 #include "dcsvr_depthwarp.h"
 #include "dcsvr_depth_import.h"
 #include "dcsvr_live.h"
+#include "dcsvr_stereo.h"
 #include "dcsvr_keys.h"
 #include "dcsvr_threeviews.h"
 #include "dcsvr_bandmatch.h"
@@ -597,8 +598,11 @@ namespace openxr_api_layer {
                             } else {
                                 // DCSVR uneven eyes (0050): the focus is one size in space for both eyes
                                 // (dcsvrMeasureEyes), so its images are too: of the two views' mean size.
-                                newWidth = pixelDensityMultiplier *
-                                           m_horizontalFovSection[foveatedRenderingActive ? 1 : 0] *
+                                float width = m_horizontalFovSection[foveatedRenderingActive ? 1 : 0];
+                                if (m_dcsvrStereoFocus && m_forceNoEyeTracking) {
+                                    width = dcsvr::StereoWidth(width, m_horizontalFixedOffset);
+                                }
+                                newWidth = pixelDensityMultiplier * width *
                                            (0.5f * (stereoViews[xr::StereoView::Left].recommendedImageRectWidth +
                                                     stereoViews[xr::StereoView::Right].recommendedImageRectWidth));
                                 newHeight = pixelDensityMultiplier *
@@ -1270,11 +1274,18 @@ namespace openxr_api_layer {
                                         m_dcsvrHeadFocus.Update(views, viewLocateInfo->space, viewLocateInfo->displayTime, m_dcsvrHead);
                                     }
 
+                                    constexpr auto poseFlags = XR_VIEW_STATE_POSITION_VALID_BIT | XR_VIEW_STATE_ORIENTATION_VALID_BIT;
+                                    const bool matched = m_dcsvrStereoFocus && m_forceNoEyeTracking &&
+                                        (viewState->viewStateFlags & poseFlags) == poseFlags &&
+                                        dcsvr::MatchStereo(views, m_cachedEyeFov,
+                                                           headFocus ? m_dcsvrHeadFocus.shift.yaw : 0.f,
+                                                           headFocus ? m_dcsvrHeadFocus.shift.pitch : 0.f);
                                     // Set up the focus view.
                                     for (uint32_t i = xr::StereoView::Count; i < *viewCountOutput; i++) {
                                         const uint32_t stereoViewIndex = i - xr::StereoView::Count;
 
                                         views[i].pose = views[stereoViewIndex].pose;
+                                        if (matched) continue;
                                         if (headFocus) {
                                             const auto& outer = m_cachedEyeFov[stereoViewIndex];
                                             auto& focus = views[i].fov;
@@ -5766,6 +5777,9 @@ namespace openxr_api_layer {
                     } else if (name == "dcsvr_focus_distance") {
                         m_dcsvrGaze.focusDistance = dcsvr::FocusDistance(std::stof(value));
                         parsed = true;
+                    } else if (name == "dcsvr_stereo_focus") {
+                        m_dcsvrStereoFocus = std::stoi(value) != 0;
+                        parsed = true;
                     } else if (name.rfind("dcsvr_head_", 0) == 0) {
                         parsed = dcsvr::live::ApplyKey(name, value, m_dcsvrLiveLast);
                         m_dcsvrHead = m_dcsvrLiveLast.head;
@@ -6327,6 +6341,7 @@ namespace openxr_api_layer {
         dcsvr::GazeSettings m_dcsvrGaze{};
         dcsvr::HeadSettings m_dcsvrHead{}, m_dcsvrHeadLive{};
         dcsvr::HeadFocus m_dcsvrHeadFocus{};
+        bool m_dcsvrStereoFocus{};
         dcsvr::GazeFilter m_dcsvrFilter;
         std::chrono::steady_clock::time_point m_dcsvrStatsAt{};
 

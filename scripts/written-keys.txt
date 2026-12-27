@@ -441,6 +441,7 @@ QuadViews	exe:DCS	dcsvr_edge_rim
 QuadViews	exe:DCS	dcsvr_far_depth
 QuadViews	exe:DCS	dcsvr_far_depth_preset
 QuadViews	exe:DCS	dcsvr_far_depth_toggle
+QuadViews	exe:DCS	dcsvr_focus_distance
 QuadViews	exe:DCS	dcsvr_focus_fade_in
 QuadViews	exe:DCS	dcsvr_gaze_deadzone
 QuadViews	exe:DCS	dcsvr_gaze_glide_ms
@@ -461,6 +462,7 @@ QuadViews	exe:DCS	dcsvr_saccade_tail
 QuadViews	exe:DCS	dcsvr_saccade_widening
 QuadViews	exe:DCS	dcsvr_shared_sharpening
 QuadViews	exe:DCS	dcsvr_sharpen_taper
+QuadViews	exe:DCS	dcsvr_stereo_focus
 QuadViews	exe:DCS	dcsvr_temporal
 QuadViews	exe:DCS	dcsvr_temporal_clip
 QuadViews	exe:DCS	dcsvr_temporal_debug

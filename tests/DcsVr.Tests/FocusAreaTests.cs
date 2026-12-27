@@ -544,6 +544,13 @@ static class FocusAreaTests
         {
             var fixedView = new VrProfile { Runtime = RuntimeKind.VirtualDesktop, QuadViews = QuadProvider.QuadViewsFoveated, Gaze = GazeMode.Fixed,
                 QuadVerticalOffset = -.1, QuadHorizontalOffset = .05 };
+            var stereo = fixedView with { QuadStereoFocus = true };
+            Require(!ConfigurationWriters.QuadViews(fixedView).Contains("dcsvr_stereo_focus") &&
+                ConfigurationWriters.QuadViews(stereo).Contains("dcsvr_focus_distance=0\ndcsvr_stereo_focus=1") &&
+                !ConfigurationWriters.QuadViews(stereo with { QuestPro = true }).Contains("dcsvr_stereo_focus"),
+                "Stereo matching is opt-in and independent of head movement on Quest 3");
+            Require(!ProfileValidation.Validate(stereo with { FoveaWidth = .15, QuadHorizontalOffset = .1 }).Any(i => i.Code == "quad-offset-side"),
+                "Mirrored offsets keep the matched focus centered");
             var on = fixedView with { QuadHeadFocus = true, QuadHeadYawGain = -.2, QuadHeadPitchDeadzone = 3 };
             var text = ConfigurationWriters.QuadViews(on);
             Require(!fixedView.UsesHeadFocus && !(on with { Gaze = GazeMode.EyeTracked }).UsesHeadFocus
