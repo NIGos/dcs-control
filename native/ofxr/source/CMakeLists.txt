@@ -2081,8 +2081,8 @@ if(WIN32 AND XRFG_BUILD_LAYER)
             "late|dcs-deep-hold|ofxr_bridge_pipelined_deep_hold.ini|private_ring_textures=1|-DTEXTURES=1,-DREFUSE_US=60000,-DFALLBACK_IDLE_MS=1"
             "late_kept|dcs-deep-hold|ofxr_bridge_pipelined_deep_hold.ini|private_ring_textures=1,cold_busy_wait_us=10000|-DTEXTURES=1,-DREFUSE_US=2000,-DEXPECT_KEPT=1,-DFALLBACK_IDLE_MS=1"
             "late_bound|dcs-deep-hold|ofxr_bridge_pipelined_deep_hold.ini|private_ring_textures=1,cold_busy_wait_us=10000|-DTEXTURES=1,-DREFUSE_US=60000,-DFALLBACK_IDLE_MS=1"
-            # A pair refused as busy (GitHub #100): the frame is composed as every other, never two layers.
-            "off_pair_busy|dcs-deep-hold|ofxr_bridge_pipelined_deep_hold.ini|-|-DTINT=1,-DREFUSE_PAIRS=1"
+            # A pair refused as busy (GitHub #100): the frame is composed as every other, never two layers
+            # (with ring textures only: without them the old path stays).
             "pair_busy|dcs-deep-hold|ofxr_bridge_pipelined_deep_hold.ini|private_ring_textures=1|-DTEXTURES=1,-DREFUSE_PAIRS=1,-DFALLBACK_IDLE_MS=1"
             "pair_busy_3x|dcs-triple-deep|ofxr_bridge_triple_deep.ini|pipelined_deep_hold=1,private_ring_textures=1|-DTEXTURES=1,-DREFUSE_PAIRS=1,-DFALLBACK_IDLE_MS=1"
             "in_place_pair_busy|dcs-deep-hold|ofxr_bridge_pipelined_deep_hold.ini|private_ring_textures=1,current_in_place=1|-DTEXTURES=1,-DIN_PLACE=1,-DREFUSE_PAIRS=1,-DFALLBACK_IDLE_MS=1"

@@ -24939,13 +24939,17 @@ XrResult layer_end_frame_impl(
     // DCS Control (0146): `[ofxr] reset_prime_private` (live; off unless 1):
     // a frame a swapchain refused as busy goes down as a prime on the
     // private swapchains (prime_busy_frame), not as the application's own.
-    // Always where the presenter composes: the application's own is two layers,
+    // Always where the presenter composes from the ring's textures, as DCS
+    // Control sets it: the application's own is two layers,
     // and one such frame among composed ones is seen as a flicker of the focus
     // area (GitHub #100). There the prime may wait as any other prime does.
+    // Without textures a later frame can find its images already released and
+    // still go down as two layers (seen in the call chain): the old path there.
+    const bool prime_refused = presenter_composes && state->private_ring_textures;
     if (metadata_pairable && prepared.kind == PreparedGenerationKind::none &&
         prepared.reason == GenerationPrepareReason::synthesis_busy &&
-        (presenter_composes || xrfg::embedded::live_reset_prime_private() > 0)) {
-        xrfg::PairBusyFrameBudget prime_budget(presenter_composes
+        (prime_refused || xrfg::embedded::live_reset_prime_private() > 0)) {
+        xrfg::PairBusyFrameBudget prime_budget(prime_refused
             ? xrfg::refused_wait_budget_us(xrfg::embedded::live_prime_busy_wait_us())
             : 0U);
         prepared = prime_busy_frame(
