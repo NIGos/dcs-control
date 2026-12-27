@@ -22,6 +22,8 @@ import sys
 
 H = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, H)
+import bgrule  # noqa: E402,F401  (no verdict on a background flight)
+
 FAST, DEG = 60., 180 / math.pi
 
 

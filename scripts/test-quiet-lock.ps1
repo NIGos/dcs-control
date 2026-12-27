@@ -331,11 +331,11 @@ try {
     $bu = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'build-upstream.ps1') -Raw
     $gateAt = $bu.IndexOf('Get-CtestGateCode $runOptions -Hold'); $runAt = $bu.IndexOf('& $ctest @runOptions')
     Check 'build-upstream.ps1: gate right before the direct ctest' ($gateAt -gt 0 -and $runAt -gt $gateAt)
-    Check 'build-upstream.ps1: no other direct ctest call' (([regex]::Matches($bu, '&\s*\$ctest\b')).Count -eq 1)
+    Check 'build-upstream.ps1: no other direct ctest call than one that only lists tests (-N)' (([regex]::Matches($bu, '&\s*\$ctest\b(?! --test-dir \$nativeBuild -N )')).Count -eq 1)
     # build-upstream.ps1 runs alone-labelled tests: -LE alone first, the -L alone run left out on a skip reason, no record then.
     # The same of the DcsQvCull, pupil shift and BinauralCore builds, and their two calls in a release: test-native-suites.ps1
     # runs them.
-    Check 'build-upstream.ps1: functional run (-LE alone), then timing run (-L alone) unless Get-TimingSkipReason' ($bu.Contains("'-LE', 'alone'") -and $bu.Contains("'-L', 'alone'") -and $bu.Contains('Get-TimingSkipReason') -and $bu.Contains('Write-TimingTestsSkipped'))
+    Check 'build-upstream.ps1: functional run (-LE alone), then timing run (-L alone) unless Get-TimingSkipReason' ($bu.Contains("@('-LE', `$leaveOut,") -and $bu.Contains("`$leaveOut = 'alone'") -and $bu.Contains("`$leaveOut = '^(alone|other-games)$'") -and $bu.Contains("'-L', 'alone'") -and $bu.Contains('Get-TimingSkipReason') -and $bu.Contains('Write-TimingTestsSkipped'))
 
     # build-jobs.ps1: Get-BuildJobs waits once for a foreign lock, then counts as usual
     Set-Lock 'bench-runner, x'

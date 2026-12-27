@@ -121,7 +121,7 @@ def run_of(tag, **kw):
     make_arm(rig, **kw)
     buf = io.StringIO()
     with contextlib.redirect_stdout(buf):
-        rg.main(['--run', d, '--engine-dir', HERE])
+        rg.main(['--run', d, '--engine-dir', HERE, '--dcs-logs', d])   # not this PC's own crash files
     j = json.load(open(os.path.join(d, 'readout-govfg.json'), encoding='utf-8'))
     md = open(os.path.join(d, 'readout-govfg.md'), encoding='utf-8').read()
     return j, md
