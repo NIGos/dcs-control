@@ -5,7 +5,7 @@ namespace DcsVr.Core;
 /// names a disable_environment variable; otherwise in the program's own app or with OpenXR API Layers GUI.</summary>
 public enum OtherLayerKind
 {
-    /// <summary>Known to work next to these add-ons (a kneeboard, a mirror): a short info line.</summary>
+    /// <summary>Known to work next to these add-ons (a kneeboard, a mirror, an overlay): a short info line.</summary>
     Harmless,
     /// <summary>XRNeckSafer (head rotation): works next to these add-ons, with its own line, since its author now points
     /// to VectorXR, which a profile can keep on for the same job (VrProfile.KeepVectorXrHeadRotation).</summary>
@@ -29,6 +29,9 @@ public static class OtherLayers
         ("HandTrackedCockpitClicking", "Hand Tracked Cockpit Clicking"),
         // Registered by Virtual Desktop Streamer itself: part of the headset's software, not an add-on of the pilot's.
         ("VIRTUALDESKTOP_oculus_compatibility", "Virtual Desktop"),
+        // With the prefix: other programs also have "DesktopXR" in their name (Virtual Desktop's VirtualDesktopXR).
+        ("XR_APILAYER_DESKTOPXR", "DesktopXR"),
+        ("NOVA314_vr_overlay", "NOVA VR Overlay"),
     ];
 
     /// <summary>OpenXR Toolkit's layer name (its manifest XR_APILAYER_MBUCCHIA_toolkit.json).</summary>
