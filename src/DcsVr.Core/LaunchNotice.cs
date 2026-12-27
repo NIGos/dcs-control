@@ -21,8 +21,8 @@ public sealed partial record LaunchNotice(bool Running, string Text, string Todo
 
     /// <summary>The parts of <paramref name="profile"/> that need Launch DCS. Not Pimax's own Quad Views, the engine and CPU
     /// optimizations or 3D audio, which run from any start; DLSS 5 only where it works on the Quad Views focus area; the
-    /// headset panel only where the pilot chose it (with frame generation alone it is that part's own), as Launch DCS
-    /// loads it: with a key, or shown at start (GitHub #90).</summary>
+    /// headset panel only where the pilot chose it or has it shown at start (GitHub #90): with frame generation alone it is
+    /// that part's own.</summary>
     public static IReadOnlyList<(string Key, string Name)> Parts(VrProfile profile)
     {
         var p = profile.ForLaunch();
@@ -35,7 +35,7 @@ public sealed partial record LaunchNotice(bool Running, string Text, string Todo
             (p.UsesHeadTurnCompensation, "edges", "Fast head-turn compensation"),
             (p.UsesPupilShift, "pupil", "Pupil shift"),
             (p.UsesDepthBoost, "depth", "Depth boost"),
-            (p.HeadsetPanel && (p.DiagnosticOverlayAtStart || NeuralHotkeys.Bound(p.DiagnosticOverlayKey, NeuralHotkeys.DiagnosticDefault)), "panel", "the headset panel"),
+            (p.UsesHeadsetPanel && (p.HeadsetPanel || p.DiagnosticOverlayAtStart), "panel", "the headset panel"),
         }.Where(x => x.On).Select(x => (x.Key, x.Name)).ToArray();
     }
 

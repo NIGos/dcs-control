@@ -95,7 +95,7 @@ window.UI = (() => {
 
     keys: {name:'In-flight keys', line:'Click a key, then press the new one. Esc cancels, Backspace clears.',
       main:['diagnosticOverlayKey','frameGenModeKey','engineToggleKey','colorModeKey','neuralToggleKey','farDepthToggleKey','depthBoostToggleKey','pupilShiftToggleKey','audioToggleKey'], adv:[], dev:[]},
-    panel: {name:'Headset panel', line:'FPS and active features, shown in the headset.', vr:true,
+    panel: {name:'Headset panel', line:'FPS and active features, shown in the headset. Only when DCS is started with Launch DCS.', vr:true,
       main:['headsetPanel','diagnosticOverlayAtStart','diagnosticVram','headsetPanelPosition'], adv:[], dev:[]},
 
     dcs: {name:'DCS and headset', line:'Paths, launcher and headset software.', main:['dcs','options','keepDcsLauncher'], adv:['runtimeManifestPath'], dev:[]},
