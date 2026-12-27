@@ -375,10 +375,13 @@ the IHADSS symbology in the right eye only (live capture, 2026-11-28), so its re
 learner and keep DCS's camera, the one the monocle is anchored to. The airframe's scene node comes from RTTI, or from
 DCS's layout (ModelInstance 48 bytes after viObjectNode) for aircraft classes that have none. Stores the scene graph
 does not tie to the airframe (an F-16's 370 gal tank, live 2026-11-28) join by rigid-follow: a model whose transform
-stays fixed relative to the airframe for 20 moving frames, with no item ever beyond the airframe's radius; it leaves
-when released, and wingmen and other aircraft are kept out by the radius. A store out of view for about two seconds
-(the head turned to the other wing) is forgotten but remembered at its place: back in view there, it joins again in
-the same frame instead of after 20 frames. DCS's
+stays fixed relative to the airframe for 20 frames above 20 m/s, with no item ever beyond the airframe's radius; it
+leaves when released, and wingmen and other aircraft are kept out by the radius. Below 20 m/s a carrier deck carries
+its props just as rigidly, so there a model joins only after a motion no deck makes: a turn of 60 degrees within 40 m
+of travel, or 40 m of height. A helicopter that hovers or flies slowly straight ahead from its start gives no such proof
+yet: its stores stay at DCS's camera until it turns, climbs or speeds up. A store out of view for 90 frames (the head
+turned to the other wing) leaves, but its place is kept until the mission or the aircraft changes: back in view within
+10 cm of it, it joins again in the same frame, at any speed. Up to 128 such models are followed. DCS's
 camera: the world, the collimated HUD and other eye-relative symbology, the deferred lighting (shading positions of
 moved pixels off by about h), shadows (light space: no eye camera at all), mirrors and MFD sensor views (their own
 cameras), and everything drawn by the Effects system: particles (smoke, vapour, heat, gun smoke, flares) and the

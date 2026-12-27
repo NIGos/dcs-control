@@ -123,7 +123,7 @@ uint64_t g_frame = 0;
 // boosted eye distance. Now above that maximum; a frame past it (a record no valid setting makes) also takes the
 // ack down for kTooBigHoldFrames, so the layer returns to its own cockpit handling instead of trusting ours.
 constexpr double kMaxShiftM = 50e-3;
-constexpr uint64_t kTooBigHoldFrames = 90;
+constexpr int kTooBigHoldFrames = 90;  // (WaitFrames)
 int64_t g_tooBigAt = -1;  // g_frame of the last frame past kMaxShiftM (-1: none)
 Matcher g_match;
 Axis g_axis;
@@ -195,7 +195,7 @@ int g_ackDropLogs = 0, g_ambAckLogs = 0;
 // frames that drew a cockpit pass, or identified none of their G-buffer executions, without view 0's cockpit upload
 // latched clear it until a frame latches one again. Not patches: at scale 1 nothing is patched, and the layer only
 // raises the scale on an active ack.
-constexpr int kAckMissFrames = 45;
+constexpr int kAckMissFrames = 45;  // (WaitFrames)
 int g_ackMissRun = 0;
 uint64_t g_ackIdExecs = 0, g_ackIdFails = 0;
 bool g_ackNoEvidence = false;  // the previous frame end lacked it (one log line per change)
