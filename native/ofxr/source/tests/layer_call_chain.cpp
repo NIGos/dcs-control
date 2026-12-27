@@ -242,15 +242,18 @@ void two_layer_press_mode() {
     }
 }
 // DCS Control (0258): XRFG_TEST_TWO_LAYER_REFUSE=1 (with XRFG_TEST_PRIME_BUSY):
-// every 60 application frames one is a prime the GPU is late for.
+// every 60 application frames one is a prime the GPU is late for; with
+// XRFG_TEST_PAIR_BUSY instead, one whose pair is refused as busy.
 bool g_two_layer_refuse = false;
+bool g_two_layer_refuse_pairs = false;
 int g_two_layer_refuse_frames = 0;
 void two_layer_press_refuse() {
     if (!g_two_layer_refuse || ++g_two_layer_refuse_frames % 60 != 0) {
         return;
     }
     if (HANDLE busy = CreateEventW(nullptr, TRUE, FALSE,
-            (L"XRFG_TEST_PRIME_BUSY_" + std::to_wstring(GetCurrentProcessId())).c_str());
+            ((g_two_layer_refuse_pairs ? L"XRFG_TEST_PAIR_BUSY_" : L"XRFG_TEST_PRIME_BUSY_") +
+                std::to_wstring(GetCurrentProcessId())).c_str());
         busy != nullptr) {
         SetEvent(busy);
         CloseHandle(busy);
@@ -4740,6 +4743,7 @@ int main(int argc, char** argv) {
         g_two_layer_shared = GetEnvironmentVariableA("XRFG_TEST_TWO_LAYER_SHARED", nullptr, 0) != 0; // 0277
         g_two_layer_alpha = g_two_layer_alpha && !g_two_layer_tint;
         g_two_layer_refuse = GetEnvironmentVariableA("XRFG_TEST_TWO_LAYER_REFUSE", nullptr, 0) != 0; // 0258
+        g_two_layer_refuse_pairs = GetEnvironmentVariableA("XRFG_TEST_PAIR_BUSY", nullptr, 0) != 0;
         {
             char refusals[16]{};
             if (GetEnvironmentVariableA("XRFG_TEST_FOVEATED_COMPOSE_REFUSALS", refusals, sizeof(refusals)) != 0) {

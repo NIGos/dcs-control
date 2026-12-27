@@ -125,6 +125,13 @@ if(DEFINED REFUSE_US)
     set(ENV{XRFG_TEST_PRIME_BUSY} "${REFUSE_US}")
     set(ENV{XRFG_TEST_BUSY_COLD} "1")
 endif()
+# REFUSE_PAIRS=1: every 60th application frame's pair is refused as busy. The
+# frame is still composed, as a prime (generation_prepare result=23), and never
+# passes through as the application's own two layers (result=19).
+if(DEFINED REFUSE_PAIRS)
+    set(ENV{XRFG_TEST_TWO_LAYER_REFUSE} "1")
+    set(ENV{XRFG_TEST_PAIR_BUSY} "1")
+endif()
 # DCS Control (0264): SOURCE=prime|pair (with REFUSE_US): the late work is the
 # last read of the history slot each swapchain's prime reads from, or the
 # second swapchain's pair; judged below by EXPECT.
@@ -179,6 +186,16 @@ if(NOT flight_log_count EQUAL 1)
     message(FATAL_ERROR "Expected one OFXR flight log, found ${flight_log_count}")
 endif()
 list(GET flight_logs 0 flight_log)
+if(DEFINED REFUSE_PAIRS)
+    file(STRINGS "${flight_log}" refused_primed REGEX " op=generation_prepare result=23 ")
+    file(STRINGS "${flight_log}" refused_passed REGEX " op=generation_prepare result=19 ")
+    list(LENGTH refused_primed refused_primed_count)
+    list(LENGTH refused_passed refused_passed_count)
+    if(refused_primed_count LESS 3 OR NOT refused_passed_count EQUAL 0)
+        message(FATAL_ERROR "refused pairs: ${refused_primed_count} composed as primes, ${refused_passed_count} "
+            "passed through as two layers (3 or more, 0 expected)")
+    endif()
+endif()
 file(STRINGS "${flight_log}" mode_lines REGEX " op=foveated_mode result=")
 set(active 0)
 set(not_applied 0)

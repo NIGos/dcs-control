@@ -19316,7 +19316,8 @@ enum class GenerationPrepareReason : std::int64_t {
     // bound; frames pass through until the latch is re-armed (see
     // xrfg::latency::GenerationStall).
     generation_stalled = 22,
-    // DCS Control (0146): `[ofxr] reset_prime_private`. A swapchain refused
+    // DCS Control (0146): `[ofxr] reset_prime_private`, and always where the
+    // presenter composes two layers into one. A swapchain refused
     // its pair as busy (synthesis_busy, 19) and the frame went down as a
     // prime on the private swapchains instead of passing through: a= the
     // swapchain that refused, b= the swapchains primed again here, c= those
@@ -21075,12 +21076,14 @@ void note_foveated_mode(
 // image is not written yet). When a prime fails here the frame takes the
 // old path too: the resources primed so far stand in for the refused ones,
 // so their images are released by the same batches, and the caller resets
-// the continuity as before.
+// the continuity as before. `busy_budget`: a prime the GPU still owes its
+// image to may wait that long for it (null: refused at once).
 [[nodiscard]] PreparedProjectionFrame prime_busy_frame(
     const ProjectionSnapshot& snapshot,
     std::span<const ProjectionResourceMapping> mappings,
     PreparedProjectionFrame refused,
-    bool release_at_handover) noexcept {
+    bool release_at_handover,
+    xrfg::PairBusyFrameBudget* busy_budget = nullptr) noexcept {
     try {
         if (refused.kind != PreparedGenerationKind::none ||
             refused.reason != GenerationPrepareReason::synthesis_busy ||
@@ -21142,7 +21145,9 @@ void note_foveated_mode(
                     periphery_layer,
                     nullptr,
                     foveated_two_layers,
-                    foveated_premultiplied_layer(snapshot, mapping, periphery_layer));
+                    foveated_premultiplied_layer(snapshot, mapping, periphery_layer),
+                    false,
+                    busy_budget);
                 const bool prime_ready = prime.kind == PreparedGenerationKind::prime;
                 generation = std::move(prime);
                 if (!prime_ready) {
@@ -24902,6 +24907,12 @@ XrResult layer_end_frame_impl(
     if (capture_epoch_pass_through) {
         return bypass_stalled(false);
     }
+    // The presenter shows this frame's two layers as one image
+    // (compose_foveated_single_layer).
+    const bool presenter_composes = use_continuous_presenter &&
+        state->foveated_layers && current_snapshot.layers.size() == 2 &&
+        state->graphics_binding == SessionGraphicsBinding::d3d12 &&
+        !state->foveated_composer_failed && foveated_single_layer_enabled(*state);
     // DCS Control (0146): named, for prime_busy_frame as well.
     const bool prepare_release_at_handover =
         // Released at the hand-over where the runtime has the layer's own
@@ -24914,10 +24925,7 @@ XrResult layer_end_frame_impl(
         // the images just before they are released (the application's
         // queue then carries the join and the release, from the presenter).
         use_continuous_presenter &&
-            (state->binding_queue != nullptr ||
-             (state->foveated_layers && current_snapshot.layers.size() == 2 &&
-              state->graphics_binding == SessionGraphicsBinding::d3d12 &&
-              !state->foveated_composer_failed && foveated_single_layer_enabled(*state)));
+            (state->binding_queue != nullptr || presenter_composes);
     PreparedProjectionFrame prepared = prepare_projection_frame(
         current_snapshot,
         std::span<const ProjectionResourceMapping>(
@@ -24931,16 +24939,23 @@ XrResult layer_end_frame_impl(
     // DCS Control (0146): `[ofxr] reset_prime_private` (live; off unless 1):
     // a frame a swapchain refused as busy goes down as a prime on the
     // private swapchains (prime_busy_frame), not as the application's own.
+    // Always where the presenter composes: the application's own is two layers,
+    // and one such frame among composed ones is seen as a flicker of the focus
+    // area (GitHub #100). There the prime may wait as any other prime does.
     if (metadata_pairable && prepared.kind == PreparedGenerationKind::none &&
         prepared.reason == GenerationPrepareReason::synthesis_busy &&
-        xrfg::embedded::live_reset_prime_private() > 0) {
+        (presenter_composes || xrfg::embedded::live_reset_prime_private() > 0)) {
+        xrfg::PairBusyFrameBudget prime_budget(presenter_composes
+            ? xrfg::refused_wait_budget_us(xrfg::embedded::live_prime_busy_wait_us())
+            : 0U);
         prepared = prime_busy_frame(
             current_snapshot,
             std::span<const ProjectionResourceMapping>(
                 resource_mappings.mappings.data(),
                 resource_mappings.mappings.size()),
             std::move(prepared),
-            prepare_release_at_handover);
+            prepare_release_at_handover,
+            &prime_budget);
     }
     // Collected before anything below can reset `prepared`, so every image
     // left acquired is accounted for on every path out of this call.
