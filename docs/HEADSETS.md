@@ -18,7 +18,7 @@ headset; *not possible*: with the reason.
 | **Quest 3** | Virtual Desktop; VDXR | Meta Quest 3: all, focus fixed | The same | Flown by users | No eye tracking |
 | **Quest 3, 3S, 2** | Link cable or Air Link; Meta's OpenXR | Optimizations only | **Meta Quest (Link)**: Quad Views fixed, frame generation, DLSS 5 | Built, untested (a user flew Quad Views alone this way) | No eye tracking. Frame timing of Meta's runtime with frame generation is not measured |
 | **Quest 3S, 2** | Virtual Desktop; VDXR | Meta Quest 3: all, focus fixed | The same | Unknown | No eye tracking |
-| **Quest Pro** | Virtual Desktop; VDXR | Meta Quest Pro: all, eye tracked | The same | Built, untested | - |
+| **Quest Pro** | Virtual Desktop; VDXR | Meta Quest Pro: all, eye tracked | The same | Flown by a user: the focus follows the eyes | Virtual Desktop must forward the tracking data to the PC |
 | **Quest Pro** | Link; Meta's OpenXR | Optimizations only | **Meta Quest (Link)**: all; focus fixed, or eye tracked with a developer account | Built, untested | Meta gives the gaze to PC programs in developer mode only |
 | **Quest, Pico, Steam Frame, Galaxy XR, Play For Dream** | Steam Link; SteamVR's OpenXR | Optimizations only | **SteamVR headset**: all; focus fixed, or eye tracked if the headset has it | Built, untested | Eye tracking has to be shared in SteamVR's settings |
 | **Rift S, Rift CV1** | Meta's PC software and OpenXR | Optimizations only | **Meta Quest (Link)**: Quad Views fixed, frame generation, DLSS 5 | Built, untested | No eye tracking |

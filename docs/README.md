@@ -12,7 +12,7 @@ Every document in the repository, grouped by who reads it. One line each. The pr
 - [FIRST_FLIGHT.md](FIRST_FLIGHT.md): a careful first-test checklist for a new PC or headset.
 - [FRAME_PACING.md](FRAME_PACING.md): frame generation (2X / 3X / Auto), FPS limits and how the refresh rate is read.
 - [NEURAL_TUNING.md](NEURAL_TUNING.md): the DLSS 5 page's controls and their mapping from RenoDX settings.
-- [RELEASE_NOTES.md](RELEASE_NOTES.md): what changed in each version.
+- [RELEASE_NOTES.md](RELEASE_NOTES.md): what changed in each version since 0.7 (older ones are in the [archive](archive/README.md)).
 
 ## Features in depth
 
@@ -87,7 +87,7 @@ Rules for keeping it current:
 - [DEVELOPING.md](DEVELOPING.md): branches, worktrees, the quiet lock, build speed, releases, parked features, keeping
   track of levers.
 - [PARKED.md](PARKED.md): work that lives only on branches outside the integration branch, and branches to delete.
-- [archive/](archive/README.md): historical records kept as written (the October 2026 plan and approach comparison, the
+- [archive/](archive/README.md): historical records kept as written (the first release notes, the October 2026 plan and approach comparison, the
   0.2-0.4 validation evidence); not current.
 - [THIRD_PARTY.md](THIRD_PARTY.md): pinned third-party components, their revisions, licences and local changes.
 - [BUILDING.md](BUILDING.md): how the pieces fit, build and test commands, the command
@@ -143,11 +143,9 @@ Rules for keeping it current:
 
 ## Needs update
 
-When a document falls behind the app, list it here with what to change. Open on 2026-12-24 (`feat/view-angles`; last
-release 0.8.1-preview):
+When a document falls behind the app, list it here with what to change. Open on 2026-12-27 (`integ/refactor-1225`; last
+release 0.8.2-preview):
 
-- **0.8.2**: [RELEASE_NOTES](RELEASE_NOTES.md), README and the User Guide already name 0.8.2-preview, with its download names and manual link.
-  With the release come the version in `Directory.Build.props` and the new manual in the app (`scripts/set-manual.py`).
 - **RELEASE_NOTES, free cadence**: the claim stays out. OFXR 0223 engages (12-12, the 3X lock is gone), but the A/B
   against adaptive 2X is NOT RESOLVED: the scene had no headroom to gain ([Q6](MEASUREMENTS.md#q6)).
 - **MEASUREMENTS, 0.7.8 waivers**: 0.7.8-preview shipped on 12-21 with the pilot's waivers for the release matrix, Q48,

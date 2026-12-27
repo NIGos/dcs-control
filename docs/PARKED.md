@@ -1,17 +1,24 @@
 # Parked work
 
-Work that exists only outside the integration branch: local branches with commits that `feat/view-angles` does not hold,
-the tooling that lives on them, and features that were planned but never built. State: `feat/view-angles` e64b0773,
-2026-12-24; the unmerged table was regenerated from git against it that day. The merged table below is the record of
-the archived `r12/integ`.
+Work that exists only outside the integration branch: local branches with commits that `integ/refactor-1225` does not hold,
+the tooling that lives on them, and features that were planned but never built. State: `integ/refactor-1225` c219055d (0.8.2 and
+the notice published after it), 2026-12-27; the unmerged table was regenerated from git against it that day. The merged tables
+below are the record of the earlier rounds.
 
-How it was checked: `git rev-list feat/view-angles..<branch>` plus `git cherry feat/view-angles <branch>` (a
-patch-equivalent or rebased copy counts as merged), then a search of the tree and log for each lever's keys. `main`
-and the tags up to `v0.8.1-preview` (f99a905f) are ancestors of `feat/view-angles`: nothing shipped is missing from it.
+How it was checked: `git rev-list integ/refactor-1225..<branch>` plus `git cherry integ/refactor-1225 <branch>` (a
+patch-equivalent or rebased copy counts as merged). `main` and the tags up to `v0.8.2-preview` (d84236b2) are ancestors of
+`integ/refactor-1225`: nothing shipped is missing from it.
 
 The verdicts behind each row are in [MEASUREMENTS.md](MEASUREMENTS.md) (what is still owed: its
 [Retest queue](MEASUREMENTS.md#retest-queue)); the keys in [LEVERS.md](LEVERS.md). Paths under `artifacts/` are in the
 developer's local evidence folder, which git ignores.
+
+## Merged into integ/refactor-1225
+
+`integ/refactor-1225` starts at `feat/view-angles` and became 0.8.2 (d84236b2). It holds the code clean-up of 2026-12-25 (rejected
+experiments out of the engine, the engine tests in parts, the three patched layers as plain sources), Fast head-turn
+compensation ([EDGE_LEAD](EDGE_LEAD.md)) and the fixes of the review rounds. Its topic branches (`cons/*`, `fix/*`,
+`feat/clear-edges*`) are all merged by commits that name them: `git log --merges f99a905f..d84236b2`.
 
 ## Merged into feat/view-angles
 
@@ -88,7 +95,7 @@ there.
 
 ## Branches with unmerged work
 
-"Unique" counts the commits `git cherry` reports as not in `feat/view-angles`.
+"Unique" counts the commits `git cherry` reports as not in `integ/refactor-1225`.
 
 | Branch | Head | Unique | What | Last verdict | What it needs | Recommendation |
 |---|---|---|---|---|---|---|
@@ -110,13 +117,21 @@ there.
 | `research/r1223-F1` | d811ab58 | 14 | Far share and cascade merge counters take the depth from the view's terrain draws. Diagnostics, off by default | F1 [NO-GO](MEASUREMENTS.md#r1222-f1), F1b [NO-GO](MEASUREMENTS.md#r1223-f1b) | Nothing | Its counters are in `research/r1223-n`; archive with it |
 | `research/r1223-m` | 6594ab1a | 7 | `HookLean` and `ComputeCullFocus`. Off by default | OPEN: [hooks](MEASUREMENTS.md#r1222-h1), [focus](MEASUREMENTS.md#r1222-i5) | [hooks](MEASUREMENTS.md#q-new-r1223-hooks), [focus](MEASUREMENTS.md#q-new-r1223-focus) | Merge a lead only with its GO |
 | `research/r1223-n` | 3e653ab5 | 14 | Memory: tile and picture counters, OFXR 0277 / 0278, Quad Views 0046. Holds `research/night-1223`, `r1222-H`, `r1223-F1` and `r1223-m`; the package of eleven of the twelve [prepared flights](MEASUREMENTS.md#q-new-r1223-fgfence2). Off by default | K4 [GO](MEASUREMENTS.md#r1222-k4) on the bench, the rest OPEN | [memcount](MEASUREMENTS.md#q-new-r1223-memcount), [j7k4](MEASUREMENTS.md#q-new-r1223-j7k4), [j3](MEASUREMENTS.md#q-new-r1223-j3) | Merge a lead only with its GO; K4 can go in by itself |
-| `feat/manual-in-app` | 9248824b | 1 | The user manual opens inside the app, at the section of the page it is asked from | Built, not merged | nothing | Merge with the 0.8.1 round's review (`fix/rev-app-ui`) |
 | `feat/sharp-mirror` | 0ea07ca4 | 5 | Sharp window for recordings, under Flight helpers (Quad Views 0050, `dcsvr_sharp_window`) | Built, not merged | the pilot's look at a recording | Merge after it |
-| `fix/empty-items-turn` | 88de9c4c | 4 | `EmptyItemSkipFlight` rests in a lasting turn; takes the arc (e408b92a) out | The arc is NO-GO; the rest is not flown | [turn rest](MEASUREMENTS.md#q-new-turn-rest) | Merge with its GO; before a release without it, take e408b92a out |
 | `fix/periphery-stability-fade` | 3ad89449 | 3 | Periphery stability: the far fade can be held at a lower frame rate (Quad Views 0049, `dcsvr_temporal_fade_hz`) | Built, not merged | the pilot's look | Merge after it |
-| `fix/rev-app-ui` | 950e3228 | 1 | Review of the app's interface before the release; holds `feat/manual-in-app` | In work | nothing | Merge with the review |
 | `integ/0.8` | 67b47c14 | 1 | One README sentence (the engine module changes DCS's functions in memory), now in the [user guide](USER_GUIDE.md) | Superseded | nothing | archive |
-| `trial/look-1224` | e610a8f2 | 8 | `feat/sharp-mirror` and `fix/periphery-stability-fade` merged for a trial | Trial only | as those two | archive when they are merged |
+| `trial/look-1224` | add7feb1 | 9 | `feat/sharp-mirror` and `fix/periphery-stability-fade` merged for a trial | Trial only | as those two | archive when they are merged |
+| `cons/rf-cheeky` | 0096c3f8 | 3 | Cheeky's changes as patches by theme | Superseded: the layers are plain sources since 2026-12-26 | nothing | Archive tag, then delete |
+| `cons/rf-engine-tests` | a45297e1 | 3 | The engine tests split into eleven parts, first form | Superseded by `cons/engine-tests-2` and `-3`, merged | nothing | Archive tag, then delete |
+| `feat/far-depth-direct-read` | 95785e4a | 2 | Far depth reads DCS's own HDR picture instead of a second copy. Off by default | Built, not flown | A flight with the gain and the picture compared | Keep; not in a release before the flight |
+| `feat/one-walk` | 3fec34bb | 7 | `[D3D] TerrainOneWalk`: a terrain item's parameters from a flat list. Off by default | Built and reviewed, not flown; a small gain estimated | The flight its documents describe | Keep; not in a release before the flight |
+| `feat/pixel-count` | 54d565ba | 6 | How many pixels DCS renders, beside the Quad Views settings | Built, not merged | The pilot's look | Merge in the next version |
+| `feat/preset-update` | 57341bc2 | 3 | Presets: Update puts the current settings into a preset you have (GitHub #89) | Built and reviewed, not merged | The pilot's look | Merge in the next version |
+| `fix/crew-menu-ghost` | bbab185c | 3 | Tests and a log line for crew menus beside the IHADSS under frame generation | Built, not merged | A flight log from a user who sees the ghost | Merge its tests in the next version |
+| `fix/foveated-busy-one-layer` | d46b383e | 1 | A frame refused as busy is composed into one layer too, instead of going out as two (GitHub #100) | Compiled only | Build and its four new tests; then a look with Foveated frame generation | Merge in the next version |
+| `fix/hunt-native` | bf2ae422 | 1 | FidelityFX frame generation: the hidden Motion resolution no longer applies | Not merged | A look at whether the value can still reach the layer | Merge or drop in the next version |
+| `fix/late-frame` | f18b8eaa | 1 | The two-layer colour test names the captures, slot and queue waits of a wrong image and keeps its folder | Diagnostic for a rare test failure | nothing | Merge in the next version |
+| `trial/setup-082` | 3123d6e1 | 14 | The trial setups 0.8.2-beta1 to beta3 | Trial only; its fixes are in 0.8.2 | nothing | Archive tag, then delete |
 
 ## Archive tags (closed work)
 

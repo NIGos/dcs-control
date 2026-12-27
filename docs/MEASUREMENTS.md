@@ -2,7 +2,7 @@
 
 Every live or bench verdict on a performance lever or idea, in one place: what shipped, what was closed and on what
 evidence, what can be reopened, what was never measured, and (in the [Retest queue](#retest-queue)) every run still
-owed. State: 2026-12-24, integration branch `feat/view-angles` (e64b0773).
+owed. State: 2026-12-27, integration branch `integ/refactor-1225` (c219055d).
 
 What each key does and its default are in [LEVERS.md](LEVERS.md). Branches that hold unmerged lever code are in
 [PARKED.md](PARKED.md). Known limits of the frame-generation layer are in [OFXR_LIMITS.md](OFXR_LIMITS.md).
@@ -97,7 +97,7 @@ and it never replaces a CPU-bound read. Q10's rule is unchanged.
 ## Retest queue
 
 The one list of everything owed: every run, read or check that still has to happen before a row below can carry a
-verdict. State: 2026-12-24, `feat/view-angles` (e64b0773), DCS 2.9.34.31370.
+verdict. State: 2026-12-27, `integ/refactor-1225` (c219055d), DCS 2.9.34.31370.
 
 - Every row below that is NOT RESOLVED, INVALID, NO DATA, OPEN, PILOT CHECK, INCOMPLETE, never flown, weak (W-n) or
   never measured, and every shipped lever whose verdict predates 2.9.33 on a code path changed since (r12 S6 / S7),

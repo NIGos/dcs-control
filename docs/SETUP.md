@@ -41,7 +41,7 @@ The manager chooses the OpenXR runtime for its DCS process; it does not activate
 1. Install the Virtual Desktop Streamer. DCS Control finds its OpenXR runtime, VDXR, under Program Files or among the registered OpenXR runtimes; without it, Checks says "Virtual Desktop's OpenXR runtime (VDXR) was not found".
 2. Connect the Quest 3 in Virtual Desktop and set the OpenXR runtime to VDXR in the Streamer app. Set the refresh rate there (72, 80, 90 or 120 Hz) and use the same one in DCS Control. Keep Synchronous Spacewarp off: it halves the frame rate.
 3. The route uses a fixed focus (the Quest 3 has no eye tracking) and never reads Pimax Play. Pupil shift, Depth boost, Eye-focus blur and the eye-tracking options are off or hidden.
-4. **Meta Quest Pro** is the same route with eye tracking (profile `questPro`): the focus follows the eyes from 0.50 × 0.50, and the refresh rate ends at 90 Hz. VDXR offers `XR_EXT_eye_gaze_interaction` and `XR_FB_eye_tracking_social`; it has a gaze only while Virtual Desktop forwards the tracking data to the PC. Not tried in the headset yet.
+4. **Meta Quest Pro** is the same route with eye tracking (profile `questPro`): the focus follows the eyes from 0.50 × 0.50, and the refresh rate ends at 90 Hz. VDXR offers `XR_EXT_eye_gaze_interaction` and `XR_FB_eye_tracking_social`; it has a gaze only while Virtual Desktop forwards the tracking data to the PC. A user flew it with 0.8.0 and 0.8.1: the focus follows the eyes.
 
 As on the other routes, the manager sets VDXR for its own DCS process only and does not change the global OpenXR runtime.
 
