@@ -168,7 +168,7 @@ Dense line patterns keep the history inside the neighbourhood's range, so there 
 
 - **The benefit in DCS is not measured yet.** DCS's DLSS may already remove most shimmer, and what is left may be aliasing that stays put rather than flicker. A flight A/B decides whether the feature stays. Look at an instrument and judge the canopy frame, power lines and horizon at 15 to 35°. Also check fast head turns, low-level rolls, a rotor in the periphery and night, at 2X, 3X and Auto.
 - **No in-flight key.** Its switch and strength are Live settings: with DCS running, the app writes them to Quad Views at once, so an A/B fits in one flight (switch it under Picture, Quad Views or In flight). There is no hotkey for it.
-- **No motion vectors, and the reprojection is rotation only.** Translation and the view changes made by Pupil shift are left to the clamp. These are small, and they happen mostly during saccades, when the filter resets anyway.
+- **No motion vectors, and the reprojection is rotation only.** Translation and the view changes made by Pupil shift are left to the clamp. These are small and slow.
 - **Not taken into account:** brightness, the headset's luminance (not measured; 100 cd/m² is assumed) and attention (Krajancich et al. 2023: peripheral sensitivity drops while the eye works on a task). The latter is why the default strength is moderate.
 
 ## Depth boost

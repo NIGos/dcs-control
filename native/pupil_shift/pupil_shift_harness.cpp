@@ -69,6 +69,7 @@
 #include "perception_shm.h"
 #include "dcsvr_pupil_fov.h"
 #include "head_pose_reader.h"  // the audio module's reader of Local\DcsVrHeadPose_v1 (native/binaural/include)
+#include "pupil_follow.hpp"
 #include "pupil_math.hpp"  // vector helpers only; the expectations below are computed independently of the layer
 #include "predictive_depth.hpp"  // the main sequence, for the synthetic saccades
 #include "pvr_gaze.hpp"    // the PVR ABI (the fake client's table)
@@ -82,8 +83,7 @@ using pupil_shift::conjugate;
 using pupil_shift::normalized;
 using pupil_shift::length;
 using pupil_shift::dot;
-using pupil_shift::PupilGazeFilter;
-using pupil_shift::PupilLock;  // the pupil gaze filter, unit-tested on its own (pupil_shift_tests)
+using pupil_shift::PupilFollow;  // unit-tested on its own (pupil_shift_tests)
 namespace pvr = pupil_shift::pvr;
 
 namespace {
@@ -1244,11 +1244,9 @@ Summary run(const fs::path& dll, const fs::path& out, const Options& o) {
         }
     };
 
-    // The layer's pupil gaze filter (PupilGazeFilter, unit-tested on its own), run on the same gaze, so the expected
-    // pupil follows the eye's resting gaze as the layer's does.
-    PupilGazeFilter expected_filter;
-    PupilLock expected_lock;
-    XrTime expected_filter_time = 0;
+    // How the layer's pupil follows the gaze (PupilFollow, unit-tested on its own), run on the same gaze.
+    PupilFollow expected_follow;
+    XrTime expected_follow_time = 0;
     bool boost_was_written = false;  // the layer has written BoostOut in this run (it then writes it on every frame)
     for (int i = 0; i < frames; ++i) {
         const XrTime time = t0 + frame_ns * i;
@@ -1407,8 +1405,8 @@ Summary run(const fs::path& dll, const fs::path& out, const Options& o) {
             const Vec3 move[2] = {u * -half, u * half};
             const Vec3 rest = normalized(rotate(quat(truth.views[0].pose.orientation), {0, 0, -1}) + rotate(quat(truth.views[1].pose.orientation), {0, 0, -1}));
             const QvSample qs = o.qv_style ? fake.qv[time] : QvSample{};
-            const float filter_dt = expected_filter_time ? std::min(static_cast<float>(static_cast<double>(time - expected_filter_time) * 1e-9), 0.1f) : 0.0f;
-            expected_filter_time = time;
+            const float follow_dt = expected_follow_time ? std::min(static_cast<float>(static_cast<double>(time - expected_follow_time) * 1e-9), 0.1f) : 0.0f;
+            expected_follow_time = time;
             // Each eye's expected gaze (world), as the layer reads it: the export's or the OpenXR eye gaze (the raw one,
             // not the offset focus centre; none without a valid gaze), else the focus views' centres.
             Vec3 gaze_world[2]{};
@@ -1426,22 +1424,16 @@ Summary run(const fs::path& dll, const fs::path& out, const Options& o) {
                 if (gaze_has[eye]) CHECK(std::acos(std::clamp(dot(gaze_world[eye], rest), -1.0f, 1.0f)) < rad(35.0f), "script stays inside MaxGazeDeg", 0, 0, t);
             }
             const bool real_gaze = gaze_has[0] && gaze_has[1];
-            Vec3 gaze_filtered[2]{};
+            Vec3 gaze_followed[2]{};
             bool any_gaze = false;
             if (o.pupil) {
-                // As the layer: the filter gets each real gaze, and frames without one (it holds the last for 0.3 s).
-                Vec3 local[2], filtered_local[2];
-                for (int eye = 0; eye < 2; ++eye) local[eye] = rotate(conjugate(quat(truth.views[eye].pose.orientation)), gaze_world[eye]);
-                const bool filtered_valid = expected_filter.update(real_gaze ? local : nullptr, filter_dt, 0.25f, filtered_local);
-                Vec3 rest_local[2], locked_local[2];
-                for (int eye = 0; eye < 2; ++eye) rest_local[eye] = rotate(conjugate(quat(truth.views[eye].pose.orientation)), rest);
-                any_gaze = expected_lock.update(real_gaze ? local : nullptr, filtered_valid, filtered_local, rest_local, expected_filter.noise_deg(), filter_dt, locked_local);
-                for (int eye = 0; eye < 2; ++eye) gaze_filtered[eye] = rotate(quat(truth.views[eye].pose.orientation), locked_local[eye]);
+                // As the layer: each real gaze, and frames without one.
+                any_gaze = expected_follow.update(real_gaze ? gaze_world : nullptr, quat(truth.views[0].pose.orientation), rest, follow_dt, 0.25f, 35.0f, gaze_followed);
             }
             for (int eye = 0; eye < 2; ++eye) {
                 const XrFovf& ff = truth.views[eye + 2].fov;
                 const bool finite = std::isfinite(ff.angleLeft + ff.angleRight + ff.angleUp + ff.angleDown);
-                const Vec3 offset = any_gaze ? (gaze_filtered[eye] - rest) * 0.0105f : Vec3{};
+                const Vec3 offset = any_gaze ? (gaze_followed[eye] - rest) * 0.0105f : Vec3{};
                 for (int v = eye; v < 4; v += 2) {
                     const Vec3 expected = vec(truth.views[v].pose.position) + move[eye] + offset;
                     const float error = length(vec(views[v].pose.position) - expected);
@@ -1465,14 +1457,14 @@ Summary run(const fs::path& dll, const fs::path& out, const Options& o) {
                 if (qs.flags & kQvValid) ++sum.qv_valid; else ++sum.qv_invalid;
                 if (qs.flags & kQvSaccade) ++sum.qv_saccade;
                 if (!(qs.flags & kQvValid)) {
-                    // With the export or the OpenXR gaze, only once the pupil's blink hold has run out (no gaze at all).
+                    // With the export or the OpenXR gaze, only once the pupil is back at rest (no gaze at all).
                     if (!((o.qv_export || xr_used) && any_gaze)) {
                         sum.fixed_ipd_min = std::min(sum.fixed_ipd_min, rendered_mm);
                         sum.fixed_ipd_max = std::max(sum.fixed_ipd_max, rendered_mm);
                     }
-                    // With the export or the OpenXR eye gaze, the fixed focus is no gaze: once the filter's blink hold (0.3 s)
-                    // has run out no pupil moves, the IPD is exactly Ipd x scale (the runtime's IPD with Ipd=0). During the
-                    // hold the views follow the held gaze, checked above.
+                    // With the export or the OpenXR eye gaze, the fixed focus is no gaze: once the pupil is back at rest (0.3 s of
+                    // blink hold, then a slow glide) the IPD is exactly Ipd x scale (the runtime's IPD with Ipd=0). Until then
+                    // the views follow the pupil, checked above.
                     if ((o.qv_export || xr_used) && !any_gaze) {
                         CHECK(std::fabs(rendered_mm - target_ipd * 1000.0) < 1e-3, "no valid gaze: rendered IPD = Ipd x scale exactly", rendered_mm, target_ipd * 1000, t);
                         for (int v = 0; v < 4; ++v) {
@@ -2999,7 +2991,7 @@ int main(int argc, char** argv) {
     Options q = a; q.name = "qv_export"; q.description = "bundled Quad Views with its gaze export: combined gaze, fixed focus without a gaze";
     q.script.combined = true; q.script.combined_m = 0; q.qv_style = true; q.qv_export = true;
     // Longer than the 0.3 s a blink holds the gaze: the frames after it show the eyes with no gaze at all.
-    for (auto& s : {jump("far saccade", outside(5, 0, 300)), fix("far wingman", 1.0f, outside(5, 0, 300)), fix("far gaze gone 1 s", 1.0f, outside(5, 0, 300), GazeMode::centred),
+    for (auto& s : {jump("far saccade", outside(5, 0, 300)), fix("far wingman", 1.0f, outside(5, 0, 300)), fix("far gaze gone 9 s", 9.0f, outside(5, 0, 300), GazeMode::centred),
                     fix("far wingman", 1.0f, outside(5, 0, 300))})
         q.script.segments.push_back(s);
     if (!fake_qv_dll.empty()) scenario(q);
@@ -3180,7 +3172,7 @@ int main(int argc, char** argv) {
     if (!fake_qv_dll.empty() && ran("qv_export")) {
         const auto& qv = get("qv_export");
         CHECK(qv.qv_invalid > 0 && qv.qv_saccade > 0, "the Quad Views script has frames without a gaze and saccades", qv.qv_invalid, qv.qv_saccade, -1);
-        // Frames without a gaze after the pupil's 0.3 s blink hold.
+        // Frames without a gaze once the pupil is back at rest.
         CHECK(std::fabs(qv.fixed_ipd_min - 64.0) < 1e-3 && std::fabs(qv.fixed_ipd_max - 64.0) < 1e-3, "export: rendered IPD exactly 64.0 mm without a gaze", qv.fixed_ipd_min, qv.fixed_ipd_max, -1);
     }
     if (!fake_qv_dll.empty())

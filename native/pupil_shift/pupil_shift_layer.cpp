@@ -48,6 +48,7 @@
 #include "dcsvr_edge_lead.h"
 #include "gaze_ring.hpp"
 #include "head_pose_publisher.hpp"
+#include "pupil_follow.hpp"
 #include "pupil_math.hpp"
 #include "predictive_depth.hpp"
 #include "pvr_gaze.hpp"
@@ -159,11 +160,10 @@ XrTime gaze_out_time{};
 struct DepthGaze { bool valid{}, per_eye{}, saccade{}; GazeSource source{GazeSource::none}; Vec3 world[2]{{0, 0, -1}, {0, 0, -1}}; Vec3 head_dir{0, 0, -1}; };
 DepthGaze depth_gaze;
 GazeSaccade published_saccade;  // the saccade flag of a PVR gaze published without Depth boost (write_gaze_out_locked)
-// The pupil correction's gaze filter, per eye (PupilGazeFilter), and the display time it last advanced.
-PupilGazeFilter pupil_filter;
-PupilLock pupil_lock;                       // when the pupil moves: during saccades only (PupilLock)
-Vec3 pupil_filtered[2]{{0, 0, -1}, {0, 0, -1}}, pupil_locked[2]{{0, 0, -1}, {0, 0, -1}};
-bool pupil_filtered_valid{};
+// How the pupil correction follows the gaze, what it gave last (world), and the display time it last advanced.
+PupilFollow pupil_follow;
+Vec3 pupil_world[2]{{0, 0, -1}, {0, 0, -1}};
+bool pupil_world_valid{};
 XrTime pupil_time{};
 std::uint64_t last_fresh_scene_frame{};  // the display frame of the last fresh scene depth summary (the panel's "no depth")
 // The predictive transition (predictive_depth.hpp), under the mutex: the saccade detector on the high-rate stream, the
@@ -717,13 +717,10 @@ void account_locked(const XrView* views, std::uint32_t count, const Vec3* gaze, 
                 stats.shift_max_mm, stats.eye_min_x * 1000, stats.eye_max_x * 1000, stats.eye_min_z * 1000, stats.eye_max_z * 1000,
                 stats.cant_deg, stats.runtime_ipd_mm, stats.rendered_ipd_mm, sources);
         if (stats.shifted) {
-            // The pupil's gaze filter this second: saccades followed, single-frame spikes ignored (tracker noise).
-            const auto f = pupil_filter.take_stats();
-            const auto k = pupil_lock.take_stats();
-            log("pupil filter: tracker noise %.2f deg%s, %u samples, %u held (blinks), %u saccades moved the pupil, %u tracker "
-                "spikes ignored, smooth %.0f ms at rest\n",
-                f.noise_deg, k.noisy ? " (too noisy: pupil back to rest)" : "", f.samples, f.held, k.saccades - std::min(k.saccades, k.ignored),
-                k.ignored, settings.smooth_s * 1000);
+            // How the pupil followed the gaze this second.
+            const auto f = pupil_follow.take_stats();
+            log("pupil follow: %u samples, %u frames without a gaze, at most %.1f deg behind the eyes, space recentred %u times, settles in %.0f ms\n",
+                f.samples, f.missing, f.behind_deg, f.jumps, settings.smooth_s * 1000);
         }
         if (!stats.shifted)
             log("stats: frames=%u shifted=0 (%s); runtime left eye vs head x[%.2f..%.2f] mm; cant %.1f deg, runtime IPD %.1f mm, rendered IPD %.1f mm; %s\n",
@@ -2327,24 +2324,24 @@ XRAPI_ATTR XrResult XRAPI_CALL hook_LocateViews(XrSession session, const XrViewL
     const float pupil_dt = pupil_time && info->displayTime > pupil_time ? static_cast<float>(static_cast<double>(info->displayTime - pupil_time) * 1e-9) : 0.0f;
     if (info->displayTime > pupil_time) pupil_time = info->displayTime;
     const bool simulated_gaze = eye_gaze.source == GazeSource::simulated;
+    Vec3 followed[2];
     const Vec3* pupil_gaze = nullptr;
     if (!pupil_active() || simulated_gaze) {
-        // Off, or a simulated gaze (exact): no filter; it starts over when a real gaze comes.
-        pupil_filter.reset();
-        pupil_lock = PupilLock{};
-        pupil_filtered_valid = false;
+        // Off, or a simulated gaze (exact, at once): it starts over from rest when a real gaze comes.
+        pupil_follow.reset();
+        pupil_world_valid = false;
         if (pupil_active()) pupil_gaze = eye_gaze.local;
     } else {
-        // The eyes' resting gaze, not the tracker's noise (PupilGazeFilter), and the pupil moved only during saccades
-        // (PupilLock); once per display time.
-        if (pupil_dt > 0 || !pupil_filtered_valid) {
-            const Vec3* raw = eye_gaze.source != GazeSource::none ? eye_gaze.local : nullptr;
-            const bool filtered = pupil_filter.update(raw, std::min(pupil_dt, 0.1f), settings.smooth_s, pupil_filtered);
-            Vec3 rest_eye[2];
-            for (std::uint32_t eye = 0; eye < 2; ++eye) rest_eye[eye] = rotate(conjugate(to_quat(given[eye].pose.orientation)), rest_world);
-            pupil_filtered_valid = pupil_lock.update(raw, filtered, pupil_filtered, rest_eye, pupil_filter.noise_deg(), std::min(pupil_dt, 0.1f), pupil_locked);
+        // Followed in the world (PupilFollow); once per display time.
+        if (pupil_dt > 0 || !pupil_world_valid) {
+            const bool present = eye_gaze.source != GazeSource::none;
+            Vec3 world[2];
+            for (std::uint32_t eye = 0; eye < 2; ++eye) world[eye] = rotate(to_quat(given[eye].pose.orientation), eye_gaze.local[eye]);
+            pupil_world_valid = pupil_follow.update(present ? world : nullptr, q_left, rest_world, std::min(pupil_dt, 0.1f), settings.smooth_s,
+                settings.max_gaze_deg, pupil_world);
         }
-        if (pupil_filtered_valid) pupil_gaze = pupil_locked;
+        for (std::uint32_t eye = 0; eye < 2; ++eye) followed[eye] = rotate(conjugate(to_quat(given[eye].pose.orientation)), pupil_world[eye]);
+        if (pupil_world_valid) pupil_gaze = followed;
     }
     if (pupil_gaze) {
         for (std::uint32_t eye = 0; eye < 2; ++eye) {
@@ -2632,9 +2629,8 @@ XRAPI_ATTR XrResult XRAPI_CALL hook_CreateApiLayerInstance(const XrInstanceCreat
             // Depth boost starts afresh with each instance; the shared-memory names may carry the harness's suffix.
             fixation = FixationEstimator{}; decider = FixationDecider{}; matcher = DepthMatcher{}; depth = DepthBoostController{};
             depth_time = gaze_out_time = boost_out_time = 0; display_frames = 0; depth_gaze = DepthGaze{};
-            pupil_filter = PupilGazeFilter{};
-            pupil_lock = PupilLock{};
-            pupil_filtered_valid = false;
+            pupil_follow.reset();
+            pupil_world_valid = false;
             pupil_time = 0;
             last_fresh_scene_frame = 0;
             detector = predictive::SaccadeDetector{}; gate = predictive::PredictiveGate{}; have_grid = false; grid_seq = grid_arrival = 0;
