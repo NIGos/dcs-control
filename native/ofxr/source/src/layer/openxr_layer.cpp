@@ -14704,6 +14704,7 @@ void continuous_presenter_main(
             // inflates the value under load cannot inflate the pace with it.
             constexpr XrDuration kShortestCredibleDisplayPeriod = 2'000'000;
             constexpr XrDuration kLongestCredibleDisplayPeriod = 50'000'000;
+            const XrDuration period_before = state->presenter_display_period;
             if (frame_state.predictedDisplayPeriod >=
                     kShortestCredibleDisplayPeriod &&
                 frame_state.predictedDisplayPeriod <=
@@ -14732,9 +14733,8 @@ void continuous_presenter_main(
             }
             // DCS Control (0063): a longer period reported for ~90 waits in a
             // row (and measured, where SteamVR measures the scanout) is the
-            // headset's refresh rate lowered: taken, and adaptive cadence's
-            // told time and resync start over on it, as at a cadence start.
-            // Applies with adaptive cadence off too (the presenter's pace).
+            // headset's refresh rate lowered: taken, with adaptive cadence off
+            // too (the presenter's pace).
             if (frame_state.predictedDisplayPeriod >= kShortestCredibleDisplayPeriod &&
                 frame_state.predictedDisplayPeriod <= kLongestCredibleDisplayPeriod) {
                 if (const auto risen = state->presenter_period_rise.observe(
@@ -14745,11 +14745,21 @@ void continuous_presenter_main(
                     period_rise_to = static_cast<XrDuration>(*risen);
                     period_rise_measured = credible_scanout.has_value();
                     state->presenter_display_period = period_rise_to;
-                    state->cadence_told_base = 0;
-                    state->cadence_resync.reset();
                 }
             } else {
                 state->presenter_period_rise = {};
+            }
+            // Another refresh rate, higher or lower: adaptive cadence's told
+            // time and resync start over on it, as at a cadence start. The
+            // times told so far sit on the old rate's grid, and stepped on
+            // from there they would stay off the new one's by up to half a
+            // period, less than the resync ever moves. The display time
+            // correction follows by itself (retime_display_time_correction).
+            if (xrfg::latency::display_period_changed(
+                    static_cast<xrfg::latency::Nanoseconds>(period_before),
+                    static_cast<xrfg::latency::Nanoseconds>(state->presenter_display_period))) {
+                state->cadence_told_base = 0;
+                state->cadence_resync.reset();
             }
         }
         state->presenter_condition.notify_all();
