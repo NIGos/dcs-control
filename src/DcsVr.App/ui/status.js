@@ -13,7 +13,7 @@ async function refreshDlssFocus() {
       ['DCS ran DLSS at',r.dlssSize?.replace('x','×')],['Focus views',r.focusSize?.replace('x','×')]].filter(([,v]) => v);
     const missed = state?.launchNotice?.keys.includes('dlss') ? state.launchNotice : null;
     box.innerHTML = (missed ? `<div class="launch-missed">${launchNoticeHtml(missed)}</div>` : '') + `<div class="engine-state ${tone}"><b>${escape(label)}</b><span>${escape(r.summary)}</span></div>`
-      + (r.explanation ? `<p class="pimax-note${r.state === 'applied' ? '' : ' warn'}">${escape(r.explanation)}</p>` : '')
+      + (r.state !== 'applied' && r.state !== 'failed' && profile.neuralStartsOff ? '<p class="pimax-note">DCS starts with DLSS 5 off. Until its key turns it on there is nothing to show here.</p>' : r.explanation ? `<p class="pimax-note${r.state === 'applied' ? '' : ' warn'}">${escape(r.explanation)}</p>` : '')
       + (rows.length ? `<dl class="pimax-values">${rows.map(([k,v]) => `<dt>${escape(k)}</dt><dd>${escape(v)}</dd>`).join('')}</dl>` : '')
       + (r.evidence.length ? `<details class="advanced"><summary>Log lines<small>From the DLSS 5 log</small></summary><pre class="log-lines">${escape(r.evidence.join('\n'))}</pre></details>` : '');
   } catch (error) { if (mine === dlssFocusSequence) box.innerHTML = `<p class="fine">${escape(error.message)}</p>`; }

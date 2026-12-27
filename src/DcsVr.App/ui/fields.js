@@ -274,6 +274,7 @@ function buildFields() {
   field('quadPeripheryContrast', 'number', [0,1,.05], quad, 'ratio');
   field('quadSharpenTaper', 'toggle', null, quad);
   field('neuralRendering', 'toggle');
+  field('neuralStartsOff', 'toggle', null, nr);
   field('neuralRuntimePath', 'path', null, nr);
   $('setting-neuralRuntimePath').append($('savedRuntime'));
   field('neuralModel', 'select', null, nr, '', p => !neuralModels(p));

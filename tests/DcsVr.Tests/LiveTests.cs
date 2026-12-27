@@ -23,7 +23,7 @@ static class LiveTests
             Require(LiveSettings.Fields.Select(f => f.Name).Distinct().Count() == LiveSettings.Fields.Count, "listed twice");
             // Read only at start, or carried by Quad Views, OFXR, Cheeky or options.lua: never live.
             foreach (var name in new[] { "engineOptimizations", "engineDevMode", "foveaWidth", "frameGenAdaptiveCadence", "frameGenPassThrough", "frameGen", "farDepth", "frameGenHudSymbology", "frameGenHelmetSymbols", "fpsLimit", "eyeDistance",
-                "quadRoundFocus", "quadTurbo", "quadFocusScale", "peripheralScale", "neuralFocusArea", "neuralWorkingScale", "neuralBeforeUpscaling", "quadNeuralEdgeFade", "flowPreset",
+                "quadRoundFocus", "quadTurbo", "quadFocusScale", "peripheralScale", "neuralRendering", "neuralStartsOff", "neuralFocusArea", "neuralWorkingScale", "neuralBeforeUpscaling", "quadNeuralEdgeFade", "flowPreset",
                 "smoothCursor", "diagnosticOverlayKey", "gaze", "headsetPanel" })
                 Require(LiveSettings.Find(name) is null, "must wait for the next launch: " + name);
             // R142: CostWeights and StreamDedupe turn on live. R144 (a current install): AllocSlabs too; before, off only.

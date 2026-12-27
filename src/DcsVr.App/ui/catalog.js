@@ -63,7 +63,7 @@ window.UI = (() => {
     dlss: {name:'DLSS', line:'Upscaling presets, and fewer trails in motion.', get:'Far fewer trails behind canopy frames and aircraft.', cost:'About 0.3 ms per frame on an RTX 5090.', picture:'Cleaner', needs:'An RTX card, with DLSS or DLAA on in DCS.', feature:'dlssImprovements',
       main:['dlssImprovements','focusDlssPreset','peripheryDlssPreset'], adv:['dlssEdgeRepair','dlssEdgeRepairLight','dlssLightMotion','dlssEdgeRepairEffects','dlssEdgeRepairGlass','dlssAutoExposure'], dev:[]},
     dlss5: {name:'DLSS 5', line:'NVIDIA neural rendering of light and materials.', get:'A more natural look of light and materials.', cost:'GPU time and about 1.5 GB of video memory.', picture:'Different look', needs:'An RTX card and your own nvngx_dlssnr.dll.', key:'neuralToggleKey', feature:'neuralRendering', vr:true,
-      main:['neuralRendering','neuralRuntimePath','neuralModel','neuralFocusArea','neuralWorkingScale','neuralIntensity','neuralStyle'],
+      main:['neuralRendering','neuralStartsOff','neuralRuntimePath','neuralModel','neuralFocusArea','neuralWorkingScale','neuralIntensity','neuralStyle'],
       adv:['keepOtherDxgi','quadNeuralEdgeFade','neuralBeforeUpscaling','neuralLocalTone','neuralLocalStructure','neuralSkinStructure','neuralAutomaticMask','neuralUiCorrection','neuralColorStrength','neuralTransferStrength','neuralPaperWhiteScale','neuralBrightnessMatch'],
       dev:['neuralDepth','neuralMotionScaleX','neuralMotionScaleY'], heads:{neuralLocalTone:'Model'}},
     fsr: {name:'Foveated Super Resolution', line:'Lighter DLSS in the periphery, without Quad Views.', get:'More FPS in stereo VR.', cost:'A softer periphery.', picture:'Slightly softer', needs:'Quad Views off.', feature:'foveatedDlss', vr:true,
@@ -247,6 +247,7 @@ window.UI = (() => {
     /* ---- DLSS 5 ---- */
     neuralRendering: {name:'DLSS 5', lead:'With Quad Views, on the focus area.', words:'neural rendering dlssnr'},
     neuralRuntimePath: {name:'DLSS 5 file', was:'Runtime file', lead:'NVIDIA’s nvngx_dlssnr.dll, version 310.8 or 310.9.', more:'This is not nvngx_dlss.dll, the DLSS file games ship. 310.9 is faster, 310.8 is tested longer. Patched files can support RTX 20, 30 and 40 cards. Empty: the saved, verified copy.', words:'nvngx runtime'},
+    neuralStartsOff: {name:'Start with DLSS 5 off', lead:'DCS starts without it. The DLSS 5 key turns it on in flight.', more:'The first time you turn it on can give a short hitch.', words:'key toggle startup disabled'},
     neuralModel: {name:'Model', choices:[['Faster','Faster','','Default'],['Original','Original','The model of version 310.8.']], words:'310.9 preset'},
     neuralFocusArea: {name:'DLSS 5 area', more:'The rest uses standard DLSS. Times are for both eyes on an RTX 5090 at 1764×2480 per eye and full working scale.', choices:[[100,'Whole focus area','10.8 ms of GPU time.','Default'],[90,'Central 90%','About 9.3 ms of GPU time.'],[80,'Central 80%','7.9 ms of GPU time.'],[70,'Central 70%','6.4 ms of GPU time.'],[50,'Central 50%','4.8 ms of GPU time.']],
       // The choices' times are the Original model's, measured. The faster model's come from them and the bench of both models (MEASUREMENTS #dlss-5-model).

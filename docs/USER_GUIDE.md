@@ -466,6 +466,7 @@ NVIDIA's neural rendering of light and materials. With Quad Views it works on th
 
 **RTX 20, 30 and 40 cards.** NVIDIA's file runs on RTX 50 cards only. Community patches make it run on older RTX cards, and DCS Control accepts such a file when you choose it with **Browse**. It is not NVIDIA's release: use it at your own risk. On an RTX 50 card use NVIDIA's original file.
 
+- **Start with DLSS 5 off**: DCS starts without DLSS 5, and its key turns it on in flight. The first time can give a short hitch.
 - **DLSS 5 area**: the whole focus area, or its central 90, 80, 70 or 50%. This decides most of the cost. On an RTX 5090 at full resolution the whole area takes about 11 ms per frame for both eyes with the model **Original** and about 6 ms with **Faster**; its central 50% takes about 5 and 3 ms. The page shows the time of each choice for your model.
 - **Working scale**: lower values reduce load and detail.
 - **Model** (with version 310.9): **Faster** (default) takes about 40 to 45% less graphics card time. **Original** is the model of version 310.8 and changes the picture more.
@@ -688,7 +689,7 @@ While DCS runs, settings marked **Live** change within about a second. **Change 
 | Frame generation, NVIDIA | Generated frames, Motion resolution | everything else |
 | Fast head-turn compensation | on or off, when DCS started with frame generation or the headset panel | the soft edge, when DCS started without it |
 | DLSS | DLSS improvements | another preset letter and auto exposure: the next mission. A preset on or off: the next launch |
-| DLSS 5 | Model, Intensity, Style and the corrections | the area, the working scale |
+| DLSS 5 | Model, Intensity, Style and the corrections | the area, the working scale, Start with DLSS 5 off |
 | Color and vision | everything | turning on what follows your eyes, when DCS started without eye tracking for it |
 | Depth | Pupil shift, Depth boost, the strength of Far depth, Eye distance while Pupil shift or Depth boost runs | turning Far depth on or off, Eye distance without them |
 | Sound | everything else | turning it on or off when DCS's speaker setting changes with it, Head tracking between frames, an ear profile imported after the launch |

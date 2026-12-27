@@ -327,7 +327,16 @@ static class DeploymentTests
             Require(!IniFile.Matches(File.ReadAllText(target), second.Entries[0].IniValues!));
             Require(store.RestoreOriginals().Complete && !File.Exists(target));
         });
-        Test("Steam edition launch keeps the profile environment", () =>
+        Test("Start with DLSS 5 off: only NrEnabled changes, a missing key is reported, and a flight that never turned it on is no fault", () =>
+{
+    var on = new VrProfile { NeuralRendering = true, QuadViews = QuadProvider.QuadViewsFoveated, QuadFocusAdapter = true }; var off = on with { NeuralStartsOff = true };
+    Dictionary<string, string> onIni = IniFile.Parse(ConfigurationWriters.Cheeky(on)), offIni = IniFile.Parse(ConfigurationWriters.Cheeky(off));
+    Require(onIni.Keys.Where(k => onIni[k] != offIni.GetValueOrDefault(k)).SequenceEqual(["CheekyFoveatedDLSS.NrEnabled"]) && offIni.Count == onIni.Count && offIni["CheekyFoveatedDLSS.NrEnabled"] == "0" && offIni["CheekyFoveatedDLSS.D3D11D3D12Transport"] == "1", "the transport stays ready");
+    Require(!JsonData.Serialize(on).Contains("neuralStartsOff") && JsonData.Deserialize<VrProfile>(JsonData.Serialize(off))!.NeuralStartsOff, "saved only when set");
+    bool Reported(VrProfile p) => ProfileValidation.Validate(p).Any(i => i is { Code: "neural-starts-off-key", Severity: IssueSeverity.Warning });
+    Require(!Reported(off) && !Reported(on with { NeuralToggleKey = "Off" }) && Reported(off with { NeuralToggleKey = "Off" }) && !Reported(off with { NeuralRendering = false, NeuralToggleKey = "Off" }), "no key to turn it on");
+});
+Test("Steam edition launch keeps the profile environment", () =>
         {
             var steamExe = Make("steam-env/steamapps/common/DCSWorld/bin/DCS.exe", "fixture"); var options = Make("steam-env/options.lua", Lua);
             var runtime = Make("steam-env/runtime.json", "{\"runtime\":{\"library_path\":\"runtime.dll\"}}"); Make("steam-env/runtime.dll", "fixture");

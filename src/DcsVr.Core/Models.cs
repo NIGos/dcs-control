@@ -333,6 +333,11 @@ public sealed record VrProfile
     [WrittenWhenChanged] public int FoveatedDlssPeripheryPreset { get; init; } = 5;
     public static IReadOnlyList<int> FoveatedDlssPeripheryPresets { get; } = [5, 11, 12, 13];
     public bool NeuralRendering { get; init; }
+    /// <summary>DCS starts with DLSS 5 off (Cheeky's NrEnabled=0, its transport and key as with it on), so that the DLSS 5
+    /// key turns it on in flight. Written only when set: 0.8.1 and older refuse a key they do not know.</summary>
+    [WrittenWhenChanged] public bool NeuralStartsOff { get; init; }
+    /// <summary>DLSS 5 is in use and nothing but its key turns it on.</summary>
+    [JsonIgnore] public bool UsesNeuralStartsOff => NeuralRendering && NeuralStartsOff;
     public bool QuadFocusAdapter { get; init; }
     // Used when the focus area source is this profile (or Pimax Play's settings cannot be read). The defaults are
     // Pimax Play's Fine values on a Crystal Super (0.66 / 0.20 per side shares left out, gaze scale 0.25, periphery

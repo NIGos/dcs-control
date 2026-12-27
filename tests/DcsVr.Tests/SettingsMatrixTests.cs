@@ -557,7 +557,7 @@ static partial class SettingsMatrixTests
         if (cheeky is not null)
         {
             Expect(cheeky, "CheekyFoveatedDLSS.Enabled", launch.UsesFoveatedDlss ? "1" : "0");
-            Expect(cheeky, "CheekyFoveatedDLSS.NrEnabled", launch.NeuralRendering ? "1" : "0");
+            Expect(cheeky, "CheekyFoveatedDLSS.NrEnabled", launch.NeuralRendering && !launch.NeuralStartsOff ? "1" : "0");
             if (env.GetValueOrDefault("DCSVR_QUAD_FOCUS") != (launch.UsesQuadFocus ? "1" : "0")) problem($"{what}: DCSVR_QUAD_FOCUS does not follow the focus adapter");
         }
         if (launch.UsesCheeky && launch.QuadViews != QuadProvider.None && !launch.UsesQuadFocus) problem($"{what}: Cheeky with Quad Views but without the focus adapter");

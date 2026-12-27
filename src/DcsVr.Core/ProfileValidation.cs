@@ -323,6 +323,8 @@ public static class ProfileValidation
             if (NeuralHotkeys.TryParseJoystick(value, out _)) Error(code, $"The {what} takes a keyboard key only. Joystick buttons work for the headset panel and frame generation keys.");
         bool Joystick(string? value) => NeuralHotkeys.TryParseJoystick(value, out _);
         Key(profile.NeuralToggleKey, NeuralHotkeys.Default, profile.UsesNeuralToggleKey, "neural-hotkey", "DLSS 5 toggle");
+        if (profile.UsesNeuralStartsOff && !profile.Desktop && NeuralHotkeys.TryParse(profile.NeuralToggleKey ?? NeuralHotkeys.Default, out var startKey) && startKey.IsOff)
+            issues.Add(new("neural-starts-off-key", IssueSeverity.Warning, "DCS starts with DLSS 5 off, and there is no DLSS 5 key to turn it on. Choose one under In-flight keys, or turn off Start with DLSS 5 off."));
         if (!Joystick(profile.DiagnosticOverlayKey))
             Key(profile.DiagnosticOverlayKey, NeuralHotkeys.DiagnosticDefault, profile.UsesHeadsetPanel, "diagnostic-hotkey", "headset panel");
         // The frame generation key (GitHub #68): a key or button of its own, off by default.

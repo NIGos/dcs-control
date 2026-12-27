@@ -94,7 +94,7 @@ public static class ConfigurationWriters
         GazeSmoothingMs=20
         GazeHoldMs=400
         TransitionWidth=0.04
-        NrEnabled={(p.NeuralRendering ? 1 : 0)}
+        NrEnabled={(p.NeuralRendering && !p.NeuralStartsOff ? 1 : 0)}
         NrFoveated={(p.UsesQuadFocus ? (p.UsesCentralNeuralArea || p.UsesNeuralEdgeFade ? 1 : 0) : 1)}
         NrUseSrFoveation={(p.UsesQuadFocus ? 0 : 1)}
         NrWidth={Number(p.UsesQuadFocus ? NeuralArea(p) : CheekyRange(p.FoveaWidth))}
