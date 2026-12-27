@@ -99,6 +99,7 @@ function groupNeed(id, p) {
   if (id === 'fsr') return p.quadViews === 'None' ? null : ['Works without Quad Views only.','quadViews'];
   if (id === 'far') return quad(p) ? null : quadNeed;
   if (id === 'stability') return quad(p) ? null : quadNeed;
+  if (id === 'rotation') return p.quadViews === 'PimaxNative' ? quadNeed : null;
   if (id === 'depthboost') return eyeTrackedVr(p) ? null : eyes;
   if (id === 'pupil' || id === 'dof') return layerGaze(p) ? null : eyes;
   if (id === 'dlss5') return !p.neuralRuntimePath && state && !state.savedRuntime ? ['The file nvngx_dlssnr.dll is missing.','neuralRuntimePath'] : null;

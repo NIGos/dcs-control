@@ -22,7 +22,8 @@
   - Sound: [3D headphone audio](#3d-headphone-audio)
   - Keys and panel: [In-flight keys](#in-flight-keys), [Headset panel](#headset-panel)
   - [In flight](#in-flight), [Last flight](#last-flight), [Presets](#presets)
-  - Setup: [DCS and headset](#dcs-and-headset), [VR add-ons](#vr-add-ons)
+  - [VR add-ons](#vr-add-ons), with [VectorXR head rotation](#vectorxr-head-rotation)
+  - Setup: [DCS and headset](#dcs-and-headset)
   - Help: [Help](#help), [Checks](#checks), [Stock DCS](#stock-dcs)
 - [Launch DCS](#launch-dcs) and [Live changes while DCS runs](#live-changes-while-dcs-runs)
 - [Troubleshooting and FAQ](#troubleshooting-and-faq)
@@ -178,7 +179,7 @@ Closing it before **Launch DCS** writes nothing.
 ### The window
 
 - **Top bar**: your headset, the preset in use, and **Launch DCS**, the one button you need. The menu beside it has **Launch in 2D**, **Apply only** (writes the settings without starting DCS), **Files Launch DCS writes**, **Back to stock DCS** and **End DCS**. While DCS runs, **Change live** turns live changes on or off ([Live changes](#live-changes-while-dcs-runs)).
-- **Page list**: Home, Performance, Picture, Color and vision, Depth, Sound, Keys and panel, then In flight, Last flight, Presets, Setup and Help. A page with several features has a tab for each. With Optimizations only, what needs a headset is hidden.
+- **Page list**: Home, Performance, Picture, Color and vision, Depth, Sound, Keys and panel, then In flight, Last flight, Presets, VR add-ons, Setup and Help. A page with several features has a tab for each. With Optimizations only, what needs a headset is hidden.
 - **Settings**: the main ones are on the page. The ones you rarely touch are under **Advanced**. A greyed-out setting says what it is waiting for.
 - **Undo**: when you change something, a bar names it, with **Undo** next to it. **Review** lists all changes, each with **Put back**. **Back to the last launch** brings back the settings DCS last started with.
 - **Search** finds settings and actions, also by everyday words such as *stutter* or *shimmer*.
@@ -633,7 +634,7 @@ A preset is a named copy of all your settings: one for day flying, one for night
 
 ### VR add-ons
 
-Other programs that add to VR in every game, such as OpenKneeboard, OpenXR Toolkit, XRNeckSafer or motion compensation, and whether each works with your settings. **Off for DCS** turns one off only when DCS starts from DCS Control; other games keep it. It shows only for programs that allow this. An OpenXR frame generation (OFXR) of your own stays off for DCS, except with **Optimizations only**; use **Frame generation** under Picture instead. **Keep VectorXR head rotation** is explained in [VectorXR head rotation](#vectorxr-head-rotation).
+Other programs that add to VR in every game, such as OpenKneeboard, OpenXR Toolkit, XRNeckSafer or motion compensation, and whether each works with your settings. **Off for DCS** turns one off only when DCS starts from DCS Control; other games keep it. It shows only for programs that allow this. An OpenXR frame generation (OFXR) of your own stays off for DCS, except with **Optimizations only**; use **Frame generation** under Picture instead. For VectorXR's head rotation, see [VectorXR head rotation](#vectorxr-head-rotation).
 
 ### Help
 
@@ -845,11 +846,11 @@ The first flights on a PC take longest. Later flights use what was prepared befo
 
 ### VectorXR head rotation
 
-[VectorXR](https://github.com/DienerTech/vectorxr)'s **Pivot** turns your view further than your head, so you can check six without turning all the way round. DCS Control turns VectorXR off in the DCS it starts, because its frame generation, Quad Views and Depth would stack on the profile's own. **Keep VectorXR head rotation** (Setup, VR add-ons; off by default) leaves it on, for Pivot and, if you want, its Quadviews:
+[VectorXR](https://github.com/DienerTech/vectorxr)'s **Pivot** turns your view further than your head, so you can check six without turning all the way round. DCS Control turns VectorXR off in the DCS it starts, because its frame generation, Quad Views and Depth would stack on the profile's own. **Keep VectorXR head rotation** (VR add-ons; off by default) leaves it on, for Pivot and, if you want, its Quadviews:
 
 1. Install VectorXR and set up Pivot for DCS in its app (a profile for `DCS.exe`, or its Default Profile).
 2. In VectorXR, keep **Frame Generation**, **Quadviews**, **Depth** and **Turbo** off for DCS. DCS Control does those jobs. To use VectorXR's **Quadviews** instead of the bundled one, leave it on there and set **Quad Views** to **Off** here: DCS Control turns on DCS's quad views option for it. Not with DLSS 5 or Foveated Super Resolution, which need normal stereo then.
-3. Turn on **Keep VectorXR head rotation** and press **Check this PC**. Checks reads VectorXR's settings (it never changes them) and names any VectorXR module besides Pivot that is on for DCS.
+3. Turn on **Keep VectorXR head rotation**, or press **Turn on** in the note on Home (it appears when VectorXR's Pivot is on for DCS), and press **Check this PC**. Checks reads VectorXR's settings (it never changes them) and names any VectorXR module besides Pivot that is on for DCS.
 
 - Use **Bundled Quad Views**, or Quad Views off. Pivot does not work with Pimax's own Quad Views, and Checks says so.
 - DCS Control loads VectorXR itself, below Quad Views, only for the DCS it starts: DCS draws the turned view, the focus area still follows your eyes, and the headset gets your real head position, so the image stays steady. Started from Steam or a shortcut, DCS loads VectorXR where Windows registers it, above everything, and loses Quad Views.

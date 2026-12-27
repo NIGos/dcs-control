@@ -157,7 +157,7 @@ const CHECK_INFO = {
   'framegen-helmet-symbols':['Helmet symbols',{reveal:'frameGenHelmetSymbols',label:'Open'}],
   'dcs-not-found':['DCS program',{reveal:'dcs',label:'Select',browse:true}], 'options-not-found':['DCS settings file',{reveal:'options',label:'Select',browse:true}], 'options-location':['DCS settings file',{reveal:'options',label:'Select',browse:true}],
   'vectorxr':['VectorXR',{reveal:'keepVectorXrHeadRotation',label:'Open'}],
-  // The other add-ons' lines open their card (Keep VectorXR head rotation sits in it; hidden, the card itself is shown).
+  // The other add-ons' lines open their card.
   'layers-off-for-dcs':['Turned off for DCS',{page:'addons',label:'Open'}], 'layer-openxr-toolkit':['OpenXR Toolkit',{page:'addons',label:'Open'}],
   'implicit-layers':['Other VR add-ons',{page:'addons',label:'Open'}], 'layer-motion-compensation':['Motion compensation',{page:'addons',label:'Open'}], 'vectorxr-quad':['VectorXR Quadviews',{reveal:'quadViews',label:'Open'}], 'vectorxr-modules':['VectorXR modules',null], 'vectorxr-pimax-quad':['VectorXR head rotation',{reveal:'quadViews',label:'Open'}], 'vectorxr-necksafer':['Head rotation',null],
   'game':['DCS and Saved Games',{reveal:'dcs',label:'Open'}], 'dcs-launcher':['DCS launcher',{reveal:'keepDcsLauncher',label:'Open'}],

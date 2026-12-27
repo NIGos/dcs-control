@@ -526,7 +526,8 @@ function buildFields() {
     change();
   });
   // VectorXR (an OpenXR layer of another program) is turned off for DCS; this keeps its head rotation (Pivot) on.
-  field('keepVectorXrHeadRotation', 'toggle', null, p => !p.desktop, '', p => p.desktop || (!p.keepVectorXrHeadRotation && !vectorXrFound()));
+  // Without VectorXR it can only be turned off.
+  field('keepVectorXrHeadRotation', 'toggle', null, p => p.keepVectorXrHeadRotation || vectorXrFound(), '', p => p.desktop);
   field('runtimeManifestPath', 'path', null, p => !p.desktop);
   // The switches the catalogue describes completely (needs): an engine part needs no line here.
   for (const [path, o] of Object.entries(UI.settings)) if (o.needs) field(path, 'toggle', null, o.needs.length ? p => o.needs.every(k => p[k]) : null, '', o.shown === 'dev' ? p => devHidden(p) && !p[path] : null, null,
@@ -596,6 +597,7 @@ function buildFields() {
   because(at('gazeDof'),eyes);
   because(f => f.condition === usesGazeDof,p => layerGaze(p) ? on('gazeDof') : eyes);
   because(f => f.condition === gVisionOn,on('gVision'));
+  because(at('keepVectorXrHeadRotation'),'Install VectorXR first.');
   because(at('gVisionUseGaze'),p => gVisionOn(p) ? eyes : on('gVision'));
   because(at('binauralLateHeadTracking'),p => !audioOn(p) ? on('binauralAudio') : p.desktop ? NEEDS_VR : 'Not in this version of DCS Control.');
   because(f => f.condition === spaceOn,p => on(audioOn(p) ? 'cockpitSpace' : 'binauralAudio'));

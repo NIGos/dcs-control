@@ -130,7 +130,7 @@ window.runWebSmoke = async function(userGuide) {
     for (const [key] of ui.FEATURES) { const box = $('featureCheck-'+rowOf(key)); if (box.checked !== Boolean(features[key])) { box.checked = Boolean(features[key]); box.dispatchEvent(new Event('change',{bubbles:true})); } }
   }
   try {
-    check('Real WebView2 bridge bootstrap with the features on Home',[...document.querySelectorAll('#featureList input[data-group]')].map(b => b.dataset.group).join() === 'engine,boost,quad,framegen,audio,dlss,color,far,depthboost,stability,dlss5' && !$('profilePreset'));
+    check('Real WebView2 bridge bootstrap with the features on Home',[...document.querySelectorAll('#featureList input[data-group]')].map(b => b.dataset.group).join() === 'engine,boost,quad,framegen,audio,dlss,color,far,depthboost,stability,rotation,dlss5' && !$('profilePreset'));
     // Updates and What's new, against the host's fixtures (never the network): the settings record an earlier version,
     // so this version's notes open once at start; GitHub's fixture list offers the next patch version.
     { const until = async test => { for (let i = 0; i < 1500 && !test(); i++) await sleep(20); return test(); };
@@ -873,7 +873,7 @@ window.runWebSmoke = async function(userGuide) {
       sw.click(); const flipped = Boolean(ui.profile.binauralAudio) === !audioWas && $('input-binauralAudio').checked === !audioWas && sw.checked === !audioWas;
       sw.click(); check('3D headphone audio\'s switch on Home changes the same setting as its page, both ways',flipped && Boolean(ui.profile.binauralAudio) === audioWas && $('input-binauralAudio').checked === audioWas); }
     { const rail = [...$('navigation').querySelectorAll('[id^=nav-]')].map(e => e.id.replace('nav-','')).join(' ');
-      check('The rail lists the pages in their order'+' ('+rail+')',rail === 'home performance picture vision depth sound controls live flight presets setup help' && $('nav-home').textContent.startsWith('Home')); }
+      check('The rail lists the pages in their order'+' ('+rail+')',rail === 'home performance picture vision depth sound controls live flight presets programs setup help' && $('nav-home').textContent.startsWith('Home')); }
     { // Under the Image steps: what reaches the headset (round 8 review 4, 5), in known states.
       const out = () => $('homeOutput')?.textContent, saved = JSON.stringify(ui.profile), savedInventory = ui.state.inventory, savedRunning = ui.state.dcsRunning, savedApplied = ui.state.appliedDraft, savedRefresh = ui.state.headsetRefresh;
       const base = {...JSON.parse(saved), desktop:false, refreshFromHeadset:false, headsetRefreshHz:90, fpsLimit:'Custom', renderedFpsCap:45, frameGen:'Nvidia', frameGenFactor:2, frameGenAdaptiveCadence:false};
@@ -1350,34 +1350,41 @@ window.runWebSmoke = async function(userGuide) {
       await set({engineOptimizations:false,engineBillboardSpread:true}); const needsEngine = String(why()).includes('Turn on Engine Optimizations');
       check('Packed distant trees needs Faster distant trees and Engine Optimizations, and says which',usable && needsSpread && needsEngine);
       await set(before); }
-    // VectorXR head rotation: off by default, on the VR add-ons page, shown only with VectorXR found (or while it is on);
+    // VectorXR head rotation: off by default, on the VR add-ons page; it can be turned on, and has its row on Home, with VectorXR found;
     // kept on, its Checks lines are never a blocker (VectorXr.Checks), and Optimizations only hides the switch.
     { const f = ui.fields.find(x => x.path === 'keepVectorXrHeadRotation'), addOnsBefore = ui.state.addOns;
       ui.state.addOns = []; ui.invalidate();
-      check('Keep VectorXR head rotation is hidden without VectorXR',f.hide(ui.profile) && f.element.hidden && f.hide({...ui.profile,keepVectorXrHeadRotation:false}) && !f.hide({...ui.profile,keepVectorXrHeadRotation:true}));
+      check('Without VectorXR, head rotation says to install it and has no row on Home',!f.element.hidden && f.input.disabled && !f.condition(ui.profile) && f.condition({...ui.profile,keepVectorXrHeadRotation:true}) && $('group-rotation').querySelector('.group-why').textContent === 'Install VectorXR first.' && $('feature-rotation').hidden);
       ui.state.addOns = [{name:'XR_APILAYER_DIENERTECH_VECTORXR',title:'VectorXR',note:'Off for DCS: DCS Control does its work. Other games keep it.',state:'ok',canTurnOff:false}]; ui.invalidate();
-      check('and shown when VectorXR is found',!f.hide(ui.profile) && !f.element.hidden);
+      check('With VectorXR it can be turned on, on Home too',!f.input.disabled && !$('feature-rotation').hidden && !$('featureCheck-rotation').disabled);
       check('Keep VectorXR head rotation starts off, on the VR add-ons page',!ui.profile.keepVectorXrHeadRotation && f.page === 'addons' && Boolean($('panel-addons').querySelector('#setting-keepVectorXrHeadRotation')) && $('help-keepVectorXrHeadRotation').textContent.includes('Pivot'));
       edit('keepVectorXrHeadRotation',true); await ui.run('refresh');
       check('Kept on, VectorXR never blocks the launch',ui.profile.keepVectorXrHeadRotation === true && !ui.checkItems().some(c => c.id.startsWith('vectorxr') && c.group === 'fix'));
       check('Optimizations only hides it',f.hide({...ui.profile,desktop:true}) && !f.hide(ui.profile));
       edit('keepVectorXrHeadRotation',false); await ui.run('refresh'); check('and it turns off again',!ui.profile.keepVectorXrHeadRotation);
+      { const box = $('rotationOffer'), offered = ui.state.offersHeadRotation, closed = localStorage.getItem('headRotationOfferClosed'); localStorage.removeItem('headRotationOfferClosed');
+        const offer = yes => { ui.state.offersHeadRotation = yes; ui.renderRotationOffer(); return !box.hidden; };
+        check('Home offers VectorXR head rotation only when the backend says so',!offer(false) && offer(true));
+        $('rotationOfferOn').click(); check('Turn on switches it on and the offer goes',ui.profile.keepVectorXrHeadRotation === true && f.input.checked && box.hidden);
+        edit('keepVectorXrHeadRotation',false); await ui.run('refresh'); const back = offer(true); $('rotationOfferClose').click();
+        check('Closed, the offer stays away',back && box.hidden && !offer(true));
+        if (closed === null) localStorage.removeItem('headRotationOfferClosed'); else localStorage.setItem('headRotationOfferClosed',closed); offer(offered); }
       ui.state.addOns = addOnsBefore; ui.invalidate(); }
     // Other VR add-ons (OtherLayers.AddOns): one line per program; Off for DCS only where the backend offers it, kept in
     // layersOffForDcs by layer name, empty again when the last one is turned back on.
     { const was = ui.state.addOns, before = ui.profile.layersOffForDcs;
       ui.state.addOns = []; ui.invalidate();
-      check('VR add-ons: none found says so, with no mark in the rail',$('addOnList').textContent.includes('None found') && !$('navState-setup').classList.contains('warn'));
+      check('VR add-ons: none found says so, with no mark in the rail',$('addOnList').textContent.includes('None found') && !$('navState-programs').classList.contains('warn'));
       ui.state.addOns = [{name:'XR_APILAYER_FREDEMMOTT_OpenKneeboard',title:'OpenKneeboard',note:'Works alongside these settings.',state:'ok',canTurnOff:true},
         {name:'XR_APILAYER_MBUCCHIA_toolkit',title:'OpenXR Toolkit',note:'Does not work with Quad Views.',state:'warn',canTurnOff:true},
         {name:'XR_APILAYER_DIENERTECH_VECTORXR',title:'VectorXR',note:'Off for DCS: DCS Control does its work. Other games keep it.',state:'ok',canTurnOff:false}];
       ui.profile.layersOffForDcs = []; ui.invalidate();
       const rows = [...$('addOnList').querySelectorAll('.addon-row')], box = name => $('addOnList').querySelector(`input[data-off="${name}"]`);
       check('Other VR add-ons: a line each, a switch only where it can be turned off',rows.length === 3 && rows[1].classList.contains('warn') && Boolean(box('XR_APILAYER_MBUCCHIA_toolkit')) && !box('XR_APILAYER_DIENERTECH_VECTORXR') && !box('XR_APILAYER_MBUCCHIA_toolkit').checked);
-      check('The rail marks Setup when one needs a look',!$('navState-setup').hidden && $('navState-setup').classList.contains('warn'));
+      check('The rail marks VR add-ons when one needs a look',!$('navState-programs').hidden && $('navState-programs').classList.contains('warn'));
       const toolkit = box('XR_APILAYER_MBUCCHIA_toolkit'); toolkit.checked = true; toolkit.dispatchEvent(new Event('change',{bubbles:true}));
       check('Off for DCS goes into the profile by layer name',JSON.stringify(ui.profile.layersOffForDcs) === '["XR_APILAYER_MBUCCHIA_toolkit"]');
-      let again = box('XR_APILAYER_MBUCCHIA_toolkit'); check('and the switch shows it, with no mark left in the rail',Boolean(again?.checked) && !$('navState-setup').classList.contains('warn'));
+      let again = box('XR_APILAYER_MBUCCHIA_toolkit'); check('and the switch shows it, with no mark left in the rail',Boolean(again?.checked) && !$('navState-programs').classList.contains('warn'));
       // Through the app and back: the draft keeps the choice (the backend's list replaces the injected one).
       await ui.run('refresh'); check('The choice survives a round trip through the app',JSON.stringify(ui.profile.layersOffForDcs) === '["XR_APILAYER_MBUCCHIA_toolkit"]');
       ui.state.addOns = [{name:'XR_APILAYER_MBUCCHIA_toolkit',title:'OpenXR Toolkit',note:'Off for DCS. Other games keep it.',state:'info',canTurnOff:true}]; ui.invalidate();

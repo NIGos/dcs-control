@@ -224,7 +224,7 @@ public static class OtherLayers
         {
             var titles = turnedOff.Select(Title).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
             yield return new("layers-off-for-dcs", CheckState.Pass, "Turned off for DCS", string.Join(", ", titles)
-                + (titles.Length == 1 ? " is" : " are") + " off for DCS (Setup, VR add-ons). Other games keep " + (titles.Length == 1 ? "it." : "them."));
+                + (titles.Length == 1 ? " is" : " are") + " off for DCS (VR add-ons). Other games keep " + (titles.Length == 1 ? "it." : "them."));
             layers = layers.Where(l => l.Name is null || !names.Contains(l.Name)).ToArray();
             if (layers.Count == 0) yield break;
         }
@@ -239,7 +239,7 @@ public static class OtherLayers
         if (byKind.ContainsKey(OtherLayerKind.NeckSafer))
             yield return new("layer-xrnecksafer", CheckState.Pass, "XRNeckSafer",
                 "XRNeckSafer is on and works with these settings. Its author now recommends VectorXR"
-                + (profile.KeepsVectorXr ? "." : ", which you can keep on for DCS with Keep VectorXR head rotation (Setup, VR add-ons)."));
+                + (profile.KeepsVectorXr ? "." : ", which you can keep on for DCS with Keep VectorXR head rotation (VR add-ons)."));
         if (byKind.TryGetValue(OtherLayerKind.Harmless, out var harmless))
         {
             var titles = harmless.Select(l => HarmlessTitle(l)!).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();

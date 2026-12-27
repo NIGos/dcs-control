@@ -113,6 +113,16 @@ public static class VectorXr
             && PilotSettings.Read("vectorxr", () => ReadSettings(ConfigPathProvider(), inventory.DcsExecutable ?? "DCS.exe")).OtherModules.Contains(QuadviewsTitle);
     }
 
+    /// <summary>Home offers Keep VectorXR head rotation: VectorXR is on in Windows and turns the view in DCS by its own
+    /// settings (Pivot), but this VR profile turns it off. Also when its settings are there and cannot be understood, as a
+    /// newer version's may be. Not for a version that cannot be moved below Quad Views, which Checks explains.</summary>
+    public static bool OffersHeadRotation(VrProfile profile, InventorySnapshot inventory)
+    {
+        if (profile.Desktop || profile.KeepsVectorXr || !Installed(inventory) || HandTrackingLayer.PlanFor(inventory, LayerName).Load is null) return false;
+        var path = ConfigPathProvider(); var settings = ReadSettings(path, inventory.DcsExecutable ?? "DCS.exe");
+        return settings.Readable ? settings.Pivot : File.Exists(path);
+    }
+
     /// <summary>The Checks entries about VectorXR for <paramref name="profile"/> (VR profiles only).</summary>
     public static IEnumerable<ReadinessCheck> Checks(VrProfile profile, InventorySnapshot inventory)
     {

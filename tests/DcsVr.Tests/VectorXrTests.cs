@@ -127,6 +127,11 @@ static class VectorXrTests
                 Require(off.Single() is { Id: "vectorxr", State: CheckState.Pass } o && o.Detail.Contains("turns it off for DCS only") && o.Detail.Contains("Keep VectorXR head rotation"), "off: one pass line, as before, with the way to keep it");
                 Require(Run(bundled, new InventorySnapshot(), Fixture("stacked.json")).Length == 0, "off and not installed: nothing");
                 Require(Run(bundled with { Desktop = true, KeepVectorXrHeadRotation = true }, installed, Fixture("stacked.json")).Length == 0, "Optimizations only: nothing");
+                bool Offers(VrProfile p, InventorySnapshot inv, string fixture) { VectorXr.ConfigPathProvider = () => fixture; return VectorXr.OffersHeadRotation(p, inv); }
+                Require(Offers(bundled, installed, Fixture("pivot-only.json")) && Offers(bundled, installed, Fixture("default-pivot.json")) && Offers(bundled, installed, Fixture("unknown-layout.json")), "Home offers it while Pivot turns DCS's view, or its settings are not understood");
+                Require(!Offers(bundled, installed, Fixture("pivot-off.json")) && !Offers(bundled, installed, Path.Combine(root, "vectorxr-none/settings.json")) && !Offers(keep, installed, Fixture("pivot-only.json"))
+                    && !Offers(bundled with { Desktop = true }, installed, Fixture("pivot-only.json")) && !Offers(bundled, new InventorySnapshot(), Fixture("pivot-only.json"))
+                    && !Offers(bundled, installed with { Layers = [Layer(VectorXr.LayerName, disable: false)] }, Fixture("pivot-only.json")), "no offer: Pivot off, never set up, already on, on a monitor, not installed, a version that cannot be moved");
                 var missing = Run(keep, new InventorySnapshot { Layers = [Layer(VectorXr.LayerName) with { Enabled = false }] }, Fixture("pivot-only.json"));
                 Require(missing.Single() is { State: CheckState.Manual } m && m.Detail.Contains("not installed"), "on, but turned off in Windows");
                 var good = Run(keep, installed, Fixture("pivot-only.json"));
@@ -225,7 +230,7 @@ static class VectorXrTests
             Require(OtherLayers.AddOns(new VrProfile { QuadViews = QuadProvider.QuadViewsFoveated }, inventory).Single(l => l.Name == "XR_APILAYER_MBUCCHIA_toolkit") is { State: "warn", Note: "Does not work with Quad Views." }, "not off: the toolkit's warning");
             // Checks: the turned-off ones get one pass line instead of their warning.
             var checks = OtherLayers.Checks(profile with { QuadViews = QuadProvider.QuadViewsFoveated }, [toolkit, kneeboard]).ToArray();
-            Require(checks.Single(c => c.Id == "layers-off-for-dcs") is { State: CheckState.Pass, Detail: "OpenXR Toolkit is off for DCS (Setup, VR add-ons). Other games keep it." } && !checks.Any(c => c.Id == "layer-openxr-toolkit") && checks.Any(c => c.Id == "layer-known"), string.Join("; ", checks.Select(c => c.Id)));
+            Require(checks.Single(c => c.Id == "layers-off-for-dcs") is { State: CheckState.Pass, Detail: "OpenXR Toolkit is off for DCS (VR add-ons). Other games keep it." } && !checks.Any(c => c.Id == "layer-openxr-toolkit") && checks.Any(c => c.Id == "layer-known"), string.Join("; ", checks.Select(c => c.Id)));
             // Saved only when set: profiles of earlier versions, which refuse unknown keys, stay readable.
             Require(!JsonData.Serialize(new VrProfile()).Contains("layersOffForDcs") && JsonData.Serialize(profile).Contains("layersOffForDcs"), "written only when set");
             Require(JsonData.Deserialize<VrProfile>(JsonData.Serialize(profile)).LayersOffForDcs.SequenceEqual(profile.LayersOffForDcs), "round trip");

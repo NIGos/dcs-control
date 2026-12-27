@@ -83,7 +83,7 @@ internal sealed partial class WebBridge
             // 3D headphone audio: the pilot's own HRTF sets (the generic one is always there), and whether this build has
             // the pupil shift layer that publishes the head pose.
             // The SOFA converter (DcsVr.Cli hrtf-convert, out of process) ships with every build: nothing is probed here.
-            ownQuadViews = OwnQuadViewsView(_profile), addOns = OtherLayers.AddOns(_profile, CurrentInventory, service.PerceptionLayerPresent), engine = EngineView(_profile), appliedEngine = applied?.Profile is { } appliedFacts ? EngineView(appliedFacts) : null, appliedEngineRuns = applied?.Profile.EngineRuns, hrtfSets = service.Hrtf.List(), headPoseLayer = service.PerceptionLayerPresent };
+            ownQuadViews = OwnQuadViewsView(_profile), offersHeadRotation = VectorXr.OffersHeadRotation(_profile, CurrentInventory), addOns = OtherLayers.AddOns(_profile, CurrentInventory, service.PerceptionLayerPresent), engine = EngineView(_profile), appliedEngine = applied?.Profile is { } appliedFacts ? EngineView(appliedFacts) : null, appliedEngineRuns = applied?.Profile.EngineRuns, hrtfSets = service.Hrtf.List(), headPoseLayer = service.PerceptionLayerPresent };
     }
     /// <summary>The Quad Views summary's facts (GitHub #65): off = Launch DCS turns off the pilot's own Quad Views for DCS
     /// (the planner's rule), installed = one is registered and on in Windows.</summary>

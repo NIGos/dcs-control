@@ -27,7 +27,8 @@ window.UI = (() => {
     {id:'live', name:'In flight', tabs:[], apart:true},
     {id:'flight', name:'Last flight', tabs:[]},
     {id:'presets', name:'Presets', tabs:[]},
-    {id:'setup', name:'Setup', tabs:['dcs','addons']},
+    {id:'programs', name:'VR add-ons', tabs:['addons']},
+    {id:'setup', name:'Setup', tabs:['dcs']},
     {id:'help', name:'Help', tabs:[]}
   ];
 
@@ -98,7 +99,9 @@ window.UI = (() => {
       main:['headsetPanel','diagnosticOverlayAtStart','diagnosticVram','headsetPanelPosition'], adv:[], dev:[]},
 
     dcs: {name:'DCS and headset', line:'Paths, launcher and headset software.', main:['dcs','options','keepDcsLauncher'], adv:['runtimeManifestPath'], dev:[]},
-    addons: {name:'VR add-ons', line:'Other programs that add to VR, such as kneeboards.', main:['keepVectorXrHeadRotation'], adv:[], dev:[]}
+    rotation: {name:'Head rotation', line:'Turns your view further than your head, with VectorXR.', get:'Check six without turning all the way round.', cost:'With frame generation, a little blur at edges in fast turns.', picture:'Same', needs:'VectorXR, with Pivot set up for DCS.', feature:'keepVectorXrHeadRotation', vr:true,
+      main:['keepVectorXrHeadRotation'], adv:[], dev:[]},
+    addons: {name:'VR add-ons', line:'Other programs that add to VR, such as kneeboards.', main:[], adv:[], dev:[]}
   };
   const ENGINE = ['engineOptimizations'];
 
@@ -372,7 +375,7 @@ window.UI = (() => {
     options: {name:'DCS settings file', lead:'options.lua in Saved Games\\DCS\\Config.', words:'path folder'},
     keepDcsLauncher: {name:'Show the DCS launcher', lead:'You start DCS there with Play.', needs:[]},
     runtimeManifestPath: {name:'OpenXR runtime file', lead:'Empty: the runtime of the headset you chose.', words:'openxr json'},
-    keepVectorXrHeadRotation: {name:'Keep VectorXR head rotation', lead:'VectorXR’s Pivot keeps turning your view further than your head.', more:'Turn off the other modules of VectorXR for DCS: DCS Control does their work. Its Quadviews can stay on when Quad Views is off here.'}
+    keepVectorXrHeadRotation: {name:'Keep VectorXR head rotation', lead:'VectorXR’s Pivot keeps turning your view further than your head.', more:'Turn off the other modules of VectorXR for DCS: DCS Control does their work. Its Quadviews can stay on when Quad Views is off here.', words:'pivot neck check six look behind turn head vector xr'}
   };
 
   /* What else can be done, for the search and the Help page. at: the place that holds it; run: its handler in the page's scripts. */
@@ -424,7 +427,7 @@ window.UI = (() => {
   };
 
   /* The groups a tab shows, its own first. */
-  const tabGroups = tab => ({quad:['quad','stability'], framegen:['framegen','fgimage','limit']}[tab] ?? [tab]);
+  const tabGroups = tab => ({quad:['quad','stability'], framegen:['framegen','fgimage','limit'], addons:['addons','rotation']}[tab] ?? [tab]);
 
   const groupOf = {};
   for (const [id, g] of Object.entries(groups)) { g.id = id; for (const level of ['main','adv','dev']) g[level].forEach((path, i) => groupOf[path] = {group:id, level, order:i}); }

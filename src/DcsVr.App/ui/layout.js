@@ -16,11 +16,12 @@ const ICONS = {
   live:'M21 12c0-.8-1-1.5-2.2-1.5H14L9.5 3.5h-2l2 7H5.2L3.5 8.3H2L3.2 12 2 15.7h1.5l1.7-2.2h4.3l-2 7h2L14 13.5h4.8C20 13.5 21 12.8 21 12Z',
   flight:'M4 19.5h16 M6 16V9.5 M11 16V5 M16 16v-4',
   presets:'M6 3.5h12a1 1 0 0 1 1 1V21l-7-4.2L5 21V4.5a1 1 0 0 1 1-1Z',
+  programs:'M9 3.5h6v4h4.5v5.5h-3a2 2 0 1 0 0 4h3V20H5v-13h4Z',
   setup:'M3 9a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2h-4.2l-1.8-2.4h-2L9.2 17H5a2 2 0 0 1-2-2Z M9.5 12a1.5 1.5 0 1 1-3 0 1.5 1.5 0 0 1 3 0Z M17.5 12a1.5 1.5 0 1 1-3 0 1.5 1.5 0 0 1 3 0Z',
   help:'M12 3.5a8.5 8.5 0 1 0 0 17 8.5 8.5 0 0 0 0-17Z M9.6 9.4a2.5 2.5 0 1 1 3.4 2.3c-.6.3-1 .8-1 1.5v.6 M12 16.4v.2',
   warn:'M12 4 2.8 19.5h18.4Z M12 10v4.5 M12 17v.3', check:'M5 12.5l4.5 4.5L19 7.5', down:'M5 9l7 7 7-7'
 };
-const GROUP_ICONS = {engine:'performance', boost:'boost', quad:'picture', stability:'picture', framegen:'framegen', edges:'picture', dlss:'dlss', dlss5:'dlss', color:'vision', far:'depth', depthboost:'depth', audio:'sound'};
+const GROUP_ICONS = {engine:'performance', boost:'boost', quad:'picture', stability:'picture', framegen:'framegen', edges:'picture', rotation:'programs', dlss:'dlss', dlss5:'dlss', color:'vision', far:'depth', depthboost:'depth', audio:'sound'};
 const icon = (id, extra = '') => `<svg class="ic${extra}" viewBox="0 0 24 24" aria-hidden="true"><path d="${ICONS[id]}"/></svg>`;
 
 // ---- Sections and tabs ---------------------------------------------------------------------------------------------
@@ -102,7 +103,7 @@ function renderNavigation() {
     if (s.id === 'flight' && flightTrouble().length) { kind = 'warn'; label = 'Last flight, something turned off'; }
     if (s.id === 'live' && state?.dcsRunning) { kind = 'fly'; label = 'In flight, DCS is running'; }
     if (s.id === 'help') { const fix = checkItems().filter(c => c.group === 'fix').length; if (fix) { text = fix+' to fix'; kind = 'fix'; label = `Help, ${text}`; } }
-    if (s.id === 'setup' && (state?.addOns ?? []).some(a => a.state === 'warn' && !(profile.layersOffForDcs ?? []).some(n => n.toLowerCase() === a.name.toLowerCase()))) { kind = 'warn'; label = 'Setup, a VR add-on needs a look'; }
+    if (s.id === 'programs' && (state?.addOns ?? []).some(a => a.state === 'warn' && !(profile.layersOffForDcs ?? []).some(n => n.toLowerCase() === a.name.toLowerCase()))) { kind = 'warn'; label = 'VR add-ons, one needs a look'; }
     const key = kind+'|'+text; if (tag.dataset.key !== key) { tag.dataset.key = key; tag.className = 'n'+(kind ? ' '+kind : ''); tag.innerHTML = kind === 'warn' ? icon('warn') : escape(text); }
     tag.hidden = !text && !kind; b.setAttribute('aria-label',label);
     s.tabs.forEach(t => { const tab = $('tab-'+t); if (tab) { tab.hidden = tabHidden(t, profile); tab.classList.toggle('on', groupOn(t, profile)); } });
@@ -389,7 +390,7 @@ function renderTrouble() {
 }
 
 // ---- Home ------------------------------------------------------------------------------------------------------------
-const HOME = [[['Speed and smoothness',['engine','boost','quad','framegen']],['Sound',['audio']]],[['Picture and depth',['dlss','color','far','depthboost','stability','dlss5']]]];
+const HOME = [[['Speed and smoothness',['engine','boost','quad','framegen']],['Sound',['audio']]],[['Picture and depth',['dlss','color','far','depthboost','stability','rotation','dlss5']]]];
 const HOME_KEYS = {engine:'engine', boost:'boost', quad:'quad', framegen:'framegen', dlss5:'dlss'};
 let lastColor = 'Fix';
 function buildHome() {
@@ -419,7 +420,7 @@ function renderHomeRows() {
   const notes = featureNotes(profile);
   HOME.flat().flatMap(([,ids]) => ids).forEach(id => {
     const on = groupOn(id, profile), box = $('featureCheck-'+id), f = fieldOf(UI.groups[id].feature), need = on ? groupNeed(id, profile) : null, ran = on ? featureRan(UI.groups[id].feature) : null;
-    const row = $('feature-'+id); row.hidden = groupHidden(id, profile); row.classList.toggle('on', on);
+    const row = $('feature-'+id); row.hidden = groupHidden(id, profile) || (id === 'rotation' && !on && !vectorXrFound()); row.classList.toggle('on', on);
     box.checked = on; box.disabled = busy || (!on && Boolean(f?.condition && !f.condition(profile)));
     const summary = homeSummary(id, profile); $('featureSummary-'+id).textContent = summary; $('featureSummary-'+id).title = summary;
     const line = $('featureRan-'+id); line.hidden = !ran; line.textContent = ran?.[0] ?? ''; line.className = 'ran '+(ran?.[1] ?? '');
@@ -431,7 +432,7 @@ function renderHomeRows() {
 /** Home: what Launch DCS does now, what is left to check, and the last flight in one line. */
 function renderDashboard() {
   if (!profile || !state) return;
-  renderLaunchNotice(); renderHomeRows();
+  renderLaunchNotice(); renderRotationOffer(); renderHomeRows();
   const mode = launchState(), items = checkItems(), fix = items.filter(c => c.group === 'fix').length, check = items.filter(c => c.group === 'check').length, first = !state.appliedProfile && !state.originals?.count, stuck = mode === 'running' && stuckDcs();
   // While DCS runs, what is in DCS is what was applied: named only when the switches (the draft) say something else.
   const inDcs = mode === 'running' && state.appliedDraft && runsWith(state.appliedDraft) !== runsWith(profile) ? 'In DCS now: ' + runsWith(state.appliedDraft, state.launchNotice).split(' · ').slice(1).join(' · ') + '.' : '';

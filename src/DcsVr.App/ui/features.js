@@ -279,6 +279,21 @@ function renderLaunchNotice() {
   const n = state?.launchNotice, box = $('launchNotice'), html = n ? launchNoticeHtml(n) : '';
   box.hidden = !n; if (box.innerHTML !== html) box.innerHTML = html;
 }
+/** VectorXR turns the view in other games and is off in DCS (C# VectorXr.OffersHeadRotation): Home offers to keep it, until
+ *  the pilot turns it on or closes the note. */
+const ROTATION_OFFER_CLOSED = 'headRotationOfferClosed';
+function renderRotationOffer() {
+  let closed = false; try { closed = localStorage.getItem(ROTATION_OFFER_CLOSED) === '1'; } catch { }
+  $('rotationOffer').hidden = closed || !profile || !state?.offersHeadRotation || profile.desktop || Boolean(profile.keepVectorXrHeadRotation);
+}
+function initializeRotationOffer() {
+  $('rotationOfferOn').addEventListener('click',() => {
+    if (busy) return; profile.keepVectorXrHeadRotation = true; showProfile(['keepVectorXrHeadRotation']); change(); renderRotationOffer();
+    say('VectorXR head rotation is on from the next launch.', undoLast);
+  });
+  $('rotationOfferSettings').addEventListener('click',() => navigate('addons','group-rotation'));
+  $('rotationOfferClose').addEventListener('click',() => { try { localStorage.setItem(ROTATION_OFFER_CLOSED,'1'); } catch { } renderRotationOffer(); });
+}
 function noteHtml([kind,text,path,action,keep]) { return `<div class="feature-note ${kind}"><span>${escape(text)}</span>${path ? `<button class="link-button" data-reveal="${path}"${action === 'Select file' ? ' data-browse-after="1"' : ''}>${escape(action)}</button>` : ''}${keep ? '<button type="button" class="link-button" data-keep-focus>Keep this size</button>' : ''}</div>`; }
 /** Home's rows, the presets and the facts beside the open tab. */
 function renderFeatures() { if (!profile) return; renderHomeRows(); renderPresets(); renderInfo(); }

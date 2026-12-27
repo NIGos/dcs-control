@@ -255,8 +255,7 @@ function renderHeadsetSoftware() {
   otherLine.hidden = !other || noPimax(profile);
   otherLine.textContent = !otherLine.hidden ? `Your OpenXR runtime is ${other}. Engine Optimizations and CPU Boost work with it; the VR features need Pimax Play, SteamVR, Virtual Desktop or Meta Horizon Link.` : '';
 }
-/** VectorXR is registered and on in Windows (a line of OtherLayers.AddOns): Keep VectorXR head rotation shows only then,
- *  or while it is on, so it can be turned off. */
+/** VectorXR is registered and on in Windows (a line of OtherLayers.AddOns): Keep VectorXR head rotation can be turned on only then. */
 const vectorXrFound = () => (state?.addOns ?? []).some(a => a.name.toUpperCase() === 'XR_APILAYER_DIENERTECH_VECTORXR');
 /** VR add-ons: the other programs' OpenXR layers (OtherLayers.AddOns) and the Off for DCS switches. */
 function renderAddOns() {
