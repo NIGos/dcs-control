@@ -275,7 +275,7 @@ function buildFields() {
   field('quadSharpenTaper', 'toggle', null, quad);
   field('neuralRendering', 'toggle');
   field('neuralRuntimePath', 'path', null, nr);
-  $('setting-neuralRuntimePath').append($('savedRuntime'));
+  $('setting-neuralRuntimePath').append($('runtimeSearch'), $('savedRuntime'));
   field('neuralModel', 'select', null, nr, '', p => !neuralModels(p));
   field('keepOtherDxgi', 'toggle', null, p => Boolean(p.neuralRendering || p.foveatedDlss));
   field('neuralFocusArea', 'select', null, p => nr(p) && p.quadViews === 'QuadViewsFoveated' && p.quadFocusAdapter);
@@ -690,6 +690,9 @@ function renderSavedRuntime() {
   $('input-neuralRuntimePath').placeholder = s ? 'Saved copy · version '+(s.version || 'unknown') : 'nvngx_dlssnr.dll';
   // With a saved copy, Change… replaces Browse.
   $('browse-neuralRuntimePath').hidden = Boolean(s);
+  // No file yet: its name to search for, with what this card needs.
+  const search = !s && !own ? state?.gpu?.runtimeSearch : null;
+  $('runtimeSearch').hidden = !search; $('runtimeSearchText').textContent = search || '';
   box.hidden = !s && !retained; if (box.hidden) { box.innerHTML = ''; return; }
   const kept = retained ? `<p class="fine">The forgotten copy stays at ${escape(retained)} because the applied profile uses it. It is deleted once that profile is no longer applied.</p>` : '';
   if (!s) { box.innerHTML = kept; return; }
@@ -698,7 +701,8 @@ function renderSavedRuntime() {
 }
 document.addEventListener('click', e => {
   if (busy) return;
-  if (e.target.closest('#changeRuntime')) $('browse-neuralRuntimePath').click();
+  if (e.target.closest('#copyRuntimeName')) copyText('nvngx_dlssnr.dll', $('copyRuntimeName')).catch(() => {});
+  else if (e.target.closest('#changeRuntime')) $('browse-neuralRuntimePath').click();
   else if (e.target.closest('#forgetRuntime')) forgetRuntime();
   else if (e.target.closest('#engineClearCache')) engineAction('engineClearShaderCache');
 });

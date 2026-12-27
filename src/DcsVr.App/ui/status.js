@@ -35,15 +35,19 @@ function rereadRan(delay) {
   clearTimeout(ranTimer); ranSequence++; ranCopy = '';
   ranTimer = setTimeout(() => { if (page === 'flight') refreshRan(); }, delay);
 }
-/** Copies the table as text; the clipboard API first, the selection copy where it is refused. */
+/** Copies the table as text. */
 async function copyRan() {
   if (!ranCopy) await refreshRan();
-  try { await navigator.clipboard.writeText(ranCopy); }
+  await copyText(ranCopy, $('copyRan'));
+}
+/** The clipboard API first, the selection copy where it is refused; the button says it was copied. */
+async function copyText(text, button) {
+  try { await navigator.clipboard.writeText(text); }
   catch {
-    const area = document.createElement('textarea'); area.value = ranCopy; area.setAttribute('readonly',''); area.className = 'copy-area';
+    const area = document.createElement('textarea'); area.value = text; area.setAttribute('readonly',''); area.className = 'copy-area';
     document.body.appendChild(area); area.select(); try { document.execCommand('copy'); } finally { area.remove(); }
   }
-  const button = $('copyRan'); if (button) { button.textContent = 'Copied'; setTimeout(() => { button.textContent = 'Copy'; }, 1500); }
+  if (button) { button.textContent = 'Copied'; setTimeout(() => { button.textContent = 'Copy'; }, 1500); }
 }
 // ---- CPU Boost plan ---------------------------------------------------------------------------------------------
 let boostTimer, boostSequence = 0;

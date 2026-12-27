@@ -38,6 +38,12 @@ public static partial class GpuInfo
     /// whose RTX cards are all RTX 20-40, that DLSS 5 will not apply there (in flight: "ON but not applied").</summary>
     public static string? RuntimeNote(bool modified) => PatchedRuntimeNote(modified)
         ?? (!modified && OnlyRtx20To40 ? "NVIDIA's original file runs only on RTX 50 cards, so DLSS 5 will not apply on this PC's " + string.Join(", ", Adapters().Where(IsNvidiaRtx).Select(a => a.Name)) + ". See \"RTX 20, 30 and 40 cards\" in the user guide." : null);
+    /// <summary>What the DLSS 5 page says while the file is missing, for the card in this PC: the pilot searches the web
+    /// for the file's name. Only NVIDIA's original can be told by its signature. Null without an RTX card.</summary>
+    public static string? RuntimeSearchHint => !HasNvidiaRtx ? null
+        : OnlyRtx50 ? "Search the web for this exact file name, then choose the file here. DCS Control checks whether it is NVIDIA's original."
+        : OnlyRtx20To40 ? "Search the web for this exact file name. Your card needs a version changed by the community. It is unofficial and DCS Control can't check that it is safe, so only use a source you trust. You need a .dll file, never an installer."
+        : "Search the web for this exact file name, then choose the file here. You need a .dll file, never an installer.";
     /// <summary>"AMD Radeon RX 7900 XTX" (the names of the real adapters, for messages).</summary>
     public static string Names => string.Join(", ", Adapters().Select(a => a.Name));
     /// <summary>The adapter DCS renders on, for its video memory: DCS uses the main graphics card, and next to a
