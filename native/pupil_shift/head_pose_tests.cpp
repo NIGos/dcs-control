@@ -271,6 +271,24 @@ static void call_tests() {
               !(e.flags & hp::entry_flags::angular_velocity_valid) && e.positionAheadS == 0, "display time alone: its time, and no velocity across the two");
     s.call_orientation[3] = std::nanf("");
     check(pub.publish(b.get(), 122'000'000, 230'000, 1'120'000, 0x77, s) && hp::ReadLatest(b.get(), e) && e.qpcDisplay == 1'120'000, "at the call: a pose that is none is not used");
+
+    // The first frame, and the first after a pause: nothing to derive from, so the runtime's velocity stands. Without it a
+    // reader would take the head as standing still until the next frame.
+    head_pose::Publisher resumed;
+    auto c = new_block();
+    const auto frame = [&](double call_ms, float runtime_rate) {
+        head_pose::Sample f = sample_at(1.5 * (call_ms + 20) * 1e-3, 0);  // the head turns at 1.5 rad/s
+        const head_pose::Sample at = sample_at(1.5 * call_ms * 1e-3, 0);
+        f.at_call = true;
+        std::copy(at.orientation, at.orientation + 4, f.call_orientation);
+        f.angular_velocity[1] = runtime_rate;
+        f.flags |= hp::entry_flags::angular_velocity_valid;
+        return resumed.publish(c.get(), static_cast<std::int64_t>((call_ms + 20) * 1e6), static_cast<std::int64_t>(call_ms * 1e-3 * kFreq), 0, 0x77, f) &&
+               hp::ReadLatest(c.get(), e) && (e.flags & hp::entry_flags::angular_velocity_valid);
+    };
+    check(frame(10, 1.4f) && std::fabs(e.angularVelocity[1] - 1.4f) < 1e-6f, "at the call: the first frame has the runtime's velocity", e.angularVelocity[1], 1.4);
+    check(frame(21, 1.4f) && std::fabs(e.angularVelocity[1] - 1.5f) < 1e-3f, "at the call: the next one its own", e.angularVelocity[1], 1.5);
+    check(frame(521, 1.4f) && std::fabs(e.angularVelocity[1] - 1.4f) < 1e-6f, "at the call: the runtime's again after a pause", e.angularVelocity[1], 1.4);
 }
 
 // ---- Seqlock under concurrent writes -------------------------------------------------------------------------------

@@ -188,6 +188,7 @@ void head_pose_scenarios(const fs::path& dll, const fs::path& out) {
             Sleep(frame_ms);
             hp::Entry e{};
             if ((!v.block && !v.open(r.suffix)) || !hp::ReadLatest(v.block, e) || !(e.flags & hp::entry_flags::angular_velocity_valid)) continue;
+            if (i == 0) continue;  // nothing before it: the runtime's velocity, half the head's here
             for (const int ms : {10, 25, 40}) {
                 const std::int64_t target = e.qpcLocate + fake.qpc_frequency * ms / 1000;
                 hp::PredictedPose p;

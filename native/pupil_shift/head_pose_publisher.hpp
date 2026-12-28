@@ -11,6 +11,7 @@
 // Publishing never changes the views the layer hands to DCS: it only reads them.
 #pragma once
 
+#include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <cstdint>
@@ -130,17 +131,20 @@ public:
         head.base = base_space;
         head.has_position = (s.flags & hp::entry_flags::position_valid) != 0;
         for (int i = 0; i < 3; ++i) head.p[i] = at_call ? s.call_position[i] : s.position[i];
+        const Sample given = s;
         if (at_call) {
             head.q = {s.call_orientation[0], s.call_orientation[1], s.call_orientation[2], s.call_orientation[3]};
             const hp::Quat turn = hp::Mul(hp::Conj(head.q), hp::OrientationOf(e));
             const double by[4]{turn.x, turn.y, turn.z, turn.w};
             for (int i = 0; i < 4; ++i) e.turn[i] = static_cast<float>(by[i]);
-            // The runtime's velocity belongs to its prediction, and a layer that amplifies the head's turns passes it on as it was.
+            // The runtime's velocity belongs to its prediction, and a layer that amplifies the head's turns passes it on as it was:
+            // it stands only where the previous entry gives none, for the first frame and the first after a pause.
             s.flags &= ~(hp::entry_flags::angular_velocity_valid | hp::entry_flags::linear_velocity_valid);
         } else {
             head.q = finite3(s.turn) && s.turn[3] != 0 ? hp::HeadOf(e) : hp::OrientationOf(e);
         }
         derive_velocity(head, s);
+        if (at_call) take_missing_velocity(given, s);
         e.displayTime = display_time;
         e.qpcLocate = qpc_locate;
         e.qpcDisplay = at_call ? 0 : qpc_display;
@@ -192,6 +196,12 @@ private:
             for (int i = 0; i < 3; ++i) s.linear_velocity[i] = static_cast<float>((head.p[i] - last_.p[i]) / dt);
             if (finite3(s.linear_velocity)) s.flags |= hp::entry_flags::linear_velocity_valid;
         }
+    }
+    static void take_missing_velocity(const Sample& from, Sample& s) {
+        const std::uint32_t missing = from.flags & ~s.flags;
+        if (missing & hp::entry_flags::angular_velocity_valid) std::copy_n(from.angular_velocity, 3, s.angular_velocity);
+        if (missing & hp::entry_flags::linear_velocity_valid) std::copy_n(from.linear_velocity, 3, s.linear_velocity);
+        s.flags |= missing & (hp::entry_flags::angular_velocity_valid | hp::entry_flags::linear_velocity_valid);
     }
     // How long after the call the head is where the runtime has it for the display time, along its way.
     static float position_ahead(const Sample& s) {
