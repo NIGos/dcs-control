@@ -2039,7 +2039,8 @@ namespace openxr_api_layer {
                                     XrResult dcsvrCreated = dcsvrCreate();
                                     // DCSVR: a larger picture than the runtime asks for, refused (video memory, say): from here on
                                     // the size it asks for. Images made before stay: they show that part of themselves.
-                                    if (XR_FAILED(dcsvrCreated) && m_fullFovResolution.width > m_dcsvrRecommendedOutput.width) {
+                                    if (XR_FAILED(dcsvrCreated) && (m_fullFovResolution.width > m_dcsvrRecommendedOutput.width ||
+                                                                         m_fullFovResolution.height > m_dcsvrRecommendedOutput.height)) {
                                         Log(fmt::format("Composited stereo resolution: {}x{} refused ({}), {}x{} instead\n",
                                                         m_fullFovResolution.width, m_fullFovResolution.height, xr::ToCString(dcsvrCreated),
                                                         m_dcsvrRecommendedOutput.width, m_dcsvrRecommendedOutput.height));
