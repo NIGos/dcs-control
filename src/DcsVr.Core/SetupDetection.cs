@@ -29,8 +29,8 @@ public sealed record DetectionSources
     /// <summary>Where openvrpaths.vrpath is; replaceable for tests.</summary>
     internal static string OpenVrFolder { get; set; } = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "openvr");
 
-    /// <summary>SteamVR's log and config folders as registered in openvrpaths.vrpath; %LOCALAPPDATA%\openvr otherwise.</summary>
-    private static string OpenVrPath(string kind)
+    /// <summary>SteamVR's log, config or runtime folder as registered in openvrpaths.vrpath; %LOCALAPPDATA%\openvr otherwise.</summary>
+    internal static string OpenVrPath(string kind)
     {
         var fallback = OpenVrFolder;
         try

@@ -176,6 +176,13 @@ static class HeadsetTests
             Make("steam-discovery/steamapps/libraryfolders.vdf", "\"libraryfolders\" { \"0\" { \"path\" \"" + library.Replace("\\", "\\\\") + "\" \"apps\" { \"250820\" \"1234\" } } }");
             Require(WindowsInventory.SteamLibraries(steam).SequenceEqual(new[] { steam, library }));
         });
+        Test("SteamVR is found past a folder it was moved away from", () =>
+        {
+            Make("steamvr-old/drivers/gamepad/readme.txt", ""); var real = Make("steamvr-real/steamxr_win64.json", "{}");
+            string old = Path.Combine(root, "steamvr-old"), here = Path.Combine(root, "steamvr-real");
+            Require(WindowsInventory.SteamVrManifest([null, "", old, here]) == Path.GetFullPath(real), "the folder that holds the manifest");
+            Require(WindowsInventory.SteamVrManifest([null, "", old]) is null, "leftovers alone are not SteamVR");
+        });
         Test("Driver checks distinguish registration, missing DLL and SteamVR blocking", () =>
         {
             var directory = Path.Combine(root, "registered-driver"); Make("registered-driver/driver.vrdrivermanifest", "{\"name\":\"CustomHeadsetOpenVR\"}");

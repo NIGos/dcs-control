@@ -106,6 +106,11 @@ public sealed class WindowsInventory
     public static bool IsVirtualDesktopRuntime(string? manifest) =>
         manifest is not null && Path.GetFileName(manifest).Equals("virtualdesktop-openxr.json", StringComparison.OrdinalIgnoreCase);
 
+    private const string SteamVrManifestName = "steamxr_win64.json";
+    /// <summary>SteamVR's OpenXR runtime manifest: in the first of <paramref name="folders"/> that holds it; null when none does.</summary>
+    public static string? SteamVrManifest(IEnumerable<string?> folders) =>
+        folders.Where(f => !string.IsNullOrWhiteSpace(f) && Path.IsPathFullyQualified(f)).Select(f => Path.GetFullPath(Path.Combine(f!, SteamVrManifestName))).FirstOrDefault(File.Exists);
+
     /// <summary>The active OpenXR runtime manifest (HKLM ...\Khronos\OpenXR\1 ActiveRuntime); null when unset or unreadable.</summary>
     public static string? ActiveOpenXrRuntime()
     {
@@ -170,9 +175,13 @@ public sealed class WindowsInventory
         if (options is not null && !File.Exists(options)) { observations.Add("The selected options.lua file does not exist."); options = null; }
         var activeRuntime = ReadString(RegistryHive.LocalMachine, @"SOFTWARE\Khronos\OpenXR\1", "ActiveRuntime", observations);
         var pimaxManifest = PimaxRuntimeManifest(activeRuntime);
-        var steamDirectory = installed.FirstOrDefault(p => p.Name.Equals("SteamVR", StringComparison.OrdinalIgnoreCase)).Directory;
-        steamDirectory ??= libraries.Select(p => Path.Combine(p, "steamapps/common/SteamVR")).FirstOrDefault(p => File.Exists(Path.Combine(p, "steamxr_win64.json")));
-        var steamManifest = steamDirectory is not null ? Path.Combine(steamDirectory, "steamxr_win64.json") : null;
+        // An uninstall entry or a Steam library can still name a folder SteamVR was moved away from.
+        var steamManifest = SteamVrManifest([
+            .. installed.Where(p => p.Name.Equals("SteamVR", StringComparison.OrdinalIgnoreCase)).Select(p => p.Directory),
+            .. libraries.Select(p => Path.Combine(p, "steamapps/common/SteamVR")),
+            DetectionSources.OpenVrPath("runtime"),
+            Path.GetFileName(activeRuntime) is { } name && name.Equals(SteamVrManifestName, StringComparison.OrdinalIgnoreCase) ? Path.GetDirectoryName(activeRuntime) : null]);
+        var steamDirectory = Path.GetDirectoryName(steamManifest);
         var files = new List<FileFact>();
         if (executable is not null)
         {
@@ -216,7 +225,7 @@ public sealed class WindowsInventory
         {
             DcsExecutable = executable, OptionsPath = options,
             ActiveRuntime = activeRuntime, PimaxRuntime = File.Exists(pimaxManifest) ? pimaxManifest : null,
-            SteamVrRuntime = steamManifest is not null && File.Exists(steamManifest) ? steamManifest : null,
+            SteamVrRuntime = steamManifest,
             VirtualDesktopRuntime = VirtualDesktopRuntimeManifest(activeRuntime), MetaRuntime = MetaRuntimeManifest(activeRuntime), PicoRuntime = PicoRuntimeManifest(activeRuntime),
             PimaxVersion = pimax.Version,
             DcsRunning = dcsRunning,
