@@ -107,6 +107,11 @@ endif()
 if(DEFINED SHARED)
     set(ENV{XRFG_TEST_TWO_LAYER_SHARED} "1")
 endif()
+# SHARED_LATE=<n>, with SHARED=1: n images of the shared swapchains are each
+# given one wait late (XRFG_TEST_SHARED_LATE_IMAGES).
+if(DEFINED SHARED_LATE)
+    set(ENV{XRFG_TEST_SHARED_LATE_IMAGES} "${SHARED_LATE}")
+endif()
 if(DEFINED FLAT OR DEFINED IN_PLACE)
     set(ENV{XRFG_TEST_OWN_BINDING_QUEUE} "1") # as DCS's session has it
 endif()
@@ -276,6 +281,16 @@ endforeach()
 if(DEFINED FLAT)
     message(STATUS "Two layers '${scenario}': shared swapchains ${shared_made}, textures ${textures_made}, "
         "made for the first frames ${textures_again}, given back ${textures_back}, copies refused ${textures_refused}")
+    if(DEFINED SHARED_LATE)
+        if(NOT textures_refused EQUAL SHARED_LATE)
+            message(FATAL_ERROR "composed ring textures: ${textures_refused} late images (${SHARED_LATE} expected): ${mode_lines}")
+        endif()
+        set(textures_refused 0)
+        # One made whose first image came late is not logged as made (result=8), only as given back.
+        if(textures_back GREATER textures_again)
+            set(textures_back "${textures_again}")
+        endif()
+    endif()
     if(DEFINED SHARED)
         if(shared_made LESS 2 OR textures_made LESS 6 OR NOT textures_refused EQUAL 0 OR
            NOT textures_back EQUAL textures_again)

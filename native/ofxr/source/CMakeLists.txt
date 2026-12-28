@@ -2145,6 +2145,7 @@ if(WIN32 AND XRFG_BUILD_LAYER)
         foreach(two_layer_case IN ITEMS
                 "flat_2x|dcs-deep-hold|ofxr_bridge_pipelined_deep_hold.ini|0"
                 "2x|dcs-deep-hold|ofxr_bridge_pipelined_deep_hold.ini|1"
+                "2x_late|dcs-deep-hold|ofxr_bridge_pipelined_deep_hold.ini|1L"
                 "shallow|dcs|ofxr_bridge_shallow_pipeline.ini|1"
                 "flat_3x|dcs-triple-deep|ofxr_bridge_triple_deep.ini|0"
                 "3x|dcs-triple-deep|ofxr_bridge_triple_deep.ini|1"
@@ -2159,6 +2160,9 @@ if(WIN32 AND XRFG_BUILD_LAYER)
             set(two_layer_define "")
             if(NOT two_layer_key STREQUAL "0")
                 set(two_layer_define "-DSHARED=1" "-DEXTRA_KEYS=composed_ring_textures=1")
+            endif()
+            if(two_layer_key STREQUAL "1L")
+                list(APPEND two_layer_define "-DSHARED_LATE=3")
             endif()
             if(two_layer_key STREQUAL "1M")
                 list(APPEND two_layer_define "-DMODES=1")
