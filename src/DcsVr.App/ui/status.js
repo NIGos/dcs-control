@@ -242,8 +242,8 @@ function updateControls() {
 function renderRoutes(live) {
   // Virtual Desktop does not say which Quest is connected. Meta's Link service always runs once installed: it is never "the other" headset (C# ActiveRouteState.Contradicts).
   const running = route => live === (route === 'QuestPro' ? 'VirtualDesktop' : route);
-  // PICO Connect has a SteamVR driver too: SteamVR beside it is no other headset.
-  const now = profile.desktop ? 'Desktop' : headsetOf(profile), wrong = !profile.desktop && Boolean(live) && live !== 'MetaLink' && !(live === 'SteamVr' && now === 'Pico') && !running(now), button = $('routeButton');
+  // A Pico flies through SteamVR with PICO Connect as well: neither is the other headset.
+  const now = profile.desktop ? 'Desktop' : headsetOf(profile), wrong = !profile.desktop && Boolean(live) && live !== 'MetaLink' && !(['SteamVr','Pico'].includes(live) && ['SteamVr','Pico'].includes(now)) && !running(now), button = $('routeButton');
   $('routeName').textContent = routeName(profile); button.classList.toggle('bad', wrong); button.classList.toggle('quiet', !wrong);
   button.title = wrong ? `Running now: ${ROUTES[live]?.software ?? live}` : ''; button.setAttribute('aria-label', `Headset: ${routeName(profile)}`+(wrong ? `. Running now: ${ROUTES[live]?.software ?? live}` : ''));
   const html = HEADSETS.map(([route,name,line,tag]) => `<button type="button" role="menuitemradio" class="mi" data-route="${route}" aria-checked="${route === now}">${route === now ? icon('check') : '<i></i>'}<span><b>${name}${tag ? ` <span class="tag">${tag}</span>` : ''}</b><small>${line}</small></span>${live && running(route) && (live !== 'VirtualDesktop' || !vdRoute(profile) || route === headsetOf(profile)) ? '<em class="good">Running</em>' : ''}</button>`).join('');
