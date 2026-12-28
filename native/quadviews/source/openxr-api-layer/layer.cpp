@@ -44,6 +44,7 @@
 #include "dcsvr_live.h"
 #include "dcsvr_keys.h"
 #include "dcsvr_threeviews.h"
+#include "dcsvr_framegen.h"
 #include "dcsvr_bandmatch.h"
 #include "dcsvr_paths.h"
 
@@ -1967,9 +1968,11 @@ namespace openxr_api_layer {
                             m_dcsvrThreeViewsLeft.Reset();
 
                             // DCSVR two layers: both eyes' output swapchains before either eye is drawn, so a runtime
-                            // that refuses one leaves the whole frame on the composed path.
+                            // that refuses one leaves the whole frame on the composed path. So does paused frame generation.
                             bool dcsvrPeripheryPass = false;
-                            const bool dcsvrTwoLayers = m_dcsvrTwoLayers && dcsvrTwoLayerPrepare(session, proj, dcsvrPeripheryPass);
+                            const bool dcsvrTwoLayers = m_dcsvrTwoLayers && !dcsvr::FrameGenerationPaused() &&
+                                                        dcsvrTwoLayerPrepare(session, proj, dcsvrPeripheryPass);
+                            m_dcsvrTwoLayerFrame = dcsvrTwoLayers;
                             m_dcsvrRimShown = dcsvrRimWanted(*proj);
                             std::array<XrCompositionLayerProjectionView, xr::StereoView::Count> dcsvrFocusViews{};
 
@@ -3663,7 +3666,7 @@ namespace openxr_api_layer {
                 sourceFocusImage = swapchainForFocusView.images[swapchainForFocusView.lastReleasedIndex];
 
                 // Grab the output texture. DCSVR two layers: there is none, each output pass acquires its own.
-                if (!m_dcsvrTwoLayers) {
+                if (!m_dcsvrTwoLayerFrame) {
                     TraceLoggingWriteTagged(local,
                                             "xrEndFrame_GatherInputOutput_AcquireOutput",
                                             TLXArg(swapchainForStereoView.fullFovSwapchain[viewIndex], "Swapchain"));
@@ -3989,7 +3992,7 @@ namespace openxr_api_layer {
                 }
                 // DCSVR two layers: no composition. The periphery (when it has a pass) and the focus go out each at its
                 // own size, with Far depth's displacement and the debug outputs of the composition.
-                if (m_dcsvrTwoLayers) {
+                if (m_dcsvrTwoLayerFrame) {
                     dcsvrTwoLayerOutput(viewIndex, focusView, swapchainForStereoView, swapchainForFocusView, srvForStereoView.Get(),
                                         srvForFocusView.Get(), sharp ? focusSourceSrv.Get() : nullptr);
                     TraceLoggingWriteStop(local, "xrEndFrame_Composite");
@@ -6161,6 +6164,7 @@ namespace openxr_api_layer {
         // left, slice 1 right). Read at start only; 2 falls to 1 and 1 to 0 for the session if the runtime refuses a
         // swapchain.
         int m_dcsvrTwoLayers{0};
+        bool m_dcsvrTwoLayerFrame{false};  // this frame goes out as two layers
         // DCSVR two layers (dcsvr_two_layers_alpha): the focus layer's alpha convention. 0 colour not premultiplied
         // (SOURCE_ALPHA | UNPREMULTIPLIED, UNORM swapchain); 1 premultiplied on the encoded values (SOURCE_ALPHA alone,
         // UNORM); 2 the same bytes in an R8G8B8A8_UNORM_SRGB swapchain; 3 opaque focus (0024: no blend flags, the focus
