@@ -648,11 +648,11 @@ window.runWebSmoke = async function(userGuide) {
           const same = pictures[0].naturalWidth > 1000 && pictures[0].naturalWidth === pictures[1].naturalWidth && pictures[0].naturalHeight === pictures[1].naturalHeight, shown = at => { range.value = at; range.dispatchEvent(new Event('input',{bubbles:true})); return $('compareStage').style.getPropertyValue('--at'); };
           check('Compare shows both pictures of '+b.dataset.compare+' with one slider',dialog.open && same && pictures.every(i => i.alt) && $('compareTitle').textContent === UI.settings[b.dataset.compare].name && $('compareNote').textContent && shown(20) === '20%' && shown(80) === '80%' && document.activeElement === range);
           $('compareClose').click(); check('Compare closes',!dialog.open); } }
-      // Low-memory frame generation: with the other memory helpers, automatic, for normal frame generation only, and it says why it waits.
+      // Low-memory frame generation: with the other memory helpers, on, for normal frame generation only, and it says why it waits.
       { const before = ['quadViews','frameGen','frameGenFoveated'].map(k => [k,ui.profile[k]]), f = ui.fields.find(x => x.path === 'frameGenLowMemory'), why = () => [].concat(f.why(ui.profile))[0], usable = () => !$('input-frameGenLowMemory').disabled;
-        ui.profile.frameGenLowMemory = null; const off = f.map.get({...ui.profile,runtime:'Pimax'}) === (state.gpu.vramGb > 0 && state.gpu.vramGb <= 24); edit('frameGen','Off'); const waits = !usable() && why() === 'Turn on Frame generation first.'; edit('quadViews','QuadViewsFoveated'); edit('frameGen','Nvidia'); edit('frameGenFoveated',false); const normal = usable();
+        const isOn = ui.profile.frameGenLowMemory === true; edit('frameGen','Off'); const waits = !usable() && why() === 'Turn on Frame generation first.'; edit('quadViews','QuadViewsFoveated'); edit('frameGen','Nvidia'); edit('frameGenFoveated',false); const normal = usable();
         edit('frameGenFoveated',true); const foveated = !usable() && why() === 'Foveated frame generation already saves this memory.'; before.forEach(([k,v]) => edit(k,v));
-        check('Low-memory frame generation is a memory helper, automatic by default, for normal frame generation only, and says what it waits for',$('group-helpers').contains(f.element) && off && waits && normal && foveated,[off,waits,normal,foveated].join()); }
+        check('Low-memory frame generation is a memory helper, on by default, for normal frame generation only, and says what it waits for',$('group-helpers').contains(f.element) && isOn && waits && normal && foveated,[isOn,waits,normal,foveated].join()); }
       // DLSS improvements: one switch on the DLSS card beside the presets, its five parts in its fold, greyed out while it
       // is off (saying why) and counted by it; each part runs on its own: Wing vapour trails alone, with Canopy frame and aircraft
       // trails off, stays usable and counted.

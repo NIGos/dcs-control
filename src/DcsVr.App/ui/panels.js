@@ -17,7 +17,7 @@ const foveatedFgCan = p => Boolean(!p.desktop && p.frameGen === 'Nvidia' && p.qu
 const devHidden = p => !p.developerOptions;
 const usesFoveatedFg = p => Boolean(p.frameGenFoveated && foveatedFgCan(p));
 /** Low-memory frame generation runs (VrProfile.UsesLowMemoryFrameGen): not with the foveated kind. */
-const usesLowMemoryFg = p => Boolean(lowMemoryFgOn(p) && p.frameGen !== 'Off' && !p.desktop && !usesFoveatedFg(p));
+const usesLowMemoryFg = p => Boolean(p.frameGenLowMemory && p.frameGen !== 'Off' && !p.desktop && !usesFoveatedFg(p));
 const usesDepthBoost = p => Boolean(p.depthBoost && eyeTrackedVr(p));
 /** Sharp HUD runs (VrProfile.UsesHudSymbology): a VR flight with frame generation (no Depth boost needed since 0.7). */
 const usesHudSymbology = p => Boolean(p.frameGenHudSymbology && p.frameGen !== 'Off' && !p.desktop);

@@ -211,8 +211,6 @@ const emulatedListsOn = p => p.engineRecordersEmulatedLists ?? Boolean(typeof st
 /** Leave out tiny terrain triangles can run (VrProfile.UsesComputeCull), and is on: the pilot's choice, or, left automatic (null),
  *  on a card with room for its 156 MB (VramAdvice.HasRoomForComputeCull). */
 const computeCullCan = p => Boolean(p.engineOptimizations && p.engineStateFilter && !p.desktop && p.quadViews !== 'None');
-/** On: the pilot's choice, or automatic where memory is short (VrProfile.FrameGenLowMemory, VramAdvice.IsShortForFrameGen). */
-const lowMemoryFgOn = p => { const gb = typeof state === 'object' ? state?.gpu?.vramGb : null; return p.frameGenLowMemory ?? Boolean(gb > 0 && (gb <= 16 || gb <= 24 && !noPimax(p))); };
 const computeCullOn = p => { const gb = typeof state === 'object' ? state?.gpu?.vramGb : null; return p.engineComputeCull ?? Boolean(gb > 16 || gb === 16 && p.frameGen === 'Off' && !p.neuralRendering); };
 const usesRecordersEmulatedLists = p => Boolean(emulatedListsOn(p) && emulatedListsCan(p));
 // </uses-rules>
@@ -375,7 +373,7 @@ function buildFields() {
   field('boostBackgroundApps', 'list', null, p => boost(p) && p.boostMoveBackgroundApps);
   const vram = p => p.freeVram;
   field('freeVramApps', 'list', null, vram);
-  field('frameGenLowMemory', 'toggle', null, p => !p.desktop && p.frameGen !== 'Off' && !usesFoveatedFg(p), '', p => p.desktop, {prop:'frameGenLowMemory',get:lowMemoryFgOn,set:(p,v) => p.frameGenLowMemory = v});
+  field('frameGenLowMemory', 'toggle', null, p => !p.desktop && p.frameGen !== 'Off' && !usesFoveatedFg(p), '', p => p.desktop);
   field('pauseTobiiDesktop', 'toggle', null, p => !p.desktop, '', p => p.desktop || noPimax(p));
   field('smallDcsWindow', 'toggle', null, p => !p.desktop, '', p => p.desktop);
   field('unloadMenuHangar', 'toggle', null, p => !p.desktop, '', p => p.desktop);

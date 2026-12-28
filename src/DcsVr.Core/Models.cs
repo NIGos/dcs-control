@@ -236,11 +236,11 @@ public sealed record VrProfile
     public bool UsesFoveatedFrameGen => FrameGenFoveated && FrameGen == FrameGeneration.Nvidia && !Desktop && UsesBundledQuadViews;
     /// <summary>Low-memory frame generation (OFXR <c>composed_ring_textures</c>, fork patch 0277): one runtime swapchain per
     /// eye shows textures of the layer's own. Flown 2026-12-24 at 5424 × 5356: 2,670 to 668 MB in 2X and 3X, for one copy
-    /// more per image shown (0.29 ms both eyes on an RTX 5090, tools/bench/copybench). Null: automatic,
-    /// on where memory is short (<see cref="VramAdvice.IsShortForFrameGen"/>); true or false is the pilot's choice.</summary>
-    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public bool? FrameGenLowMemory { get; init; }
+    /// more per image shown (0.29 ms both eyes on an RTX 5090, tools/bench/copybench). On by default
+    /// (owner's decision 2026-12-28); 0.8.2 had it off and wrote only true, so its profiles get it too.</summary>
+    [WrittenWhenChanged] public bool FrameGenLowMemory { get; init; } = true;
     /// <summary>It runs: frame generation in VR without the foveated kind, which holds textures of its own already.</summary>
-    [JsonIgnore] public bool UsesLowMemoryFrameGen => FrameGen != FrameGeneration.Off && !Desktop && !UsesFoveatedFrameGen && (FrameGenLowMemory ?? VramAdvice.IsShortForFrameGen(this, GpuInfo.DcsAdapter?.MemoryBytes));
+    [JsonIgnore] public bool UsesLowMemoryFrameGen => FrameGenLowMemory && FrameGen != FrameGeneration.Off && !Desktop && !UsesFoveatedFrameGen;
     /// <summary>Fast head-turn compensation (docs/EDGE_LEAD.md): DCS draws for where the head will point when the picture lights up, and the
     /// picture has a soft edge at both sides, so a fast look shows no black strip. OFXR does it, with frame generation or
     /// without. Off by default until flown; a value this version does not know is off.</summary>

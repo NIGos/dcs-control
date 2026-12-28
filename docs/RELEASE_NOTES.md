@@ -18,7 +18,7 @@
 - **G vision** and **Eye-focus blur** stay smooth when you blink or turn your head.
 - **3D headphone audio** follows quick head turns more closely.
 - **Fast head-turn compensation** covers the edges right after the frame rate changes.
-- **Low-memory frame generation** turns on by itself on cards with 16 GB or less, and up to 24 GB with a Pimax.
+- **Low-memory frame generation** is now on by default. You can turn it off under Flight helpers.
 - Frame generation at 3× settles faster after late frames, and follows a refresh rate changed in flight.
 - The headset panel's page and the notice on Home say that the panel needs Launch DCS (GitHub #90).
 

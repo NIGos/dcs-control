@@ -184,7 +184,7 @@ static class EngineLeverTests
 
             // OFXR's: with frame generation only, by backend; one texture per slot and a flow fence per eye with Foveated frame generation; the option only when on.
             string[] Fg(VrProfile p) => Of(ConfigurationWriters.Ofxr(p.ForLaunch()), "release_offset_unfit", "cold_busy_wait_us", "prime_busy_wait_us", "flow_input_fill", "flow_input_srgb", "private_ring_textures", "flow_fence_per_eye", "composed_ring_textures", "triple_depth_keep");
-            var fg = on with { FrameGen = FrameGeneration.Nvidia };
+            var fg = on with { FrameGen = FrameGeneration.Nvidia, FrameGenLowMemory = false };
             var foveated = fg with { QuadViews = QuadProvider.QuadViewsFoveated, FrameGenFoveated = true };
             Require(foveated.UsesFoveatedFrameGen, "the foveated fixture");
             foreach (var (name, p, want) in new (string, VrProfile, string[])[]

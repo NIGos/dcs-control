@@ -75,7 +75,7 @@ static class FrameGenTests
                 foreach (var method in new[] { FrameGeneration.Nvidia, FrameGeneration.FidelityFx })
                 foreach (var hud in new[] { false, true })
                 {
-                    var p = new VrProfile { FrameGen = method, FrameGenHelmetSymbols = choice, FrameGenHudSymbology = hud };
+                    var p = new VrProfile { FrameGen = method, FrameGenHelmetSymbols = choice, FrameGenHudSymbology = hud, FrameGenLowMemory = false };
                     var text = ConfigurationWriters.Ofxr(p);
                     var ini = IniFile.Parse(text);
                     var engineText = WithoutEvenLights(ConfigurationWriters.DcsQvCull(p));
@@ -470,22 +470,15 @@ static class FrameGenTests
             Require(on.Contains("diag_vram=1") && on.IndexOf("diag_vram=1", StringComparison.Ordinal) < on.IndexOf("[diagnostics]", StringComparison.Ordinal), "in the [ofxr] section");
             Require(JsonData.Deserialize<VrProfile>("{\"id\":\"legacy\"}").DiagnosticVram == false);
         });
-        Test("Low-memory frame generation: automatic by default (on where memory is short), saved only when chosen, waits for DCS's next start, and the advice for a card short of memory names it where the foveated kind cannot run", () =>
+        Test("Low-memory frame generation: on by default, saved only when turned off, waits for DCS's next start, and the advice for a card short of memory names it where the foveated kind cannot run", () =>
         {
-            var on = JsonData.Serialize(new VrProfile { FrameGenLowMemory = true });
-            Require(new VrProfile().FrameGenLowMemory is null && on.Contains("\"frameGenLowMemory\"") && JsonData.Deserialize<VrProfile>(on).FrameGenLowMemory == true && !JsonData.Serialize(new VrProfile()).Contains("LowMemory", StringComparison.OrdinalIgnoreCase), on);
+            var off = JsonData.Serialize(new VrProfile { FrameGenLowMemory = false });
+            Require(new VrProfile().FrameGenLowMemory && off.Contains("\"frameGenLowMemory\"") && !JsonData.Deserialize<VrProfile>(off).FrameGenLowMemory && !JsonData.Serialize(new VrProfile()).Contains("LowMemory", StringComparison.OrdinalIgnoreCase), off);
             Require(!LiveSettings.IsLiveKey(LiveSettings.FlowFile, "ofxr.composed_ring_textures", null, "1") && !LiveSettings.IsLiveKey(LiveSettings.FlowFile, "ofxr.composed_ring_textures", "1", null), "read once per session");
             const long Gb = 1024L * 1024 * 1024; var fg = new VrProfile { FrameGen = FrameGeneration.Nvidia, QuadViews = QuadProvider.None, Runtime = RuntimeKind.Pimax }; var quest = fg with { Runtime = RuntimeKind.VirtualDesktop };
             Require(VramAdvice.IsShortForFrameGen(fg, 24 * Gb) && !VramAdvice.IsShortForFrameGen(fg, 32 * Gb) && VramAdvice.IsShortForFrameGen(quest, 16 * Gb) && !VramAdvice.IsShortForFrameGen(quest, 24 * Gb) && !VramAdvice.IsShortForFrameGen(fg, null), "where memory is short");
-            var adapters = GpuInfo.Adapters;
-            try
-            {
-                GpuInfo.Adapters = () => [new("Card", "NVIDIA", null, 16 * Gb)];
-                Require(quest.UsesLowMemoryFrameGen && !(quest with { FrameGenLowMemory = false }).UsesLowMemoryFrameGen && !(quest with { FrameGen = FrameGeneration.Off }).UsesLowMemoryFrameGen && ConfigurationWriters.Ofxr(quest).Contains("composed_ring_textures=1"), "16 GB: on, unless the pilot turned it off");
-                GpuInfo.Adapters = () => [new("Card", "NVIDIA", null, 32 * Gb)];
-                Require(!fg.UsesLowMemoryFrameGen && (fg with { FrameGenLowMemory = true }).UsesLowMemoryFrameGen && !ConfigurationWriters.Ofxr(fg).Contains("composed_ring_textures=1"), "32 GB: off, unless turned on");
-            }
-            finally { GpuInfo.Adapters = adapters; }
+            Require(fg.UsesLowMemoryFrameGen && !(fg with { FrameGen = FrameGeneration.Off }).UsesLowMemoryFrameGen && ConfigurationWriters.Ofxr(fg).Contains("composed_ring_textures=1"), "on");
+            Require(!(fg with { FrameGenLowMemory = false }).UsesLowMemoryFrameGen && !ConfigurationWriters.Ofxr(fg with { FrameGenLowMemory = false }).Contains("composed_ring_textures=1"), "turned off by the pilot");
             fg = fg with { FrameGenLowMemory = false };
             Require(VramAdvice.Lighter(fg).Contains("Low-memory frame generation") && !VramAdvice.Lighter(fg with { FrameGenLowMemory = true }).Contains("Low-memory")
                 && !VramAdvice.Lighter(fg with { QuadViews = QuadProvider.QuadViewsFoveated }).Contains("Low-memory"), VramAdvice.Lighter(fg));
