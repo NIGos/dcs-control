@@ -927,6 +927,7 @@ namespace openxr_api_layer {
                     }
                     m_dcsvrFarControl = dcsvr::DisparityController{};
                     m_dcsvrFarDecision = {};
+                    m_dcsvrFarStep = 1;
                     m_dcsvrFarTime = 0;
                     m_dcsvrFarFrameWarp = m_dcsvrFarWarp = false;
                     m_dcsvrFieldCS.Reset();
@@ -2951,7 +2952,7 @@ namespace openxr_api_layer {
                 for (uint32_t eye = 0; eye < xr::StereoView::Count && warp; eye++) {
                     const DcsVrDepthView& view = depth.view[eye]->desc;
                     warp = dcsvrDepthViews(*depth.view[eye], views[eye]) &&
-                           dcsvrFieldTexture(eye, (UINT)std::lround(view.viewport[2]), (UINT)std::lround(view.viewport[3]));
+                           dcsvrFieldTexture(eye, dcsvr::FieldSize(view.viewport[2], m_dcsvrFarStep), dcsvr::FieldSize(view.viewport[3], m_dcsvrFarStep));
                     if (warp && views[eye].preOverlay) {
                         dcsvrCoverageInput(proj, eye, *depth.view[eye], coverage[eye]);
                     }
@@ -3541,6 +3542,7 @@ namespace openxr_api_layer {
                 }
             }
 
+            int nextStep = m_dcsvrFarStep;  // both eyes' grid from the next frame; it only grows until the curve changes
             for (uint32_t eye = 0; eye < xr::StereoView::Count; eye++) {
                 const DcsVrDepthView& view = depth.view[eye]->desc;
                 dcsvr::FieldInputs in;
@@ -3554,6 +3556,8 @@ namespace openxr_api_layer {
                     m_dcsvrFarJitter[eye].Centre(in.c0x, in.c0y);
                 }
                 std::copy(view.viewport, view.viewport + 6, in.viewport);
+                in.step = m_dcsvrFarStep;
+                nextStep = std::max(nextStep, dcsvr::FieldStep(m_dcsvrFarDepth, ipd, in.proj.sx, view.viewport[2]));
                 in.hasStencil = views[eye].stencil != nullptr;
                 in.hasCoverage = covered;
                 m_dcsvrCoverageThisFrame = covered;
@@ -3597,6 +3601,7 @@ namespace openxr_api_layer {
                 field.eye = eyes[eye];
                 field.focus = focus[eye];
             }
+            m_dcsvrFarStep = nextStep;
         }
 
         void compositeViewContent(uint32_t viewIndex,
@@ -5478,6 +5483,7 @@ namespace openxr_api_layer {
             // the gain controller keeps its gain), and its "on" line again.
             if (!dcsvr::live::SameFarCurve(before, values)) {
                 dcsvr::live::FarCurve<dcsvr::DisparitySettings, dcsvr::FarDepthPreset>(values, m_dcsvrFarDepth);
+                m_dcsvrFarStep = 1;
                 m_dcsvrFarLogged = false;
             }
             // 0026: Far depth's key, polled by this thread; counted as held until released, so the press that set it in
@@ -6246,6 +6252,7 @@ namespace openxr_api_layer {
         float m_dcsvrFarGammaOverride{0.f};
         dcsvr::DisparityController m_dcsvrFarControl;
         dcsvr::DisparityDecision m_dcsvrFarDecision{};
+        int m_dcsvrFarStep{1};  // dcsvr::FieldStep: depth texels per field texel
         dcsvr::JitterCentreEstimator m_dcsvrFarJitter[xr::StereoView::Count];
         XrTime m_dcsvrFarTime{0};
         bool m_dcsvrFarFrameWarp{false};  // this display time's fields are valid for both eyes

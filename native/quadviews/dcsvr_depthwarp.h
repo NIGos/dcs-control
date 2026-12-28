@@ -390,11 +390,11 @@ struct DisparityConstants {
     float depthMap[4];  // xy: c - c0 (the depth's jitter in NDC), z MinDepth, w 1 / (MaxDepth - MinDepth)
     float lin[4];       // P22, P23, P32, P33
     float viewport[4];  // the view's depth viewport in its texture: x, y, w, h (texels)
-    float field[4];     // field width, height, 1 / width, 1 / height (= the viewport's size)
+    float field[4];     // field width, height, 1 / width, 1 / height (the viewport's size over the step)
     float curve[4];     // rendered IPD (m), Z0 (m), gamma, near guard (m)
     float fade[4];      // fade start, fade end (m), max angle per eye (rad), clamp (field texels)
     float gaze[4];      // xyz unit gaze in this eye's frame (-Z forward); without a tracker the focus centre
-    float baseline[4];  // xyz unit direction this eye's content moves toward (to the other eye), w unused
+    float baseline[4];  // xyz unit direction this eye's content moves toward (to the other eye), w the field's step (1 or 2)
     float window[4];    // fovea inner, outer (deg), edge lo, hi (shape metric)
     float misc[4];      // x gain, y focus shape, z rho scale (1 fused, full-alpha share for the compute fallback), w FieldFlag bits
     float bounds[4];    // depth Loads clamp: first and last texel of the viewport, x0, y0, x1, y1
@@ -446,6 +446,23 @@ inline void SetCoverageHdr(CoverageConstants& k) {
     k.misc[3] = 0.01f;
 }
 
+// The field's step: how many depth texels (per axis) one field texel spans. The shift clamp counts field texels, so on
+// a dense focus view (DLAA, a high-resolution headset) a step of 1 would cut the curve short: Strong needs 1.1 texels
+// at 43 pixels per degree, and half as much again 35 degrees off the headset's axis, where a flat view has more pixels per
+// degree. 2 when the curve's peak would pass the clamp there, so the choice does not depend on where the pilot looks.
+inline int FieldStep(const DisparitySettings& s, float ipdM, float sx, float viewportW) {
+    const float gamma = s.worldIpdScale > 1.f ? -std::min(s.worldIpdScale - 1.f, 1.f) : s.gamma;
+    float peak = 0.f;
+    for (float range = std::max(s.nearGuardM, 1.f); range < s.fadeEndM; range *= 1.1f) {
+        peak = std::max(peak, DcsvrExtraDisparityRad(range, ipdM, s.z0M, gamma, s.fadeStartM, s.fadeEndM, s.nearGuardM));
+    }
+    const float offAxis = 1.49f;  // 1 + tan(35 degrees)^2
+    return std::min(0.5f * peak, s.maxArcmin * ArcminRad) * 0.5f * sx * viewportW * offAxis > s.clampTexels ? 2 : 1;
+}
+inline uint32_t FieldSize(float viewportSize, int step) {
+    return uint32_t(std::max(std::lround(viewportSize / float(step)), 1l));
+}
+
 // One eye's inputs to the field (FieldConstants): this frame's projection and the centre to align it to, the depth
 // viewport (x, y, w, h, MinDepth, MaxDepth), the rendered IPD and the baseline in the eye's frame (toward the right
 // eye), the gaze in the eye's frame (or none), the gain, the composition's focus shape and edge smoothing.
@@ -453,6 +470,7 @@ struct FieldInputs {
     ProjectionParams proj{};
     float c0x{0.f}, c0y{0.f};        // the unjittered centre: JitterCentreEstimator (Quad Views' focus FOV) or jitterPx
     float viewport[6]{0.f, 0.f, 1.f, 1.f, 0.f, 1.f};
+    int step{1};                     // FieldStep
     bool hasStencil{true};
     bool hasCoverage{false};         // CoverageMain's output on the field grid, bound at t2
     int eye{0};                      // 0 left, 1 right
@@ -481,7 +499,7 @@ inline void FieldConstants(const FieldInputs& in, const DisparitySettings& s, Di
     out.lin[2] = in.proj.p32;
     out.lin[3] = in.proj.p33;
     for (int i = 0; i < 4; ++i) out.viewport[i] = in.viewport[i];
-    const float fw = std::max(std::round(in.viewport[2]), 1.f), fh = std::max(std::round(in.viewport[3]), 1.f);
+    const float fw = float(FieldSize(in.viewport[2], in.step)), fh = float(FieldSize(in.viewport[3], in.step));
     out.field[0] = fw;
     out.field[1] = fh;
     out.field[2] = 1.f / fw;
@@ -513,6 +531,7 @@ inline void FieldConstants(const FieldInputs& in, const DisparitySettings& s, Di
     const float sign = in.eye == 0 ? 1.f : -1.f;  // the left eye's content toward the right eye, the right's toward the left
     const float bl = std::sqrt(in.baseline[0] * in.baseline[0] + in.baseline[1] * in.baseline[1] + in.baseline[2] * in.baseline[2]);
     for (int i = 0; i < 3; ++i) out.baseline[i] = bl > 0.f ? sign * in.baseline[i] / bl : (i == 0 ? sign : 0.f);
+    out.baseline[3] = float(in.step);
     out.window[0] = s.innerDeg;
     out.window[1] = s.outerDeg;
     out.window[2] = s.edgeLo;
@@ -523,8 +542,8 @@ inline void FieldConstants(const FieldInputs& in, const DisparitySettings& s, Di
     out.misc[3] = float((in.hasStencil ? FieldStencil : 0u) | (in.hasCoverage ? FieldCoverage : 0u));
     out.bounds[0] = std::floor(in.viewport[0]);
     out.bounds[1] = std::floor(in.viewport[1]);
-    out.bounds[2] = std::floor(in.viewport[0]) + fw - 1.f;
-    out.bounds[3] = std::floor(in.viewport[1]) + fh - 1.f;
+    out.bounds[2] = std::floor(in.viewport[0]) + float(FieldSize(in.viewport[2], 1)) - 1.f;
+    out.bounds[3] = std::floor(in.viewport[1]) + float(FieldSize(in.viewport[3], 1)) - 1.f;
 }
 
 // The forward shift (focus uv) the field shader computes at a colour position, before its texel clamp: the CPU

@@ -53,7 +53,7 @@ bool g_perf = false;  // --perf: assert the GPU cost limits (else they are repor
 // builds is built a second time from the R8 pair the engine would push instead (MaskMain, then CoverageMain's sRGB
 // path over [0 | mask]); the two coverages must not differ in a single texel.
 uint64_t g_maskCalls = 0, g_maskTexels = 0, g_maskDiffer = 0, g_maskCountDiffer = 0, g_maskSet = 0;
-std::string g_only;  // --only=<tag>: one section of the shader checks (identity, s7, fovea, canopy, overlay, s3, s9, s9move, s8, solve, reuse, robust, formats, fallback, cost)
+std::string g_only;  // --only=<tag>: one section of the shader checks (identity, s7, fovea, canopy, overlay, s3, s9, s9move, s8, solve, dense, reuse, robust, formats, fallback, cost)
 bool Want(const char* tag) {
     return g_only.empty() || g_only == tag;
 }
@@ -1472,6 +1472,7 @@ struct EyeSetup {
     float minDepth = 0.f, maxDepth = 1.f;
     float shape = 0.f, smoothing = 0.2f;
     bool footprint2 = false;
+    int step = 1;             // dcsvr::FieldStep
     bool c0Override = false;  // the layer's estimate of the unjittered centre
     float c0x = 0.f, c0y = 0.f;
     bool coverage = false;    // the engine pushes its pre-overlay copy: CoverageMain pins what the overlays drew
@@ -1506,6 +1507,7 @@ dcsvr::DisparityConstants MakeConstants(const Rig& rig, const EyeSetup& e, const
     }
     const float vp[6] = {float(rig.vpX), float(rig.vpY), float(rig.dw), float(rig.dh), e.minDepth, e.maxDepth};
     std::copy(vp, vp + 6, in.viewport);
+    in.step = e.step;
     in.hasStencil = e.format != DepthFormat::D32;
     in.hasCoverage = e.coverage;
     in.eye = e.eye;
@@ -2552,6 +2554,68 @@ void ShaderChecks(const std::filesystem::path& native, const std::filesystem::pa
             else ok &= maxB > 0.85 && dDef <= 0.17 && dThree > 0.2;  // the a-priori bound at L = 0.9: 0.9^17 = 0.17 texel
         }
         Check(ok, "solve: debug x4 clamps at 0.6 texel and converges within 0.01 texel; at the 0.9 clamp within the 0.17 texel bound of 16 steps, where 3 steps (before) were 0.2+ short");
+    }
+
+    // ---- A dense focus view: the curve's full shift needs a coarser field ----
+    std::printf("\nDense focus view (DLAA, 43 depth texels per degree on the axis): an aircraft at 200 m, shift of the field against the curve\n");
+    if (Want("dense")) {
+        Rig axis;
+        axis.dw = 1801, axis.dh = 1775;  // odd: the field's texels are not exactly two depth texels
+        axis.texW = axis.dw + 16, axis.texH = axis.dh + 12;
+        axis.focus = {-0.36f, 0.371f, 0.36f, -0.3605f};
+        Rig aside = axis;  // looking 30 degrees to the side, at the same texels per tangent
+        aside.focus.l += 0.577f, aside.focus.r += 0.577f;
+        dcsvr::DisparitySettings strong = s;
+        strong.ApplyPreset(dcsvr::FarDepthPreset::Strong);
+        std::printf("| Gaze | Preset | Step chosen | Curve (arcmin) | Step 1 | Chosen step |\n|---|---|---|---|---|---|\n");
+        bool full = true, cut = false, pinned = true, monotone = true;
+        for (const Rig* r : {&axis, &aside}) {
+            for (const auto* set : {&s, &strong}) {
+                const float centre = (r->focus.l + r->focus.r) / 2.f, ex = EyeX(*r, 0);
+                Scene sc;
+                sc.quads.push_back(Wall(3000.f, 0.3f));
+                sc.quads.push_back(Object(centre, 0.02f, 200.f, 8.f, 4.f, 0.95f));
+                const float frame = centre - 0.1f;  // the canopy frame, pinned
+                sc.quads.push_back({0.8f, ex + frame * 0.8f, ex + (frame + 0.03f) * 0.8f, -1.f, 1.f, 0.05f, 0.f, 1.f, CockpitStencil});
+                EyeSetup e;
+                e.gx = centre;
+                const int chosen = dcsvr::FieldStep(*set, r->ipd, r->focus.Sx(), float(r->dw));
+                const DepthTex depth = RenderDepthTex(gpu, sc, *r, e);
+                double moved[3] = {}, want = 0;
+                for (const int step : {1, chosen}) {
+                    e.step = step;
+                    const auto k = MakeConstants(*r, e, *set);
+                    FieldTex f = gpu.MakeField(int(k.field[0]), int(k.field[1]));
+                    gpu.DispatchField(k, depth, f);
+                    const Field out = gpu.ReadField(f);
+                    const auto texel = [&](float tx, float ty, int& x, int& y) {
+                        x = int((tx - r->focus.l) / (r->focus.r - r->focus.l) * f.w), y = int((r->focus.u - ty) / (r->focus.u - r->focus.d) * f.h);
+                    };
+                    int x, y;
+                    texel(centre, 0.02f, x, y);
+                    moved[step] = out.U(x, y) * r->dw;
+                    float su, sv;
+                    dcsvr::ReferenceShiftUv(k, (centre - r->focus.l) / (r->focus.r - r->focus.l), (r->focus.u - 0.02f) / (r->focus.u - r->focus.d),
+                                            200.f * std::sqrt(1.f + centre * centre + 0.0004f), false, su, sv);
+                    want = su * r->dw;
+                    for (float tx = frame; tx <= frame + 0.03f; tx += 0.0004f) {
+                        texel(tx, 0.f, x, y);
+                        pinned &= out.U(x, y) == 0.f;
+                    }
+                    for (int row = 0; row < f.h; row += 7)
+                        for (int c = 1; c < f.w; ++c) monotone &= 1.f - (out.U(c, row) - out.U(c - 1, row)) * f.w > 0.f;
+                }
+                const double toArcmin = want != 0 ? 1.0 / (r->dw * 0.5 * r->focus.Sx() * (1 + centre * centre) * dcsvr::ArcminRad) : 0;
+                std::printf("| %.0f deg | %s | %d | %.2f | %.2f | %.2f |\n", std::atan(centre) / Rad, set == &s ? "Default" : "Strong", chosen,
+                            want * toArcmin, moved[1] * toArcmin, moved[chosen] * toArcmin);
+                full &= std::fabs(moved[chosen] - want) <= 0.02 * std::fabs(want);
+                cut |= std::fabs(moved[1]) < 0.75 * std::fabs(want);
+            }
+        }
+        Check(full, "dense: with the chosen step the aircraft gets the curve's whole shift, on the axis and 30 degrees aside");
+        Check(cut, "dense negative control: at a step of 1 the clamp cuts more than a quarter of Strong's shift 30 degrees aside");
+        Check(pinned && monotone, "dense: the canopy frame stays pinned and the backward map monotonic at both steps");
+        Check(dcsvr::FieldStep(strong, 0.064f, rig.focus.Sx(), 816.f) == 1, "dense: a DLSS-sized depth keeps the step of 1");
     }
 
     // ---- A frame without depth, bridged by the last frame's field ----

@@ -105,7 +105,10 @@ focus density (29.5 px/deg) that is 0.39-0.49 px between 100 m and 1 km.
 1. **Forward shift.** For each texel it takes the nearest depth of a 3x3 footprint, so every nearer object is dilated by
    one texel on both sides. Any cockpit stencil or overlay coverage in the footprint pins the texel. It then computes
    the range, `dd`, the weights and the epipolar turn. The shift is clamped to 0.9 field texel (0.6 in the debug
-   exaggeration), which keeps the map monotonic: no holes and no fold-over.
+   exaggeration), which keeps the map monotonic: no holes and no fold-over. On a dense focus view (DLAA, a
+   high-resolution headset) 0.9 depth texel is less than the curve asks for, so there a field texel spans 2x2 depth
+   texels (`FieldStep`, footprint 4x4). The choice comes from the curve's peak and the view's texels per degree 35
+   degrees off the axis, never from the gaze, and holds for both eyes.
 2. **Backward solve.** Fixed-point iterations solve the backward map until a step is under 1/128 texel, at most 16.
    Each step shrinks the error by the field's slope, which reaches the clamp at a silhouette against the sky: there 3
    steps stop up to 0.34 texel short, 16 within 0.17 (0.09 measured). If the solve has not settled, the farther
@@ -209,14 +212,17 @@ the composition runs through the shipping ProjectionPS with the hook injected.
   - The focus frustum following the gaze (10 deg/s pursuit and a 4 degree saccade): the field matches the unjittered
     field of the same frustum within 0.0008 px away from edges. A plain 32-frame mean of gProj's centre misplaces it by
     0.29 px on the same frames (the error before the fix).
-  - The field texel grid is the depth texel grid, so a jitter under half a texel never changes the 3x3 footprint. The
-    answer to measurement request (i) therefore matters little for the default footprint.
+  - The field texel grid is the depth texel grid (or every second line of it), so a jitter under half a texel never
+    changes the footprint. The answer to measurement request (i) therefore matters little for the default footprint.
 - **A frame without depth.** With the head turned 1 degree and the focus frustum moved 2 degrees since the held field
   was built, the reprojected field moves a 300 m aircraft by 0.481 px (the fresh field: 0.487 px) and leaves the
   pinned canopy frame as the fresh field does. Read without reprojection it moves the aircraft by the terrain's
   0.281 px.
 - **Seam.** In the blend band (alpha 0.5-0.84, rectangle and round shape, exaggerated x4), the focus layer and the
   periphery layer move within 0.015-0.033 px of each other.
+- **Dense focus view.** At 43 depth texels per degree, an aircraft at 200 m gets the curve's whole shift: Strong 1.48
+  arcmin per eye on the axis and 30 degrees aside. With one depth texel per field texel the clamp left 1.26 and 0.94
+  (Default: 1.01 and 0.94).
 - **Robustness.** NaN, Inf, negative and > 1 depth stay finite. The 0.9 texel clamp holds at about x40 the curve, and
   the backward map stays monotonic.
 - **Formats.** D24S8 is within 0.0007 px of D32S8. R32 without stencil gives the same field. A viewport depth range

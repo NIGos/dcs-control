@@ -2,8 +2,8 @@
 // dcsvr_depthwarp.h, tested by tests/depthwarp.
 //
 // FieldMain, once per eye at xrEndFrame: for each texel of the focus view's colour uv grid (at the depth viewport's
-// density) the backward displacement b, in focus uv, that the composition (dcsvr_depthwarp_ps.hlsli) subtracts from
-// both its focus and its periphery sample position: one field for both, so the two layers of an eye move alike and no
+// density, or half of it on a dense view: dcsvr::FieldStep) the backward displacement b, in focus uv, that the
+// composition (dcsvr_depthwarp_ps.hlsli) subtracts from both its focus and its periphery sample position: one field for both, so the two layers of an eye move alike and no
 // seam can show inside the focus rectangle. The field reaches 0 at the focus edge (edge window).
 //
 //  1. Forward shift s(x) per texel, over the tile and a 2-texel apron: the depth of the colour position (re-aligned
@@ -43,7 +43,7 @@ cbuffer cb : register(b0) {
     float4 curve;     // IPD (m), Z0 (m), gamma, near guard (m)
     float4 fade;      // fade start, end (m), max angle per eye (rad), clamp (field texels)
     float4 gaze;      // xyz unit gaze in this eye (-Z forward)
-    float4 baseline;  // xyz unit direction this eye's content moves toward
+    float4 baseline;  // xyz unit direction this eye's content moves toward, w depth texels per field texel (1 or 2)
     float4 window;    // fovea inner, outer (deg), edge lo, hi
     float4 misc;      // x gain, y focus shape, z rho scale, w flags (1 stencil, 2 overlay coverage)
     float4 bounds;    // first and last depth texel of the viewport
@@ -70,9 +70,10 @@ bool DcsvrFinite(float x) {
     return (asuint(x) & 0x7f800000u) != 0x7f800000u;
 }
 
-// The depth footprint of a field texel: 3 (default) the texel holding the depth position and its 8 neighbours, a
-// symmetric one-texel dilation of every nearer object, so an aircraft's colour edges (and DLSS's re-aligned jitter)
+// The depth footprint of a field texel that spans one depth texel: 3 (default) the texel holding the depth position and its
+// 8 neighbours, a symmetric one-texel dilation of every nearer object, so an aircraft's colour edges (and DLSS's re-aligned jitter)
 // always fall inside its own shift; 2 the 2x2 texels around the position (half the loads, a one-sided dilation).
+// A field texel that spans two takes one more: the 2x2 texels it covers and the same ring around them.
 #ifndef DCSVR_FOOTPRINT
 #define DCSVR_FOOTPRINT 3
 #endif
@@ -85,16 +86,13 @@ bool DcsvrFinite(float x) {
 // moves for it.
 float FootprintDepth(float2 nd, out bool pinned) {
     const float2 p = viewport.xy + (nd * float2(0.5, -0.5) + 0.5) * viewport.zw;
-#if DCSVR_FOOTPRINT == 3
-    const int2 i0 = int2(floor(p)) - 1;
-#else
-    const int2 i0 = int2(floor(p - 0.5));
-#endif
+    const int span = DCSVR_FOOTPRINT + int(baseline.w) - 1;
+    const int2 i0 = int2(floor(p - 0.5 * float(span - 1)));
     const uint flags = uint(misc.w);
     float nearest = 0;
     pinned = false;
-    [unroll] for (int j = 0; j < DCSVR_FOOTPRINT * DCSVR_FOOTPRINT; ++j) {
-        const int2 t = clamp(i0 + int2(j % DCSVR_FOOTPRINT, j / DCSVR_FOOTPRINT), int2(bounds.xy), int2(bounds.zw));
+    [loop] for (uint j = 0; j < uint(span * span); ++j) {
+        const int2 t = clamp(i0 + int2(j % uint(span), j / uint(span)), int2(bounds.xy), int2(bounds.zw));
         float d = (Depth.Load(int3(t, 0)) - depthMap.z) * depthMap.w;
         if (!DcsvrFinite(d)) d = 0;
         nearest = max(nearest, d);
