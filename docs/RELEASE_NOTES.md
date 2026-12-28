@@ -24,7 +24,7 @@
 
 - No more flicker at the border of the focus area with foveated frame generation when the graphics card is very busy (GitHub #100).
 - No more ghost image with MSAA when **Skip unused effects** is on (GitHub #101).
-- With Virtual Desktop, Quad Views keeps all the detail of a **Focus resolution** above 100% (GitHub #94).
+- Quad Views keeps all the detail of a **Focus resolution** above 100% (GitHub #94).
 - SteamVR is found when Windows still lists an old folder for it (GitHub #108).
 
 # 0.8.2 preview

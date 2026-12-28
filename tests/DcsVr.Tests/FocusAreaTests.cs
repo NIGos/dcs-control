@@ -26,13 +26,15 @@ static class FocusAreaTests
             Require(flow.Contains("nvidia_preset=slow") && flow.Contains("nvidia_bidirectional=1") && flow.Contains("nvidia_input_scale=100"));
             Require(JsonData.Deserialize<VrProfile>(JsonData.Serialize(p)) == p);
         });
-        Test("With Virtual Desktop the headset's picture is as fine as a focus above 100 %, wherever it is composed (GitHub #94)", () =>
+        Test("The headset's picture is as fine as a focus above 100 %, wherever it is composed (GitHub #94)", () =>
         {
             var vd = new VrProfile { Runtime = RuntimeKind.VirtualDesktop, QuadViews = QuadProvider.QuadViewsFoveated, FrameGen = FrameGeneration.Nvidia, FrameGenFoveated = true, QuadFocusScale = 1.55 };
             Require(ConfigurationWriters.QuadViews(vd).Contains("stereo_output_multiplier=1.55\n") && ConfigurationWriters.Ofxr(vd).Contains("\nfoveated_single_layer_scale=155"), "the focus area's");
             Require(!ConfigurationWriters.Ofxr(vd with { FrameGenFoveated = false }).Contains("foveated_single_layer_scale"), "Quad Views composes it itself");
-            foreach (var same in new[] { vd with { QuadFocusScale = 1 }, vd with { QuadFocusScale = .8 }, vd with { MetaLink = true }, vd with { Runtime = RuntimeKind.Pimax }, vd with { Runtime = RuntimeKind.SboysSteamVr }, vd with { Runtime = RuntimeKind.SboysSteamVr, SteamVrHeadset = true } })
-                Require(ConfigurationWriters.QuadViews(same).Contains("stereo_output_multiplier=1\n") && !ConfigurationWriters.Ofxr(same).Contains("foveated_single_layer_scale"), "the headset's own size: " + same.Runtime);
+            foreach (var same in new[] { vd with { QuadFocusScale = 1 }, vd with { QuadFocusScale = .8 } })
+                Require(ConfigurationWriters.QuadViews(same).Contains("stereo_output_multiplier=1\n") && !ConfigurationWriters.Ofxr(same).Contains("foveated_single_layer_scale"), "never below the headset's own size");
+            foreach (var other in new[] { vd with { MetaLink = true }, vd with { Runtime = RuntimeKind.Pimax }, vd with { Runtime = RuntimeKind.SboysSteamVr }, vd with { Runtime = RuntimeKind.SboysSteamVr, SteamVrHeadset = true } })
+                Require(ConfigurationWriters.QuadViews(other).Contains("stereo_output_multiplier=1.55\n") && ConfigurationWriters.Ofxr(other).Contains("\nfoveated_single_layer_scale=155"), "every headset: " + other.Runtime);
         });
         Test("Invalid quality controls cannot be deployed", () =>
         {

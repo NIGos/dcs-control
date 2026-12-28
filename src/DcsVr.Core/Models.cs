@@ -385,10 +385,10 @@ public sealed record VrProfile
     public double PeripheralScale { get; init; } = 0.19;
     public double QuadFocusScale { get; init; } = 1.125;
     /// <summary>Bundled Quad Views: the size of the picture handed to the headset, times the one its runtime asks for
-    /// (stereo_output_multiplier; OFXR foveated_single_layer_scale). With Virtual Desktop as fine as a focus area above
-    /// 100%, which was scaled down before (GitHub #94). The other routes keep the runtime's size: on a Pimax that is far
-    /// larger already, and frame generation's memory grows with it.</summary>
-    [JsonIgnore] public double QuadOutputScale => Runtime == RuntimeKind.VirtualDesktop && !OnMetaLink ? Math.Max(1, QuadFocusScale) : 1;
+    /// (stereo_output_multiplier; OFXR foveated_single_layer_scale). As fine as a focus area above 100%, like
+    /// Quad-Views-Foveated without the app: at 1 the focus was scaled down to the runtime's size (GitHub #94). Frame
+    /// generation's memory and time grow with it.</summary>
+    [JsonIgnore] public double QuadOutputScale => Math.Max(1, QuadFocusScale);
     public double QuadSharpening { get; init; } = 0.7;
     /// <summary>Bundled Quad Views: CAS on the periphery at its own resolution before Quad Views enlarges it, restoring
     /// the local contrast the enlargement takes (dcsvr_periphery_sharpen; 0 = off).</summary>

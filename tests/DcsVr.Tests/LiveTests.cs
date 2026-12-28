@@ -393,6 +393,12 @@ static class LiveTests
                 File.WriteAllText(pimax, PimaxJson(0, .33, .33, .33, .33));
                 Require(WhileDcsRuns(f, () => f.Service.ApplyLive(draft with { QuadSharpening = 0.55 }, inventory)).Written.Count == 1);
                 Require(f.Service.SyncApplied(draft, inventory).Kind == LaunchSyncKind.Applied && File.ReadAllBytes(quad).AsSpan().SequenceEqual(pimaxs), "set back");
+                // Foveated frame generation composes the picture itself: a new Center Resolution reaches its file as well (GitHub #94).
+                var foveated = draft with { FrameGen = FrameGeneration.Nvidia, FrameGenFoveated = true }; f.Service.SyncApplied(foveated, inventory);
+                File.WriteAllText(pimax, PimaxJson(0, .33, .33, .33, .33, gaze: .28));
+                Require(f.Service.SyncApplied(foveated, inventory) is { Kind: LaunchSyncKind.Applied } both && both.Message.Contains("Pimax Play changed"), "written in full");
+                Require(File.ReadAllText(LiveEntry(f, LiveSettings.QuadFile).Path).Contains("stereo_output_multiplier=1.2\n") && File.ReadAllText(LiveEntry(f, LiveSettings.FlowFile).Path).Contains("\nfoveated_single_layer_scale=120"), "both files at 120%");
+                Require(f.Service.SyncApplied(foveated, inventory).Kind == LaunchSyncKind.Unchanged, "once");
             }
             finally { PimaxFovea.SettingsPath = previous; }
         });
