@@ -143,8 +143,8 @@ Rules for keeping it current:
 
 ## Needs update
 
-When a document falls behind the app, list it here with what to change. Open on 2026-12-27 (`integ/refactor-1225`; last
-release 0.8.2-preview):
+When a document falls behind the app, list it here with what to change. Open on 2026-12-28 (`integ/refactor-1225`; last
+release 0.8.3-preview):
 
 - **RELEASE_NOTES, free cadence**: the claim stays out. OFXR 0223 engages (12-12, the 3X lock is gone), but the A/B
   against adaptive 2X is NOT RESOLVED: the scene had no headroom to gain ([Q6](MEASUREMENTS.md#q6)).

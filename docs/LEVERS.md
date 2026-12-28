@@ -2,7 +2,7 @@
 
 One row per lever or feature of DCS Control and the components it ships: the engine module (DcsQvCull), dcs-cpu-opt,
 3D headphone audio, the OFXR frame generation layer, Cheeky (DLSS 5 / Foveated SR), the bundled Quad Views, the pupil
-shift layer and what the app does itself. State: integration branch `integ/refactor-1225` (c219055d), 2026-12-27.
+shift layer and what the app does itself. State: integration branch `integ/refactor-1225` (b5230e3a), 2026-12-28.
 Everything still owed (flights, reads, pilot checks) is in one list: [MEASUREMENTS.md, Retest queue](MEASUREMENTS.md#retest-queue).
 
 ## How to use this file
