@@ -157,7 +157,7 @@ public static class ConfigurationWriters
     /// 1 premultiplied, 2 premultiplied in an sRGB swapchain, and dcsvr_two_layers=1 (one swapchain per eye).</summary>
     private static string FocusAlphaLine(VrProfile p) => p.UsesFoveatedFrameGen ? "\ndcsvr_two_layers_alpha=3" : "";
     /// <summary>With foveated frame generation OFXR composes the picture, not Quad Views.</summary>
-    private static string FoveatedOutputLine(VrProfile p) => p.QuadOutputScale > 1 ? $"\n; Keep focus detail: the composed picture in percent of the size the headset asks for.\nfoveated_single_layer_scale={Int((int)Math.Round(p.QuadOutputScale * 100))}" : "";
+    private static string FoveatedOutputLine(VrProfile p) => p.QuadOutputScale > 1 ? $"\n; The composed picture in percent of the size the headset asks for.\nfoveated_single_layer_scale={Int((int)Math.Round(p.QuadOutputScale * 100))}" : "";
     private static int TwoLayers(VrProfile p) => p.UsesFoveatedFrameGen ? 2 : 0;
 
     /// <summary>PupilShift.ini with the per-view DLSS presets (<see cref="VrProfile.UsesDlssViewPresets"/>: Periphery,

@@ -10,7 +10,6 @@
 ## Improved
 
 - **CPU Boost** no longer causes stutter on processors without Hyper-Threading, or with it turned off (GitHub #86).
-- Quad Views is sharper with **Focus resolution** above 100% through Virtual Desktop. With other headsets, turn on **Keep focus detail** for the same (GitHub #94).
 - **Pupil shift** follows your eyes smoothly while you turn your head.
 - **Depth boost** judges the distance of thin aircraft correctly and no longer pulses when you look back and forth.
 - **Depth boost** keeps your own weapons at the right depth in slow flight and when you look away from them.
@@ -25,6 +24,7 @@
 
 - No more flicker at the border of the focus area with foveated frame generation when the graphics card is very busy (GitHub #100).
 - No more ghost image with MSAA when **Skip unused effects** is on (GitHub #101).
+- With Virtual Desktop, Quad Views keeps all the detail of a **Focus resolution** above 100% (GitHub #94).
 - SteamVR is found when Windows still lists an old folder for it (GitHub #108).
 
 # 0.8.2 preview

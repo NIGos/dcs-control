@@ -47,7 +47,7 @@ window.UI = (() => {
 
     quad: {name:'Quad Views', line:'Full detail in the focus area, less in the periphery.', get:'Usually the biggest gain in VR.', cost:'A softer periphery, where thin lines can shimmer.', picture:'Slightly softer', feature:'quadViews', on:'QuadViewsFoveated', vr:true,
       main:['quadViews','gaze','quadTurbo','foveaSource','quadFocusScale','pimaxPeripheral','pimaxHorizontalFov','pimaxVerticalFov','pimaxVerticalOffset','quadHideFocusEdge','quadSharpening','quadPeripheryContrast'],
-      adv:['quadKeepFocusDetail','quadSaccadeLead','quadSaccadeTail','quadGazeStabilize','quadLostGazeEase','pimaxHorizontalOffset','quadGazeGlideMs','quadEdgeMatch','quadFocusFadeIn','quadKeepHistoryOnSaccade','quadBandMatch','quadBandMatchColor','quadEdgeBlend','quadRoundFocus','quadSharpenTaper',
+      adv:['quadSaccadeLead','quadSaccadeTail','quadGazeStabilize','quadLostGazeEase','pimaxHorizontalOffset','quadGazeGlideMs','quadEdgeMatch','quadFocusFadeIn','quadKeepHistoryOnSaccade','quadBandMatch','quadBandMatchColor','quadEdgeBlend','quadRoundFocus','quadSharpenTaper',
         'quadHeadFocus','quadHeadYawGain','quadHeadPitchGain','quadHeadYawDeadzone','quadHeadPitchDeadzone'],
       dev:['quadViewsLayerDirectory'], heads:{quadSaccadeLead:'Eye tracking', quadGazeGlideMs:'Focus edge', quadHeadFocus:'Head angle'}},
     stability: {name:'Periphery stability', line:'Less shimmer on thin lines in the periphery.', get:'Quieter lines on canopy frames, power lines and the horizon.', cost:'Faint trails at high strength.', picture:'Cleaner', needs:'Bundled Quad Views.', feature:'peripheryStability', vr:true,
@@ -174,7 +174,6 @@ window.UI = (() => {
     quadTurbo: {name:'Turbo mode', lead:'DCS starts the next frame early.', cost:'The picture lags more in head turns.', words:'fps faster cpu'},
     foveaSource: {name:'Focus area settings', was:'Focus area source', more:'Pimax Play is read at launch. In Set here, 30 means 30% of the view.', choices:[['PimaxPlay','From Pimax Play','Uses the size and position set there.','Recommended'],['Profile','Set here','Uses the values below.']]},
     quadFocusScale: {name:'Focus resolution', was:'Center resolution', lead:'Above 100% adds detail and GPU load.', words:'blurry sharp unsharp supersampling'},
-    quadKeepFocusDetail: {name:'Keep focus detail', lead:'The headset gets all the detail of a Focus resolution above 100%.', more:'On by default with Virtual Desktop. Uses more GPU time and video memory, most of all with frame generation.', words:'blurry sharp unsharp supersampling output virtual desktop'},
     pimaxPeripheral: {name:'Periphery resolution', was:'Peripheral resolution', lead:'Lower values reduce GPU load.', more:'Bundled Quad Views needs at least 16%.', words:'blurry edge shimmer fps faster'},
     pimaxHorizontalFov: {name:'Focus width', was:'Horizontal FOV', lead:'Share of the view’s width.'},
     pimaxVerticalFov: {name:'Focus height', was:'Vertical FOV', lead:'Share of the view’s height.'},
