@@ -514,8 +514,7 @@ float3 Bright(float3 c) {
   if (!(e > 0)) return 0;
   float k = 0.5 * qGlareT;
   float s = clamp(e - qGlareT + k, 0, 2 * k);
-  float f = max(s * s / (4 * k), e - qGlareT) / e;
-  if (e > qGlareCap) f *= qGlareCap / e;
+  float f = max(s * s / (4 * k), e - qGlareT) / e * (qGlareCap / (qGlareCap + e));
   return c * f;
 }
 [numthreads(8, 8, 1)]

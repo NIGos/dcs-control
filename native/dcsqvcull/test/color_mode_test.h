@@ -630,9 +630,31 @@ inline void R50PureTests() {
     BrightRef(c, lo, o1);
     BrightRef(c, at, o2);
     BrightRef(c, hi, o3);
-    Check(o1[0] == 0 && std::fabs(o2[0] - 0.125f * c.glareT) < 1e-5f * c.glareT && std::fabs(o3[0] / hi[0] - 0.75f) < 1e-5f &&
+    const auto levelled = [&](float e) { return c.glareCap / (c.glareCap + e); };
+    Check(o1[0] == 0 && std::fabs(o2[0] - 0.125f * c.glareT * levelled(at[0])) < 1e-5f * c.glareT &&
+              std::fabs(o3[0] / hi[0] - 0.75f * levelled(hi[0])) < 1e-5f && levelled(hi[0]) > 0.97f &&
               std::fabs(c.glareT - 0.18f * std::exp2(3.5f)) < 1e-5f,
-          "R50: glare threshold relative to the adapted exposure (3.5 EV over mid-grey), soft knee, linear above");
+          "R50: glare threshold relative to the adapted exposure (3.5 EV over mid-grey), soft knee, near linear above");
+    // The levels as DCS draws them in the dark (exposure 0.18 / 0.01): a cockpit lamp at 5, a landing light at 100, and
+    // the sun by day. Each glares more than the one before, and the brightest stays bounded.
+    const auto bright = [&](float e) {
+      const float in[3] = {e, e, e};
+      float o[3];
+      BrightRef(c, in, o);
+      return o[0];
+    };
+    Check(bright(1800) > 4 * bright(90) && bright(1e5f) > bright(1800) && bright(1e9f) <= c.glareCap,
+          "R50: a landing light glares over 4 times a lit cockpit lamp of the same size; the sun stays bounded");
+    // The default halo against the eye's veiling glare (CIE disability glare), per unit of light.
+    double off = 0;
+    for (double deg = 0.8; deg <= 10; deg *= 1.1) {
+      const double rad = 3.14159265358979 / 180, t = std::tan(deg * rad), sig[3] = {c.sig0, c.sig1, c.sig2}, w[3] = {c.w0, c.w1, c.w2};
+      double psf = 0;
+      for (int i = 0; i < 3; ++i) psf += w[i] * std::exp(-t * t / (2 * sig[i] * sig[i])) / (2 * 3.14159265358979 * sig[i] * sig[i]);
+      off = std::max(off, std::fabs(std::log2(c.glareStrength * psf / (10 / (deg * deg * deg) + 5 / (deg * deg)))));
+    }
+    printf("     (default glare against the CIE veiling glare, 0.8-10 deg: at most %.2f EV apart)\n", off);
+    Check(off < 0.5, "R50: at its defaults the halo is the eye's own (CIE veiling glare within 0.5 EV from 0.8 to 10 deg)");
     // Angular units: the same source direction at two periphery resolutions (same projection) glares alike
     // (outside the source's own level-0 texels).
     auto chain = [&](int W, int H, int sc, GlareLevels& L) {
