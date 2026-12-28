@@ -597,5 +597,5 @@ coverage (HUD and canopy glass). Without them the compositor waits: the in-heads
 `DcsVr_QuadViewsDisparityStatus`. Off, or without depth, the composition is the one without Far depth, bit for bit (tested
 on the DLL's own shader). Flown only with the F-16 HUD capture checked (FAR_DEPTH.md).
 
-Its gain changes by time only, 0.05 per second (the whole way in 20 s), and at once on a scene cut (the same
+Its gain changes by time only, 0.25 per second (the whole way in 4 s), and at once on a scene cut (the same
 `DcsVr_QuadViewsTemporalReset` counter Periphery stability uses).

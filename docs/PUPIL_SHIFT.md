@@ -53,6 +53,7 @@ The same offset in world space is applied to the eye's focus view.
 
 - The head turns while the eyes stay on a point: that direction does not change, so the pupil turns back in the head with no lag. The head pose carries it, not the eye tracker.
 - The eyes jump to another point: the direction glides there at 5°/s plus a quarter of the head's turning speed. A panel at 0.6 m then moves by about 0.05°/s against the display while the head is still. It never jumps with the eyes: the picture shows tens of milliseconds after they have landed, outside saccadic suppression.
+- The eyes turn along with the head (a look over the shoulder): the direction is carried by the turn as far as that brings it nearer to the gaze (to 2°), so the pupil keeps its place in the head and does not fall behind to the other side.
 - The median of the last five samples ignores tracker spikes. A blink (0.3 s) keeps the direction; without a gaze for longer the pupil glides back to rest. A recentred space keeps the pupil's place in the head.
 
 Everything counts in seconds, so 30 and 90 fps behave the same. Until 0.8.2 the pupil jumped at each saccade, in a window counted in frames, and otherwise followed at 1°/s: at 45 fps the jump came about 40 ms after the landing, and after a 30° head turn with the eyes on a point it was still about 28° behind two seconds later.

@@ -33,6 +33,20 @@ static void pupil_follow_tests() {
             for (int i = 0; i < static_cast<int>(1.5f * fps); ++i) { step(f, forward, yaw(std::min(30.0f, 60.0f * i * dt))); worst = std::max(worst, deg(out[0], forward)); }
             check(worst < 0.05f, "pupil follow: a head turn with the eyes on a point has no lag", worst, 0.05);
         }
+        // The eyes go along with the head, 90 degrees at 90 deg/s: the pupil stays in the head, and is right when the head stops.
+        // Then the same with the eyes 20 degrees ahead into the turn: never on the other side.
+        for (const float into : {0.0f, 20.0f}) {
+            PupilFollow f;
+            settle(f, forward);
+            const auto in_head = [&](float turn) { const Vec3 l = rotate(conjugate(yaw(turn)), out[0]); return std::atan2(l.x, -l.z) * 57.29578f; };
+            float away = 0, turn = 0;
+            const float seconds = 1.0f;
+            const Vec3 look = dir(-into, 0);  // yaw is positive to the left
+            for (int i = 0; i <= static_cast<int>(seconds * fps); ++i) { turn = std::min(90.0f, 90.0f * i * dt); step(f, rotate(yaw(turn), look), yaw(turn)); away = std::max(away, in_head(turn)); }
+            check(away < 9.0f, "pupil follow: eyes that go along with the head do not leave the pupil behind", away, into);
+            for (int i = 0; i < static_cast<int>(2 * fps); ++i) step(f, rotate(yaw(turn), look), yaw(turn));
+            check(in_head(turn) < 1.0f, "pupil follow: after such a turn the pupil is not on the other side", in_head(turn), into);
+        }
         // Three degrees of tracker noise, then a spike and a pair of bad samples: under 0.03 mm from frame to frame.
         {
             Random rng;

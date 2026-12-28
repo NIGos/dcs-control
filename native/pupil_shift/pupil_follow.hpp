@@ -14,12 +14,14 @@ namespace pupil_shift {
 // - When the eyes jump to another point, the direction glides there, too slowly to be seen (kGlideDegS; 5 deg/s move a panel
 //   at 0.6 m by about 0.05 deg/s). It never jumps: the picture shows tens of milliseconds after the eyes have landed, when a
 //   jump is in plain sight. While the head turns, the glide may be faster (kTurnShare): the turn hides it.
+// - When the eyes turn along with the head (a look over the shoulder), the direction stays in the head instead: it is carried
+//   by the turn as far as that brings it nearer to the gaze. Fixed in the world it would fall behind to the other side.
 // The median of the last kMedian samples ignores tracker spikes, and the glide leaves nothing of the tracker's noise.
 // Everything counts in seconds, so 30 and 90 fps behave the same.
 class PupilFollow {
 public:
     static constexpr int kMedian = 5;
-    static constexpr float kGlideDegS = 5.0f, kTurnShare = 0.25f, kHoldS = 0.3f, kJumpDegS = 1000.0f;
+    static constexpr float kGlideDegS = 5.0f, kTurnShare = 0.25f, kHoldS = 0.3f, kJumpDegS = 1000.0f, kCarryDeg = 2.0f;  // nearer than kCarryDeg only the glide moves it: the tracker's noise
     struct Stats { unsigned samples{}, missing{}, jumps{}; float behind_deg{}; };
 
     // gaze: both eyes' gaze in the world, or nullptr for a frame without one. head: the head's orientation (any frame fixed to
@@ -30,6 +32,7 @@ public:
         const float turned = have_head_ ? angle_deg(forward, forward_) : 0.0f;
         const bool jumped = have_head_ && dt > 0 && turned > kJumpDegS * dt;  // the space was recentred, not the head turned
         if (jumped) { ++stats_.jumps; count_ = 0; }
+        const Quat head_before = head_;
         gap_s_ = gaze ? 0.0f : gap_s_ + dt;
         const bool lost = gap_s_ > kHoldS;  // longer than a blink
         if (!active_) {
@@ -47,6 +50,7 @@ public:
         const float cap = (kGlideDegS + (jumped || dt <= 0 ? 0.0f : kTurnShare * turned / dt)) * dt;
         bool at_rest = true;
         for (int e = 0; e < 2; ++e) {
+            if (count_ > 0 && !jumped && turned > 0) carry(held_[e], rotate(head, rotate(conjugate(head_before), held_[e])), clamp_gaze(median(e), forward, max_gaze_deg));
             held_[e] = clamp_gaze(held_[e], forward, max_gaze_deg);
             const Vec3 target = lost ? forward : count_ > 0 ? clamp_gaze(median(e), forward, max_gaze_deg) : held_[e];
             const float away = angle_deg(held_[e], target);
@@ -65,6 +69,15 @@ public:
 private:
     // atan2 of the cross and dot products: exact for small angles, where acos of a float is not.
     static float angle_deg(Vec3 a, Vec3 b) { return std::atan2(length(cross(a, b)), dot(a, b)) * 57.29578f; }
+    // Moves held towards carried (where the head's turn alone would take it) up to the place nearest to target, never nearer to
+    // it than kCarryDeg. Along with the head, so it does not show.
+    static void carry(Vec3& held, Vec3 carried, Vec3 target) {
+        const Vec3 way = carried - held;
+        const float length2 = dot(way, way), room = angle_deg(held, target) - kCarryDeg;
+        if (length2 < 1e-12f || room <= 0) return;
+        const float nearest = std::clamp(dot(target - held, way) / length2, 0.0f, 1.0f);
+        held = normalized(held + way * std::min(nearest, room / angle_deg(held, carried)));
+    }
     void remember(Quat head, Vec3 forward) { head_ = head; forward_ = forward; have_head_ = true; }
     void push(const Vec3* gaze) {
         for (int e = 0; e < 2; ++e) samples_[e][next_] = normalized(gaze[e]);
