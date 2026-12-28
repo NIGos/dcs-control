@@ -9,7 +9,7 @@ table is about the VR features: Quad Views, frame generation and DLSS 5.
 **Status**: *flown by us*; *flown by users*; *built, untested*: made from the runtime's documentation and tests without a
 headset; *not possible*: with the reason.
 
-| Headset | Connection and runtime | DCS Control 0.8.1 | DCS Control 0.8.2 | Status | What stands in the way |
+| Headset | Connection and runtime | DCS Control 0.8.1 | DCS Control 0.8.3 | Status | What stands in the way |
 | --- | --- | --- | --- | --- | --- |
 | **Pimax Crystal Super, Crystal, Dream Air** | Pimax Play; Pimax's OpenXR | Pimax headset: all VR features, eye tracked | The same | Flown by us (Crystal Super); by users (Crystal, Crystal Super, Dream Air) | - |
 | **The same, through SteamVR** | SteamVR with the Sboys driver; SteamVR's OpenXR | Pimax through SteamVR: all, eye tracked | The same | Flown by us | - |

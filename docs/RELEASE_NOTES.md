@@ -1,35 +1,38 @@
-# Next version
+# 0.8.3 preview
+
+Frame generation needs much less video memory, Depth boost and Pupil shift are steadier, and Pico headsets get the VR features.
 
 ## New
 
 - **PICO Connect** in the headset menu: Quad Views, frame generation and DLSS 5 for a Pico without SteamVR. **Experimental** (GitHub #80).
-- **VR add-ons** has its own page. When VectorXR turns your view in DCS, Home offers to keep that.
-- Home tells you when OpenXR Toolkit or Process Lasso gets in the way of Quad Views or CPU Boost.
+- **Picture for the headset**, under Quad Views: choose between a sharper picture and less video memory, and see how much it needs.
+- **VR add-ons** has its own page. If you turn your view with VectorXR, Home offers to keep it working.
 - Home suggests **Foveated frame generation** when your graphics card was at its limit in the last flight.
-- **Picture for the headset** under Quad Views balances sharpness and video memory, and shows how much it needs.
-- **DLSS 5** shows the name of the file you still need, with **Copy**, and what to look for with your graphics card.
+- Home tells you when OpenXR Toolkit or Process Lasso gets in the way of Quad Views or CPU Boost.
+- **DLSS 5** shows the name of the file you still need, with a **Copy** button, and which version suits your graphics card.
+- The **user manual** starts with a quick page about flying without VR and on AMD cards, and explains the optimizations with new diagrams.
 
 ## Improved
 
+- **Low-memory frame generation** is on by default and saves up to about 4 GB of video memory for a few percent of GPU time. It applies to normal frame generation, not to the foveated one. Under Flight helpers.
 - **CPU Boost** no longer causes stutter on processors without Hyper-Threading, or with it turned off (GitHub #86).
 - **Pupil shift** follows your eyes smoothly while you turn your head.
-- **Depth boost** judges the distance of thin aircraft correctly and no longer pulses when you look back and forth.
+- **Depth boost** no longer pulses when you look back and forth, and shows thin aircraft at the right distance.
 - **Depth boost** keeps your own weapons at the right depth in slow flight and when you look away from them.
 - **Far depth** comes back gradually instead of in steps.
 - **G vision** and **Eye-focus blur** stay smooth when you blink or turn your head.
 - **3D headphone audio** follows quick head turns more closely.
-- **Fast head-turn compensation** covers the edges right after the frame rate changes.
-- **Low-memory frame generation** is now on by default: about 4 GB less video memory at a Pimax Crystal Super's resolution, for a few percent of GPU time. You can turn it off under Flight helpers.
-- Frame generation at 3× settles faster after late frames, and follows a refresh rate changed in flight.
-- The headset panel's page and the notice on Home say that the panel needs Launch DCS (GitHub #90).
+- **Fast head-turn compensation** keeps the edges covered right after the frame rate changes.
+- Frame generation at 3× recovers faster after late frames and follows a refresh rate you change in flight.
+- The app now says that the headset panel needs **Launch DCS** (GitHub #90).
 
 ## Fixed
 
-- No more flicker at the border of the focus area with foveated frame generation when the graphics card is very busy (GitHub #100).
-- No more ghost image with MSAA when **Skip unused effects** is on (GitHub #101).
-- The picture in the headset is no longer softer than a **Focus resolution** above 100% (GitHub #94). It takes a little more GPU time and memory. With normal frame generation, cards short of video memory stay at 100%: choose **Same as focus** to change that.
-- SteamVR is found when Windows still lists an old folder for it (GitHub #108).
-- The **Night vision and glare** tab shows its orange dot when one of the two is on (GitHub #109).
+- Flicker at the border of the focus area with foveated frame generation when the graphics card is very busy (GitHub #100).
+- Ghost images with MSAA and **Skip unused effects** (GitHub #101).
+- A headset picture softer than the **Focus resolution** you set above 100% (GitHub #94).
+- SteamVR not being found when Windows still lists an old folder for it (GitHub #108).
+- The missing orange dot on the **Night vision and glare** tab when one of the two is on (GitHub #109).
 
 # 0.8.2 preview
 

@@ -8,7 +8,7 @@
 
 **A free, open source Windows app that gives DCS World more frames when your processor is the limit, on a monitor or in any VR headset.** For Pimax, Meta Quest and SteamVR headsets it also runs Quad Views, frame generation and DLSS 5 together plus other stuff (Better Colors, Night Sky & Banding Fixes, 3D Audio, Perceptual Depth Boost, etc.)
 
-**[Download](https://github.com/NIGos/dcs-control/releases)** · [Video tour](https://youtu.be/-GRmRwiYnNg) (10 min) · [Manual (PDF)](https://github.com/NIGos/dcs-control/releases/download/v0.8.2-preview/DcsControl-0.8.2-User-Manual.pdf) · [User Guide](docs/USER_GUIDE.md) · [Report a problem](docs/USER_GUIDE.md#reporting-a-problem)
+**[Download](https://github.com/NIGos/dcs-control/releases)** · [Video tour](https://youtu.be/-GRmRwiYnNg) (10 min) · [Manual (PDF)](https://github.com/NIGos/dcs-control/releases/download/v0.8.3-preview/DcsControl-0.8.3-User-Manual.pdf) · [User Guide](docs/USER_GUIDE.md) · [Report a problem](docs/USER_GUIDE.md#reporting-a-problem)
 
 ## Does it work for me?
 
@@ -55,14 +55,14 @@ To see your own gain, turn on Engine Optimizations, hold one view and press **Al
 
 ## Install and first flight
 
-1. Download `DcsControl-0.8.2-preview-Setup.exe` from the [Releases page](https://github.com/NIGos/dcs-control/releases) and open it. It adds the Microsoft components it needs if they are missing.
+1. Download `DcsControl-0.8.3-preview-Setup.exe` from the [Releases page](https://github.com/NIGos/dcs-control/releases) and open it. It adds the Microsoft components it needs if they are missing.
 2. Choose your headset in the top bar and start its software. For a monitor, or a headset that isn't listed, choose **Optimizations only**.
 3. Turn on **Engine Optimizations** on Home, then try the other features one at a time.
 4. Press **Launch DCS**. With the Steam edition, keep Steam running.
 
 Installing changes nothing in DCS. The app writes its changes when you press **Launch DCS** or **Apply only**. Engine Optimizations, DLSS improvements and 3D headphone audio then stay on however you start DCS. For the VR features, CPU Boost and Flight helpers, start DCS with **Launch DCS**.
 
-Prefer a portable copy? Unzip `DcsControl-0.8.2-preview-win-x64.zip` and keep the `files` folder next to `DcsControl.exe`. [More about installing](docs/USER_GUIDE.md#install).
+Prefer a portable copy? Unzip `DcsControl-0.8.3-preview-win-x64.zip` and keep the `files` folder next to `DcsControl.exe`. [More about installing](docs/USER_GUIDE.md#install).
 
 ## What it does
 
@@ -132,7 +132,9 @@ More answers: [Troubleshooting and FAQ](docs/USER_GUIDE.md#troubleshooting-and-f
 
 ## What's new
 
-**New in 0.8.2:** city lights, stars and sun glare look right across the whole Quad Views picture, and DLSS 5 keeps blue skies blue and HUD symbols green. SteamVR headsets and Meta Quest (Link) get the VR features. **Fast head-turn compensation** reduces the black edges in quick head turns, **Low-memory frame generation** saves up to about 2 GB of video memory, and the setup is digitally signed.
+**New in 0.8.3:** normal frame generation in VR uses up to about 4 GB less video memory, **Picture for the headset** lets you trade sharpness for memory, Depth boost and Pupil shift are steadier, and a Pico runs the VR features through PICO Connect.
+
+**0.8.2** brought **Light fixes**: city lights, stars and sun glare look right across the whole Quad Views picture, and DLSS 5 keeps blue skies blue and HUD symbols green. SteamVR headsets and Meta Quest (Link) get the VR features. **Fast head-turn compensation** reduces the black edges in quick head turns, and the setup is digitally signed.
 
 **0.8.1** put the video tour on the Help page.
 
