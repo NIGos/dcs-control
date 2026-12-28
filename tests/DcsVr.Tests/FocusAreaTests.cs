@@ -29,7 +29,10 @@ static class FocusAreaTests
         Test("Keep focus detail sizes the headset's picture like a focus above 100 %, wherever it is composed (GitHub #94)", () =>
         {
             var p = new VrProfile { QuadViews = QuadProvider.QuadViewsFoveated, FrameGen = FrameGeneration.Nvidia, FrameGenFoveated = true, QuadFocusScale = 1.55 }; var on = p with { QuadKeepFocusDetail = true };
-            Require(ConfigurationWriters.QuadViews(p).Contains("stereo_output_multiplier=1\n") && !ConfigurationWriters.Ofxr(p).Contains("foveated_single_layer_scale"), "off by default");
+            Require(ConfigurationWriters.QuadViews(p).Contains("stereo_output_multiplier=1\n") && !ConfigurationWriters.Ofxr(p).Contains("foveated_single_layer_scale"), "off by default with Pimax");
+            Require(ConfigurationWriters.QuadViews(p with { Runtime = RuntimeKind.VirtualDesktop }).Contains("stereo_output_multiplier=1.55\n") && ConfigurationWriters.QuadViews(p with { Runtime = RuntimeKind.VirtualDesktop, QuadKeepFocusDetail = false }).Contains("stereo_output_multiplier=1\n"), "on by default with Virtual Desktop, and it can be turned off");
+            foreach (var other in new[] { p with { Runtime = RuntimeKind.VirtualDesktop, MetaLink = true }, p with { Runtime = RuntimeKind.SboysSteamVr }, p with { Runtime = RuntimeKind.SboysSteamVr, SteamVrHeadset = true } })
+                Require(ConfigurationWriters.QuadViews(other).Contains("stereo_output_multiplier=1\n"), "the other routes keep the headset's size");
             Require(ConfigurationWriters.QuadViews(on).Contains("stereo_output_multiplier=1.55\n") && ConfigurationWriters.Ofxr(on).Contains("\nfoveated_single_layer_scale=155"), "the focus area's");
             Require(ConfigurationWriters.QuadViews(on with { QuadFocusScale = .8 }).Contains("stereo_output_multiplier=1\n") && !ConfigurationWriters.Ofxr(on with { QuadFocusScale = .8 }).Contains("foveated_single_layer_scale"), "never below the headset's size");
             Require(!ConfigurationWriters.Ofxr(on with { FrameGenFoveated = false }).Contains("foveated_single_layer_scale"), "Quad Views composes it itself");
