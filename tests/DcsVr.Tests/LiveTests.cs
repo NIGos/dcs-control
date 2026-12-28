@@ -401,6 +401,10 @@ static class LiveTests
                 Require(f.Service.SyncApplied(foveated, inventory).Kind == LaunchSyncKind.Unchanged, "once");
                 // Its file gone: focus and picture size stay as installed, and frame generation turned off in flight keeps the size too.
                 var installedFiles = new[] { LiveSettings.QuadFile, LiveSettings.FlowFile }.Select(n => LiveEntry(f, n).Path).ToArray(); var before = installedFiles.Select(File.ReadAllText).ToArray();
+                // Another Center Resolution in flight waits for the next launch, and nothing else with it.
+                File.WriteAllText(pimax, PimaxJson(0, .33, .33, .33, .33, gaze: .35));
+                Require(WhileDcsRuns(f, () => f.Service.ApplyLive(foveated with { ShowOverlay = !foveated.ShowOverlay }, inventory)).Written.SequenceEqual([installedFiles[1]]) && File.ReadAllText(installedFiles[1]).Contains("\nfoveated_single_layer_scale=120"), "the panel changes in flight, the picture's size stays");
+                File.WriteAllText(pimax, PimaxJson(0, .33, .33, .33, .33, gaze: .28)); f.Service.SyncApplied(foveated, inventory);
                 File.Delete(pimax);
                 Require(f.Service.SyncApplied(foveated, inventory) is { Kind: LaunchSyncKind.Unchanged } && installedFiles.Select(File.ReadAllText).SequenceEqual(before), "Pimax Play's file is gone, the picture's size stays");
                 // Frame generation over the whole picture, turned off in flight: it still runs, so the picture keeps its size, with Pimax Play's focus too.

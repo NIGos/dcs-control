@@ -87,7 +87,7 @@ public static partial class BoostPlanner
     /// <summary>The priority CPU Boost gives DCS. Above normal lets other threads of DCS reach the priority of its render
     /// thread; where a render core runs one thread at a time they then hold it up for 16 ms or more (GitHub #86), so DCS
     /// stays at Normal there. High is the pilot's own choice and is kept.</summary>
-    internal static BoostPriority DcsPriority(VrProfile profile, CpuTopology topology) =>
+    public static BoostPriority DcsPriority(VrProfile profile, CpuTopology topology) =>
         profile.BoostDcsPriority == BoostPriority.AboveNormal && topology.OneThreadPerRenderCore ? BoostPriority.Normal : profile.BoostDcsPriority;
 
     private static BoostPlan ComposeCpu(VrProfile profile, CpuTopology topology, BoostSnapshot snapshot)

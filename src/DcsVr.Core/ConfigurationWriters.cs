@@ -161,6 +161,14 @@ public static partial class ConfigurationWriters
     private static string FoveatedOutputLine(VrProfile p) => Math.Round(p.QuadOutputScale * 100) != 100 ? $"\n; The composed picture in percent of the size the headset asks for.\nfoveated_single_layer_scale={Int((int)Math.Round(p.QuadOutputScale * 100))}" : "";
     /// <summary>An OFXR file without those two lines, to compare the rest.</summary>
     internal static string WithoutPictureSize(string ini) => FoveatedOutput().Replace(ini, "");
+    /// <summary>An OFXR file with the picture size of <paramref name="running"/>, which OFXR reads when DCS starts VR: another size waits for that
+    /// and holds back nothing else in the file.</summary>
+    internal static string WithPictureSizeOf(string ini, string running)
+    {
+        const string key = "ofxr.foveated_single_layer_scale";
+        return IniFile.Parse(running).TryGetValue(key, out var size)
+            ? IniFile.SetValues(ini, new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { [key] = size }) : WithoutPictureSize(ini);
+    }
     [GeneratedRegex(@"\r?\n; The composed picture in percent[^\n]*\nfoveated_single_layer_scale=\d+")] private static partial Regex FoveatedOutput();
     private static int TwoLayers(VrProfile p) => p.UsesFoveatedFrameGen ? 2 : 0;
 

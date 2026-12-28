@@ -246,7 +246,9 @@ function featureSummary(key, p) {
   const helpers = [p.freeVram ? 'video memory freed' : null, vr && !noPimax(p) && p.pauseTobiiDesktop ? 'desktop Tobii paused' : null, vr && p.smallDcsWindow ? 'small DCS window' : null, usesLowMemoryFg(p) ? 'low-memory frame generation' : null, usesMenuHangarUnload(p) ? 'menu hangar unloaded' : null, vr && p.lowerMonitor ? `monitor at ${p.flightDisplayWidth}×${p.flightDisplayHeight}` : null];
   if (!p.cpuBoost) return ['Windows runs DCS as usual', ...helpers].filter(Boolean).join(' · ');
   const apps = p.boostMoveBackgroundApps ? (p.boostBackgroundApps || []).length : 0;
-  return ['DCS at ' + (PRIORITY[p.boostDcsPriority] || p.boostDcsPriority), apps ? `${apps} app${apps > 1 ? 's' : ''} moved aside` : null, ...helpers].filter(Boolean).join(' · ');
+  // On a CPU with one thread per core Above normal stays Normal (BoostPlanner.DcsPriority): the state says which one it is.
+  const priority = p.boostDcsPriority === 'AboveNormal' && state?.boostPriority === 'Normal' ? 'Normal' : p.boostDcsPriority;
+  return ['DCS at ' + (PRIORITY[priority] || priority), apps ? `${apps} app${apps > 1 ? 's' : ''} moved aside` : null, ...helpers].filter(Boolean).join(' · ');
 }
 /** Short notes under a feature, only when they matter: [kind, text, field to reveal, link label]. */
 function featureNotes(p) {

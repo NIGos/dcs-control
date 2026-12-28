@@ -14,11 +14,11 @@
 - **Pupil shift** follows your eyes smoothly while you turn your head.
 - **Depth boost** judges the distance of thin aircraft correctly and no longer pulses when you look back and forth.
 - **Depth boost** keeps your own weapons at the right depth in slow flight and when you look away from them.
-- **Far depth** changes gradually instead of in steps.
+- **Far depth** comes back gradually instead of in steps.
 - **G vision** and **Eye-focus blur** stay smooth when you blink or turn your head.
 - **3D headphone audio** follows quick head turns more closely.
 - **Fast head-turn compensation** covers the edges right after the frame rate changes.
-- **Low-memory frame generation** is now on by default. You can turn it off under Flight helpers.
+- **Low-memory frame generation** is now on by default: about 2 GB less video memory at a Pimax Crystal Super's resolution, for a few percent of GPU time. You can turn it off under Flight helpers.
 - Frame generation at 3× settles faster after late frames, and follows a refresh rate changed in flight.
 - The headset panel's page and the notice on Home say that the panel needs Launch DCS (GitHub #90).
 
@@ -26,7 +26,7 @@
 
 - No more flicker at the border of the focus area with foveated frame generation when the graphics card is very busy (GitHub #100).
 - No more ghost image with MSAA when **Skip unused effects** is on (GitHub #101).
-- The picture in the headset is no longer softer than a **Focus resolution** above 100% (GitHub #94).
+- The picture in the headset is no longer softer than a **Focus resolution** above 100% (GitHub #94). It takes a little more GPU time and memory. With normal frame generation, cards short of video memory stay at 100%: choose **Same as focus** to change that.
 - SteamVR is found when Windows still lists an old folder for it (GitHub #108).
 
 # 0.8.2 preview

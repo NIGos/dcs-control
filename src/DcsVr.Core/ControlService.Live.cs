@@ -121,6 +121,7 @@ public sealed partial class ControlService
             // keeps its installed value: OFXR takes it at the next start anyway, and it does not hold back the file.
             if (!selfWritten && name.Equals(LiveSettings.FlowFile, StringComparison.OrdinalIgnoreCase))
             {
+                content = IniFile.Encode(ConfigurationWriters.WithPictureSizeOf(IniFile.Decode(content), IniFile.Decode(bytes)), content);
                 var fineTune = ConfigurationWriters.FineTuneValues(launchDraft, FineTuneRuns());
                 var installedValues = IniFile.Parse(IniFile.Decode(bytes));
                 foreach (var (key, _, get) in ConfigurationWriters.FineTuneKeys)
