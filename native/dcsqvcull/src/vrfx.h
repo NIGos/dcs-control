@@ -385,6 +385,7 @@ constexpr double kGazeGlideS = 0.5;
 // Holds the last gaze through a blink, then glides straight ahead; glides back to the gaze when there is one again.
 inline void StepGazeCentre(GazeCentre& s, bool gazeValid, const float gaze[4][2], const float forward[2][2], double dt) {
   dt = std::clamp(dt, 0.0, 0.25);
+  for (int v = 0; v < 4; ++v) gazeValid = gazeValid && std::isfinite(gaze[v][0]) && std::isfinite(gaze[v][1]);
   s.lostS = gazeValid ? 0 : s.lostS + dt;
   if (gazeValid) memcpy(s.gaze, gaze, sizeof(s.gaze));
   const bool onGaze = gazeValid || (s.onGaze && s.lostS < kGazeHoldS);

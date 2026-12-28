@@ -61,7 +61,7 @@
 // (1-3 frames later); the start guard and the 90-dry-frame return work as in mode 1. Worst case after water enters
 // the view: the view stays undrawn until a probe of any view sees it and is read back: N - 1 + read-back latency
 // frames (N = 4, latency 2: up to 5 frames, ~55 ms at 90 Hz). N and the proofs' age are capped in time (ProbeInterval,
-// ProofAge): 2 frames at 45 fps and every frame at 30 fps, so that this stays under 70 ms. Without the spatial guard the strip that entered during
+// ProofAge): 2 frames at 45 fps and every frame at 30 fps, so that this stays under 70 ms at an even frame rate (uneven frames: up to twice that). Without the spatial guard the strip that entered during
 // that time (head turn rate x that time, e.g. 100 deg/s x 55 ms = 5.5 deg) was missing for those frames; with it a
 // view whose camera moved is drawn, so this bound applies only to water appearing in a still camera's view.
 // Which view a mask pass draws: DCS's pass object does not say. The four headset views come in w1cam's order, so the

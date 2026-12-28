@@ -184,7 +184,24 @@ inline void CantedEyesAgree() {
         "vrfx G centre: both eyes see it in one direction, on the gaze, ahead and on the way between");
 }
 
+inline void BadGazeIsALostOne() {
+  bool finite = true;
+  for (const float bad : {std::numeric_limits<float>::quiet_NaN(), std::numeric_limits<float>::infinity()}) {
+    const float forward[2][2] = {};
+    float gaze[4][2] = {};
+    GazeCentre s;
+    for (int i = 0; i < 300; ++i) {
+      for (auto& g : gaze) g[0] = i == 50 ? bad : 0.2f;
+      StepGazeCentre(s, i <= 50 || i > 120, gaze, forward, 1 / 45.0);
+      for (const auto& at : s.at) finite = finite && std::isfinite(at[0]) && std::isfinite(at[1]);
+    }
+    finite = finite && std::fabs(s.at[0][0] - 0.2f) < 1e-5;
+  }
+  Check(finite, "vrfx G centre: a gaze that is no number counts as lost, and the next good one is followed");
+}
+
 inline void Run() {
+  BadGazeIsALostOne();
   PursuitKeepsTheBlur();
   ReleaseFades();
   CentreHoldsAndGlides();

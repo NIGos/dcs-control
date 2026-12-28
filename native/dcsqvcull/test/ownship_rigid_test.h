@@ -326,13 +326,105 @@ void TestManyStores(double fps) {
   CheckAt(joined == 80 && h.Joined() == 80, "cockpit ipd ownship rigid-follow: 80 stores (four rocket pods) join and are "
         "all recognised when back in view (%.0f fps: %d, %d)", fps, joined, h.Joined());
 }
+// Only one wing's side of the airframe in view for a long look: its store stays in the group, the other one is back at once.
+void TestOneSide(double fps) {
+  const Tracker own;
+  RigidTracker& tr = *own;
+  static int left, right;
+  Body b;
+  uint64_t frame = 1;
+  bool kept = true;
+  const auto fly = [&](double seconds, double speed, bool rightSeen) {
+    for (int i = 0, n = static_cast<int>(std::lround(seconds * fps)); i < n; ++i) {
+      b.t[0] += speed / fps;
+      std::vector<RigidObs> root, other;
+      for (int k = 0; k < 6; ++k) {  // three items on each side, the right ones first
+        const double side = k < 3 ? 1 : -1, off[3] = {3.0 * (k % 3) - 3, 0, side * (1 + 1.5 * (k % 3))};
+        if (rightSeen || side < 0) root.push_back({&s_air, static_cast<uint64_t>(k + 1), Place(b, off)});
+      }
+      const double l[3] = {0, -0.5, -3}, r[3] = {0, -0.5, 3};
+      other.push_back({&left, 100, Place(b, l)});
+      if (rightSeen) other.push_back({&right, 100, Place(b, r)});
+      tr.Frame(frame++, root.data(), static_cast<int>(root.size()), other.data(), static_cast<int>(other.size()), 1 / fps);
+      if (!rightSeen) kept = kept && tr.IsJoined(&left);
+    }
+  };
+  fly(3, 60, true);
+  const bool both = tr.IsJoined(&left) && tr.IsJoined(&right);
+  fly(20, 5, false);
+  const bool out = !tr.IsJoined(&right);
+  fly(1 / fps, 5, true);
+  CheckAt(both && kept && out && tr.IsJoined(&right), "cockpit ipd ownship rigid-follow: 20 s with one side of the aircraft in "
+        "view at 5 m/s keep that side's store, and the other side's joins in the frame it is back (%.0f fps: %d %d %d)",
+        fps, both, kept, out);
+}
+// An airframe part scaled to nothing measures no turn: what stands beside a parked aircraft stays out.
+void TestFlatPart() {
+  bool out = true;
+  for (int flat = 0; flat < 4; ++flat)
+    for (int axes = 1; axes < 8; ++axes) {
+      const Tracker own;
+      static int truck;
+      const Body b;
+      std::vector<RigidObs> root;
+      for (int k = 0; k < 4; ++k) {
+        const double off[3] = {3.0 * k, 0, k % 2 ? 1.0 : -1.0};
+        root.push_back({&s_air, static_cast<uint64_t>(k + 1), Place(b, off)});
+      }
+      for (int a = 0; a < 3; ++a)
+        if (axes >> a & 1)
+          for (double& v : root[flat].xf.r[a]) v = 0;
+      const double beside[3] = {2, 0, 3};
+      const RigidObs other{&truck, 7, Place(b, beside)};
+      for (uint64_t k = 1; k < 200; ++k) (*own).Frame(k, root.data(), 4, &other, 1, 1 / 45.0);
+      out = out && !(*own).IsJoined(&truck);
+    }
+  Check(out, "cockpit ipd ownship rigid-follow: a part of the airframe scaled to nothing brings no model in while parked");
+}
+// A full table: a remembered store that is back keeps its slot against models seen for the first time in that frame.
+void TestFullTable() {
+  const Tracker own;
+  RigidTracker& tr = *own;
+  static int fresh[3];
+  std::vector<RigidObs> root, all;
+  Body b;
+  const auto step = [&](uint64_t k, const std::vector<RigidObs>& seen) {
+    tr.Frame(k, root.data(), static_cast<int>(root.size()), seen.data(), static_cast<int>(seen.size()), 1 / 45.0);
+  };
+  const auto place = [&] {
+    root.clear();
+    all.clear();
+    for (int k = 0; k < 4; ++k) {
+      const double off[3] = {3.0 * k - 4, 0, k % 2 ? 1.0 : -1.0};
+      root.push_back({&s_air, static_cast<uint64_t>(k + 1), Place(b, off)});
+    }
+    for (int i = 0; i < RigidTracker::kKeys; ++i) {
+      const double off[3] = {0.02 * i, -1, 1};
+      all.push_back({Heli::Store(i), 100, Place(b, off)});
+    }
+  };
+  uint64_t k = 1;
+  for (; k < 60; ++k) b.t[0] += 60 / 45.0, place(), step(k, all);
+  const bool joined = tr.IsJoined(Heli::Store(0));
+  for (; k < 200; ++k) step(k, {});
+  const double beside[3] = {2, 0, 3};
+  std::vector<RigidObs> seen;
+  for (int& key : fresh) seen.push_back({&key, 7, Place(b, beside)});
+  seen.push_back(all[0]);  // the longest away, after the new ones
+  step(k, seen);
+  Check(joined && tr.IsJoined(Heli::Store(0)), "cockpit ipd ownship rigid-follow: with a full table a store that is back "
+        "keeps its slot against models new in that frame");
+}
 void TestRates() {
+  TestFlatPart();
+  TestFullTable();
   for (const double fps : {30.0, 45.0, 90.0}) {
     TestRecall(fps);
     TestRecallLimits(fps);
     TestSlowFlight(fps);
     TestDeck(fps);
     TestManyStores(fps);
+    TestOneSide(fps);
   }
 }
 void Test() {

@@ -194,7 +194,8 @@ struct RigidObs {
 class RigidTracker {
  public:
   static constexpr int kKeys = 128, kRefs = 3;  // (an AH-64D with four rocket pods: 80 models)
-  static constexpr int kJoinFrames = 20, kLeaveMisses = 3, kForgetFrames = 90, kRepickFrames = 90;
+  static constexpr int kJoinFrames = 20, kLeaveMisses = 3, kForgetFrames = 90;
+  static constexpr int kRepickFrames = 30;  // well before kForgetFrames: a store in view is judged again in time
   static constexpr int kItemRepickFrames = 10, kPlaceLooks = 90;
   static constexpr double kPosTol = 0.02, kRotTol = 0.01;       // m, matrix element (about 0.6 deg), frame to frame
   static constexpr double kPlacePos = 0.10, kPlaceRot = 0.10;   // m, matrix element (about 6 deg), against its place
@@ -287,6 +288,8 @@ class RigidTracker {
   const void* keys_[kKeys] = {};  // (apart from the entries: searched for every item)
   Entry e_[kKeys];
   int n_ = 0;
+  const RigidObs* root_ = nullptr;  // the airframe's items of the frame being decided
+  int nRoot_ = 0;
   uint64_t refId_[kRefs] = {};
   int refN_ = 0;
   RigidXf refRel_[kRefs][kRefs];
@@ -299,11 +302,10 @@ class RigidTracker {
 
   void Decide(uint64_t frame, const RigidObs* root, int nRoot, const RigidObs* other, int nOther, double dt,
               bool originMoved) {
+    root_ = root, nRoot_ = nRoot;
     if (!refN_) PickRefs(root, nRoot);
     Refs ref = {};
-    for (int k = 0; k < refN_; ++k)
-      for (int i = 0; i < nRoot && !ref[k]; ++i)
-        if (root[i].id == refId_[k]) ref[k] = &root[i];
+    for (int k = 0; k < refN_; ++k) ref[k] = InView(refId_[k]);
     const int f = RigidRef(ref);
     if (f < 0) return;
     const bool moved = Advance(frame, ref[f]->xf, refId_[f], dt) && !originMoved;
@@ -315,10 +317,19 @@ class RigidTracker {
     radius_ = std::max(radius_, std::clamp(extent + kRadiusMargin, kRadiusMin, kRadiusMax));
     Look look[kKeys];
     int at = -1;  // items of one key follow each other
+    bool noted = false;
     for (int i = 0; i < nOther; ++i) {
       const RigidObs& o = other[i];
       if (!o.key || o.key == root[0].key) continue;
-      if (at < 0 || keys_[at] != o.key) at = Slot(o.key);
+      if (at < 0 || keys_[at] != o.key) {
+        at = IndexOf(o.key);
+        if (at < 0 && n_ == kKeys && !noted) {  // a slot is about to go to another key: none of a key seen in this frame
+          for (int j = 0; j < nOther; ++j)
+            if (const int back = IndexOf(other[j].key); back >= 0) e_[back].away = false;
+          noted = true;
+        }
+        if (at < 0) at = NewSlot(o.key);
+      }
       if (at < 0) continue;
       if (!e_[at].id) e_[at].id = o.id;
       Look& l = look[at];
@@ -407,14 +418,14 @@ class RigidTracker {
     } else if (rigid) {
       e.misses = 0;
     }
-    if (!e.joined && !e.outside) TryJoin(e, now, ref, rigid, rigid && moved, frame);
+    if (!e.joined && !e.outside) TryJoin(e, l.item->xf, now, ref, rigid, rigid && moved, frame);
     for (int k = 0; k < kRefs; ++k)
       if (now[k].ref) e.last[k] = now[k];
   }
 
-  void TryJoin(Entry& e, const Pose (&now)[kRefs], const Refs& ref, bool rigid, bool evidence, uint64_t frame) {
+  void TryJoin(Entry& e, const RigidXf& item, const Pose (&now)[kRefs], const Refs& ref, bool rigid, bool evidence, uint64_t frame) {
     if (e.Awaited()) {
-      if (AtPlace(e, now)) {
+      if (AtPlace(e, now) || AtOldPlace(e, item)) {
         e.recalledAt = frame;
         ++recalled;
         return Join(e);
@@ -509,6 +520,29 @@ class RigidTracker {
       if (const Pose* was = Against(e.place, p.ref); was && Near(was->rel, p.rel)) return true;
     return false;
   }
+  // The place was taken against references that have been picked again since: they are looked up in the airframe itself.
+  bool AtOldPlace(const Entry& e, const RigidXf& item) const {
+    for (const Pose& was : e.place) {
+      const RigidObs* ref = was.ref ? InView(was.ref) : nullptr;
+      if (ref && Near(was.rel, Rel(ref->xf, item))) return true;
+    }
+    return false;
+  }
+  // The airframe's item in this frame; null: not in view, or its axes are no frame to measure in (a part scaled to nothing).
+  const RigidObs* InView(uint64_t id) const {
+    for (int i = 0; i < nRoot_; ++i)
+      if (root_[i].id == id) return IsFrame(root_[i].xf) ? &root_[i] : nullptr;
+    return nullptr;
+  }
+  static bool IsFrame(const RigidXf& x) {  // three axes with a length, square to each other
+    for (int i = 0; i < 3; ++i) {
+      const double *a = x.r[i], *b = x.r[(i + 1) % 3];
+      const double aa = a[0] * a[0] + a[1] * a[1] + a[2] * a[2], bb = b[0] * b[0] + b[1] * b[1] + b[2] * b[2];
+      const double ab = a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+      if (!(aa > 1e-6 && std::isfinite(aa)) || !(ab * ab < 0.01 * aa * bb)) return false;
+    }
+    return true;
+  }
   void VoidGround() {
     for (int i = 0; i < n_; ++i)
       if (!e_[i].Awaited())
@@ -516,14 +550,16 @@ class RigidTracker {
   }
   void PickRefs(const RigidObs* root, int n) {
     // The first item, then the item farthest from the chosen ones (a spread of the airframe), distinct ids.
-    refId_[refN_++] = root[0].id;
+    for (int i = 0; i < n && !refN_; ++i)
+      if (IsFrame(root[i].xf)) refId_[refN_++] = root[i].id;
+    if (!refN_) return;
     while (refN_ < kRefs) {
       int best = -1;
       double bestD = 0.5;
       for (int i = 0; i < n; ++i) {
         bool used = false;
         for (int k = 0; k < refN_; ++k) used = used || root[i].id == refId_[k];
-        if (used) continue;
+        if (used || !IsFrame(root[i].xf)) continue;
         double d = 1e18;
         for (int k = 0; k < refN_; ++k)
           for (int j = 0; j < n; ++j)
@@ -539,11 +575,9 @@ class RigidTracker {
     const auto* at = std::find(keys_, end, key);
     return at == end ? -1 : static_cast<int>(at - keys_);
   }
-  // The key's entry, a new one when it has none; -1: every slot is of a model in view.
-  int Slot(const void* key) {
-    int i = IndexOf(key);
-    if (i >= 0) return i;
-    i = n_ < kKeys ? n_++ : LongestAway();
+  // A new entry for the key; -1: every slot is of a model in view.
+  int NewSlot(const void* key) {
+    const int i = n_ < kKeys ? n_++ : LongestAway();
     if (i < 0) return -1;
     keys_[i] = key;
     e_[i] = Entry{};
