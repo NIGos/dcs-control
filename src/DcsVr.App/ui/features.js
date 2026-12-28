@@ -283,10 +283,10 @@ function renderLaunchNotice() {
   box.hidden = !n; if (box.innerHTML !== html) box.innerHTML = html;
 }
 /** Foveated frame generation is worth offering: normal NVIDIA frame generation with an eye-tracked focus that is not very large, and
- *  the graphics card was the limit in at least half of a last flight of a minute or more (10 s reports). */
+ *  the graphics card was the limit in at least half of a last flight of a minute or more (10 s reports) that flew with it. */
 function foveatedFgOffer(p) {
-  const cap = flight?.running ? null : flight?.flight?.cap;
-  return Boolean(cap && cap.reports >= 6 && cap.gpuReports / cap.reports >= .5 && foveatedFgCan(p) && !p.frameGenFoveated && p.gaze === 'EyeTracked' && !largeFocus(p));
+  const flown = flight?.running ? null : flight?.flight, cap = flown?.framegen ? flown.cap : null;
+  return Boolean(cap && !(state?.appliedDraft && usesFoveatedFg(state.appliedDraft)) && cap.reports >= 6 && cap.gpuReports / cap.reports >= .5 && foveatedFgCan(p) && !p.frameGenFoveated && p.gaze === 'EyeTracked' && !largeFocus(p));
 }
 const OPENXR_TOOLKIT = 'XR_APILAYER_MBUCCHIA_toolkit';
 /** What Home offers about the VR add-ons and other programs found (C# AddOnOffers) and about the last flight, each until it is done or closed for good. */

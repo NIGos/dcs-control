@@ -1377,12 +1377,13 @@ window.runWebSmoke = async function(userGuide) {
         offer('toolkitOff','headRotation'); press('close','headRotation'); offer('toolkitOff','headRotation');
         check('Closed, an offer stays away, and only that one',!shown('headRotation') && shown('toolkitOff'));
         // Foveated frame generation, only after a flight at the graphics card's limit and with an eye-tracked focus that suits it.
-        { const saved = JSON.stringify(ui.profile), flown = ui.flight, seen = localStorage.getItem('addOnOfferClosed:foveatedFg'); localStorage.removeItem('addOnOfferClosed:foveatedFg');
-          const at = (cap, set = {}) => { Object.assign(ui.profile,{desktop:false,frameGen:'Nvidia',quadViews:'QuadViewsFoveated',quadViewsLayerDirectory:'',gaze:'EyeTracked',foveaSource:'Profile',foveaWidth:.35,foveaHeight:.35,frameGenFoveated:false},set); ui.flight = {running:false, flight:{cap}}; offer(); return shown('foveatedFg'); };
-          const busyCard = {gpuReports:8, reports:10}, wanted = at(busyCard), not = [at({gpuReports:3, reports:10}), at({gpuReports:3, reports:3}), at(undefined), at(busyCard,{gaze:'Fixed'}), at(busyCard,{frameGen:'FidelityFx'}), at(busyCard,{quadViews:'None'}), at(busyCard,{foveaWidth:.8, foveaHeight:.8}), at(busyCard,{frameGenFoveated:true})];
+        { const saved = JSON.stringify(ui.profile), flown = ui.flight, applied = ui.state.appliedDraft, seen = localStorage.getItem('addOnOfferClosed:foveatedFg'); localStorage.removeItem('addOnOfferClosed:foveatedFg');
+          const at = (cap, set = {}, framegen = {}) => { Object.assign(ui.profile,{desktop:false,frameGen:'Nvidia',quadViews:'QuadViewsFoveated',quadViewsLayerDirectory:'',gaze:'EyeTracked',foveaSource:'Profile',foveaWidth:.35,foveaHeight:.35,frameGenFoveated:false},set); ui.flight = {running:false, flight:{cap, framegen}}; offer(); return shown('foveatedFg'); };
+          const busyCard = {gpuReports:8, reports:10}, wanted = at(busyCard), not = [at({gpuReports:3, reports:10}), at({gpuReports:3, reports:3}), at(undefined), at(busyCard,{gaze:'Fixed'}), at(busyCard,{frameGen:'FidelityFx'}), at(busyCard,{quadViews:'None'}), at(busyCard,{foveaWidth:.8, foveaHeight:.8}), at(busyCard,{frameGenFoveated:true}), at(busyCard,{},null)];
+          ui.state.appliedDraft = {...ui.profile, frameGenFoveated:true}; not.push(at(busyCard)); ui.state.appliedDraft = null;
           at(busyCard); press('apply','foveatedFg');
           check('Home suggests Foveated frame generation only after a flight at the graphics card\'s limit, and turns it on',wanted && not.every(x => !x) && ui.profile.frameGenFoveated === true && !shown('foveatedFg'));
-          ui.flight = flown; Object.assign(ui.profile,JSON.parse(saved)); ui.invalidate(); if (seen !== null) localStorage.setItem('addOnOfferClosed:foveatedFg',seen); }
+          ui.flight = flown; ui.state.appliedDraft = applied; Object.assign(ui.profile,JSON.parse(saved)); ui.invalidate(); if (seen !== null) localStorage.setItem('addOnOfferClosed:foveatedFg',seen); }
         keys.forEach((k,i) => closed[i] === null ? localStorage.removeItem(k) : localStorage.setItem(k,closed[i])); offer(...offered); }
       ui.state.addOns = addOnsBefore; ui.invalidate(); }
     // Other VR add-ons (OtherLayers.AddOns): one line per program; Off for DCS only where the backend offers it, kept in
