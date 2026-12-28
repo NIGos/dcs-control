@@ -12798,7 +12798,8 @@ void note_single_layer(SessionState& session, std::uint32_t state, std::uint32_t
                   session.composed_height, session.composed_rims)
             : make_composed_swapchain(session, format, composed_views, size) ||
                 // A larger picture than the runtime asks for was refused (video memory, say): the one it asks for.
-                (recommended.width != 0 && recommended.height != 0 && size.width > recommended.width &&
+                (recommended.width != 0 && recommended.height != 0 &&
+                    (size.width > recommended.width || size.height > recommended.height) &&
                     make_composed_swapchain(session, format, composed_views, recommended));
         if (!made) {
             session.foveated_composer_failed = true;
@@ -12958,13 +12959,10 @@ void note_single_layer(SessionState& session, std::uint32_t state, std::uint32_t
     }
 }
 
-// `patience`: how long the runtime may take to give the image. Past it the image stays acquired, and the next call with a patience waits for the
-// same one again.
 [[nodiscard]] bool acquire_and_wait_private_image(
     SessionState* session,
     const std::shared_ptr<Dispatch>& dispatch,
-    PrivateSwapchainState& image,
-    XrDuration patience = XR_INFINITE_DURATION) noexcept;
+    PrivateSwapchainState& image) noexcept;
 
 // DCS Control (0258): copies a slot's texture (held by the caller, its
 // synthesis already waited for on the runtime's queue) into the runtime
@@ -13053,10 +13051,7 @@ void note_single_layer(SessionState& session, std::uint32_t state, std::uint32_t
             session.private_fallbacks.store(true);
             made = true;
         }
-        // This is the presenter's thread: an image that comes late must not hold it. The last picture is shown again meanwhile
-        // (publish_frame_textures), as while an image of a slot's own is late on the application's thread.
-        const XrDuration patience = shown.phase == PrivateOwnershipPhase::acquired ? 50'000'000 : 500'000'000;
-        if (!acquire_and_wait_private_image(&session, dispatch, shown, patience) ||
+        if (!acquire_and_wait_private_image(&session, dispatch, shown) ||
             shown.acquired_index >= shown_images.size()) {
             return refused(2);
         }
@@ -19058,8 +19053,7 @@ struct ProjectionResourceDestination {
 [[nodiscard]] bool acquire_and_wait_private_image(
     SessionState* session,
     const std::shared_ptr<Dispatch>& dispatch,
-    PrivateSwapchainState& image,
-    XrDuration patience) noexcept {
+    PrivateSwapchainState& image) noexcept {
     try {
         if (!dispatch || image.handle == XR_NULL_HANDLE ||
             dispatch->acquire_swapchain_image == nullptr ||
@@ -19083,40 +19077,37 @@ struct ProjectionResourceDestination {
             std::atomic_ref(image.phase).store(PrivateOwnershipPhase::waited, std::memory_order_release);
             return true;
         }
-        const bool asked_before = patience != XR_INFINITE_DURATION && image.phase == PrivateOwnershipPhase::acquired;
-        if (!asked_before) {
-            if (image.phase != PrivateOwnershipPhase::idle &&
-                !release_private_image(session, dispatch, image)) {
-                return false;
-            }
-
-            XrSwapchainImageAcquireInfo acquire_info{XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO};
-            std::uint32_t acquired_index = 0;
-            const auto acquire_token = xrfg::bridge_flight_logger().begin(
-                xrfg::BridgeFlightOperation::private_swapchain_acquire,
-                handle_value(image.handle),
-                static_cast<std::uint64_t>(image.phase));
-            const XrResult acquire_result = with_runtime_entry(session, [&] {
-                return dispatch->acquire_swapchain_image(
-                    image.handle, &acquire_info, &acquired_index);
-            });
-            xrfg::bridge_flight_logger().end(
-                acquire_token,
-                xrfg::BridgeFlightOperation::private_swapchain_acquire,
-                acquire_result,
-                handle_value(image.handle),
-                acquired_index,
-                static_cast<std::uint64_t>(image.phase));
-            if (XR_FAILED(acquire_result)) {
-                return false;
-            }
-            image.acquired_index = acquired_index;
-            image.phase = PrivateOwnershipPhase::acquired;
-            note_private_image(image.handle, acquired_index, false); // start-up stall (round 5): logging only
+        if (image.phase != PrivateOwnershipPhase::idle &&
+            !release_private_image(session, dispatch, image)) {
+            return false;
         }
 
+        XrSwapchainImageAcquireInfo acquire_info{XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO};
+        std::uint32_t acquired_index = 0;
+        const auto acquire_token = xrfg::bridge_flight_logger().begin(
+            xrfg::BridgeFlightOperation::private_swapchain_acquire,
+            handle_value(image.handle),
+            static_cast<std::uint64_t>(image.phase));
+        const XrResult acquire_result = with_runtime_entry(session, [&] {
+            return dispatch->acquire_swapchain_image(
+                image.handle, &acquire_info, &acquired_index);
+        });
+        xrfg::bridge_flight_logger().end(
+            acquire_token,
+            xrfg::BridgeFlightOperation::private_swapchain_acquire,
+            acquire_result,
+            handle_value(image.handle),
+            acquired_index,
+            static_cast<std::uint64_t>(image.phase));
+        if (XR_FAILED(acquire_result)) {
+            return false;
+        }
+        image.acquired_index = acquired_index;
+        image.phase = PrivateOwnershipPhase::acquired;
+        note_private_image(image.handle, acquired_index, false); // start-up stall (round 5): logging only
+
         XrSwapchainImageWaitInfo wait_info{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO};
-        wait_info.timeout = patience;
+        wait_info.timeout = XR_INFINITE_DURATION;
         const auto wait_token = xrfg::bridge_flight_logger().begin(
             xrfg::BridgeFlightOperation::private_swapchain_wait,
             handle_value(image.handle),

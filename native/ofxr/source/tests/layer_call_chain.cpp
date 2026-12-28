@@ -1216,13 +1216,6 @@ std::atomic<std::uint32_t> g_composed_wait_misuse{0};
 // next. Those first waits, and how many of them would have taken over 100 ms.
 std::uint32_t g_composed_late_images = 0;
 std::atomic<std::uint32_t> g_composed_late_waits{0};
-// XRFG_TEST_SHARED_LATE_IMAGES=<n>: with composed_ring_textures, n waits with a time limit are not answered in time. The same
-// image must be asked for again: none acquired or released before it is given.
-std::uint32_t g_shared_late_images = 0;
-std::atomic<std::uint32_t> g_shared_waits{0};
-std::atomic<std::uint32_t> g_shared_late_waits{0};
-std::atomic<XrSwapchain> g_shared_not_given{XR_NULL_HANDLE};
-std::atomic<std::uint32_t> g_shared_misuse{0};
 std::atomic<std::uint32_t> g_composed_late_long{0};
 std::atomic<std::uint32_t> g_composed_after_two_layer{0};
 
@@ -2927,7 +2920,6 @@ XRAPI_ATTR XrResult XRAPI_CALL fake_acquire_swapchain_image(
     XrSwapchain swapchain,
     const XrSwapchainImageAcquireInfo*,
     std::uint32_t* index) {
-    if (g_shared_late_images != 0 && g_shared_not_given.load() == swapchain) g_shared_misuse.fetch_add(1);
     if (swapchain == g_composed_swapchain) { // DCS Control (0099)
         if (g_composed_not_given.load()) g_composed_wait_misuse.fetch_add(1); // 0279
         *index = g_composed_acquires.fetch_add(1, std::memory_order_relaxed) % 3U;
@@ -3008,15 +3000,6 @@ XRAPI_ATTR XrResult XRAPI_CALL fake_wait_swapchain_image(
         g_composed_not_given.store(late);
         return late ? XR_TIMEOUT_EXPIRED : XR_SUCCESS;
     }
-    if (g_shared_late_images != 0 && wait_info->timeout != XR_INFINITE_DURATION) {
-        if (g_shared_not_given.load() == swapchain) {
-            g_shared_not_given.store(XR_NULL_HANDLE);
-        } else if (g_shared_waits.fetch_add(1) >= 10 && g_shared_late_waits.load() < g_shared_late_images) {
-            g_shared_late_waits.fetch_add(1);
-            g_shared_not_given.store(swapchain);
-            return XR_TIMEOUT_EXPIRED;
-        }
-    }
     if (is_current_swapchain(swapchain)) {
         g_current_wait_calls.fetch_add(1, std::memory_order_relaxed);
     } else if (is_synthetic_swapchain(swapchain)) {
@@ -3028,7 +3011,6 @@ XRAPI_ATTR XrResult XRAPI_CALL fake_wait_swapchain_image(
 XRAPI_ATTR XrResult XRAPI_CALL fake_release_swapchain_image(
     XrSwapchain swapchain,
     const XrSwapchainImageReleaseInfo*) {
-    if (g_shared_not_given.load() == swapchain) g_shared_misuse.fetch_add(1);
     if (swapchain == g_composed_swapchain) { // DCS Control (0099)
         if (g_composed_not_given.load()) g_composed_wait_misuse.fetch_add(1); // 0279
         g_composed_released.store(g_composed_acquired.load(std::memory_order_acquire), std::memory_order_release);
@@ -4787,9 +4769,6 @@ int main(int argc, char** argv) {
             if (GetEnvironmentVariableA("XRFG_TEST_FOVEATED_COMPOSE_REFUSALS", refusals, sizeof(refusals)) != 0) {
                 g_composed_refusals_expected = static_cast<std::uint32_t>(std::max(0, std::atoi(refusals))); // 0101
             }
-            if (GetEnvironmentVariableA("XRFG_TEST_SHARED_LATE_IMAGES", refusals, sizeof(refusals)) != 0) {
-                g_shared_late_images = static_cast<std::uint32_t>(std::max(0, std::atoi(refusals)));
-            }
             if (GetEnvironmentVariableA("XRFG_TEST_COMPOSED_LARGEST", refusals, sizeof(refusals)) != 0) {
                 g_composed_largest = static_cast<std::uint32_t>(std::max(0, std::atoi(refusals)));
             }
@@ -4871,10 +4850,8 @@ int main(int argc, char** argv) {
         }
         const bool tint_right = two_layer_judge_tint(); // told whatever else is wrong
         if (frames == 0 || synthetics == 0 || shape != 0 || mixed != 0 || fov != 0 ||
-            (g_two_layer_shared && !alive_now_one) || !tint_right ||
-            g_shared_misuse != 0 || g_shared_late_waits != g_shared_late_images) {
-            std::cerr << "two layers, shared swapchain: validation failed (images given late " << g_shared_late_waits.load()
-                      << " of " << g_shared_late_images << ", misused " << g_shared_misuse.load() << ")\n";
+            (g_two_layer_shared && !alive_now_one) || !tint_right) {
+            std::cerr << "two layers, shared swapchain: validation failed\n";
             return EXIT_FAILURE;
         }
         return EXIT_SUCCESS;
