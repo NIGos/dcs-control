@@ -266,7 +266,7 @@ function featureNotes(p) {
   if (gb && p.neuralRendering) notes.dlss.push(['info',`${gb} GB card: DLSS 5 adds about 1.5 GB.`]);
   if (gb && p.frameGen !== 'Off') notes.framegen.push(foveatedFgCan(p) && !p.frameGenFoveated
     ? ['info',`${gb} GB card: Foveated FG can save VRAM.`,'frameGenFoveated','Open']
-    : !usesFoveatedFg(p) && !p.frameGenLowMemory ? ['info',`${gb} GB card: Low-memory FG can help.`,'frameGenLowMemory','Open']
+    : !usesFoveatedFg(p) && !lowMemoryFgOn(p) ? ['info',`${gb} GB card: Low-memory FG can help.`,'frameGenLowMemory','Open']
     : ['info',`${gb} GB card: may run short of memory.`]);
   // What is not in the flight of a DCS started without Launch DCS (the applied profile's parts).
   const missed = state?.launchNotice;

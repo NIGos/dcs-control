@@ -211,6 +211,8 @@ const emulatedListsOn = p => p.engineRecordersEmulatedLists ?? Boolean(typeof st
 /** Leave out tiny terrain triangles can run (VrProfile.UsesComputeCull), and is on: the pilot's choice, or, left automatic (null),
  *  on a card with room for its 156 MB (VramAdvice.HasRoomForComputeCull). */
 const computeCullCan = p => Boolean(p.engineOptimizations && p.engineStateFilter && !p.desktop && p.quadViews !== 'None');
+/** On: the pilot's choice, or automatic where memory is short (VrProfile.FrameGenLowMemory, VramAdvice.IsShortForFrameGen). */
+const lowMemoryFgOn = p => { const gb = typeof state === 'object' ? state?.gpu?.vramGb : null; return p.frameGenLowMemory ?? Boolean(gb > 0 && (gb <= 16 || gb <= 24 && !noPimax(p))); };
 const computeCullOn = p => { const gb = typeof state === 'object' ? state?.gpu?.vramGb : null; return p.engineComputeCull ?? Boolean(gb > 16 || gb === 16 && p.frameGen === 'Off' && !p.neuralRendering); };
 const usesRecordersEmulatedLists = p => Boolean(emulatedListsOn(p) && emulatedListsCan(p));
 // </uses-rules>
@@ -247,6 +249,9 @@ function buildFields() {
   // This profile's own focus with bundled Quad Views, edited like Pimax Play's Quick sliders and converted exactly as Pimax converts them.
   const ownFocusHidden = p => p.quadViews !== 'QuadViewsFoveated' || pimaxSource(p);
   field('quadFocusScale', 'number', FOCUS_RANGES.center, quad, '%', ownFocusHidden, {prop:'quadFocusScale',get:p => whole(PIMAX.centerFromDensity(p.quadFocusScale)),set:(p,v) => p.quadFocusScale = PIMAX.densityFromCenter(v)});
+  field('headsetPicture', 'select', null, quad, '', p => p.quadViews !== 'QuadViewsFoveated');
+  $('setting-headsetPicture').append($('pictureEstimate'));
+  field('headsetPictureScale', 'number', FOCUS_RANGES.picture, quad, '%', p => p.quadViews !== 'QuadViewsFoveated' || p.headsetPicture !== 'Custom', {prop:'headsetPictureScale',get:p => whole(p.headsetPictureScale*100),set:(p,v) => p.headsetPictureScale = v/100});
   field('pimaxPeripheral', 'number', FOCUS_RANGES.peripheral, quad, '%', ownFocusHidden, {prop:'peripheralScale',get:p => whole(PIMAX.peripheralPercent(p.peripheralScale)),set:(p,v) => p.peripheralScale = PIMAX.peripheryFromPercent(v)});
   field('pimaxHorizontalFov', 'number', FOCUS_RANGES.fov, quad, '%', ownFocusHidden, {prop:'foveaWidth',get:p => whole(PIMAX.quickFromShare(p.foveaWidth)),set:(p,v) => p.foveaWidth = PIMAX.shareFromQuick(v)});
   field('pimaxVerticalFov', 'number', FOCUS_RANGES.fov, quad, '%', ownFocusHidden, {prop:'foveaHeight',get:p => whole(PIMAX.quickFromShare(p.foveaHeight)),set:(p,v) => p.foveaHeight = PIMAX.shareFromQuick(v)});
@@ -370,7 +375,7 @@ function buildFields() {
   field('boostBackgroundApps', 'list', null, p => boost(p) && p.boostMoveBackgroundApps);
   const vram = p => p.freeVram;
   field('freeVramApps', 'list', null, vram);
-  field('frameGenLowMemory', 'toggle', null, p => !p.desktop && p.frameGen !== 'Off' && !usesFoveatedFg(p), '', p => p.desktop);
+  field('frameGenLowMemory', 'toggle', null, p => !p.desktop && p.frameGen !== 'Off' && !usesFoveatedFg(p), '', p => p.desktop, {prop:'frameGenLowMemory',get:lowMemoryFgOn,set:(p,v) => p.frameGenLowMemory = v});
   field('pauseTobiiDesktop', 'toggle', null, p => !p.desktop, '', p => p.desktop || noPimax(p));
   field('smallDcsWindow', 'toggle', null, p => !p.desktop, '', p => p.desktop);
   field('unloadMenuHangar', 'toggle', null, p => !p.desktop, '', p => p.desktop);
@@ -637,6 +642,15 @@ function keepsShownSize(p, pimax) {
   const s = pimax.shownSize, c = pimax.converted, same = (a,b) => Math.abs((Number(a) || 0) - b) < 1e-6;
   return Boolean(s) && quad(p) && !noPimax(p) && p.foveaSource === 'Profile' && same(p.foveaWidth,s.width) && same(p.foveaHeight,s.height)
     && same(p.quadFocusScale,c.focusScale) && same(p.peripheralScale,c.peripheralScale) && same(p.quadVerticalOffset,0) && same(p.quadHorizontalOffset,0);
+}
+/** The picture's size and its video memory, from the app's own estimate (HeadsetPicture.Estimate); shown in Quad Views and
+ *  under Frame rate with these settings. */
+const pictureSize = e => `${e.width} × ${e.height}`, pictureMemory = e => `About ${e.gigabytes.toFixed(1)} GB of video memory${e.frameGeneration ? ' with frame generation' : ''}`;
+function renderPicture() {
+  const e = state?.headsetPicture, box = $('pictureEstimate');
+  box.hidden = !quad(profile);
+  box.innerHTML = e ? `<p class="fine"><b>${pictureSize(e)} per eye.</b> ${pictureMemory(e)}${e.gigabytes === e.gigabytesAt100 ? '' : `, ${e.gigabytesAt100.toFixed(1)} GB at 100%`}. Estimated.</p>`
+    : '<p class="fine">Fly once in VR to see the size and the video memory here.</p>';
 }
 function renderPimax() {
   const box = $('pimaxFovea'), pimax = state?.pimax, mode = profile.quadViews === 'PimaxNative' ? 'native' : pimaxSource(profile) ? 'bundled' : null;

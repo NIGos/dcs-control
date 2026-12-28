@@ -157,7 +157,7 @@ public static class ConfigurationWriters
     /// 1 premultiplied, 2 premultiplied in an sRGB swapchain, and dcsvr_two_layers=1 (one swapchain per eye).</summary>
     private static string FocusAlphaLine(VrProfile p) => p.UsesFoveatedFrameGen ? "\ndcsvr_two_layers_alpha=3" : "";
     /// <summary>With foveated frame generation OFXR composes the picture, not Quad Views.</summary>
-    private static string FoveatedOutputLine(VrProfile p) => p.QuadOutputScale > 1 ? $"\n; The composed picture in percent of the size the headset asks for.\nfoveated_single_layer_scale={Int((int)Math.Round(p.QuadOutputScale * 100))}" : "";
+    private static string FoveatedOutputLine(VrProfile p) => Math.Round(p.QuadOutputScale * 100) != 100 ? $"\n; The composed picture in percent of the size the headset asks for.\nfoveated_single_layer_scale={Int((int)Math.Round(p.QuadOutputScale * 100))}" : "";
     private static int TwoLayers(VrProfile p) => p.UsesFoveatedFrameGen ? 2 : 0;
 
     /// <summary>PupilShift.ini with the per-view DLSS presets (<see cref="VrProfile.UsesDlssViewPresets"/>: Periphery,
@@ -758,6 +758,8 @@ public static class ConfigurationWriters
         }
     });
 
+    /// <summary>The size of the picture Quad Views composes; Live mode keeps the running one (ControlService.Live).</summary>
+    internal static string QuadOutputLine(VrProfile p) => $"stereo_output_multiplier={Number(p.QuadOutputScale)}";
     internal static string HeadFocusLines(VrProfile p) => !p.SupportsHeadFocus ? "" : $"""
 
         dcsvr_head_focus={(p.UsesHeadFocus ? 1 : 0)}
@@ -771,7 +773,7 @@ public static class ConfigurationWriters
         [exe:DCS]
         peripheral_multiplier={Number(p.PeripheralScale)}
         focus_multiplier={Number(p.QuadFocusScale)}
-        stereo_output_multiplier={Number(p.QuadOutputScale)}
+        {QuadOutputLine(p)}
         sharpen_focus_view={Number(p.QuadSharpening)}
         smoothen_focus_view_edges={Number(p.QuadEdgeBlend)}
         focus_view_shape={(p.QuadRoundFocus ? 2 : 8)}

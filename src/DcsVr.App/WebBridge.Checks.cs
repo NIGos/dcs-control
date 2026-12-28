@@ -20,7 +20,7 @@ internal sealed partial class WebBridge
         var draftNow = _profile; await RereadDcsSettings();
         var (route, issues, foreignDxgi, headsetRefresh, ownQuadViews, addOnOffers, addOns) = await Task.Run(() => { var active = ActiveRoute(); return (active, Issues(active), service.ForeignDxgi(draftNow, CurrentInventory), HeadsetRefresh.Detect(draftNow.Runtime), OwnQuadViewsView(draftNow), AddOnOffers.For(draftNow, CurrentInventory, service.PerceptionLayerPresent), OtherLayers.AddOns(draftNow, CurrentInventory, service.PerceptionLayerPresent)); });
         // The headset button is drawn from the same look at this PC as the checks.
-        return Reply(id, new { invalidated = true, issues, activeRoute = new { route = route.Id, summary = route.Summary }, foreignDxgi, headsetRefresh, ownQuadViews, addOnOffers, addOns, engine = EngineView(draftNow), dcsSettings = _inventory.DcsSettings });
+        return Reply(id, new { invalidated = true, issues, activeRoute = new { route = route.Id, summary = route.Summary }, headsetPicture = HeadsetPicture.Estimate(draftNow, _eyeResolution, GpuInfo.DcsAdapter?.MemoryBytes), foreignDxgi, headsetRefresh, ownQuadViews, addOnOffers, addOns, engine = EngineView(draftNow), dcsSettings = _inventory.DcsSettings });
     }
     /// <summary>Check this PC: a new scan, then every automatic check.</summary>
     /// <param name="guidedSetup">The draft is the guided setup's candidate (<see cref="Handle"/>): the reply is the report alone.</param>

@@ -236,11 +236,11 @@ public sealed record VrProfile
     public bool UsesFoveatedFrameGen => FrameGenFoveated && FrameGen == FrameGeneration.Nvidia && !Desktop && UsesBundledQuadViews;
     /// <summary>Low-memory frame generation (OFXR <c>composed_ring_textures</c>, fork patch 0277): one runtime swapchain per
     /// eye shows textures of the layer's own. Flown 2026-12-24 at 5424 × 5356: 2,670 to 668 MB in 2X and 3X, for one copy
-    /// more per image shown (0.29 ms both eyes on an RTX 5090, tools/bench/copybench). Off by default: a choice for cards
-    /// short of memory.</summary>
-    [WrittenWhenChanged] public bool FrameGenLowMemory { get; init; }
+    /// more per image shown (0.29 ms both eyes on an RTX 5090, tools/bench/copybench). Null: automatic,
+    /// on where memory is short (<see cref="VramAdvice.IsShortForFrameGen"/>); true or false is the pilot's choice.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public bool? FrameGenLowMemory { get; init; }
     /// <summary>It runs: frame generation in VR without the foveated kind, which holds textures of its own already.</summary>
-    [JsonIgnore] public bool UsesLowMemoryFrameGen => FrameGenLowMemory && FrameGen != FrameGeneration.Off && !Desktop && !UsesFoveatedFrameGen;
+    [JsonIgnore] public bool UsesLowMemoryFrameGen => FrameGen != FrameGeneration.Off && !Desktop && !UsesFoveatedFrameGen && (FrameGenLowMemory ?? VramAdvice.IsShortForFrameGen(this, GpuInfo.DcsAdapter?.MemoryBytes));
     /// <summary>Fast head-turn compensation (docs/EDGE_LEAD.md): DCS draws for where the head will point when the picture lights up, and the
     /// picture has a soft edge at both sides, so a fast look shows no black strip. OFXR does it, with frame generation or
     /// without. Off by default until flown; a value this version does not know is off.</summary>
@@ -384,11 +384,12 @@ public sealed record VrProfile
     public static double QuadSharpHalfHeight(VrProfile p) => Math.Min(p.FoveaHeight, .9) * (1 - Math.Clamp(2 * p.QuadEdgeBlend, .01, .95));
     public double PeripheralScale { get; init; } = 0.19;
     public double QuadFocusScale { get; init; } = 1.125;
-    /// <summary>Bundled Quad Views: the size of the picture handed to the headset, times the one its runtime asks for
-    /// (stereo_output_multiplier; OFXR foveated_single_layer_scale). As fine as a focus area above 100%, like
-    /// Quad-Views-Foveated without the app: at 1 the focus was scaled down to the runtime's size (GitHub #94). Frame
-    /// generation's memory and time grow with it.</summary>
-    [JsonIgnore] public double QuadOutputScale => Math.Max(1, QuadFocusScale);
+    /// <summary>Bundled Quad Views: the size of the picture handed to the headset (<see cref="HeadsetPictureSize"/>).</summary>
+    [WrittenWhenChanged] public HeadsetPictureSize HeadsetPicture { get; init; }
+    /// <summary>Its size with <see cref="HeadsetPictureSize.Custom"/>, times the one the headset asks for.</summary>
+    [WrittenWhenChanged] public double HeadsetPictureScale { get; init; } = 1;
+    /// <summary>The size written (stereo_output_multiplier; OFXR foveated_single_layer_scale).</summary>
+    [JsonIgnore] public double QuadOutputScale => DcsVr.Core.HeadsetPicture.Scale(this, GpuInfo.DcsAdapter?.MemoryBytes);
     public double QuadSharpening { get; init; } = 0.7;
     /// <summary>Bundled Quad Views: CAS on the periphery at its own resolution before Quad Views enlarges it, restoring
     /// the local contrast the enlargement takes (dcsvr_periphery_sharpen; 0 = off).</summary>

@@ -141,6 +141,8 @@ static partial class SettingsMatrixTests
         nameof(VrProfile.HeadsetRefreshHz) => p with { HeadsetRefreshHz = p.HeadsetRefreshHz == 72 ? 90 : 72 },
         nameof(VrProfile.NeuralFocusArea) => p with { NeuralFocusArea = p.NeuralFocusArea == 80 ? 70 : 80 },
         nameof(VrProfile.EngineRecordersEmulatedLists) => p with { EngineRecordersEmulatedLists = !(p.EngineRecordersEmulatedLists ?? false) },
+        // Recommended is often as fine as the focus area: a size of its own always differs.
+        nameof(VrProfile.HeadsetPicture) => p with { HeadsetPicture = HeadsetPictureSize.Custom, HeadsetPictureScale = .7 },
         _ => LiveChange(p, prop),
     };
 

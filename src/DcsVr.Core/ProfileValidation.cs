@@ -102,6 +102,8 @@ public static class ProfileValidation
         if (!VrProfile.FocusDlssPresets.Contains(profile.FoveatedDlssCenterPreset)) Error("foveated-sr-center-preset", "Select DCS's own preset or E, K, L or M for the focus preset.");
         if (!VrProfile.FoveatedDlssPeripheryPresets.Contains(profile.FoveatedDlssPeripheryPreset)) Error("foveated-sr-periphery-preset", "Select E, K, L or M for the periphery preset.");
         Range("quad-focus-scale", profile.QuadFocusScale, .5, 2);
+        Range("headset-picture-scale", profile.HeadsetPictureScale, HeadsetPicture.Least, HeadsetPicture.Most);
+        if (!Enum.IsDefined(profile.HeadsetPicture)) Error("headset-picture", "Select Recommended, Same as focus or Custom for Picture for the headset.");
         Range("quad-sharpening", profile.QuadSharpening, 0, 1);
         Range("quad-periphery-contrast", profile.QuadPeripheryContrast, 0, 1);
         Range("quad-edge-blend", profile.QuadEdgeBlend, 0, .5);
