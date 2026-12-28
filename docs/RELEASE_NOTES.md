@@ -5,6 +5,7 @@
 - **PICO Connect** in the headset menu: Quad Views, frame generation and DLSS 5 for a Pico without SteamVR. **Experimental** (GitHub #80).
 - **VR add-ons** has its own page. When VectorXR is installed, Home offers to keep its head rotation in DCS.
 - Home tells you when OpenXR Toolkit or Process Lasso gets in the way of Quad Views or CPU Boost.
+- **Keep focus detail**, under Quad Views, sends the headset a larger and sharper picture when Focus resolution is above 100% (GitHub #94).
 - **DLSS 5** shows the name of the file you still need, with **Copy**, and what to look for with your graphics card.
 
 ## Improved

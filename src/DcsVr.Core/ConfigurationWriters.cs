@@ -156,6 +156,8 @@ public static class ConfigurationWriters
     /// Views still has the other conventions for hand edits by developers: alpha 0 (colour not premultiplied, 0.6.7's),
     /// 1 premultiplied, 2 premultiplied in an sRGB swapchain, and dcsvr_two_layers=1 (one swapchain per eye).</summary>
     private static string FocusAlphaLine(VrProfile p) => p.UsesFoveatedFrameGen ? "\ndcsvr_two_layers_alpha=3" : "";
+    /// <summary>With foveated frame generation OFXR composes the picture, not Quad Views.</summary>
+    private static string FoveatedOutputLine(VrProfile p) => p.QuadOutputScale > 1 ? $"\n; Keep focus detail: the composed picture in percent of the size the headset asks for.\nfoveated_single_layer_scale={Int((int)Math.Round(p.QuadOutputScale * 100))}" : "";
     private static int TwoLayers(VrProfile p) => p.UsesFoveatedFrameGen ? 2 : 0;
 
     /// <summary>PupilShift.ini with the per-view DLSS presets (<see cref="VrProfile.UsesDlssViewPresets"/>: Periphery,
@@ -633,7 +635,7 @@ public static class ConfigurationWriters
         foveated_layers={(p.UsesFoveatedFrameGen ? 1 : 0)}
         foveated_periphery_flow_scale=100
         foveated_uncovered_fill={(p.UsesFoveatedFrameGen ? p.BidirectionalFlow ? 1 : 2 : 0)}
-        warm_private_images={(p.UsesFoveatedFrameGen ? 1 : 0)}{(p.UsesFoveatedFrameGen ? "\n; One texture per slot of the ring instead of a runtime swapchain of three (patch 0258): about 0.5 GB less video memory.\nprivate_ring_textures=1\n; The second eye's optical flow does not wait for the first eye's (patch 0276); the same pixels.\nflow_fence_per_eye=1" : "")}{(p.UsesLowMemoryFrameGen ? "\n; Low-memory frame generation (patch 0277): one runtime swapchain per eye shows textures of the layer's own, for one copy per image shown. Read once per session.\ncomposed_ring_textures=1" : "")}
+        warm_private_images={(p.UsesFoveatedFrameGen ? 1 : 0)}{(p.UsesFoveatedFrameGen ? "\n; One texture per slot of the ring instead of a runtime swapchain of three (patch 0258): about 0.5 GB less video memory.\nprivate_ring_textures=1\n; The second eye's optical flow does not wait for the first eye's (patch 0276); the same pixels.\nflow_fence_per_eye=1" + FoveatedOutputLine(p) : "")}{(p.UsesLowMemoryFrameGen ? "\n; Low-memory frame generation (patch 0277): one runtime swapchain per eye shows textures of the layer's own, for one copy per image shown. Read once per session.\ncomposed_ring_textures=1" : "")}
         lazy_runtime_reclaim_ms={(p.UsesFoveatedFrameGen ? 60000 : 5000)}
         d3d11_bridge={(p.FrameGen == FrameGeneration.Off ? 0 : 1)}{FrameGenConstants(p)}
         backend={(p.FrameGen == FrameGeneration.FidelityFx ? "fidelityfx" : "nvidia")}
@@ -769,7 +771,7 @@ public static class ConfigurationWriters
         [exe:DCS]
         peripheral_multiplier={Number(p.PeripheralScale)}
         focus_multiplier={Number(p.QuadFocusScale)}
-        stereo_output_multiplier=1
+        stereo_output_multiplier={Number(p.QuadOutputScale)}
         sharpen_focus_view={Number(p.QuadSharpening)}
         smoothen_focus_view_edges={Number(p.QuadEdgeBlend)}
         focus_view_shape={(p.QuadRoundFocus ? 2 : 8)}

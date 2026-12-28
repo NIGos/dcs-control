@@ -26,6 +26,15 @@ static class FocusAreaTests
             Require(flow.Contains("nvidia_preset=slow") && flow.Contains("nvidia_bidirectional=1") && flow.Contains("nvidia_input_scale=100"));
             Require(JsonData.Deserialize<VrProfile>(JsonData.Serialize(p)) == p);
         });
+        Test("Keep focus detail sizes the headset's picture like a focus above 100 %, wherever it is composed (GitHub #94)", () =>
+        {
+            var p = new VrProfile { QuadViews = QuadProvider.QuadViewsFoveated, FrameGen = FrameGeneration.Nvidia, FrameGenFoveated = true, QuadFocusScale = 1.55 }; var on = p with { QuadKeepFocusDetail = true };
+            Require(ConfigurationWriters.QuadViews(p).Contains("stereo_output_multiplier=1\n") && !ConfigurationWriters.Ofxr(p).Contains("foveated_single_layer_scale"), "off by default");
+            Require(ConfigurationWriters.QuadViews(on).Contains("stereo_output_multiplier=1.55\n") && ConfigurationWriters.Ofxr(on).Contains("\nfoveated_single_layer_scale=155"), "the focus area's");
+            Require(ConfigurationWriters.QuadViews(on with { QuadFocusScale = .8 }).Contains("stereo_output_multiplier=1\n") && !ConfigurationWriters.Ofxr(on with { QuadFocusScale = .8 }).Contains("foveated_single_layer_scale"), "never below the headset's size");
+            Require(!ConfigurationWriters.Ofxr(on with { FrameGenFoveated = false }).Contains("foveated_single_layer_scale"), "Quad Views composes it itself");
+            Require(!JsonData.Serialize(p).Contains("KeepFocusDetail", StringComparison.OrdinalIgnoreCase) && JsonData.Deserialize<VrProfile>(JsonData.Serialize(on)) == on, "saved when on");
+        });
         Test("Invalid quality controls cannot be deployed", () =>
         {
             var invalid = new[] { new VrProfile { QuadFocusScale = double.NaN }, new VrProfile { QuadFocusScale = 2.01 }, new VrProfile { QuadSharpening = -1 },

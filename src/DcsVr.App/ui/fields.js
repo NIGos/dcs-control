@@ -247,6 +247,7 @@ function buildFields() {
   // This profile's own focus with bundled Quad Views, edited like Pimax Play's Quick sliders and converted exactly as Pimax converts them.
   const ownFocusHidden = p => p.quadViews !== 'QuadViewsFoveated' || pimaxSource(p);
   field('quadFocusScale', 'number', FOCUS_RANGES.center, quad, '%', ownFocusHidden, {prop:'quadFocusScale',get:p => whole(PIMAX.centerFromDensity(p.quadFocusScale)),set:(p,v) => p.quadFocusScale = PIMAX.densityFromCenter(v)});
+  field('quadKeepFocusDetail', 'toggle', null, p => quad(p) && effectiveFovea(p).focus > 1, '', p => p.quadViews !== 'QuadViewsFoveated');
   field('pimaxPeripheral', 'number', FOCUS_RANGES.peripheral, quad, '%', ownFocusHidden, {prop:'peripheralScale',get:p => whole(PIMAX.peripheralPercent(p.peripheralScale)),set:(p,v) => p.peripheralScale = PIMAX.peripheryFromPercent(v)});
   field('pimaxHorizontalFov', 'number', FOCUS_RANGES.fov, quad, '%', ownFocusHidden, {prop:'foveaWidth',get:p => whole(PIMAX.quickFromShare(p.foveaWidth)),set:(p,v) => p.foveaWidth = PIMAX.shareFromQuick(v)});
   field('pimaxVerticalFov', 'number', FOCUS_RANGES.fov, quad, '%', ownFocusHidden, {prop:'foveaHeight',get:p => whole(PIMAX.quickFromShare(p.foveaHeight)),set:(p,v) => p.foveaHeight = PIMAX.shareFromQuick(v)});
@@ -541,6 +542,7 @@ function buildFields() {
   because(at('dlssEdgeRepairLight'),p => on(usesDlssImprovements(p) ? 'dlssEdgeRepair' : 'dlssImprovements'));
   because(at('gaze'),p => p.quadViews === 'None' ? on('quadViews') : null);
   because(at('evenLightsCity','evenLightsStars','evenLightsSun'),p => p.desktop ? NEEDS_VR : on('quadViews'));
+  because(at('quadKeepFocusDetail'),p => !quad(p) ? qvWhy(p) : pimaxSource(p) ? ['Only with a focus resolution above 100% in Pimax Play.','foveaSource'] : [`Set ${nameOf('quadFocusScale')} above 100% first.`,'quadFocusScale']);
   because(at('quadTurbo'),p => !quad(p) ? qvWhy(p) : ['Not with frame generation.','frameGen']);
   because(at('quadSaccadeLead','quadGazeStabilize','quadLostGazeEase'),p => !quad(p) ? qvWhy(p) : eyes);
   because(at('quadSaccadeTail'),p => !quad(p) ? qvWhy(p) : p.gaze !== 'EyeTracked' ? eyes : on('quadSaccadeLead'));

@@ -2192,6 +2192,7 @@ struct SessionState {
     std::uint32_t foveated_single_layer_scale{100};
     std::uint32_t recommended_view_width{};
     std::uint32_t recommended_view_height{};
+    xrfg::FoveatedEyeSize largest_view{}; // the runtime's limit for an image, the smaller eye's
     std::unique_ptr<xrfg::D3D12FoveatedComposer> foveated_composer;
     std::atomic<bool> foveated_composer_failed{false}; // read by the frame path too
     XrSwapchain composed_swapchain{XR_NULL_HANDLE};
@@ -8698,6 +8699,10 @@ XrResult layer_create_session_impl(
                         for (const auto& view : views)
                             eyes.push_back({view.recommendedImageRectWidth, view.recommendedImageRectHeight});
                         const auto size = xrfg::foveated_shared_size(eyes);
+                        state->largest_view = {views[0].maxImageRectWidth, views[0].maxImageRectHeight};
+                        for (const auto& view : views)
+                            state->largest_view = {std::min(state->largest_view.width, view.maxImageRectWidth),
+                                std::min(state->largest_view.height, view.maxImageRectHeight)};
                         state->recommended_view_width = size.width;
                         state->recommended_view_height = size.height;
                     }
@@ -12615,8 +12620,8 @@ void note_single_layer(SessionState& session, std::uint32_t state, std::uint32_t
     const XrCompositionLayerProjectionView& focus) noexcept {
     const double scale = session.foveated_single_layer_scale / 100.0;
     if (session.recommended_view_width != 0 && session.recommended_view_height != 0) {
-        return {std::max<std::uint32_t>(16U, static_cast<std::uint32_t>(std::lround(session.recommended_view_width * scale))),
-            std::max<std::uint32_t>(16U, static_cast<std::uint32_t>(std::lround(session.recommended_view_height * scale)))};
+        return {xrfg::foveated_scaled_side(session.recommended_view_width, scale, session.largest_view.width),
+            xrfg::foveated_scaled_side(session.recommended_view_height, scale, session.largest_view.height)};
     }
     const auto span = [](float low, float high) { return std::tan(high) - std::tan(low); };
     const double px = span(periphery.fov.angleLeft, periphery.fov.angleRight);

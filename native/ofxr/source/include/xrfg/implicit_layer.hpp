@@ -387,7 +387,7 @@ struct ConfiguredNvidiaOptions {
 [[nodiscard]] bool read_foveated_single_layer(
     const std::filesystem::path& module_directory) noexcept;
 // DCS Control (0099): `[ofxr] foveated_single_layer_scale`, the composed
-// image's size in percent of the runtime's recommended view size: 25 to 100,
+// image's size in percent of the runtime's recommended view size: 25 to 200,
 // 100 when missing or out of range. Read once per session.
 [[nodiscard]] std::uint32_t read_foveated_single_layer_scale(
     const std::filesystem::path& module_directory) noexcept;
