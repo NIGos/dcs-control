@@ -207,6 +207,7 @@ inline void HmdEnd(int v) {
 struct TonePass {
   bool open = false, modeOn = false, swapped = false;
   bool armed = false, reached = false;  // R47: our draw arm took; ToneDrawPre ran for this pass
+  bool image = false;  // its draw was found to be the view's own tone map (whether or not we swapped it)
   int v = -1;
   int mode = 0;  // R83: the mode the decision was made with (logged with a miss)
 };
@@ -218,7 +219,7 @@ inline void TonePassBegin(int v) {
   g_tp.mode = g_mode.load(std::memory_order_relaxed);
   g_tp.modeOn = (g_tp.mode != 0 || (vrfx::Wanted() && FxActive())) && !g_fault.load(std::memory_order_relaxed);
   g_tp.swapped = false;
-  g_tp.armed = g_tp.reached = false;
+  g_tp.armed = g_tp.reached = g_tp.image = false;
 }
 // R47: whether the pass's draw arm took (ColorBoundary, right after TonePassBegin).
 inline void TonePassArmed(bool armed) {

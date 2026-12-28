@@ -331,6 +331,37 @@ void Test(D3D_DRIVER_TYPE drv, bool hw) {
     sy::g_ringOpen = false, sy::g_tsOps = 0, sy::g_timed = false;
     for (int f = 0; f < 2; ++f) Frame(p, dt++);
   }
+  // Night vision goggles: DCS's second tone map of each view is not ours, and no frame begins with it.
+  {
+    const int keepMode = cpass::g_mode.exchange(1);
+    Frame(p, dt++);
+    const uint32_t f0 = cpass::g_rt.frame;
+    uint64_t s0[4], swaps = 0;
+    for (int v = 0; v < 4; ++v) s0[v] = cpass::g_swaps[v];
+    const bool keepRead = p.readback;
+    p.readback = true;
+    const FrameOut plain = Frame(p, dt++);
+    p.goggles = true;
+    const FrameOut worn = Frame(p, dt++);
+    Frame(p, dt++);
+    p.goggles = false, p.readback = keepRead;
+    bool once = true, theirs = true, ours = true;
+    for (int v = 0; v < 4; ++v) {
+      once = once && cpass::g_swaps[v] - s0[v] == 3;
+      swaps += cpass::g_swaps[v] - s0[v];
+      const std::vector<uint8_t>&a = plain.F[v], &b = worn.F[v];
+      size_t magenta = 0, other = 0;
+      for (size_t i = 0; i + 4 <= b.size(); i += 4) magenta += b[i] == 255 && b[i + 1] == 0 && b[i + 2] == 255;
+      for (size_t i = 0; i + 4 <= a.size(); i += 4) other += !(a[i] == 255 && a[i + 1] == 0 && a[i + 2] == 255);
+      theirs = theirs && !b.empty() && magenta == b.size() / 4;
+      ours = ours && other > 0;
+    }
+    printf("     (goggles: %u frames counted in 3, %llu swaps)\n", cpass::g_rt.frame - f0, static_cast<unsigned long long>(swaps));
+    Check(ours && once && cpass::g_rt.frame - f0 == 3, "night vision goggles: one swap a view and one frame a frame, as without them");
+    Check(theirs, "night vision goggles: their own tone map is DCS's in all four views");
+    cpass::g_mode = keepMode;
+    Frame(p, dt++);
+  }
   // A pass between the overlay and the tone map (the night-vision position is unknown, R94): no E in that view.
   {
     p.nvgPass = true;

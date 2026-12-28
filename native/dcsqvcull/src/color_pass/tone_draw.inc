@@ -54,6 +54,7 @@ inline int ToneDrawPre(ID3D11DeviceContext* c, int v) {
     }
     return 0;
   }
+  if (g_tp.open) g_tp.image = true;
   Timestamp(c, o, v, false);
   const bool fx = fxDue && o->psFx;  // R51: the effects (with DCS's own tone map in Mode 0)
   // R95: the symbology's second evaluation in this draw (only a known view with E due this frame).

@@ -626,6 +626,7 @@ int g_cpAct = 0;
 int g_cpLearnView = -1;    // CopyToHMDPass of this view: its first draw's PS SRV 0 is the view's image
 bool g_cpLearnArmOwn = false;
 bool g_cpTpAdded = false;  // R47: the state-call toggle points were added to the arm for this ToneMappingPass
+bool g_cpToned = false;    // the open view's own tone map has run (ColorBoundary)
 uint64_t g_cpArmFail = 0;  // arms refused (another module's context hooks hold the table)
 // r2-nodlss5: this ToneMappingPass's draw arm was another feature's, held already (ArmDraws took nothing); how often.
 bool g_cpInherited = false;
