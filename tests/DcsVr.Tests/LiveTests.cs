@@ -414,6 +414,15 @@ static class LiveTests
                 WhileDcsRuns(f, () => f.Service.ApplyLive(whole with { FrameGen = FrameGeneration.Off, QuadSharpening = 0.55 }, inventory));
                 var flown = File.ReadAllLines(installedFiles[0]);
                 Require(size == "stereo_output_multiplier=1" && flown.Contains(size) && flown.Any(l => l.StartsWith("sharpen") && l.Contains("0.55")), "the running size: " + size + " / " + flown.Single(l => l.StartsWith("stereo_output_multiplier=")));
+                // The other way round, at a size that is no round number in binary, and with another size chosen in flight.
+                foreach (var change in new Func<VrProfile, VrProfile>[] { p => p with { FrameGen = FrameGeneration.Nvidia }, p => p with { HeadsetPicture = HeadsetPictureSize.Custom, HeadsetPictureScale = .8 } })
+                {
+                    var without = whole with { FrameGen = FrameGeneration.Off, QuadSharpening = 0.7 }; f.Service.SyncApplied(without, inventory);
+                    Require(File.ReadAllText(installedFiles[0]).Contains("stereo_output_multiplier=1.2\n"), "120% without frame generation");
+                    WhileDcsRuns(f, () => f.Service.ApplyLive(change(without) with { QuadSharpening = 0.55 }, inventory));
+                    flown = File.ReadAllLines(installedFiles[0]);
+                    Require(flown.Contains("stereo_output_multiplier=1.2") && flown.Any(l => l.StartsWith("sharpen") && l.Contains("0.55")), "sharpening changes in flight, the picture's size waits");
+                }
             }
             finally { PimaxFovea.SettingsPath = previous; }
         });

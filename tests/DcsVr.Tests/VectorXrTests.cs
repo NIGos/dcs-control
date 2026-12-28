@@ -98,6 +98,11 @@ static class VectorXrTests
             var copy = Path.Combine(root, "vectorxr-open/settings.json"); Directory.CreateDirectory(Path.GetDirectoryName(copy)!); File.Copy(Fixture("pivot-only.json"), copy);
             var before = File.ReadAllBytes(copy);
             using (new FileStream(copy, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite)) Require(VectorXr.ReadSettings(copy, "DCS.exe").Pivot, "read while another program has it open");
+            foreach (var part in new[] { "\"id\": \"", "\"applicationIds\": [\"" })
+            {
+                var broken = File.ReadAllText(Fixture("pivot-only.json")).Replace(part, part + "\\ud800"); var half = copy + ".half"; File.WriteAllText(half, broken);
+                Require(broken.Contains("ud800") && VectorXr.ReadSettings(half, "DCS.exe") is not null, "half a character in " + part);
+            }
             Require(File.ReadAllBytes(copy).SequenceEqual(before), "never written");
         });
 

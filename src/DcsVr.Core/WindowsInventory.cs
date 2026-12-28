@@ -109,7 +109,7 @@ public sealed class WindowsInventory
     private const string SteamVrManifestName = "steamxr_win64.json";
     /// <summary>SteamVR's OpenXR runtime manifest: in the first of <paramref name="folders"/> that holds it; null when none does.</summary>
     public static string? SteamVrManifest(IEnumerable<string?> folders) =>
-        folders.Where(f => !string.IsNullOrWhiteSpace(f) && Path.IsPathFullyQualified(f)).Select(f => Path.GetFullPath(Path.Combine(f!, SteamVrManifestName))).FirstOrDefault(File.Exists);
+        folders.Where(f => !string.IsNullOrWhiteSpace(f) && Path.IsPathFullyQualified(f)).Select(f => Path.Combine(f!, SteamVrManifestName)).FirstOrDefault(File.Exists) is { } found ? Path.GetFullPath(found) : null;
 
     /// <summary>The active OpenXR runtime manifest (HKLM ...\Khronos\OpenXR\1 ActiveRuntime); null when unset or unreadable.</summary>
     public static string? ActiveOpenXrRuntime()

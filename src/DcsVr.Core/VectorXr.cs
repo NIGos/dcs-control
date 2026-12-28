@@ -63,7 +63,7 @@ public static class VectorXr
             using var reader = new StreamReader(stream);
             return ParseSettings(reader.ReadToEnd(), path, exe);
         }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException or InvalidOperationException)
         { return VectorXrSettings.Unreadable(path, "the settings file cannot be read"); }
     }
 

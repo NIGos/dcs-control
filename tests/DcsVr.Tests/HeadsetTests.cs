@@ -180,6 +180,7 @@ static class HeadsetTests
         {
             Make("steamvr-old/drivers/gamepad/readme.txt", ""); var real = Make("steamvr-real/steamxr_win64.json", "{}");
             string old = Path.Combine(root, "steamvr-old"), here = Path.Combine(root, "steamvr-real");
+            Require(WindowsInventory.SteamVrManifest(["C:\\a\0b", @"C:\" + new string((char)120, 40000), here]) == Path.GetFullPath(real), "a broken folder in Windows is passed over");
             Require(WindowsInventory.SteamVrManifest([null, "", old, here]) == Path.GetFullPath(real), "the folder that holds the manifest");
             Require(WindowsInventory.SteamVrManifest([null, "", old]) is null, "leftovers alone are not SteamVR");
         });
