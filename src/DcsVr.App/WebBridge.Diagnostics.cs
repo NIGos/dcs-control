@@ -40,7 +40,7 @@ internal sealed partial class WebBridge
                     // The headset's rate as SteamVR has it (Pimax's own is known only while the headset runs; there the
                     // compositor's log is beside the flight).
                     if (read?.Cap is { } cap)
-                        read = read with { Cap = cap.On(read.Headset?.CompositorFps ?? (service.ReadAppliedProfile() is { } at ? HeadsetRefresh.Detect(at.Profile.Runtime)?.Hz : null)) };
+                        read = read with { Cap = cap.On(read.Headset?.CompositorFps ?? (service.ReadAppliedProfile() is { } at ? HeadsetRefresh.Detect(at.Profile)?.Hz : null)) };
                     // What each feature did, for its switch: only what the logs of this flight say (FlightFeatures).
                     return (read, read is null ? null : FlightFeatures.Read(read, Diagnostics.ReadQuadViewsLog(sources.QuadViewsLog),
                         service.ReadAppliedProfile() is { } applied ? PupilShiftStatus.Read(applied.PupilShiftFolder, false) : null,
@@ -119,7 +119,7 @@ internal sealed partial class WebBridge
         // The headset the last flight ran on, not one chosen on the page since.
         var flown = packageApplied?.Profile ?? _profile;
         var packageFocus = await Task.Run(() => Diagnostics.DiagnoseDlssFocus(packageDcs is null ? null : Path.GetDirectoryName(packageDcs)));
-        var packageRefresh = await Task.Run(() => HeadsetRefresh.Detect(flown.Runtime));
+        var packageRefresh = await Task.Run(() => HeadsetRefresh.Detect(flown));
         var packageHeadset = await Task.Run(() => HeadsetRuntime.Read(CurrentInventory.PimaxVersion, CurrentInventory.ActiveRuntime, HeadsetRefresh.PimaxRuntimeFolder, service.StateRoot, flown.Runtime, flown.OnSteamVrHeadset));
         // Which build this is (version, commit, its release record, its files checked as app-verify does) and
         // what the applied profile asks for against what the logs say ran.

@@ -29,7 +29,10 @@ public static partial class HeadsetRefresh
     private static Cached? _detectCache;
 
     /// <summary>The refresh rate of the profile's headset route, or null when it is not known now.</summary>
-    public static HeadsetRefreshFact? Detect(RuntimeKind runtime)
+    /// <remarks>PICO Connect's is not read: a SteamVR beside it has a rate of its own.</remarks>
+    public static HeadsetRefreshFact? Detect(VrProfile profile) => profile.OnPicoConnect ? null : Detect(profile.Runtime);
+
+    internal static HeadsetRefreshFact? Detect(RuntimeKind runtime)
     {
         // One answer for 3 s: a page refresh, its checks and the frame-rate summary ask several times and must agree.
         var key = runtime + "|" + PimaxRuntimeFolder + "|" + SteamVrSettings;
@@ -118,14 +121,14 @@ public static partial class HeadsetRefresh
 
     /// <summary>The rate read from the headset when the profile follows it and uses exactly that rate.</summary>
     public static HeadsetRefreshFact? ReadFor(VrProfile profile) =>
-        profile.RefreshFromHeadset && !profile.Desktop && Detect(profile.Runtime) is { } fact && fact.Hz == profile.HeadsetRefreshHz ? fact : null;
+        profile.RefreshFromHeadset && !profile.Desktop && Detect(profile) is { } fact && fact.Hz == profile.HeadsetRefreshHz ? fact : null;
 
     /// <summary>The profile with the headset's own refresh rate when it follows the headset. A rate that is not known now is
     /// marked (<see cref="VrProfile.RefreshUnknown"/>), never replaced by the profile's number or an earlier one: no frame limit
-    /// is then derived from it. Virtual Desktop's rate is the one set in the profile, and so is SteamVR's while its settings
+    /// is then derived from it. Virtual Desktop's and PICO Connect's rate is the one set in the profile, and so is SteamVR's while its settings
     /// hold none (it is a setting there, not something read while the headset runs).</summary>
     public static VrProfile Resolve(VrProfile profile) =>
         !profile.RefreshFromHeadset || profile.Desktop || profile.Runtime == RuntimeKind.VirtualDesktop ? profile
-        : Detect(profile.Runtime) is { } fact ? profile with { HeadsetRefreshHz = fact.Hz, RefreshUnknown = false }
+        : Detect(profile) is { } fact ? profile with { HeadsetRefreshHz = fact.Hz, RefreshUnknown = false }
         : profile with { RefreshUnknown = profile.Runtime == RuntimeKind.Pimax };
 }

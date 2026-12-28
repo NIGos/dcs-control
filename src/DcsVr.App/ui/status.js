@@ -169,7 +169,7 @@ function updateControls() {
     for (const el of [f.range, f.input]) { el.min = f.values[0]; el.max = f.values[1]; }
     f.range.value = profile.headsetRefreshHz; paintRange(f.range);
     $('help-headsetRefreshHz').textContent = vdRoute(profile) ? `The rate set in ${routeOf(profile).software}: ${profile.questPro ? '72, 80 or 90' : '72, 80, 90 or 120'} Hz.`
-      : !profile.refreshFromHeadset ? f.description : hz ? `Read from the headset: ${num(hz)} Hz.` : profile.runtime !== 'Pimax' ? 'SteamVR has no refresh rate set: this value is used.' : 'Not known now, so Match refresh sets no limit. It is read while the headset is on.'; }
+      : !profile.refreshFromHeadset ? f.description : hz ? `Read from the headset: ${num(hz)} Hz.` : headsetOf(profile) === 'Pico' ? 'The rate set in PICO Connect.' : profile.runtime !== 'Pimax' ? 'SteamVR has no refresh rate set: this value is used.' : 'Not known now, so Match refresh sets no limit. It is read while the headset is on.'; }
   // Stereo Cheeky clamps these ratios to 0.2 or more: say which value is written when the field holds less.
   fields.filter(f => ['foveaWidth','foveaHeight'].includes(f.path)).forEach(f => {
     const help = $('help-'+f.path), clamped = stereoCheeky(profile) && Number(profile[f.path]) < CHEEKY_MIN;
@@ -242,7 +242,8 @@ function updateControls() {
 function renderRoutes(live) {
   // Virtual Desktop does not say which Quest is connected. Meta's Link service always runs once installed: it is never "the other" headset (C# ActiveRouteState.Contradicts).
   const running = route => live === (route === 'QuestPro' ? 'VirtualDesktop' : route);
-  const now = profile.desktop ? 'Desktop' : headsetOf(profile), wrong = !profile.desktop && Boolean(live) && live !== 'MetaLink' && !running(now), button = $('routeButton');
+  // PICO Connect has a SteamVR driver too: SteamVR beside it is no other headset.
+  const now = profile.desktop ? 'Desktop' : headsetOf(profile), wrong = !profile.desktop && Boolean(live) && live !== 'MetaLink' && !(live === 'SteamVr' && now === 'Pico') && !running(now), button = $('routeButton');
   $('routeName').textContent = routeName(profile); button.classList.toggle('bad', wrong); button.classList.toggle('quiet', !wrong);
   button.title = wrong ? `Running now: ${ROUTES[live]?.software ?? live}` : ''; button.setAttribute('aria-label', `Headset: ${routeName(profile)}`+(wrong ? `. Running now: ${ROUTES[live]?.software ?? live}` : ''));
   const html = HEADSETS.map(([route,name,line,tag]) => `<button type="button" role="menuitemradio" class="mi" data-route="${route}" aria-checked="${route === now}">${route === now ? icon('check') : '<i></i>'}<span><b>${name}${tag ? ` <span class="tag">${tag}</span>` : ''}</b><small>${line}</small></span>${live && running(route) && (live !== 'VirtualDesktop' || !vdRoute(profile) || route === headsetOf(profile)) ? '<em class="good">Running</em>' : ''}</button>`).join('');

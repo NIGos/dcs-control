@@ -1,9 +1,10 @@
 using System.Globalization;
 using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
 
 namespace DcsVr.Core;
 
-public static class ConfigurationWriters
+public static partial class ConfigurationWriters
 {
     internal const string CpuOptDll = "dcs_cpu_opt.dll";
     /// <summary>[D3D] BillboardPack written for Packed distant trees: 272 = K16 + 256, the flat tree shadows packed too
@@ -158,6 +159,9 @@ public static class ConfigurationWriters
     private static string FocusAlphaLine(VrProfile p) => p.UsesFoveatedFrameGen ? "\ndcsvr_two_layers_alpha=3" : "";
     /// <summary>With foveated frame generation OFXR composes the picture, not Quad Views.</summary>
     private static string FoveatedOutputLine(VrProfile p) => Math.Round(p.QuadOutputScale * 100) != 100 ? $"\n; The composed picture in percent of the size the headset asks for.\nfoveated_single_layer_scale={Int((int)Math.Round(p.QuadOutputScale * 100))}" : "";
+    /// <summary>An OFXR file without those two lines, to compare the rest.</summary>
+    internal static string WithoutPictureSize(string ini) => FoveatedOutput().Replace(ini, "");
+    [GeneratedRegex(@"\r?\n; The composed picture in percent[^\n]*\nfoveated_single_layer_scale=\d+")] private static partial Regex FoveatedOutput();
     private static int TwoLayers(VrProfile p) => p.UsesFoveatedFrameGen ? 2 : 0;
 
     /// <summary>PupilShift.ini with the per-view DLSS presets (<see cref="VrProfile.UsesDlssViewPresets"/>: Periphery,
@@ -758,8 +762,6 @@ public static class ConfigurationWriters
         }
     });
 
-    /// <summary>The size of the picture Quad Views composes; Live mode keeps the running one (ControlService.Live).</summary>
-    internal static string QuadOutputLine(VrProfile p) => $"stereo_output_multiplier={Number(p.QuadOutputScale)}";
     internal static string HeadFocusLines(VrProfile p) => !p.SupportsHeadFocus ? "" : $"""
 
         dcsvr_head_focus={(p.UsesHeadFocus ? 1 : 0)}
@@ -773,7 +775,7 @@ public static class ConfigurationWriters
         [exe:DCS]
         peripheral_multiplier={Number(p.PeripheralScale)}
         focus_multiplier={Number(p.QuadFocusScale)}
-        {QuadOutputLine(p)}
+        stereo_output_multiplier={Number(p.QuadOutputScale)}
         sharpen_focus_view={Number(p.QuadSharpening)}
         smoothen_focus_view_edges={Number(p.QuadEdgeBlend)}
         focus_view_shape={(p.QuadRoundFocus ? 2 : 8)}

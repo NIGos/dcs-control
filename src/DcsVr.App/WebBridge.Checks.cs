@@ -18,7 +18,7 @@ internal sealed partial class WebBridge
         catch (Exception e) when (e is JsonException or InvalidDataException or KeyNotFoundException or InvalidOperationException) { return Reply(id, new { invalidated = true }); }
         // Off the UI thread: the checks read the applied record (its lock) and the dxgi.dll check hashes files.
         var draftNow = _profile; await RereadDcsSettings();
-        var (route, issues, foreignDxgi, headsetRefresh, ownQuadViews, addOnOffers, addOns) = await Task.Run(() => { var active = ActiveRoute(); return (active, Issues(active), service.ForeignDxgi(draftNow, CurrentInventory), HeadsetRefresh.Detect(draftNow.Runtime), OwnQuadViewsView(draftNow), AddOnOffers.For(draftNow, CurrentInventory, service.PerceptionLayerPresent), OtherLayers.AddOns(draftNow, CurrentInventory, service.PerceptionLayerPresent)); });
+        var (route, issues, foreignDxgi, headsetRefresh, ownQuadViews, addOnOffers, addOns) = await Task.Run(() => { var active = ActiveRoute(); return (active, Issues(active), service.ForeignDxgi(draftNow, CurrentInventory), HeadsetRefresh.Detect(draftNow), OwnQuadViewsView(draftNow), AddOnOffers.For(draftNow, CurrentInventory, service.PerceptionLayerPresent), OtherLayers.AddOns(draftNow, CurrentInventory, service.PerceptionLayerPresent)); });
         // The headset button is drawn from the same look at this PC as the checks.
         return Reply(id, new { invalidated = true, issues, activeRoute = new { route = route.Id, summary = route.Summary }, headsetPicture = HeadsetPicture.Estimate(draftNow, _eyeResolution, GpuInfo.DcsAdapter?.MemoryBytes), foreignDxgi, headsetRefresh, ownQuadViews, addOnOffers, addOns, engine = EngineView(draftNow), dcsSettings = _inventory.DcsSettings });
     }
@@ -45,7 +45,7 @@ internal sealed partial class WebBridge
         await Capture();
         var detection = await Task.Run(() => SetupDetection.Detect(_profile, CurrentInventory, new DetectionSources { SavedRuntimes = service.SavedRuntime }));
         _activeRoute = (DateTime.UtcNow, detection.Active);
-        var detectedRefresh = await Task.Run(() => HeadsetRefresh.Detect(detection.Profile.Runtime));
+        var detectedRefresh = await Task.Run(() => HeadsetRefresh.Detect(detection.Profile));
         return Reply(id, new { profile = JsonData.ProfileNode(detection.Profile), detected = detection.Detected, notes = detection.Notes, active = detection.Active.Summary,
             activeRoute = new { route = detection.Active.Id, summary = detection.Active.Summary }, headsetRefresh = detectedRefresh });
     }

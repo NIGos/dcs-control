@@ -329,7 +329,7 @@ DCS needs to have run once on this PC, because the ranking of the cores comes fr
 
 ### Flight helpers
 
-Changes at launch, undone when DCS exits. All off by default, and usable without CPU Boost.
+Changes at launch, undone when DCS exits. All off by default except **Low-memory frame generation**, and usable without CPU Boost.
 
 - **Free video memory** closes the programs in **Programs to close** when DCS starts. They get a normal close request; **Force close** ends the ones that do not close within 5 seconds, and unsaved work in them is lost. **Reopen after DCS exits** starts them again. Leave out voice chat and recording tools you use in flight.
 - **Low-memory frame generation** trades GPU time for video memory; the picture stays the same. Frame generation holds fewer copies of the picture and copies each one once more before you see it. On an RTX 5090 at 5424 × 5356 pixels per eye and 90 Hz, that is about 2 GB less for about 3% of the GPU's time. A lower resolution saves and costs less; a slower card pays more GPU time. It is on by default; if you have video memory to spare and the graphics card is at its limit, turning it off can give you a frame or two. It is for normal frame generation: the foveated kind already saves this memory. Applies at the next DCS start.

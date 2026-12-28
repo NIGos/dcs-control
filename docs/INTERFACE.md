@@ -41,7 +41,7 @@ Verification captures every page, the key capture field and the Choose and Check
 
 ## Pages
 
-The rail has twelve pages; one with several features has a tab for each. The ids in brackets are the ones `navigate()` and the captures use.
+The rail has thirteen pages; one with several features has a tab for each. The ids in brackets are the ones `navigate()` and the captures use.
 
 | Page | Tabs |
 |---|---|

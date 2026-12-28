@@ -399,6 +399,17 @@ static class LiveTests
                 Require(f.Service.SyncApplied(foveated, inventory) is { Kind: LaunchSyncKind.Applied } both && both.Message.Contains("Pimax Play changed"), "written in full");
                 Require(File.ReadAllText(LiveEntry(f, LiveSettings.QuadFile).Path).Contains("stereo_output_multiplier=1.2\n") && File.ReadAllText(LiveEntry(f, LiveSettings.FlowFile).Path).Contains("\nfoveated_single_layer_scale=120"), "both files at 120%");
                 Require(f.Service.SyncApplied(foveated, inventory).Kind == LaunchSyncKind.Unchanged, "once");
+                // Its file gone: focus and picture size stay as installed, and frame generation turned off in flight keeps the size too.
+                var installedFiles = new[] { LiveSettings.QuadFile, LiveSettings.FlowFile }.Select(n => LiveEntry(f, n).Path).ToArray(); var before = installedFiles.Select(File.ReadAllText).ToArray();
+                File.Delete(pimax);
+                Require(f.Service.SyncApplied(foveated, inventory) is { Kind: LaunchSyncKind.Unchanged } && installedFiles.Select(File.ReadAllText).SequenceEqual(before), "Pimax Play's file is gone, the picture's size stays");
+                // Frame generation over the whole picture, turned off in flight: it still runs, so the picture keeps its size, with Pimax Play's focus too.
+                File.WriteAllText(pimax, PimaxJson(0, .33, .33, .33, .33, gaze: .28));
+                var whole = foveated with { FrameGenFoveated = false, FrameGenLowMemory = false }; f.Service.SyncApplied(whole, inventory);
+                var size = File.ReadLines(installedFiles[0]).Single(l => l.StartsWith("stereo_output_multiplier="));
+                WhileDcsRuns(f, () => f.Service.ApplyLive(whole with { FrameGen = FrameGeneration.Off, QuadSharpening = 0.55 }, inventory));
+                var flown = File.ReadAllLines(installedFiles[0]);
+                Require(size == "stereo_output_multiplier=1" && flown.Contains(size) && flown.Any(l => l.StartsWith("sharpen") && l.Contains("0.55")), "the running size: " + size + " / " + flown.Single(l => l.StartsWith("stereo_output_multiplier=")));
             }
             finally { PimaxFovea.SettingsPath = previous; }
         });

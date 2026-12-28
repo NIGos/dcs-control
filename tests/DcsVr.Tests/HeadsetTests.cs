@@ -732,6 +732,8 @@ static class HeadsetTests
             Require(toSteam.OnSteamVrHeadset && toSteam == HeadsetRoute.WithSteamVrHeadsetFocus(toSteam) && toSteam.HeadsetRefreshHz == 144, "Pimax to a SteamVR headset");
             Require(toLink.OnMetaLink && toLink == HeadsetRoute.WithMetaLinkFocus(toLink) && toLink.HeadsetRefreshHz == 120, "Pimax to Link");
             var tuned = toSteam with { FoveaWidth = .6, Gaze = GazeMode.EyeTracked };
+            var pico = HeadsetRoute.WithPicoConnectFocus(pimax with { Runtime = RuntimeKind.SboysSteamVr, HeadsetRefreshHz = 72 });
+            Require(SetupDetection.Detect(pico, pc, index).Profile is { PicoConnect: true, HeadsetRefreshHz: 72 } && !toSteam.PicoConnect, "SteamVR beside PICO Connect changes nothing");
             Require(SetupDetection.Detect(tuned, pc, index).Profile is { FoveaWidth: .6, Gaze: GazeMode.EyeTracked, SteamVrHeadset: true }, "a tuned focus survives");
             Require(SetupDetection.Detect(toLink with { FoveaHeight = .8 }, pc, meta).Profile is { FoveaHeight: .8, MetaLink: true }, "also over Link");
             // With Quad Views off as well, as in the headset menu, and said only when something uses the focus.
@@ -762,6 +764,10 @@ static class HeadsetTests
                 var file = Make("openvr-steam/config/steamvr.vrsettings", "{\"steamvr\":{\"preferredRefreshRate\":120}}");
                 Make("openvr-later/openvrpaths.vrpath", JsonData.Serialize(new { config = new[] { Path.GetDirectoryName(file) } }));
                 Require(HeadsetRefresh.Detect(RuntimeKind.SboysSteamVr)?.Hz == 120, "read where SteamVR now says: " + HeadsetRefresh.SteamVrSettings);
+                // PICO Connect without SteamVR: its headset's rate is the profile's, not the one a SteamVR on this PC has set.
+                var steam = HeadsetRoute.WithSteamVrHeadsetFocus(new VrProfile { Runtime = RuntimeKind.SboysSteamVr, RefreshFromHeadset = true, HeadsetRefreshHz = 90 });
+                var pico = HeadsetRoute.WithPicoConnectFocus(steam);
+                Require(HeadsetRefresh.Resolve(steam).HeadsetRefreshHz == 120 && HeadsetRefresh.Detect(pico) is null && HeadsetRefresh.Resolve(pico) is { HeadsetRefreshHz: 90, RefreshUnknown: false }, "PICO Connect keeps its own");
             }
             finally { DetectionSources.OpenVrFolder = openVr; HeadsetRefresh.SteamVrSettings = settings; }
         });

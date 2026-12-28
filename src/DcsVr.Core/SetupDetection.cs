@@ -147,7 +147,7 @@ public static class SetupDetection
             // A running Pimax or SteamVR route is what this PC flies with: it replaces Optimizations only, whose VR settings
             // were kept in the profile and come back with it.
             var same = route == profile.Runtime && active.MetaLink == profile.OnMetaLink;
-            profile = profile with { Desktop = false, Runtime = route, SteamVrHeadset = active.SteamVrHeadset, PicoConnect = false, MetaLink = active.MetaLink,
+            profile = profile with { Desktop = false, Runtime = route, SteamVrHeadset = active.SteamVrHeadset, PicoConnect = current.OnPicoConnect && active.SteamVrHeadset, MetaLink = active.MetaLink,
                 QuestPro = profile.QuestPro && route == RuntimeKind.VirtualDesktop && !active.MetaLink, RuntimeManifestPath = same ? profile.RuntimeManifestPath : null };
             // PICO's own file, say, set by hand for its streaming software: kept (that may still be the one in use), but named.
             if (route == RuntimeKind.VirtualDesktop && !active.MetaLink && OpenXrRuntimeNames.Name(profile.RuntimeManifestPath) is { } file && !WindowsInventory.IsVirtualDesktopRuntime(profile.RuntimeManifestPath))
@@ -243,7 +243,7 @@ public static class SetupDetection
             Set("headsetRefreshHz", "Headset refresh rate", snapped.ToString("0.#", CultureInfo.InvariantCulture) + " Hz", profile.OnMetaLink ? "The nearest rate Link offers (confirm it matches the rate set in Meta Horizon Link)" : profile.QuestPro ? "The nearest Quest Pro rate (confirm it matches the rate set in Virtual Desktop)" : "Quest 3 VD route: the nearest Quest 3 rate (confirm it matches the rate set in Virtual Desktop)");
         }
 
-        if (profile.Runtime == RuntimeKind.SboysSteamVr && ReadSteamVrRefresh(sources.SteamVrSettings) is { } refresh)
+        if (profile.Runtime == RuntimeKind.SboysSteamVr && !profile.OnPicoConnect && ReadSteamVrRefresh(sources.SteamVrSettings) is { } refresh)
         {
             profile = profile with { HeadsetRefreshHz = refresh };
             Set("headsetRefreshHz", "Headset refresh rate", refresh.ToString("0.#", CultureInfo.InvariantCulture) + " Hz", "SteamVR preferred refresh rate (confirm it matches the headset)");

@@ -102,9 +102,13 @@ public sealed partial class ControlService
                 content = IniFile.Encode(IniFile.SetValues(IniFile.Decode(content), new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
                     { ["exe:DCS.dcsvr_saccade_lead_ms"] = running.QuadSaccadeLeadMs.ToString(System.Globalization.CultureInfo.InvariantCulture) }), content);
             // The picture's size too: the recommended one follows the frame generation that runs.
-            if (name == LiveSettings.QuadFile && launchDraft with { FrameGen = effectLaunch.FrameGen, FrameGenFoveated = effectLaunch.FrameGenFoveated, FrameGenLowMemory = effectLaunch.FrameGenLowMemory } is var flying
-                && flying.QuadOutputScale != launchDraft.QuadOutputScale)
-                content = IniFile.Encode(IniFile.Decode(content).Replace(ConfigurationWriters.QuadOutputLine(launchDraft), ConfigurationWriters.QuadOutputLine(flying)), content);
+            if (name == LiveSettings.QuadFile)
+            {
+                var (wantedSize, runningSize) = (OutputScale(launchDraft), OutputScale(launchDraft with { FrameGen = effectLaunch.FrameGen, FrameGenFoveated = effectLaunch.FrameGenFoveated, FrameGenLowMemory = effectLaunch.FrameGenLowMemory }));
+                if (runningSize != wantedSize)
+                    content = IniFile.Encode(IniFile.SetValues(IniFile.Decode(content), new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["exe:DCS.stereo_output_multiplier"] = runningSize.ToString(System.Globalization.CultureInfo.InvariantCulture) }), content);
+                static double OutputScale(VrProfile p) => PimaxFovea.Resolve(p).Profile.QuadOutputScale;
+            }
             // PupilShift.ini's Ipd is DCS's custom IPD, which the layer applies while DCS's own option is off. That option
             // (options.lua) changes only at the next launch: until then the layer keeps the eye distance in effect, so a
             // Pupil shift or Depth boost turned off in flight does not drop the pilot's custom IPD (the rest still applies).
