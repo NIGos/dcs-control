@@ -36,7 +36,9 @@ const tabHidden = (tab, p) => UI.tabGroups(tab).every(g => groupHidden(g, p));
 const sectionHidden = (s, p) => s.tabs.length > 0 && s.tabs.every(t => tabHidden(t, p));
 /** A feature's switch is on: its setting is neither off nor empty. */
 function groupOn(id, p) {
-  const path = UI.groups[id].feature; if (!path || !p || groupHidden(id, p)) return false;
+  if (!p || groupHidden(id, p)) return false;
+  if (id === 'night') return p.colorMode === 'Enhanced' && Boolean(p.nightVision || p.glare);
+  const path = UI.groups[id].feature; if (!path) return false;
   if (path === 'foveatedDlss') return foveatedSr(p);
   if (id === 'lights') return usesEvenLights(p);
   const v = p[path]; return Boolean(v) && v !== 'Off' && v !== 'None';

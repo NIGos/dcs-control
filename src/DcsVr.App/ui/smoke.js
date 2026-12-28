@@ -843,6 +843,9 @@ window.runWebSmoke = async function(userGuide) {
       const row = path => $('setting-'+path);
       check('Color shows only the chosen color mode\'s fine-tuning, and Night vision says what it needs',!row('colorFixSaturation').hidden && row('colorEnhancedSaturation').hidden && need('night').startsWith('Set Color mode to Enhanced first.') && $('group-night').querySelector('.group-why [data-reveal=colorMode]'));
       edit('colorMode','Enhanced'); check('With Enhanced: its own fine-tuning and no note on Night vision',row('colorFixSaturation').hidden && !row('colorEnhancedSaturation').hidden && !need('night').includes('Color mode'));
+      { const tab = $('tab-night'), before = [ui.profile.nightVision, ui.profile.glare], dot = (night,glare) => { edit('nightVision',night); edit('glare',glare); return tab.classList.contains('on'); };
+        const either = !dot(false,false) && dot(true,false) && dot(false,true); edit('colorMode','Fix'); const waits = !tab.classList.contains('on'); edit('colorMode','Enhanced');
+        check('The Night vision and glare tab is marked on with either of its two switches, only with Enhanced',either && waits); edit('nightVision',before[0]); edit('glare',before[1]); }
       edit('colorModeKey','118:6'); check('With a color mode key, still only the chosen mode\'s fine-tuning shows',row('colorFixSaturation').hidden && !row('colorEnhancedSaturation').hidden && $('colorTuneTip').hidden);
       edit('colorMode','Off'); check('With Off, no fine-tuning, and a line says how to get it',row('colorFixSaturation').hidden && row('colorEnhancedSaturation').hidden && !$('colorTuneTip').hidden);
       check('Brightness is in stops, explained in plain words',$('help-colorEnhancedExposureEv').textContent.includes('twice as bright') && !$('setting-colorEnhancedExposureEv').textContent.includes('EV'));

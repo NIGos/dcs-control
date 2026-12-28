@@ -28,6 +28,7 @@
 - No more ghost image with MSAA when **Skip unused effects** is on (GitHub #101).
 - The picture in the headset is no longer softer than a **Focus resolution** above 100% (GitHub #94). It takes a little more GPU time and memory. With normal frame generation, cards short of video memory stay at 100%: choose **Same as focus** to change that.
 - SteamVR is found when Windows still lists an old folder for it (GitHub #108).
+- The **Night vision and glare** tab shows its orange dot when one of the two is on (GitHub #109).
 
 # 0.8.2 preview
 
