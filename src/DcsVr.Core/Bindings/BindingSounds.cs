@@ -10,7 +10,7 @@ public sealed record SoundSlot(string Id, string Name, int State)
 {
     internal static IReadOnlyList<SoundSlot> OnOff { get; } = [new("on", "On", 1), new("off", "Off", 0)];
     internal static IReadOnlyList<SoundSlot> Colors { get; } = [new("off", "Off", 0), new("fix", "Fix", 1), new("enhanced", "Enhanced", 2)];
-    internal static IReadOnlyList<SoundSlot> FrameGeneration { get; } = [new("native", "Native", 0), new("auto", "Auto", 1), new("2x", "2×", 2)];
+    internal static IReadOnlyList<SoundSlot> FrameGeneration { get; } = [new("native", "Native", 0), new("auto", "Auto", 1), new("2x", "2×", 2), new("3x", "3×", 3)];
 }
 
 /// <summary>A sound that comes with DCS Control, made here: notes of a frequency (0 = silence) and a length.</summary>

@@ -20,8 +20,7 @@ enum class FgMode : std::uint32_t { none = 0, native = 1, automatic = 2, fixed2 
     return native ? FgMode::native : adaptive ? FgMode::automatic : multiplier >= 3 ? FgMode::fixed3 : FgMode::fixed2;
 }
 
-// The key's next mode: Native, then Auto, then 2x, then Native again; from a
-// fixed 3x (chosen in the app) to Native. A session that cannot change its
+// The key's next mode: Native, then Auto, then 2x, then 3x, then Native again. A session that cannot change its
 // multiplier (no two-slot ring) only pauses and resumes: Native, then
 // `running` (what it runs when not paused), then Native.
 [[nodiscard]] constexpr FgMode next_fg_mode(FgMode current, bool switchable, FgMode running) noexcept {
@@ -29,6 +28,7 @@ enum class FgMode : std::uint32_t { none = 0, native = 1, automatic = 2, fixed2 
     switch (current) {
     case FgMode::native: return FgMode::automatic;
     case FgMode::automatic: return FgMode::fixed2;
+    case FgMode::fixed2: return FgMode::fixed3;
     default: return FgMode::native;
     }
 }

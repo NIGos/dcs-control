@@ -160,7 +160,7 @@ static class BindingsTests
             var header = File.ReadAllText(Path.Combine(repository, "native/dcsqvcull/src/dcsvr_flight_keys.h"));
             foreach (Match m in Regex.Matches(header, @"= (\d+),[ \t]*// (\w+)")) require(FlightKeys.IndexOf(m.Groups[2].Value) == int.Parse(m.Groups[1].Value), m.Value);
             require(Regex.Matches(header, @"= (\d+),[ \t]*// (\w+)").Count == BridgeAction.All.Count && FlightKeys.IndexOf("nothing") == -1, "Every action has its place.");
-            foreach (var part in new[] { $"kMagic = 0x{FlightKeys.Magic:X}", $"kVersion = {FlightKeys.Version};", $"kActions = {FlightKeys.Actions};", $"kStaleMs = {FlightKeys.StaleMilliseconds};", $"sizeof(Block) == {FlightKeys.Size}", $"presses) == {FlightKeys.Presses}", $"pressedAt) == {FlightKeys.PressedAt}", $"listening) == {FlightKeys.Listening}", $"taken) == {FlightKeys.Taken}", $"state) == {FlightKeys.State}", "kOff = 0,", "kOn = 1,", "kColorFix = 1,", "kColorEnhanced = 2,", "kFgNative = 0,", "kFgAuto = 1,", "kFg2x = 2,", "DcsControl.FlightKeys.%lu" }) require(header.Contains(part), "The header differs: " + part);
+            foreach (var part in new[] { $"kMagic = 0x{FlightKeys.Magic:X}", $"kVersion = {FlightKeys.Version};", $"kActions = {FlightKeys.Actions};", $"kStaleMs = {FlightKeys.StaleMilliseconds};", $"sizeof(Block) == {FlightKeys.Size}", $"presses) == {FlightKeys.Presses}", $"pressedAt) == {FlightKeys.PressedAt}", $"listening) == {FlightKeys.Listening}", $"taken) == {FlightKeys.Taken}", $"state) == {FlightKeys.State}", "kOff = 0,", "kOn = 1,", "kColorFix = 1,", "kColorEnhanced = 2,", "kFgNative = 0,", "kFgAuto = 1,", "kFg2x = 2,", "kFg3x = 3,", "DcsControl.FlightKeys.%lu" }) require(header.Contains(part), "The header differs: " + part);
             require(FlightKeys.NameOf(42) == @"Local\DcsControl.FlightKeys.42", "Name.");
 
             var path = Path.Combine(root, "flight-keys.bin"); File.WriteAllBytes(path, new byte[FlightKeys.Size]);
@@ -276,10 +276,10 @@ static class BindingsTests
                 }
                 now += SoundFeedback.Patience; feedback.Poll(); require(!feedback.Poll(), action.Id + ": still waiting"); Switch(action.Id, 0); Played("", action.Id + ": not asked for");
             }
-            // The module refuses it; only one of the two has a sound; none has; a mode without a name here (3x).
+            // The module refuses it; only one of the two has a sound; none has; a mode without a name here.
             var engine = Binding("engineToggleKey", "on"); feedback.Before(engine); feedback.After(engine); Played("", "Refused by the module."); Switch("engineToggleKey", 0); Played("", "No sound for off.", "engineToggleKey:off");
             var silent = Binding("audioToggleKey"); feedback.Before(silent); Switch("audioToggleKey", 1); Played("", "No sounds.", "audioToggleKey:on"); feedback.After(silent);
-            var frames = Binding("frameGenModeKey", "auto"); feedback.Before(frames); Switch("frameGenModeKey", 3); Played("", "3x."); feedback.After(frames);
+            var frames = Binding("frameGenModeKey", "auto"); feedback.Before(frames); Switch("frameGenModeKey", 3); Played("", "No sound for 3x.", "frameGenModeKey:3x"); Switch("frameGenModeKey", 4); Played("", "A mode without a name."); feedback.After(frames);
             // Pressed again before the first change is there; the count of switches wraps; DCS gone.
             var dlss = Binding("neuralToggleKey", "on", "off"); module["neuralToggleKey"] = new(0xFFFF, 0); feedback.Before(dlss); feedback.After(dlss); feedback.Before(dlss); feedback.After(dlss);
             Switch("neuralToggleKey", 1); feedback.Poll(); Switch("neuralToggleKey", 0); Played("neuralToggleKey:on neuralToggleKey:off", "Two presses.");

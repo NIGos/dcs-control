@@ -354,7 +354,7 @@ window.UI = (() => {
 
     /* ---- Keys and panel ---- */
     diagnosticOverlayKey: {name:'Headset panel key', was:'Headset panel', words:'hotkey shortcut osd'},
-    frameGenModeKey: {name:'Frame generation key', was:'Frame generation', lead:'Native, Auto, 2×.', more:'Only the modes the flight allows. A flight that cannot change its multiplier has Native and its fixed one. Of two identical sticks the first one works. A new key applies at the next DCS start; Match refresh then sets the frame limit to the full refresh rate, so Native is not held at half.', words:'hotkey shortcut fps'},
+    frameGenModeKey: {name:'Frame generation key', was:'Frame generation', lead:'Native, Auto, 2×, 3×.', more:'Only the modes the flight allows. A flight that cannot change its multiplier has Native and its fixed one. Of two identical sticks the first one works. A new key applies at the next DCS start; Match refresh then sets the frame limit to the full refresh rate, so Native is not held at half.', words:'hotkey shortcut fps'},
     engineToggleKey: {name:'Engine Optimizations key', was:'Engine Optimizations', lead:'One beep for off, two for on.', words:'hotkey shortcut'},
     colorModeKey: {name:'Color mode key', was:'Color mode', lead:'Off, Fix, Enhanced. One, two or three beeps.', words:'hotkey shortcut colour'},
     neuralToggleKey: {name:'DLSS 5 key', was:'DLSS 5', words:'hotkey shortcut'},

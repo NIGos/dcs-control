@@ -22,16 +22,16 @@ int main() {
         static_assert(current_fg_mode(false, true, 2) == FgMode::automatic);
         static_assert(current_fg_mode(false, false, 2) == FgMode::fixed2);
         static_assert(current_fg_mode(false, false, 3) == FgMode::fixed3);
-        // The cycle: Native, Auto, 2x, Native; a fixed 3x goes to Native.
+        // The cycle: Native, Auto, 2x, 3x, Native.
         static_assert(next_fg_mode(FgMode::native, true, FgMode::automatic) == FgMode::automatic);
         static_assert(next_fg_mode(FgMode::automatic, true, FgMode::automatic) == FgMode::fixed2);
-        static_assert(next_fg_mode(FgMode::fixed2, true, FgMode::fixed2) == FgMode::native);
+        static_assert(next_fg_mode(FgMode::fixed2, true, FgMode::fixed2) == FgMode::fixed3);
         static_assert(next_fg_mode(FgMode::fixed3, true, FgMode::fixed3) == FgMode::native);
-        // Three presses from any mode come back to it (3x leaves the cycle).
-        for (const auto start : {FgMode::native, FgMode::automatic, FgMode::fixed2}) {
+        // Four presses from any mode come back to it.
+        for (const auto start : {FgMode::native, FgMode::automatic, FgMode::fixed2, FgMode::fixed3}) {
             FgMode mode = start;
-            for (int i = 0; i < 3; ++i) mode = next_fg_mode(mode, true, FgMode::automatic);
-            require(mode == start, "the cycle has three steps");
+            for (int i = 0; i < 4; ++i) mode = next_fg_mode(mode, true, FgMode::automatic);
+            require(mode == start, "the cycle has four steps");
         }
         // A session that holds its multiplier only pauses and resumes.
         static_assert(next_fg_mode(FgMode::fixed2, false, FgMode::fixed2) == FgMode::native);

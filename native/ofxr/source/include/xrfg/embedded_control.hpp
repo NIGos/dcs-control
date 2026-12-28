@@ -184,7 +184,7 @@ struct LiveFrameMultiplierIni {
 // Snapshot::native as an atomic (the frame thread's quarter-second poll).
 [[nodiscard]] bool native_requested() noexcept;
 // The frame generation key pressed: Native pauses generation (a revision);
-// Auto or 2x (or 3x) resume it (a revision when it was paused) and override
+// Auto, 2x or 3x resume it (a revision when it was paused) and override
 // triple_frame_gen / adaptive_frame_gen for the multiplier poll
 // (key_multiplier_override) until DCS Control writes one of the three keys
 // (native_frame_gen, triple_frame_gen, adaptive_frame_gen) again: the app's

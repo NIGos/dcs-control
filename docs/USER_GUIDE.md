@@ -572,7 +572,7 @@ Launch DCS sets DCS's **Speaker layout** to **Stereo** while it is on. Don't use
 | Key (default) | What it does |
 | --- | --- |
 | **Alt+Shift+F12** | Headset panel on or off |
-| *(none)* | Frame generation: Native, Auto, 2× in turn |
+| *(none)* | Frame generation: Native, Auto, 2×, 3× in turn |
 | **Alt+Shift+F11** | Engine Optimizations: one beep for off, two for on |
 | **Ctrl+Shift+F12** | DLSS 5 |
 | **Ctrl+Shift+F10** | Pupil shift: a low beep for off, a high one for on |
@@ -593,7 +593,7 @@ Launch DCS sets DCS's **Speaker layout** to **Stereo** while it is on. Don't use
 
 **Sound** gives the combination a sound, none by default. Choose one from the list, or **Browse** for a WAV file of your own: DCS Control keeps a copy. **Test** plays it.
 
-- Each key has one for **On** and one for **Off**; Color mode has one for Off, Fix and Enhanced, and Frame generation one for Native, Auto and 2×. It plays only when that part confirms the change inside DCS, so it always tells the real state.
+- Each key has one for **On** and one for **Off**; Color mode has one for Off, Fix and Enhanced, and Frame generation one for Native, Auto, 2× and 3×. It plays only when that part confirms the change inside DCS, so it always tells the real state.
 
 Sounds play on Windows' default sound device and belong to this PC, as the combinations do. The beeps the features have of their own stay: **Key beeps** turns off those of Engine Optimizations and Color mode.
 
