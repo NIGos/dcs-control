@@ -5,6 +5,7 @@
 - **PICO Connect** in the headset menu: Quad Views, frame generation and DLSS 5 for a Pico without SteamVR. **Experimental** (GitHub #80).
 - **VR add-ons** has its own page. When VectorXR turns your view in DCS, Home offers to keep that.
 - Home tells you when OpenXR Toolkit or Process Lasso gets in the way of Quad Views or CPU Boost.
+- Home suggests **Foveated frame generation** when your graphics card was at its limit in the last flight.
 - **Picture for the headset** under Quad Views balances sharpness and video memory, and shows how much it needs.
 - **DLSS 5** shows the name of the file you still need, with **Copy**, and what to look for with your graphics card.
 

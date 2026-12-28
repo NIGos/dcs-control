@@ -7,7 +7,7 @@ function loadFlight(delay = 0) {
   flightTimer = setTimeout(async () => {
     const mine = ++flightSequence;
     try { const result = await request('lastFlight'); if (mine !== flightSequence) return;
-      flight = result; renderFlight(); renderFeatures();
+      flight = result; renderFlight(); renderFeatures(); renderAddOnOffers();
       // The CPU Boost helper puts things back 30 s after DCS closed: read once more then.
       const f = result.flight; if (!result.running && f?.boost?.state === 'active' && flightReread !== f.start) { flightReread = f.start; loadFlight(35000); } } catch { }
   }, delay);

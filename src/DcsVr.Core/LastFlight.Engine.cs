@@ -70,10 +70,10 @@ public static partial class LastFlight
     /// (72 Hz / 2)"; only the lines after the last loader start count (one DCS session). Null without reports.</summary>
     public static FrameCap? ParseFrameCap(IEnumerable<string> lines)
     {
-        int reports = 0, capped = 0; double? fps = null, hz = null; int? divider = null;
+        int reports = 0, capped = 0, gpu = 0; double? fps = null, hz = null; int? divider = null;
         foreach (var line in lines)
         {
-            if (line.Contains("loader started", StringComparison.Ordinal)) { reports = 0; capped = 0; fps = null; hz = null; divider = null; continue; }
+            if (line.Contains("loader started", StringComparison.Ordinal)) { reports = 0; capped = 0; gpu = 0; fps = null; hz = null; divider = null; continue; }
             if (GovernorCapRegex().Match(line) is { Success: true } g)
             {
                 if (Number(Dot(g.Groups[1].Value)) is { } held && Number(Dot(g.Groups[2].Value)) is { } headset) { fps = held; hz = headset; divider = Divide(g.Groups[3].Value); }
@@ -82,11 +82,12 @@ public static partial class LastFlight
             var m = PerfRegex().Match(line);
             if (!m.Success) continue;
             reports++;
+            if (m.Groups[1].Value.Equals("GPU", StringComparison.OrdinalIgnoreCase)) gpu++;
             if (!m.Groups[1].Value.Equals("capped", StringComparison.OrdinalIgnoreCase)) continue;
             capped++;
             if (Number(Dot(m.Groups[2].Value)) is { } rate && Number(Dot(m.Groups[3].Value)) is { } refresh) { fps = rate; hz = refresh; divider = Divide(m.Groups[4].Value); }
         }
-        return reports == 0 ? null : new(fps, hz, capped, reports, divider);
+        return reports == 0 ? null : new(fps, hz, capped, reports, divider, gpu);
         // Payloads before R62 wrote numbers in the user's locale ("36,0" in comma-decimal regions).
         static string Dot(string text) => text.Replace(',', '.');
         static int? Divide(string text) => int.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out var n) && n is >= 1 and <= 8 ? n : null;
