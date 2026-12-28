@@ -124,6 +124,8 @@ public sealed record KeyBinding(string Action, IReadOnlyList<BindingInput> Input
 public sealed record BindingsFile(int SchemaVersion, IReadOnlyList<KeyBinding> Bindings)
 {
     public const int CurrentSchema = 1;
+    /// <summary>The sounds of the actions without a combination now, by action: another key keeps them. Null without any.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public IReadOnlyDictionary<string, IReadOnlyDictionary<string, string>>? KeptSounds { get; init; }
     /// <summary>The folder of the combinations and the reader's log, in DCS Control's state folder.</summary>
     public static string FolderIn(string stateRoot) => System.IO.Path.Combine(stateRoot, "bindings");
     public static string PathIn(string stateRoot) => System.IO.Path.Combine(FolderIn(stateRoot), "bindings.json");
@@ -164,6 +166,8 @@ public sealed record BindingsFile(int SchemaVersion, IReadOnlyList<KeyBinding> B
             if (binding?.Inputs is null || binding.Inputs.Any(i => i is null) || BridgeAction.Find(binding.Action ?? "") is null) throw new InvalidDataException($"{Path.GetFileName(path)} holds an unknown action.");
             if ((KeyBinding.Problem(binding.Inputs) ?? KeyBinding.SoundProblem(binding.Action!, binding.Sounds)) is { } problem) throw new InvalidDataException($"{Path.GetFileName(path)}, {binding.Action}: {problem}");
         }
+        foreach (var (action, sounds) in file.KeptSounds ?? new Dictionary<string, IReadOnlyDictionary<string, string>>())
+            if (sounds is null || KeyBinding.SoundProblem(action, sounds) is not null) throw new InvalidDataException($"{Path.GetFileName(path)} holds an unknown sound.");
         return file;
     }
 
@@ -174,10 +178,13 @@ public sealed record BindingsFile(int SchemaVersion, IReadOnlyList<KeyBinding> B
     public IReadOnlyList<KeyBinding> ActiveIn(VrProfile profile) => [.. Bindings.Where(b =>
         BridgeAction.Find(b.Action) is { } action && NeuralHotkeys.TryParse(action.Key(profile), out var key) && key == b.Bridge)];
 
-    /// <summary>These combinations with the one of <paramref name="action"/> replaced, or removed when null.</summary>
+    /// <summary>These combinations with the one of <paramref name="action"/> replaced, or removed when null. Removed without a
+    /// word about its sounds (null), they are kept for the next one; with none (empty) they are forgotten.</summary>
     public BindingsFile With(string action, IReadOnlyList<BindingInput>? inputs, IReadOnlyDictionary<string, string>? sounds = null)
     {
         var others = Bindings.Where(b => b.Action != action);
-        return this with { Bindings = [.. inputs is null ? others : others.Append(new KeyBinding(action, inputs, sounds is { Count: > 0 } ? sounds : null))] };
+        var kept = (KeptSounds ?? new Dictionary<string, IReadOnlyDictionary<string, string>>()).Where(k => k.Key != action).ToDictionary();
+        if (inputs is null && sounds is null && (Bindings.FirstOrDefault(b => b.Action == action)?.Sounds ?? KeptSounds?.GetValueOrDefault(action)) is { Count: > 0 } had) kept[action] = had;
+        return this with { Bindings = [.. inputs is null ? others : others.Append(new KeyBinding(action, inputs, sounds is { Count: > 0 } ? sounds : null))], KeptSounds = kept.Count > 0 ? kept : null };
     }
 }

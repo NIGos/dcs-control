@@ -84,10 +84,12 @@ function wireDefaultKey(f) {
   $('default-'+f.path).addEventListener('click',() => {
     if (busy || f.input.disabled) return;
     const taken = keyTaken(f.path, info.fallback);
-    if (taken) { showHotkey(f,`${keyLabel(parseKey(info.fallback))} is already the ${HOTKEYS[taken].name} key.`,'error'); return; }
+    if (taken) { showHotkey(f,takenText(keyLabel(parseKey(info.fallback)), taken),'error'); return; }
     f.input.value = info.fallback; f.input.dispatchEvent(new Event('change',{bubbles:true})); showHotkey(f);
   });
 }
+/** Who has the key or combination, and what to do about it. */
+const takenText = (keys, by) => `${keys} is already used by the ${HOTKEYS[by].name} key. Change or remove it there first.`;
 /** The other in-flight key in use that is this key already. */
 const keyTaken = (path, value) => HOTKEYS[path].others.find(o => HOTKEYS[o].used(profile) && sameKey(profile[o] ?? HOTKEYS[o].fallback, value));
 // <uses-rules>

@@ -736,7 +736,7 @@ window.runWebSmoke = async function(userGuide) {
       { const said = await bind('neuralToggleKey',75,0); check('A letter without a modifier is refused',said.includes('needs Ctrl') && ui.profile.neuralToggleKey === before,said); }
       { const said = await bind('neuralToggleKey',115,2); check('A Windows combination is refused',said.includes('used by Windows') && ui.profile.neuralToggleKey === before,said); }
       { const said = await bind('neuralToggleKey',75,3); check('Ctrl+Alt+K is saved as virtual-key:modifiers, with no combination',said === '' && ui.profile.neuralToggleKey === '75:3' && nrKey.textContent === 'Ctrl+Alt+K' && note('neuralToggleKey').textContent === 'Works while DCS is in front.',said); }
-      { const said = await bind('diagnosticOverlayKey',75,3); check('The other in-flight key cannot take the same combination',said.includes('already the DLSS 5 key') && ui.profile.diagnosticOverlayKey !== '75:3',said); }
+      { const said = await bind('diagnosticOverlayKey',75,3); check('The other in-flight key cannot take the same combination',said.includes('Ctrl+Alt+K is already used by the DLSS 5 key') && ui.profile.diagnosticOverlayKey !== '75:3',said); }
       { const said = await bind('neuralToggleKey',120,3); check('Ctrl+Alt with F9 stays reserved',said.includes('reserved by Engine Optimizations') && ui.profile.neuralToggleKey === '75:3',said); }
       { const panelKey = ui.profile.diagnosticOverlayKey; await bind('neuralToggleKey',75,7); await bind('diagnosticOverlayKey',75,6);
         const notes = ['neuralToggleKey','diagnosticOverlayKey'].map(note), said = notes.map(n => n.textContent).join(' ');
@@ -791,13 +791,20 @@ window.runWebSmoke = async function(userGuide) {
       check('A combination lights up its key while it is held, never half of it, and goes dark when let go',!early && shines && !key.classList.contains('pressed'));
       $('combo-neuralToggleKey').click(); await until(() => combo.devices.length === 2);
       $('comboClear').click(); for (const [device,input] of [[stick,'b30'],['keyboard','k17'],[stick,'b36']]) { $('comboDevice').value = device; $('comboDevice').dispatchEvent(new Event('change')); $('comboInput').value = input; $('comboAddListed').click(); }
-      $('comboSave').click(); check('A combination already in use is refused, whatever its order',dialog.open && say().includes('already the ') && ui.profile.neuralToggleKey === wasF20);
+      const atOnce = say(); $('comboSave').click(); check('A combination already in use is refused, whatever its order, and says at once which key has it',dialog.open && atOnce === say() && say().endsWith(' is already used by the Engine Optimizations key. Change or remove it there first.') && ui.profile.neuralToggleKey === wasF20);
       $('comboCancel').click(); check('Cancel changes nothing',!dialog.open && ui.profile.neuralToggleKey === wasF20);
       $('combo-engineToggleKey').click(); await until(() => combo.devices.length === 2);
       check('Opened again it holds the combination with its sounds and offers to remove it',combo.inputs.length === 3 && combo.sounds.on === 'rising' && combo.sounds.off === 'file:My sound.wav' && !$('comboRemove').hidden);
       $('comboRemove').click(); await until(() => !dialog.open);
       check('Remove brings back the default key',!dialog.open && ui.profile.engineToggleKey !== '129:1' && !key.textContent.includes('Button'));
       check('Without a sound a key alone is no combination: the profile holds the key',ui.profile.engineToggleKey === '122:6');
+      $('combo-engineToggleKey').click(); await until(() => combo.devices.length === 2); const alone = !combo.sounds.on; $('comboClear').click(); $('comboDevice').value = stick; $('comboDevice').dispatchEvent(new Event('change')); $('comboInput').value = 'b12'; $('comboAddListed').click();
+      const back = combo.sounds.on === 'rising' && combo.sounds.off === 'file:My sound.wav'; $('comboSave').click(); await until(() => !dialog.open);
+      check('Another combination has the sounds of the one removed; a key alone shows none',alone && back && key.textContent === 'Button 13');
+      $('default-engineToggleKey').click(); $('combo-engineToggleKey').click(); await until(() => combo.devices.length === 2); $('comboClear').click(); $('comboDevice').value = stick; $('comboDevice').dispatchEvent(new Event('change')); $('comboInput').value = 'b14'; $('comboAddListed').click();
+      const afterDefault = combo.sounds.on === 'rising'; $('comboSounds').querySelectorAll('select').forEach(s => { s.value = ''; }); ['on','off'].forEach(id => { const s = $('comboSounds').querySelector(`[data-sound="${id}"]`); s.value = ''; s.dispatchEvent(new Event('change',{bubbles:true})); });
+      $('comboSave').click(); await until(() => !dialog.open); $('combo-engineToggleKey').click(); await until(() => combo.devices.length === 2);
+      check('They are back after Default too, and No sound stays so',afterDefault && combo.inputs[0].button === 14 && !Object.keys(combo.sounds).length); $('comboRemove').click(); await until(() => !dialog.open);
       const panelOff = $('combo-diagnosticOverlayKey').disabled; $('combo-diagnosticOverlayKey').disabled = false; $('combo-diagnosticOverlayKey').click(); await until(() => combo.devices.length === 2); check('The headset panel key has a sound for On and one for Off, as the others',[...$('comboSounds').querySelectorAll('select')].map(s => s.dataset.sound).join() === 'on,off' && $('comboSoundNote').textContent.includes('confirms')); $('comboCancel').click(); $('combo-diagnosticOverlayKey').disabled = panelOff;
       edit('engineToggleKey','129:0'); check('A bridge key without a combination on this PC says so',key.textContent === 'F18' && $('keynote-engineToggleKey').textContent.includes('No combination on this PC'));
       ui.profile.engineToggleKey = before; ui.profile.engineOptimizations = wasOn; ui.invalidate(); ui.showProfile(); }
@@ -833,7 +840,7 @@ window.runWebSmoke = async function(userGuide) {
     { const was = {pupilShift:ui.profile.pupilShift, quadViews:ui.profile.quadViews, gaze:ui.profile.gaze, engine:ui.profile.engineOptimizations}; edit('engineOptimizations',true);
       edit('pupilShift',true); edit('quadViews','PimaxNative'); edit('gaze','EyeTracked'); ui.navigate('pupil'); const k = $('input-pupilShiftToggleKey');
       check('Pupil shift has its own tab, with its key (Ctrl+Shift+F10)',page === 'pupil' && !need('pupil') && ui.fields.find(f => f.path === 'pupilShiftToggleKey').type === 'hotkey' && ui.profile.pupilShiftToggleKey === '121:5' && k.textContent === 'Ctrl+Shift+F10');
-      { const on = ui.profile.engineOptimizations; edit('engineOptimizations',true); const said = await bind('pupilShiftToggleKey',122,6); check('The pupil shift switch refuses a key another switch uses',said.includes('already the') && ui.profile.pupilShiftToggleKey === '121:5',said); edit('engineOptimizations',on); }
+      { const on = ui.profile.engineOptimizations; edit('engineOptimizations',true); const said = await bind('pupilShiftToggleKey',122,6); check('The pupil shift switch refuses a key another switch uses',said.includes('already used by the ') && ui.profile.pupilShiftToggleKey === '121:5',said); edit('engineOptimizations',on); }
       edit('gaze','Fixed'); ui.navigate('pupil'); check('A fixed focus on the Pimax runtime needs nothing: the layer reads the OpenXR eye gaze',!need('pupil'));
       const route = ui.profile.runtime; document.querySelector('#routeMenu [data-route="SboysSteamVr"]').click(); edit('gaze','Fixed'); ui.navigate('pupil');
       check('A fixed focus on the Sboys route needs nothing either: the layer reads the OpenXR eye gaze (0.7.4)',!need('pupil'));
@@ -867,7 +874,7 @@ window.runWebSmoke = async function(userGuide) {
       const k = $('input-depthBoostToggleKey');
       check('Depth boost has its own tab, with its switch as a capture field (Alt+Shift+F10)',$('group-depthboost').closest('#panel-depthboost') && $('setting-depthBoostMinAglM').textContent.includes('Off near the ground')
         && ui.fields.find(f => f.path === 'depthBoostToggleKey').type === 'hotkey' && ui.profile.depthBoostToggleKey === '121:6' && k.textContent === 'Alt+Shift+F10' && !$('input-depthBoostRealisticMax').disabled && $('input-depthBoostMax').disabled);
-      { const said = await bind('depthBoostToggleKey',121,5); check('The Depth boost switch refuses the pupil shift switch',said.includes('already the Pupil shift key') && ui.profile.depthBoostToggleKey === '121:6',said); }
+      { const said = await bind('depthBoostToggleKey',121,5); check('The Depth boost switch refuses the pupil shift switch',said.includes('already used by the Pupil shift key') && ui.profile.depthBoostToggleKey === '121:6',said); }
       check('No transition choice or transition key: the dual camera only moves the depth smoothly',!$('input-depthBoostTransition') && !$('input-depthBoostTransitionKey') && !$('input-ownAircraftTrueDepth').disabled && ui.profile.ownAircraftTrueDepth === true);
       check('Realistic by default: its strength and distances, not Enhanced\'s strength',!$('input-depthBoostRealisticMax').disabled && !$('input-depthBoostFarStartM').disabled && $('input-depthBoostMax').disabled);
       edit('depthBoostRealisticMax','1.6'); check('A Realistic strength beyond ×1.5 is refused',$('setting-depthBoostRealisticMax').classList.contains('invalid')); edit('depthBoostRealisticMax','1.25');

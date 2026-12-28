@@ -7,8 +7,9 @@ const BRIDGE_KEYS = {diagnosticOverlayKey:127, frameGenModeKey:128, engineToggle
 const COMBO_MODIFIERS = {17:'Ctrl', 18:'Alt', 16:'Shift'}, COMBO_MAX = 4;
 /** [{key: the setting's path, code: its bridge key, inputs}] as saved on this PC. */
 let combinations = [];
-/** What a combination can sound like: the tones that come with the app, this PC's own WAV files, and the moments of each key. */
-let comboSounds = {tones:[], files:[], slots:{}};
+/** What a combination can sound like: the tones that come with the app, this PC's own WAV files, and the moments of each key.
+ *  kept: the sounds of the keys without a combination now, for their next one. */
+let comboSounds = {tones:[], files:[], slots:{}, kept:{}};
 const isBridge = value => { const k = parseKey(value); return Boolean(k && k[0] >= 127 && k[0] <= 135); };
 /** The combination a key value stands for, or null: an ordinary key, or none is set on this PC. */
 const combinationFor = (value, list = combinations) => isBridge(value) ? list.find(c => sameKey(c.code, value)) ?? null : null;
@@ -41,21 +42,21 @@ function combinationNote(path, value) {
   return parseKey(value)?.[0] === BRIDGE_KEYS[path] ? 'No combination on this PC for this key.' : '';
 }
 function takeCombinations(reply) {
-  combinations = reply.bindings; comboSounds = {tones:reply.tones ?? [], files:reply.soundFiles ?? [], slots:reply.slots ?? {}};
+  combinations = reply.bindings; comboSounds = {tones:reply.tones ?? [], files:reply.soundFiles ?? [], slots:reply.slots ?? {}, kept:reply.keptSounds ?? {}};
   fields.filter(f => f.type === 'hotkey').forEach(f => showHotkey(f));
 }
 /** Undo, Put back: these are the combinations again, here at once and then in their file. */
 function setCombinations(list) {
   if (!changedCombinations(combinations, list).length) return;
   combinations = clone(list);
-  request('bindings',{step:'replace', bindings:list.map(({key, inputs, sounds}) => ({key, inputs, sounds}))}).catch(e => { showError(e); loadCombinations(); });
+  request('bindings',{step:'replace', bindings:list.map(({key, inputs, sounds}) => ({key, inputs, sounds}))}).then(reply => { comboSounds.kept = reply.keptSounds ?? {}; }).catch(e => { showError(e); loadCombinations(); });
 }
 async function loadCombinations() { try { takeCombinations(await request('bindings',{step:'list'})); if (shownProfile) shownProfile.combinations = clone(combinations); if (profile) updateControls(); } catch(e) { showError(e); } }
 
 (function() {
   const el = id => document.getElementById(id), dialog = el('comboDialog');
   // mode: null, 'record' (all held together), 'last' (what goes down last) or 'show' (nothing is taken). session: a reply for a dialog closed since is dropped.
-  let shown = null, sounds = {}, field = null, inputs = [], devices = [], mode = null, session = 0, timer = null, saving = false;
+  let shown = null, sounds = {}, field = null, inputs = [], devices = [], mode = null, session = 0, timer = null, saving = false, recalled = false;
   const recording = () => mode === 'record' || mode === 'last';
   const same = (a, b) => a.joy || b.joy ? a.joy === b.joy : a.key != null || b.key != null ? a.key === b.key : a.deviceGuid === b.deviceGuid && a.button === b.button && a.hat === b.hat && a.direction === b.direction;
   const status = (text, kind = '') => { el('comboStatus').textContent = text; el('comboStatus').className = 'combo-status '+kind; };
@@ -128,7 +129,7 @@ async function loadCombinations() { try { takeCombinations(await request('bindin
     if (inputs.some(x => same(x, i))) { status(inputName(i)+' is already in the combination.','error'); return; }
     if (inputs.some(x => x.joy)) { status('Take the joystick button out first, and press it again here.','error'); return; }
     if (inputs.length >= COMBO_MAX) { status('A combination has at most four.','error'); return; }
-    inputs.push(i); status('Added '+inputName(i)+'.');
+    inputs.push(i); done('Added '+inputName(i)+'.');
   }
   function take(view) {
     if (JSON.stringify(view.devices) !== JSON.stringify(devices)) { devices = view.devices; renderDevices(); if (devices.length && el('comboStatus').textContent === 'No joystick found.') status(''); render(); }
@@ -140,7 +141,7 @@ async function loadCombinations() { try { takeCombinations(await request('bindin
       shown = view.inputs; if (shown.length) choose(shown.at(-1)); render(); return;
     }
     const was = mode; mode = null;
-    if (view.state === 'done') { inputs = view.inputs; choose(inputs.at(-1)); status('Recorded.'); }
+    if (view.state === 'done') { inputs = view.inputs; choose(inputs.at(-1)); done('Recorded.'); }
     else if (was === 'show') status(''); else status(view.state === 'cancelled' ? 'Cancelled.' : 'Nothing was pressed.');
     render();
   }
@@ -160,11 +161,15 @@ async function loadCombinations() { try { takeCombinations(await request('bindin
     } catch(e) { status(e.message,'error'); }
     render(); poll();
   }
+  /** The sounds belong to the function, not to its buttons: another combination, or a while without one, keeps them. */
+  const savedSounds = () => combinations.find(c => c.key === field.path)?.sounds ?? comboSounds.kept[field.path] ?? {};
+  /** A key alone has no sound, and none is shown for it. Once something else is chosen in its place, the earlier ones are back. */
+  function recall() { if (recalled) return; recalled = true; if (!Object.keys(sounds).length) { sounds = {...savedSounds()}; renderSounds(); } }
   async function open(f) {
     session++; field = f; mode = null; shown = null; saving = false; devices = [];
     // Off keeps what was set in the file of the combinations, a key alone too; without any, the key it has out of the box.
     const value = f.input.value || HOTKEYS[f.path].fallback, on = keyBound(value), kept = combinationFor(value) ?? (on ? null : combinations.find(c => c.key === f.path));
-    inputs = kept ? clone(kept.inputs) : keyInputs(on ? value : HOTKEYS[f.path].fallback); sounds = {...(kept?.sounds ?? {})}; renderSounds();
+    inputs = kept ? clone(kept.inputs) : keyInputs(on ? value : HOTKEYS[f.path].fallback); sounds = {...(kept?.sounds ?? {})}; recalled = Boolean(kept); renderSounds();
     // Nothing yet: opened to be assigned.
     el('comboOn').checked = on || !inputs.length;
     el('comboTitle').textContent = f.title; status('Looking for joysticks…'); renderDevices(); render(); dialog.showModal(); el('comboRecord').focus();
@@ -176,10 +181,10 @@ async function loadCombinations() { try { takeCombinations(await request('bindin
   dialog.addEventListener('close',() => { session++; clearTimeout(timer); mode = null; request('bindings',{step:'close'}).catch(() => {}); });
   /** The profile's key, as if it had been recorded in its field. */
   function setKey(value) { if (sameKey(field.input.value, value) || field.input.value === value) { showHotkey(field); updateControls(); return; } field.input.value = value; field.input.dispatchEvent(new Event('change',{bubbles:true})); showHotkey(field); }
-  async function send(next, value) {
+  async function send(next, value, keep = false) {
     saving = true; render();
     try {
-      if (next !== undefined) takeCombinations(await request('bindings',{step:'save', key:field.path, inputs:next, sounds:next ? sounds : null}));
+      if (next !== undefined) takeCombinations(await request('bindings',{step:'save', key:field.path, inputs:next, sounds:keep ? null : sounds}));
       setKey(value ?? combinations.find(c => c.key === field.path).code); close();
       rememberEdit(); updateControls(); say(matchesApplied() ? 'Saved.' : 'Saved. Launch DCS applies the changes.');
     }
@@ -195,6 +200,15 @@ async function loadCombinations() { try { takeCombinations(await request('bindin
     if (parseJoy(value)) return [{joy:value}];
     const k = parseKey(value); return !k?.[0] ? [] : [...[[1,17],[2,18],[4,16]].filter(([bit]) => k[1] & bit).map(([,key]) => ({key})), {key:k[0]}];
   }
+  /** Which other in-flight key has the keys chosen, as a sentence, or null. */
+  function taken() {
+    const joy = inputs.find(i => i.joy), plain = plainKey(), value = joy ? joy.joy : plain ? keyCode(plain) : null;
+    // Only the keys in use count: a preset may leave a combination of this PC aside.
+    const by = value && keyTaken(field.path, value) || Object.keys(BRIDGE_KEYS).find(p => p !== field.path && HOTKEYS[p].used(profile) && (c => c && c.inputs.length === inputs.length && c.inputs.every(i => inputs.some(x => same(x, i))))(combinationFor(profile[p])));
+    return by ? takenText(joy ? inputName(joy) : plain ? keyLabel(plain) : shortCombination(inputs), by) : null;
+  }
+  /** Said at once, not only at Save. */
+  const done = text => { recall(); const by = taken(); status(by ?? text, by ? 'error' : ''); };
   /** Why the keys chosen cannot be assigned, or null. */
   function problem() {
     const plain = plainKey(), joy = inputs.find(i => i.joy);
@@ -204,20 +218,19 @@ async function loadCombinations() { try { takeCombinations(await request('bindin
       if (engineReserved(plain)) return `${keyLabel(plain)} is reserved by Engine Optimizations.`;
       if (combinationFor(keyCode(plain))) return `${keyLabel(plain)} is what a combination of this PC presses. Choose another key.`;
     }
-    const value = joy ? joy.joy : plain ? keyCode(plain) : null, taken = value && keyTaken(field.path, value);
-    if (taken) return `${joy ? inputName(joy) : keyLabel(plain)} is already the ${HOTKEYS[taken].name} key.`;
-    // Only the keys in use count: a preset may leave a combination of this PC aside.
-    const twin = Object.keys(BRIDGE_KEYS).find(p => p !== field.path && HOTKEYS[p].used(profile) && (c => c && c.inputs.length === inputs.length && c.inputs.every(i => inputs.some(x => same(x, i))))(combinationFor(profile[p])));
-    return twin ? `This is already the ${HOTKEYS[twin].name} combination.` : null;
+    return taken();
   }
   el('comboSave').addEventListener('click',() => {
     const joy = inputs.find(i => i.joy), plain = plainKey();
     if (!el('comboOn').checked) { send(inputs.length && !joy && !problem() ? inputs : undefined, 'Off'); return; }
     const wrong = problem(); if (wrong) { status(wrong,'error'); return; }
-    if (joy) send(undefined, joy.joy); else if (plain && !Object.keys(sounds).length) send(undefined, keyCode(plain)); else send(inputs);
+    const silent = !Object.keys(sounds).length;
+    // The earlier sounds were taken out here: they do not come back.
+    const forget = recalled && silent && Object.keys(savedSounds()).length ? combinations.find(c => c.key === field.path)?.inputs ?? null : undefined;
+    if (joy) send(forget, joy.joy); else if (plain && silent) send(forget, keyCode(plain)); else send(inputs);
   });
   el('comboOn').addEventListener('change',() => { if (mode) start(mode); status(''); render(); });
-  el('comboRemove').addEventListener('click',() => send(null, HOTKEYS[field.path].fallback));
+  el('comboRemove').addEventListener('click',() => send(null, HOTKEYS[field.path].fallback, true));
   el('comboCancel').addEventListener('click',close);
   el('comboRecord').addEventListener('click',() => start('record')); el('comboLast').addEventListener('click',() => start('last')); el('comboShow').addEventListener('click',() => start('show'));
   el('comboSounds').addEventListener('change',e => { const slot = e.target.dataset.sound; if (!slot) return; if (e.target.value) sounds[slot] = e.target.value; else delete sounds[slot]; renderSounds(); el('comboSounds').querySelector(`[data-sound="${slot}"]`).focus(); });

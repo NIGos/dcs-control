@@ -99,9 +99,11 @@ internal sealed partial class WebBridge
                 }
                 DcsVr.Core.Bindings.BindingsFile.Change(service.StateRoot, file.With(action, inputs, sounds));
                 break;
-            // Undo, Put back: the whole list as it was.
+            // Undo, Put back: the whole list as it was. A key that loses its combination this way keeps its sounds too.
             case "replace":
                 var restored = DcsVr.Core.Bindings.BindingsFile.Empty;
+                try { restored = DcsVr.Core.Bindings.BindingsFile.Load(path); } catch (InvalidDataException) { }
+                foreach (var binding in restored.Bindings) restored = restored.With(binding.Action, null);
                 foreach (var sent in JsonData.Deserialize<SentCombination[]>(data.GetProperty("bindings").GetRawText()))
                 {
                     if (DcsVr.Core.Bindings.BridgeAction.Find(sent.Key) is null) throw new InvalidOperationException("Unknown in-flight key.");
@@ -112,9 +114,10 @@ internal sealed partial class WebBridge
                 break;
             default: throw new InvalidOperationException("Unknown request.");
         }
+        var saved = DcsVr.Core.Bindings.BindingsFile.Load(path);
         return new
         {
-            bindings = View(DcsVr.Core.Bindings.BindingsFile.Load(path)),
+            bindings = View(saved), keptSounds = saved.KeptSounds,
             tones = DcsVr.Core.Bindings.BindingTone.All.Select(t => new { id = t.Id, name = t.Name }), soundFiles = DcsVr.Core.Bindings.BindingSounds.Files(service.StateRoot),
             slots = DcsVr.Core.Bindings.BridgeAction.All.ToDictionary(a => a.Id, a => a.Sounds.Select(s => new { id = s.Id, name = s.Name }))
         };

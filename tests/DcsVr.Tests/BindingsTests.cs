@@ -247,6 +247,14 @@ static class BindingsTests
             require(loaded.Bindings[0].Sounds is { Count: 2 } s && s["off"] == "file:Master caution.wav" && loaded.Bindings[1].Sounds is null && saved.Split("\"sounds\"").Length == 2, "Written only when there are any.");
             foreach (var bad in new[] { "loud", "file:..\\..\\x.wav", "file:C:x.wav", "file:x.mp3", "file:" }) require(KeyBinding.SoundProblem("engineToggleKey", new Dictionary<string, string> { ["on"] = bad }) is not null, bad);
             require(KeyBinding.SoundProblem("diagnosticOverlayKey", on) is null && KeyBinding.SoundProblem("frameGenModeKey", on) is not null && KeyBinding.SoundProblem("diagnosticOverlayKey", new Dictionary<string, string> { ["pressed"] = "chime" }) is not null, "The states of each.");
+            // They belong to the action: kept while it has no combination, unless they are taken out.
+            string Kept(BindingsFile file) => string.Join(" ", file.KeptSounds?.Select(k => k.Key + ":" + string.Join(",", k.Value.Select(v => v.Key + "=" + v.Value))) ?? []);
+            var without = loaded.With("engineToggleKey", null).With("audioToggleKey", null); without.Save(path);
+            require(Kept(BindingsFile.Load(path)) == "engineToggleKey:on=rising,off=file:Master caution.wav" && BindingsFile.Load(path).Bindings.Count == 0, "Kept: " + Kept(without));
+            require(Kept(without.With("engineToggleKey", null)) == Kept(without) && without.With("engineToggleKey", null, new Dictionary<string, string>()).KeptSounds is null, "Forgotten only when told.");
+            require(without.With("engineToggleKey", [Button(Stick, 3)], on) is { KeptSounds: null, Bindings: [{ Sounds.Count: 2 }] } && loaded.With("engineToggleKey", null, new Dictionary<string, string>()).KeptSounds is null, "With a combination they are its own.");
+            var keeps = File.ReadAllText(path); require(!saved.Contains("keptSounds") && keeps.Contains("keptSounds"), "Written only when there are any.");
+            foreach (var bad in new[] { keeps.Replace("rising", "loud"), keeps.Replace("engineToggleKey", "somethingElse") }) { File.WriteAllText(path, bad); require(Refused(() => BindingsFile.Load(path)), "Kept sounds that are none."); }
             File.WriteAllText(path, saved.Replace("rising", "loud")); require(Refused(() => BindingsFile.Load(path)), "An unknown sound.");
         });
 
