@@ -39,4 +39,14 @@ using Tangents = std::array<float, 4>;
     return {static_cast<float>(picture[0] - rim.left * pitch), static_cast<float>(picture[1] + rim.right * pitch), picture[2], picture[3]};
 }
 
+// The width of a picture that stays within `most` pixels together with its rim (`both` pixels at `width`): narrower where they do not
+// fit, but not below `least`, where the caller leaves the rim out.
+[[nodiscard]] inline std::uint32_t width_within(std::uint32_t width, std::uint32_t both, std::uint32_t most, std::uint32_t least) noexcept {
+    if (width + both <= most || width <= least) {
+        return width;
+    }
+    const std::uint64_t fits = static_cast<std::uint64_t>(most > 2 ? most - 2 : 0) * width / (width + both); // 2: the rounding of both sides
+    return std::max(static_cast<std::uint32_t>(fits), least);
+}
+
 } // namespace xrfg::edge_rim

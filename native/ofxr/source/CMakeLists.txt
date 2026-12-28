@@ -2004,7 +2004,8 @@ if(WIN32 AND XRFG_BUILD_LAYER)
             "opaque|dcs|ofxr_bridge_shallow_pipeline.ini|-|-DOPAQUE=1"
             # DCS Control (0101): three compositions refused as a timed-out
             # slot wait: those frames go as two layers, composing comes back.
-            "refused|dcs-deep-hold|ofxr_bridge_pipelined_deep_hold.ini|-|-DREFUSALS=3")
+            "refused|dcs-deep-hold|ofxr_bridge_pipelined_deep_hold.ini|-|-DREFUSALS=3"
+            "too_large|dcs-deep-hold|ofxr_bridge_pipelined_deep_hold.ini|foveated_single_layer_scale=150|-DLARGEST=16")
         foreach(two_layer_case IN LISTS two_layer_composed_cases)
             string(REPLACE "|" ";" two_layer_fields "${two_layer_case}")
             list(GET two_layer_fields 0 two_layer_name)

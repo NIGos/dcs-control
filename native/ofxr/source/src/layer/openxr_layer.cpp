@@ -12647,13 +12647,27 @@ void note_single_layer(SessionState& session, std::uint32_t state, std::uint32_t
         }
         both = std::max(both, rims[v].both());
     }
-    if (width + both > 8192) {
-        return {};
-    }
     for (auto& rim : rims) {
         rim.right = both - rim.left;
     }
     return rims;
+}
+
+// The composed images are made at `size`, narrower where the rim would not fit beside it in what the runtime takes, but never
+// narrower than the runtime recommends: then without the rim.
+[[nodiscard]] bool make_composed_swapchain(
+    SessionState& session, std::int64_t format, std::span<const xrfg::D3D12FoveatedComposeView> views, xrfg::FoveatedEyeSize size) noexcept {
+    const std::uint32_t most = std::min(session.largest_view.width == 0 ? 8192U : session.largest_view.width, 8192U);
+    auto rims = composed_rims(session, views, size.width);
+    const std::uint32_t least = session.recommended_view_width == 0 ? size.width : session.recommended_view_width;
+    if (const std::uint32_t width = xrfg::edge_rim::width_within(size.width, rims[0].both(), most, least); width != size.width) {
+        size.width = width;
+        rims = composed_rims(session, views, width);
+    }
+    if (size.width + rims[0].both() > most) {
+        rims = {};
+    }
+    return ensure_composed_swapchain(session, format, static_cast<std::uint32_t>(views.size()), size.width, size.height, rims);
 }
 
 [[nodiscard]] bool compose_foveated_single_layer(
@@ -12776,12 +12790,17 @@ void note_single_layer(SessionState& session, std::uint32_t state, std::uint32_t
         }
         std::array<xrfg::FoveatedEyeSize, 2> eye_sizes{};
         for (std::size_t v = 0; v < view_count; ++v) eye_sizes[v] = composed_size(session, periphery.views[v], focus.views[v]);
-        const auto [width, height] = xrfg::foveated_shared_size(std::span(eye_sizes).first(view_count));
-        if (!ensure_composed_swapchain(session, format, static_cast<std::uint32_t>(view_count),
-                session.composed_swapchain != XR_NULL_HANDLE ? session.composed_width : width,
-                session.composed_swapchain != XR_NULL_HANDLE ? session.composed_height : height,
-                session.composed_swapchain != XR_NULL_HANDLE ? session.composed_rims
-                                                             : composed_rims(session, std::span(views).first(view_count), width))) {
+        const xrfg::FoveatedEyeSize size = xrfg::foveated_shared_size(std::span(eye_sizes).first(view_count));
+        const auto composed_views = std::span<const xrfg::D3D12FoveatedComposeView>(views).first(view_count);
+        const xrfg::FoveatedEyeSize recommended{session.recommended_view_width, session.recommended_view_height};
+        const bool made = session.composed_swapchain != XR_NULL_HANDLE
+            ? ensure_composed_swapchain(session, format, static_cast<std::uint32_t>(view_count), session.composed_width,
+                  session.composed_height, session.composed_rims)
+            : make_composed_swapchain(session, format, composed_views, size) ||
+                // A larger picture than the runtime asks for was refused (video memory, say): the one it asks for.
+                (recommended.width != 0 && recommended.height != 0 && size.width > recommended.width &&
+                    make_composed_swapchain(session, format, composed_views, recommended));
+        if (!made) {
             session.foveated_composer_failed = true;
             note_single_layer(session, 2, 3);
             return false;

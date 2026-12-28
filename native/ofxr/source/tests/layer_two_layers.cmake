@@ -83,6 +83,12 @@ endif()
 if(DEFINED WAIT_TIMEOUTS)
     set(ENV{XRFG_TEST_COMPOSED_WAIT_TIMEOUTS} "${WAIT_TIMEOUTS}")
 endif()
+# LARGEST=<px>, the runtime recommends 16x16 and refuses a composed swapchain
+# wider than this (XRFG_TEST_COMPOSED_LARGEST): the larger one asked for by
+# foveated_single_layer_scale is refused once, the recommended size is made.
+if(DEFINED LARGEST)
+    set(ENV{XRFG_TEST_COMPOSED_LARGEST} "${LARGEST}")
+endif()
 # DCS Control (0286): LATE_IMAGES=<n>, n composed images are each given one wait
 # late (XRFG_TEST_COMPOSED_LATE_IMAGES).
 if(DEFINED LATE_IMAGES)
@@ -325,6 +331,12 @@ elseif(DEFINED LATE_IMAGES)
     set(single_refused 0)
 elseif(single_waiting GREATER 0)
     message(FATAL_ERROR "foveated single layer: a late wait without WAIT_TIMEOUTS: ${mode_lines}")
+endif()
+if(DEFINED LARGEST)
+    if(NOT single_refused EQUAL 1)
+        message(FATAL_ERROR "foveated single layer: ${single_refused} refusals of the larger picture (1 expected): ${mode_lines}")
+    endif()
+    set(single_refused 0)
 endif()
 if(DEFINED COMPOSED)
     if(NOT single_made EQUAL 1 OR single_on LESS 1 OR NOT single_refused EQUAL 0)

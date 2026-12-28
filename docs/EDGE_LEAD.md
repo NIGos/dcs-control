@@ -179,6 +179,9 @@ widened by exactly those pixels ([`edge_rim.hpp`](../native/ofxr/source/include/
 composed as before. The rim repeats its nearest border, blurred more the farther out
 ([`edge_rim.hlsl`](../native/ofxr/source/src/d3d12/edge_rim.hlsl)). The renderer draws nothing more.
 
+Picture and rim together stay within the largest image the runtime takes (8192 pixels at most): a picture enlarged by Focus
+resolution gets a little narrower for it, but never narrower than the runtime recommends.
+
 There is no rim where the runtime hides the edges of the view with a mesh, or says that the field of view cannot change; the
 forecast then keeps its designed settings. And OFXR draws none where it does not compose the picture: with the foveated single
 layer off, or on a frame that falls back to two layers.
