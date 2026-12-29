@@ -423,8 +423,8 @@ void test_head_mesh(Gpu& gpu) {
     test_head_mesh_with(gpu, xrfg::D3D12OpticalFlowBackend::fidelity_fx, "FidelityFX");
 }
 
-// XRFG_TEST_HEAD_MESH_NVIDIA=1: the same on the NVIDIA card and its flow, alone.
-int run_head_mesh_nvidia() {
+// `what` on the NVIDIA card; 77 without one.
+int head_mesh_on_nvidia(const std::function<void(Gpu&)>& what) {
     ComPtr<IDXGIFactory6> factory;
     require_hresult(CreateDXGIFactory2(0, IID_PPV_ARGS(factory.GetAddressOf())), "head mesh: factory");
     ComPtr<IDXGIAdapter1> adapter;
@@ -432,7 +432,7 @@ int run_head_mesh_nvidia() {
         DXGI_ADAPTER_DESC1 description{};
         if (SUCCEEDED(adapter->GetDesc1(&description)) && description.VendorId == xrfg::kNvidiaVendorId) {
             Gpu gpu(adapter.Get());
-            test_head_mesh_with(gpu, xrfg::D3D12OpticalFlowBackend::nvidia, "NVIDIA");
+            what(gpu);
             return 0;
         }
     }

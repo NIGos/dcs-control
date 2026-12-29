@@ -217,4 +217,128 @@ float4 HeadMeshPS(FullscreenVertex input) : SV_Target {
     }
     return foveated_alpha(input.position.xy, saturate(color), 1.0, cover);
 }
+
+// What of the view is drawn. HeadMeshPS keeps a few percent of the pixels, and at every other one it reads the mask 27
+// times to find that out: most of the pass's time. So the view is drawn in tiles, and a tile only where HeadMeshPS could
+// keep one of its pixels. The same places are looked at here, for a whole tile at once. A tile too many costs time, one
+// too few changes the image: whatever is not certain is drawn.
+static const uint kHeadTileCells = 4u; // of the mask, a tile's side; head_mesh_pass.cpp counts the tiles by it
+static const int kHeadScanCells = 400; // a box of more cells is not read
+
+// The mask's cells that head_state can read for places from `low` to `high`: the first and the last.
+int4 head_cells(float2 low, float2 high) {
+    float4 rect = PreviousMappings[ViewIndex].TargetRect;
+    float cell = float(4u << ((SynthesisFlags >> 6) & 3u));
+    return int4(floor(clamp(float4(low, high) - rect.xyxy + 0.5, float4(0.0, 0.0, -cell, -cell), float4(rect.zw + cell, rect.zw)) / cell));
+}
+
+bool head_cells_many(int4 cells) {
+    int2 count = max(cells.zw - cells.xy + 1, 0);
+    return count.x * count.y > kHeadScanCells;
+}
+
+// Whether one of them holds geometry, four cells a read.
+bool head_cells_hold(int4 cells) {
+    float width, height, slices;
+    CockpitMask.GetDimensions(width, height, slices);
+    bool held = false;
+    [loop] for (int y = cells.y; y <= cells.w && !held; y += 2) {
+        [loop] for (int x = cells.x; x <= cells.z && !held; x += 2) {
+            float3 corner = float3(float2(x + 1, y + 1) / float2(width, height), float(ViewIndex));
+            held = any(CockpitMask.GatherBlue(LinearClamp, corner) <= -512.0);
+        }
+    }
+    return held;
+}
+
+bool head_box_holds(float2 low, float2 high) {
+    int4 cells = head_cells(low, high);
+    return head_cells_many(cells) || head_cells_hold(cells);
+}
+
+// A tile by its four corner pixels: they, and HeadMeshPS's `drawn` and `previous` of each. Every place HeadMeshPS looks at
+// is a mix of the three, and for a pixel of the tile it lies between those of the corners, but for the bend of the two
+// projections. A corner's weight in one differs from its weight in the tile by at most the share by which the corners'
+// depths differ, so `slack` holds the bend more than twice over, and a pixel more: for the rounding, and for the cells
+// around, which HeadMeshPS looks at too and which begin a pixel beyond the tile.
+struct HeadTile {
+    float2 pixel[4];
+    float2 drawn[4];
+    float2 previous[4];
+    float2 slack;
+};
+
+bool head_tile_holds(HeadTile tile, float3 mix) {
+    float2 low = float2(1.0e9, 1.0e9), high = -low;
+    [unroll] for (uint corner = 0; corner < 4; ++corner) {
+        float2 place = tile.pixel[corner] * mix.x + tile.drawn[corner] * mix.y + tile.previous[corner] * mix.z;
+        low = min(low, place);
+        high = max(high, place);
+    }
+    return head_box_holds(low - tile.slack, high + tile.slack);
+}
+
+// Whether HeadMeshPS could keep a pixel from `first` to `last`.
+bool head_tile_needed(float2 first, float2 last) {
+    HeadTile tile;
+    tile.pixel[0] = first;
+    tile.pixel[1] = float2(last.x, first.y);
+    tile.pixel[2] = float2(first.x, last.y);
+    tile.pixel[3] = last;
+    // All the places in one box, and what the two projections spread over the tile.
+    float2 low = first, high = last;
+    float4 spread_low = 1.0e9, spread_high = -1.0e9;
+    float2 nearest = 1.0e9, furthest = 0.0;
+    uint corner;
+    [unroll] for (corner = 0; corner < 4; ++corner) {
+        float2 pixel = tile.pixel[corner];
+        float3 ray = head_ray(pixel);
+        float3 display = rotate_by_quaternion(float4(GameMotionScale, GameMotionJitterDelta), ray);
+        float3 before = rotate_by_quaternion(float4(-GameMotionRect.xyz, GameMotionRect.w),
+            rotate_by_quaternion(PreviousMappings[ViewIndex].TargetToSourceRotation, ray));
+        float2 drawn = head_pixel(display), previous = head_pixel(before);
+        float2 beyond = (previous - pixel) * (5.0 / 6.0);
+        tile.drawn[corner] = drawn;
+        tile.previous[corner] = previous;
+        low = min(low, min(drawn, min(pixel - beyond, previous + beyond)));
+        high = max(high, max(drawn, max(pixel - beyond, previous + beyond)));
+        spread_low = min(spread_low, float4(drawn, previous));
+        spread_high = max(spread_high, float4(drawn, previous));
+        nearest = min(nearest, -float2(display.z, before.z));
+        furthest = max(furthest, -float2(display.z, before.z));
+    }
+    float4 bend = (furthest - nearest).xxyy / nearest.xxyy * (spread_high - spread_low);
+    tile.slack = bend.xy + bend.zw + 1.0;
+    // Beside or behind the head, or bent beyond measure: not certain.
+    bool needed = !(all(nearest > 1.0e-2) && all(tile.slack < 1.0e4));
+    [branch] if (!needed) {
+        int4 cells = head_cells(low - tile.slack, high + tile.slack);
+        [branch] if (!head_cells_many(cells)) {
+            needed = head_cells_hold(cells);
+        } else { // a fast turn: the places are far apart, each by itself
+            [loop] for (uint part = 0; part < 7 && !needed; ++part) {
+                float way = float(part) / 6.0, beyond = min(way, 5.0 / 6.0);
+                needed = head_tile_holds(tile, float3(way, 1.0 - way, 0.0)) || head_tile_holds(tile, float3(0.0, 1.0 - way, way)) ||
+                    head_tile_holds(tile, float3(1.0 + beyond, 0.0, -beyond)) || head_tile_holds(tile, float3(-beyond, 0.0, 1.0 + beyond));
+            }
+        }
+    }
+    return needed;
+}
+
+// A tile an instance, a strip of two triangles; the corners of one that is left out are all at one point outside the view.
+FullscreenVertex HeadMeshTilesVS(uint corner : SV_VertexID, uint index : SV_InstanceID) {
+    float4 rect = PreviousMappings[ViewIndex].TargetRect;
+    uint side = (4u << ((SynthesisFlags >> 6) & 3u)) * kHeadTileCells;
+    uint columns = (uint(rect.z) + side - 1u) / side;
+    float2 low = float2(uint2(index % columns, index / columns) * side);
+    float2 high = min(low + float(side), rect.zw);
+    FullscreenVertex output;
+    output.position = float4(2.0, 2.0, 0.0, 1.0);
+    [branch] if (head_tile_needed(rect.xy + low, rect.xy + high - 1.0)) {
+        float2 at = float2((corner & 1u) != 0u ? high.x : low.x, (corner & 2u) != 0u ? high.y : low.y) / rect.zw;
+        output.position = float4(at.x * 2.0 - 1.0, 1.0 - at.y * 2.0, 0.0, 1.0);
+    }
+    return output;
+}
 #endif

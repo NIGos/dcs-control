@@ -309,20 +309,13 @@ if(WIN32 AND XRFG_BUILD_LAYER)
     # byte for byte as before 0035. Their own command, so the build compiles
     # them beside the others.
     set(XRFG_COCKPIT_DEPTH_RESAMPLE_HEADER "${XRFG_GENERATED_SHADER_DIR}/cockpit_mask_resample_depth_shader.hpp")
-    # DCS Control (0282): and the head-mesh pass over a composed view.
-    set(XRFG_HEAD_MESH_HEADER "${XRFG_GENERATED_SHADER_DIR}/head_mesh_pixel_shader.hpp")
-    set(XRFG_COCKPIT_DEPTH_HEADERS "${XRFG_COCKPIT_DEPTH_RESAMPLE_HEADER}" "${XRFG_HEAD_MESH_HEADER}")
+    set(XRFG_COCKPIT_DEPTH_HEADERS "${XRFG_COCKPIT_DEPTH_RESAMPLE_HEADER}")
     set(XRFG_COCKPIT_DEPTH_COMMANDS
         COMMAND "${XRFG_FXC_EXECUTABLE}" /nologo /T cs_5_1 /E CockpitMaskResampleCS
             /D XRFG_COCKPIT_DEPTH=1
             /O3 /WX /Ges /Qstrip_debug /Qstrip_reflect
             /Fh "${XRFG_COCKPIT_DEPTH_RESAMPLE_HEADER}" /Vn g_xrfg_cockpit_mask_resample_depth_shader
-            "${CMAKE_CURRENT_SOURCE_DIR}/src/d3d12/cockpit_mask.hlsl"
-        COMMAND "${XRFG_FXC_EXECUTABLE}" /nologo /T ps_5_1 /E HeadMeshPS
-            /D XRFG_COCKPIT_MASK=1 /D XRFG_COCKPIT_DEPTH=1
-            /O3 /WX /Ges /Qstrip_debug /Qstrip_reflect
-            /Fh "${XRFG_HEAD_MESH_HEADER}" /Vn g_xrfg_head_mesh_pixel_shader
-            "${CMAKE_CURRENT_SOURCE_DIR}/src/d3d12/head_mesh.hlsl")
+            "${CMAKE_CURRENT_SOURCE_DIR}/src/d3d12/cockpit_mask.hlsl")
     foreach(XRFG_INDEX RANGE 0 ${XRFG_COCKPIT_MASK_VARIANT_LAST} 2)
         math(EXPR XRFG_NAME_INDEX "${XRFG_INDEX} + 1")
         list(GET XRFG_COCKPIT_MASK_VARIANTS ${XRFG_INDEX} XRFG_ENTRY)
@@ -344,6 +337,25 @@ if(WIN32 AND XRFG_BUILD_LAYER)
         DEPENDS
             "${CMAKE_CURRENT_SOURCE_DIR}/src/d3d12/frame_synthesis.hlsl"
             "${CMAKE_CURRENT_SOURCE_DIR}/src/d3d12/cockpit_mask.hlsl"
+        VERBATIM)
+    # DCS Control (0282): the head-mesh pass over a composed view, and the tiles it is drawn in.
+    set(XRFG_HEAD_MESH_HEADER "${XRFG_GENERATED_SHADER_DIR}/head_mesh_pixel_shader.hpp")
+    set(XRFG_HEAD_MESH_TILES_HEADER "${XRFG_GENERATED_SHADER_DIR}/head_mesh_tiles_vertex_shader.hpp")
+    add_custom_command(
+        OUTPUT "${XRFG_HEAD_MESH_HEADER}" "${XRFG_HEAD_MESH_TILES_HEADER}"
+        COMMAND "${CMAKE_COMMAND}" -E make_directory "${XRFG_GENERATED_SHADER_DIR}"
+        COMMAND "${XRFG_FXC_EXECUTABLE}" /nologo /T ps_5_1 /E HeadMeshPS
+            /D XRFG_COCKPIT_MASK=1 /D XRFG_COCKPIT_DEPTH=1
+            /O3 /WX /Ges /Qstrip_debug /Qstrip_reflect
+            /Fh "${XRFG_HEAD_MESH_HEADER}" /Vn g_xrfg_head_mesh_pixel_shader
+            "${CMAKE_CURRENT_SOURCE_DIR}/src/d3d12/head_mesh.hlsl"
+        COMMAND "${XRFG_FXC_EXECUTABLE}" /nologo /T vs_5_1 /E HeadMeshTilesVS
+            /D XRFG_COCKPIT_MASK=1 /D XRFG_COCKPIT_DEPTH=1
+            /O3 /WX /Ges /Qstrip_debug /Qstrip_reflect
+            /Fh "${XRFG_HEAD_MESH_TILES_HEADER}" /Vn g_xrfg_head_mesh_tiles_vertex_shader
+            "${CMAKE_CURRENT_SOURCE_DIR}/src/d3d12/head_mesh.hlsl"
+        DEPENDS
+            "${CMAKE_CURRENT_SOURCE_DIR}/src/d3d12/frame_synthesis.hlsl"
             "${CMAKE_CURRENT_SOURCE_DIR}/src/d3d12/head_mesh.hlsl"
         VERBATIM)
     # DCS Control (0036): the NVIDIA compositions with DCS's motion vectors
@@ -728,6 +740,7 @@ if(WIN32 AND XRFG_BUILD_LAYER)
         src/d3d12/d3d12_frame_synthesizer.cpp
         src/d3d12/smooth_cursor_templates.cpp
         src/d3d12/cockpit_mask.cpp
+        src/d3d12/head_mesh_pass.cpp # DCS Control (0282)
         src/d3d12/hud_symbology.cpp # DCS Control (0049)
         src/d3d12/d3d12_edge_rim.cpp
         src/d3d12/d3d12_foveated_composer.cpp # DCS Control (0099)
@@ -764,6 +777,7 @@ if(WIN32 AND XRFG_BUILD_LAYER)
         "${XRFG_COCKPIT_MASK_RESAMPLE_HEADER}"
         ${XRFG_COCKPIT_MASK_HEADERS}
         ${XRFG_COCKPIT_DEPTH_HEADERS}
+        "${XRFG_HEAD_MESH_HEADER}" "${XRFG_HEAD_MESH_TILES_HEADER}" # DCS Control (0282)
         ${XRFG_DCS_MOTION_HEADERS} # DCS Control (0036)
         ${XRFG_FG_EXTRAS_HEADERS} # DCS Control (0123)
         ${XRFG_HUD_SYMBOLOGY_HEADERS} # DCS Control (0049)
@@ -3011,6 +3025,10 @@ if(WIN32 AND XRFG_BUILD_LAYER)
         add_test(NAME xrfg_d3d12_bench_hud_helmet COMMAND xrfg_cockpit_mask_tests)
         set_tests_properties(xrfg_d3d12_bench_hud_helmet PROPERTIES
             ENVIRONMENT "XRFG_TEST_HUD_HELMET_BENCH=1" LABELS bench TIMEOUT 600 SKIP_RETURN_CODE 77)
+        # DCS Control (0282): the head-mesh pass in tiles against the whole view (tests/head_mesh_tiles.inc).
+        add_test(NAME xrfg_d3d12_bench_head_mesh COMMAND xrfg_cockpit_mask_tests)
+        set_tests_properties(xrfg_d3d12_bench_head_mesh PROPERTIES
+            ENVIRONMENT "XRFG_TEST_HEAD_MESH_BENCH=1" LABELS bench TIMEOUT 600 SKIP_RETURN_CODE 77)
         # DCS Control (0049): with the HUD symbology's tests
         # (tests/hud_symbology_tests.inc), which also run the synthesizer's
         # cockpit mask resample (a generated shader header).
