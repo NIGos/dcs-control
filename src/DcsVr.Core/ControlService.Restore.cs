@@ -43,13 +43,13 @@ public sealed partial class ControlService
         EnsureDcsClosed(recorded.Concat(leftoverPaths).Append(ManagedRoot), ManagedRoot, writes: () => recorded.Concat(leftoverPaths));
         if (damaged is not null) return RestoreWithDamagedRecord(originals, damaged, dcsExecutable, optionsPath);
         // A file held now is reported by the restore below, which then stays incomplete; the flag stays with it.
-        try { KeepMonitorChanges(); }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { originals.AppendLog("Settings changed during a Launch in 2D could not be read: " + e.Message); }
+        try { KeepMonitorChanges(); KeepFlightOnlyChanges(profileUsesThem: File.Exists(FlightOnlyFlagPath)); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { originals.AppendLog("Settings changed in DCS could not be read: " + e.Message); }
         // The folders in use now: a recorded path whose own folder was renamed or moved since is looked for there.
         var config = string.IsNullOrWhiteSpace(optionsPath) ? null : Path.GetDirectoryName(Path.GetFullPath(optionsPath));
         var savedGames = config is null ? null : Path.GetDirectoryName(config);
         var result = originals.RestoreOriginals(new[] { string.IsNullOrWhiteSpace(dcsExecutable) ? null : Path.GetDirectoryName(Path.GetFullPath(dcsExecutable)), config, savedGames is null ? null : Path.Combine(savedGames, "Scripts") }.OfType<string>());
-        if (result.Complete) TryDelete(MonitorFlagPath);
+        if (result.Complete) { TryDelete(MonitorFlagPath); TryDelete(FlightOnlyFlagPath); }
         if (result.Complete && LeftoverFiles(dcsExecutable, optionsPath) is { Count: > 0 } leftovers)
         {
             RemoveInterruptedWrites(leftovers);

@@ -70,8 +70,8 @@ window.UI = (() => {
     fsr: {name:'Foveated Super Resolution', line:'Lighter DLSS in the periphery, without Quad Views.', get:'More FPS in stereo VR.', cost:'A softer periphery.', picture:'Slightly softer', needs:'Quad Views off.', feature:'foveatedDlss', vr:true,
       main:['foveatedDlss','foveatedDlssCenterPreset','foveatedDlssPeripheryPreset','foveatedDlssPeripheralScale','foveaWidth','foveaHeight'], adv:[], dev:[]},
 
-    color: {name:'Color', line:'Color correction in the headset.', get:'Fix: deeper blacks. Enhanced: film-like color, night vision and glare.', cost:'0.05 ms for Fix, about 0.1 ms for Enhanced.', picture:'Different look', needs:'Color Grading off in the DCS graphics settings.', key:'colorModeKey', feature:'colorMode', on:'Fix', vr:true,
-      main:['colorMode','panelGamut','colorFixExposureEv','colorFixNightEv','colorFixSaturation','colorEnhancedExposureEv','colorEnhancedNightEv','colorEnhancedSaturation'],
+    color: {name:'Color', line:'Color correction in the headset.', get:'Fix: deeper blacks. Enhanced: film-like color, night vision and glare.', cost:'0.05 ms for Fix, about 0.1 ms for Enhanced.', picture:'Different look', needs:'Color Grading off in DCS.', key:'colorModeKey', feature:'colorMode', on:'Fix', vr:true,
+      main:['colorMode','colorGradingOff','panelGamut','colorFixExposureEv','colorFixNightEv','colorFixSaturation','colorEnhancedExposureEv','colorEnhancedNightEv','colorEnhancedSaturation'],
       adv:['colorFixWarmth','colorFixAdaptBright','colorFixAdaptDark','colorEnhancedWarmth','colorEnhancedAdaptBright','colorEnhancedAdaptDark'], dev:[]},
     lights: {name:'Light fixes', line:'Corrects how DCS renders lights, stars and sun glare with Quad Views.', get:'Consistent lighting across the whole view.', cost:'Negligible.', picture:'Cleaner', needs:'Quad Views, bundled or Pimax’s own.', feature:'evenLightsCity', vr:true,
       main:['evenLightsCity','evenLightsStars','evenLightsSun'], adv:[], dev:[]},
@@ -284,6 +284,7 @@ window.UI = (() => {
     foveaHeight: {name:'Focus height in stereo', was:'Focus height', lead:'1 is the full height.'},
 
     /* ---- Color and vision ---- */
+    colorGradingOff: {name:'Turn off Color Grading', lead:'Only for flights launched from here; your DCS preset comes back when DCS closes.', words:'lut teal orange preset'},
     colorMode: {name:'Color mode', choices:[['Off','Off','DCS’s own picture.'],['Fix','Fix','Deeper blacks, both eyes equally bright.'],['Enhanced','Enhanced','Fix with film-like color, Night vision and Light glare.']], words:'dark black washed out grey gray contrast colour'},
     panelGamut: {name:'Panel color correction', lead:'For oversaturated colors on Crystal Super panels.', more:'HUD and MFD colors do not change. Use this correction or Pimax’s, not both.', choices:[[0,'Off','','Default'],[1,'Full'],[2,'Half']], words:'crystal super saturation qled'},
     colorFixExposureEv: {name:'Brightness (Fix)', lead:'+1 is twice as bright, −1 half.', words:'dark bright exposure'},

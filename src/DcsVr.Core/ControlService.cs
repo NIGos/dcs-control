@@ -356,6 +356,7 @@ public sealed partial class ControlService(string distributionRoot, string state
             originals.AppendLog(LayerFolder.Note!);
         }
         KeepMonitorChanges();
+        KeepFlightOnlyChanges(plan.Files.Any(f => f.LuaChanges?.Any(c => FlightOnlySettings.Contains(c.Path)) == true));
         var applied = originals.Apply(plan);
         // The engine module's shader cache moved to the state folder: entries an earlier version left in the module's
         // folder follow it, so this update does not start with an empty cache (DCS is closed here).

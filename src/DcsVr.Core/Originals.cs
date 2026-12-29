@@ -568,15 +568,16 @@ public sealed class OriginalsStore(string directory, Func<IEnumerable<string>>? 
     }
 
     /// <summary>
-    /// Launch in 2D: puts the pilot's own values (the originals recorded at the first apply) of <paramref name="keys"/>
-    /// back in options.lua for this start, where the applied profile owns them. The record is left as it is on purpose:
+    /// Puts the pilot's own values (the originals recorded at the first apply) of <paramref name="keys"/> back in
+    /// options.lua while the profile stays applied (a Launch in 2D, or after a flight), where the profile owns them. The record is left as it is on purpose:
     /// the next Launch DCS sees the profile's values missing and sets them back with <see cref="RealignLuaValues"/>, and
     /// Back to stock DCS finds the originals already there. Every other key and the file's formatting stay. Returns the
     /// "file: key" pairs written; a file that cannot be parsed is left alone.
     /// </summary>
     /// <param name="own">Every "file: key" pair that holds the pilot's own value now, written by this call or not: for
-    /// <see cref="KeepMonitorChanges"/>.</param>
-    public IReadOnlyList<string> SetOriginalsForMonitor(IReadOnlyCollection<string> keys, out IReadOnlyList<string> own)
+    /// <see cref="KeepPilotsChanges"/>.</param>
+    /// <param name="when">For the log: "Launch in 2D".</param>
+    public IReadOnlyList<string> SetPilotsValues(IReadOnlyCollection<string> keys, string when, out IReadOnlyList<string> own)
     {
         using var exclusive = Lock();
         var holds = new List<string>(); own = holds;
@@ -610,18 +611,19 @@ public sealed class OriginalsStore(string directory, Func<IEnumerable<string>>? 
             }
             catch (Exception error) when (error is InvalidDataException or DecoderFallbackException or ArgumentException) { }
         }
-        if (written.Count > 0) Log("Launch in 2D: the pilot's own " + string.Join(", ", written) + " set for this start; the next Launch DCS sets the profile's values back.");
+        if (written.Count > 0) Log(when + ": the pilot's own " + string.Join(", ", written) + " set; the next Launch DCS sets the profile's values back.");
         return written;
     }
 
     /// <summary>
-    /// After a Launch in 2D: what the pilot changed among <paramref name="keys"/> in DCS during that flight becomes the
-    /// recorded original, so the next Launch in 2D and Back to stock DCS bring it back. <paramref name="own"/>: the pairs
-    /// that held the pilot's value when that flight started (<see cref="SetOriginalsForMonitor"/>); any other value there
+    /// What the pilot changed among <paramref name="keys"/> in DCS since <see cref="SetPilotsValues"/> becomes the
+    /// recorded original, so the next time and Back to stock DCS bring it back. <paramref name="own"/>: the pairs
+    /// that held the pilot's value then; any other value there
     /// now is the pilot's, also one equal to the profile's (V-sync off). Of the other keys only a value that is neither
     /// the profile's nor the recorded one counts. Nothing in options.lua changes. False when options.lua cannot be parsed.
     /// </summary>
-    public bool KeepMonitorChanges(IReadOnlyCollection<string> keys, IReadOnlyCollection<string> own)
+    /// <param name="when">For the log: "during a Launch in 2D".</param>
+    public bool KeepPilotsChanges(IReadOnlyCollection<string> keys, IReadOnlyCollection<string> own, string when)
     {
         using var exclusive = Lock();
         var baseline = LoadCore();
@@ -648,7 +650,7 @@ public sealed class OriginalsStore(string directory, Func<IEnumerable<string>>? 
         }
         if (kept.Count == 0) return read;
         Save(baseline);
-        Log("Changed in DCS during a Launch in 2D, now recorded as the pilot's own: " + string.Join(", ", kept) + ".");
+        Log("Changed in DCS " + when + ", now recorded as the pilot's own: " + string.Join(", ", kept) + ".");
         return read;
     }
 
@@ -788,7 +790,7 @@ public sealed class OriginalsStore(string directory, Func<IEnumerable<string>>? 
 
     /// <summary>The original options.lua bytes when the file now differs from them only in the owned settings (the
     /// original with the owned settings set to their current values is exactly the current text); null otherwise, and when the
-    /// recorded settings are no longer the backup's (<see cref="KeepMonitorChanges"/>).</summary>
+    /// recorded settings are no longer the backup's (<see cref="KeepPilotsChanges"/>).</summary>
     private byte[]? OnlyOwnedSettingsDiffer(OriginalFile original, string current)
     {
         if (original.BackupFile is null || original.Settings is null) return null;

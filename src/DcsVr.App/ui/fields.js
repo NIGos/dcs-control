@@ -431,6 +431,7 @@ function buildFields() {
   // Perception-only mode). Main controls in the cards, the rest in Advanced folds.
   const vrOnly = p => !p.desktop;
   field('colorMode', 'select', null, vrOnly);
+  field('colorGradingOff', 'toggle', null, vrOnly);
   field('panelGamut', 'select', null, colorOn);
   // Only the chosen mode's fine-tuning shows. With the color mode key, the other mode keeps the values set while it was chosen.
   const fixHidden = p => p.colorMode !== 'Fix', enhancedHidden = p => p.colorMode !== 'Enhanced';

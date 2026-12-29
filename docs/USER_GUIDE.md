@@ -511,7 +511,7 @@ Color correction in the headset. Off by default, about 0.05–0.1 ms per frame.
 - **Panel color correction**: for oversaturated colors on Crystal Super panels. Use this correction or Pimax's, not both.
 - The **Color mode key** (none set; Alt+Shift+F9 is free) goes through Off, Fix and Enhanced.
 
-Turn off **Color Grading** in DCS's graphics settings to use Fix or Enhanced. The effects under Color and vision, Far depth, Helmet symbols and Sharp HUD don't work with **MSAA**: set Anti-aliasing in DCS to DLAA, DLSS or off.
+Fix, Enhanced, G vision, Eye-focus blur, Helmet symbols and Sharp HUD don't work while a **Color Grading** preset is on in DCS. If you use one, turn on **Turn off Color Grading** under Color: the preset is off when you launch DCS from DCS Control and comes back about 30 seconds after DCS closes, so DCS started any other way looks as before. Leave DCS Control open for that; if you close it during the flight, the preset comes back the next time you open it. The effects under Color and vision, Far depth, Helmet symbols and Sharp HUD don't work with **MSAA**: set Anti-aliasing in DCS to DLAA, DLSS or off.
 
 ### Light fixes
 

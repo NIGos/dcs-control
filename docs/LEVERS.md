@@ -485,6 +485,7 @@ in `src/DcsVr.Core/Models.cs`.
 | Switch monitor mode during flight | lowerMonitor, flightDisplayWidth, flightDisplayHeight, flightDisplayRefresh | off, 1920x1080 @ 60 | Changes the monitor mode while DCS runs. | independent | yes | - | shipped |
 | Frame limit; custom limit | fpsLimit, renderedFpsCap | Keep, 45 | DCS frame cap (options.lua / autoexec.cfg). | independent | yes | - | shipped |
 | Headset refresh | refreshFromHeadset, headsetRefreshHz | on, 90 Hz | Refresh source for pacing. | independent | yes | - | shipped |
+| Turn off Color Grading | colorGradingOff | off | `graphics.ColorGradingLUT=0` in options.lua for flights started from DCS Control; the pilot's preset is put back 30 s after DCS closes (`ControlService.FlightOnly.cs`). | Color modes, Eye-focus blur, G vision, Helmet symbols and Sharp HUD need the preset off. | yes | - | shipped |
 | Disable desktop VSync | disableDcsVSync | off | `graphics.sync=false` in options.lua. | independent | yes | - | shipped |
 | Eye distance | eyeDistance, eyeDistanceMm | Headset, 64 mm | The headset's own, DCS custom IPD (options.lua) or manual (pupil shift layer). | independent | yes | - | shipped |
 | Quad Views provider; alternative layer | quadViews, quadViewsLayerDirectory, foveaSource | PimaxNative, null, PimaxPlay | Off, bundled or Pimax native; focus values from Pimax Play or Custom. | independent | yes | - | shipped |

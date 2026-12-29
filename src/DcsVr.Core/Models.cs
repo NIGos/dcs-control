@@ -686,6 +686,9 @@ public sealed record VrProfile
     /// <summary>Keep the DCS launcher window when launching from the app. Off: the profile sets
     /// miscellaneous.launcher = false (restored with the profile) and DCS goes straight into the game.</summary>
     public bool KeepDcsLauncher { get; init; }
+    /// <summary>DCS's Color Grading is off in the flights started from DCS Control; the pilot's preset comes back when DCS
+    /// closes.</summary>
+    public bool ColorGradingOff { get; init; }
     /// <summary>VectorXR's head rotation (its Pivot module) stays on in DCS started with this VR profile: its registration
     /// stays off (<see cref="VectorXr.DisableVariable"/>) and the launch loads it explicitly below Quad Views
     /// (<see cref="VectorXr.InsertAt"/>), since on top of the chain it takes DCS's quad views away. Its other modules (frame generation, Quadviews, Depth, Turbo) must
@@ -1242,6 +1245,8 @@ public sealed record VrProfile
     /// <see cref="Desktop"/>, where they would shrink the game itself.</summary>
     public bool UsesLowerMonitor => LowerMonitor && !Desktop;
     public bool UsesSmallDcsWindow => SmallDcsWindow && !Desktop;
+    /// <summary>What Color Grading stops runs in VR only, so a <see cref="Desktop"/> profile leaves the preset alone.</summary>
+    [JsonIgnore] public bool UsesColorGradingOff => ColorGradingOff && !Desktop;
     /// <summary>The boost helper starts elevated: CPU Boost's administrator option, or pausing the desktop Tobii services.</summary>
     public bool BoostHelperElevated => (CpuBoost && BoostElevated) || UsesTobiiPause;
     /// <summary>Foveated Super Resolution actually runs: only in stereo, without Quad Views.</summary>

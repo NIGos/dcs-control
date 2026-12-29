@@ -1,3 +1,4 @@
+using System.IO;
 using System.Text.Json;
 using DcsVr.Core;
 
@@ -15,6 +16,29 @@ internal sealed partial class WebBridge
     {
         add { if (_stuck is not null) _stuck.RunningRead += value; }
         remove { if (_stuck is not null) _stuck.RunningRead -= value; }
+    }
+    private long _dcsLastRan = Environment.TickCount64; private bool _flightOnlyFailed;
+    /// <summary>After each reading of the stuck watch: DCS's settings changed only for the flight go back to the pilot's
+    /// once DCS has been gone for a while (<see cref="ControlService.ReturnFlightOnlySettings"/>).</summary>
+    public void ReturnFlightOnlySettings(bool running)
+    {
+        if (running || _writing is not null) _dcsLastRan = Environment.TickCount64;
+        else if (Environment.TickCount64 - _dcsLastRan >= ControlService.FlightOnlyGrace.TotalMilliseconds) ReturnFlightOnlySettings();
+    }
+    /// <summary>The window closes: nothing would put them back until the app is opened again.</summary>
+    public void ReturnFlightOnlySettingsOnClose()
+    {
+        if (!offline && _writing is null && !DcsRunning()) ReturnFlightOnlySettings();
+    }
+    private void ReturnFlightOnlySettings()
+    {
+        try { service.ReturnFlightOnlySettings(); _flightOnlyFailed = false; }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException or InvalidOperationException) 
+        {
+            // Tried again at every reading, said once.
+            if (!_flightOnlyFailed) AppLog.Error("DCS settings after the flight", e);
+            _flightOnlyFailed = true;
+        }
     }
     private LaunchNotice? _launchNotice; private long _launchNoticeAt; private int _launchNoticeReading; private volatile bool _launchNoticeRunning;
     /// <summary>"DCS was started without Launch DCS" (<see cref="LaunchNotice"/>, GitHub #78), as last read: the logs are

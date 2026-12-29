@@ -201,6 +201,9 @@ public sealed class DeploymentPlanner(ComponentLocations components)
         // a Windows surround or spatial setup). Owned like every key here: Back to stock DCS, or 3D audio off, puts the
         // pilot's layout back. DCS's sound driver (Windows spatial sound) is never written.
         if (profile.UsesBinauralAudio && current.Get("sound") is not null) Require("sound.main_layout", Binaural.StereoLayout);
+        // DCS's Color Grading replaces the tone map the color effects and the symbols work in. Off for the flight; the pilot's
+        // preset is back once DCS has closed (ControlService.ReturnFlightOnlySettings).
+        if (profile.UsesColorGradingOff && current.Get("graphics", "ColorGradingLUT") is not null) Require(ControlService.ColorGradingSetting, 0);
         // Existing autoexec commands remain untouched, but edits invalidate the saved launch contract.
         var autoexec = Path.Combine(Path.GetDirectoryName(optionsPath)!, "autoexec.cfg");
         if (File.Exists(autoexec)) dependencies[autoexec] = Hashing.FileSha256Cached(autoexec);
