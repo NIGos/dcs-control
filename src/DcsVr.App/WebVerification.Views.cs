@@ -268,6 +268,7 @@ internal static partial class WebVerification
         await Edits("edit('depthBoost',false);edit('farDepth',false);");
         await Shot("p-audio-off", "audio"); await Edits("edit('binauralAudio',true);"); await Shot("p-audio-on", "audio"); await Edits("edit('binauralAudio',false);");
         await Shot("p-keys", "keys");
+        await Edits("edit('keepVectorXrHeadRotation',true);"); await Shot("p-vectorxr", "addons"); await Edits("edit('keepVectorXrHeadRotation',false);");
         await Step("(()=>{const ui=window.dcsUi,d=ui.draft();ui.adoptDraft({profile:{...(d.profile??d),frameGenModeKey:'joy:1234:5678:5'}});})()"); await Shot("p-keys-stick", "keys"); await Features("Pimax", string.Join(",", order));
         await Edits("edit('freeVram',true);edit('freeVramApps','browser\\nmusic player\\nscreen recorder');"); await Shot("p-boost", "boost");
         await Edits("edit('freeVram',false);");
