@@ -203,7 +203,7 @@ static class ProfileTests
             {
                 vr with { Runtime = RuntimeKind.VirtualDesktop, QuestPro = false, Gaze = GazeMode.Fixed },
                 new VrProfile(), vr, vr with { Gaze = GazeMode.Fixed }, vr with { QuadViews = QuadProvider.None }, vr with { FrameGen = FrameGeneration.FidelityFx },
-                vr with { EngineOptimizations = false }, vr with { PupilShift = false, DepthBoost = false, GazeDof = false, GVisionUseGaze = false }, vr with { Runtime = RuntimeKind.SboysSteamVr }, vr with { Runtime = RuntimeKind.SboysSteamVr, SteamVrHeadset = false }, vr with { Runtime = RuntimeKind.VirtualDesktop, MetaLink = false },
+                vr with { EngineOptimizations = false }, vr with { PupilShift = false, DepthBoost = false, GazeDof = false, GVisionUseGaze = false }, vr with { Runtime = RuntimeKind.SboysSteamVr }, vr with { Runtime = RuntimeKind.SboysSteamVr, PicoConnect = false }, vr with { Runtime = RuntimeKind.SboysSteamVr, SteamVrHeadset = false }, vr with { Runtime = RuntimeKind.VirtualDesktop, MetaLink = false },
                 vr with { FrameGen = FrameGeneration.Off },  // Fast head-turn compensation with the soft edge Quad Views draws
                 vr with { FrameGenHudSymbology = false, FrameGenHelmetSymbologyOff = false },  // GitHub #64: the helmet's symbology alone (SymbologyHelmetOnly)
                 vr with { QuadGazeSideOffset = -.172, QuadRightSideOffset = .058 },  // Pimax Play's Fine sliders, not alike for the two eyes

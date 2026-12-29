@@ -64,6 +64,8 @@ struct Stats {
         Angles turned; // with the forecast
     };
     std::array<Strips, 3> strips{};
+    Strips stopped; // fast (kFast) when DCS asked, slower than kSpeeds[0] when shown: a forecast of a turn that ended or went back
+    static constexpr double kFast = 60.0;
 
     std::uint32_t asked{}, turned{};       // display times with an answer, and those with a turn
     double degrees{}, most_degrees{};      // of the turned
@@ -96,12 +98,19 @@ struct Stats {
         off_ms += std::abs(late);
         most_off_ms = std::max(most_off_ms, std::abs(late));
     }
-    void shown(double speed, double today, double with_turn) noexcept {
+    // `speed_asked`: the head's speed when DCS asked for this picture.
+    void shown(double speed_asked, double speed, double today, double with_turn) noexcept {
+        const auto add = [&](Strips& to) {
+            to.today.add(today);
+            to.turned.add(with_turn);
+        };
         for (std::size_t i = 0; i < strips.size(); ++i) {
             if (speed >= kSpeeds[i] && speed < kSpeeds[i + 1]) {
-                strips[i].today.add(today);
-                strips[i].turned.add(with_turn);
+                add(strips[i]);
             }
+        }
+        if (speed_asked >= kFast && speed < kSpeeds[0]) {
+            add(stopped);
         }
     }
 };

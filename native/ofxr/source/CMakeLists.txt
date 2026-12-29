@@ -123,6 +123,15 @@ if(XRFG_BUILD_TESTS)
         target_compile_definitions(xrfg_latency_control_tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
     endif()
     add_test(NAME xrfg_latency_control_tests COMMAND xrfg_latency_control_tests)
+    foreach(XRFG_DCS_TEST IN ITEMS triple_depth_tests refresh_rate_change_tests)
+        add_executable(xrfg_${XRFG_DCS_TEST} tests/${XRFG_DCS_TEST}.cpp)
+        target_link_libraries(xrfg_${XRFG_DCS_TEST} PRIVATE xrfg_core)
+        if(MSVC)
+            target_compile_options(xrfg_${XRFG_DCS_TEST} PRIVATE /W4 /permissive- /EHsc)
+            target_compile_definitions(xrfg_${XRFG_DCS_TEST} PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+        endif()
+        add_test(NAME xrfg_${XRFG_DCS_TEST} COMMAND xrfg_${XRFG_DCS_TEST})
+    endforeach()
     # DCS Control (0160): free cadence's planner.
     add_executable(xrfg_free_cadence_tests tests/free_cadence_tests.cpp)
     target_link_libraries(xrfg_free_cadence_tests PRIVATE xrfg_core)
@@ -1995,7 +2004,8 @@ if(WIN32 AND XRFG_BUILD_LAYER)
             "opaque|dcs|ofxr_bridge_shallow_pipeline.ini|-|-DOPAQUE=1"
             # DCS Control (0101): three compositions refused as a timed-out
             # slot wait: those frames go as two layers, composing comes back.
-            "refused|dcs-deep-hold|ofxr_bridge_pipelined_deep_hold.ini|-|-DREFUSALS=3")
+            "refused|dcs-deep-hold|ofxr_bridge_pipelined_deep_hold.ini|-|-DREFUSALS=3"
+            "too_large|dcs-deep-hold|ofxr_bridge_pipelined_deep_hold.ini|foveated_single_layer_scale=150|-DLARGEST=16")
         foreach(two_layer_case IN LISTS two_layer_composed_cases)
             string(REPLACE "|" ";" two_layer_fields "${two_layer_case}")
             list(GET two_layer_fields 0 two_layer_name)
@@ -2072,6 +2082,11 @@ if(WIN32 AND XRFG_BUILD_LAYER)
             "late|dcs-deep-hold|ofxr_bridge_pipelined_deep_hold.ini|private_ring_textures=1|-DTEXTURES=1,-DREFUSE_US=60000,-DFALLBACK_IDLE_MS=1"
             "late_kept|dcs-deep-hold|ofxr_bridge_pipelined_deep_hold.ini|private_ring_textures=1,cold_busy_wait_us=10000|-DTEXTURES=1,-DREFUSE_US=2000,-DEXPECT_KEPT=1,-DFALLBACK_IDLE_MS=1"
             "late_bound|dcs-deep-hold|ofxr_bridge_pipelined_deep_hold.ini|private_ring_textures=1,cold_busy_wait_us=10000|-DTEXTURES=1,-DREFUSE_US=60000,-DFALLBACK_IDLE_MS=1"
+            # A pair refused as busy (GitHub #100): the frame is composed as every other, never two layers
+            # (with ring textures only: without them the old path stays).
+            "pair_busy|dcs-deep-hold|ofxr_bridge_pipelined_deep_hold.ini|private_ring_textures=1|-DTEXTURES=1,-DREFUSE_PAIRS=1,-DFALLBACK_IDLE_MS=1"
+            "pair_busy_3x|dcs-triple-deep|ofxr_bridge_triple_deep.ini|pipelined_deep_hold=1,private_ring_textures=1|-DTEXTURES=1,-DREFUSE_PAIRS=1,-DFALLBACK_IDLE_MS=1"
+            "in_place_pair_busy|dcs-deep-hold|ofxr_bridge_pipelined_deep_hold.ini|private_ring_textures=1,current_in_place=1|-DTEXTURES=1,-DIN_PLACE=1,-DREFUSE_PAIRS=1,-DFALLBACK_IDLE_MS=1"
             # 0264: late with the last read of the history slot instead: refused without a key, kept or given
             # up at the bound with one, a prime by either key and a second swapchain's pair by busy_wait_us.
             "source|dcs-deep-hold|ofxr_bridge_pipelined_deep_hold.ini|private_ring_textures=1|-DTEXTURES=1,-DREFUSE_US=2000,-DSOURCE=prime,-DEXPECT=refused"

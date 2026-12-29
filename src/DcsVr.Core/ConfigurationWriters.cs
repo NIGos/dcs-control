@@ -1,9 +1,10 @@
 using System.Globalization;
 using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
 
 namespace DcsVr.Core;
 
-public static class ConfigurationWriters
+public static partial class ConfigurationWriters
 {
     internal const string CpuOptDll = "dcs_cpu_opt.dll";
     /// <summary>[D3D] BillboardPack written for Packed distant trees: 272 = K16 + 256, the flat tree shadows packed too
@@ -156,6 +157,19 @@ public static class ConfigurationWriters
     /// Views still has the other conventions for hand edits by developers: alpha 0 (colour not premultiplied, 0.6.7's),
     /// 1 premultiplied, 2 premultiplied in an sRGB swapchain, and dcsvr_two_layers=1 (one swapchain per eye).</summary>
     private static string FocusAlphaLine(VrProfile p) => p.UsesFoveatedFrameGen ? "\ndcsvr_two_layers_alpha=3" : "";
+    /// <summary>With foveated frame generation OFXR composes the picture, not Quad Views.</summary>
+    private static string FoveatedOutputLine(VrProfile p) => Math.Round(p.QuadOutputScale * 100) != 100 ? $"\n; The composed picture in percent of the size the headset asks for.\nfoveated_single_layer_scale={Int((int)Math.Round(p.QuadOutputScale * 100))}" : "";
+    /// <summary>An OFXR file without those two lines, to compare the rest.</summary>
+    internal static string WithoutPictureSize(string ini) => FoveatedOutput().Replace(ini, "");
+    /// <summary>An OFXR file with the picture size of <paramref name="running"/>, which OFXR reads when DCS starts VR: another size waits for that
+    /// and holds back nothing else in the file.</summary>
+    internal static string WithPictureSizeOf(string ini, string running)
+    {
+        const string key = "ofxr.foveated_single_layer_scale";
+        return IniFile.Parse(running).TryGetValue(key, out var size)
+            ? IniFile.SetValues(ini, new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { [key] = size }) : WithoutPictureSize(ini);
+    }
+    [GeneratedRegex(@"\r?\n; The composed picture in percent[^\n]*\nfoveated_single_layer_scale=\d+")] private static partial Regex FoveatedOutput();
     private static int TwoLayers(VrProfile p) => p.UsesFoveatedFrameGen ? 2 : 0;
 
     /// <summary>PupilShift.ini with the per-view DLSS presets (<see cref="VrProfile.UsesDlssViewPresets"/>: Periphery,
@@ -608,7 +622,7 @@ public static class ConfigurationWriters
     /// <see cref="VrProfile.FrameGenTripleDepthKeep"/>, and on another SteamVR headset the hand-over that follows its compositor (0292).</summary>
     private static string FrameGenConstants(VrProfile p) => p.FrameGen == FrameGeneration.Off ? "" :
         "\nrelease_offset_unfit=1\ncold_busy_wait_us=10000\nprime_busy_wait_us=10000" + (p.FrameGen == FrameGeneration.FidelityFx ? "\nflow_input_srgb=1" : "\nflow_input_fill=1")
-        + (p.FrameGenTripleDepthKeep ? "\ntriple_depth_keep=1" : "") + (p.OnSteamVrHeadset ? "\ncompositor_pacing=1" : "");
+        + (p.FrameGenTripleDepthKeep ? "\ntriple_depth_keep=1" : "") + (p.OnSteamVrHeadset && !p.OnPicoConnect ? "\ncompositor_pacing=1" : "");
 
     /// <summary>OFXR's ini. <paramref name="cursorTemplates"/> is the folder holding DCS's Visualizer.dll (DCS.exe's own),
     /// where the smooth cursor finds the cursor images if the running game has not loaded them.</summary>
@@ -633,7 +647,7 @@ public static class ConfigurationWriters
         foveated_layers={(p.UsesFoveatedFrameGen ? 1 : 0)}
         foveated_periphery_flow_scale=100
         foveated_uncovered_fill={(p.UsesFoveatedFrameGen ? p.BidirectionalFlow ? 1 : 2 : 0)}
-        warm_private_images={(p.UsesFoveatedFrameGen ? 1 : 0)}{(p.UsesFoveatedFrameGen ? "\n; One texture per slot of the ring instead of a runtime swapchain of three (patch 0258): about 0.5 GB less video memory.\nprivate_ring_textures=1\n; The second eye's optical flow does not wait for the first eye's (patch 0276); the same pixels.\nflow_fence_per_eye=1" : "")}{(p.UsesLowMemoryFrameGen ? "\n; Low-memory frame generation (patch 0277): one runtime swapchain per eye shows textures of the layer's own, for one copy per image shown. Read once per session.\ncomposed_ring_textures=1" : "")}
+        warm_private_images={(p.UsesFoveatedFrameGen ? 1 : 0)}{(p.UsesFoveatedFrameGen ? "\n; One texture per slot of the ring instead of a runtime swapchain of three (patch 0258): about 0.5 GB less video memory.\nprivate_ring_textures=1\n; The second eye's optical flow does not wait for the first eye's (patch 0276); the same pixels.\nflow_fence_per_eye=1" + FoveatedOutputLine(p) : "")}{(p.UsesLowMemoryFrameGen ? "\n; Low-memory frame generation (patch 0277): one runtime swapchain per eye shows textures of the layer's own, for one copy per image shown. Read once per session.\ncomposed_ring_textures=1" : "")}
         lazy_runtime_reclaim_ms={(p.UsesFoveatedFrameGen ? 60000 : 5000)}
         d3d11_bridge={(p.FrameGen == FrameGeneration.Off ? 0 : 1)}{FrameGenConstants(p)}
         backend={(p.FrameGen == FrameGeneration.FidelityFx ? "fidelityfx" : "nvidia")}
@@ -769,7 +783,7 @@ public static class ConfigurationWriters
         [exe:DCS]
         peripheral_multiplier={Number(p.PeripheralScale)}
         focus_multiplier={Number(p.QuadFocusScale)}
-        stereo_output_multiplier=1
+        stereo_output_multiplier={Number(p.QuadOutputScale)}
         sharpen_focus_view={Number(p.QuadSharpening)}
         smoothen_focus_view_edges={Number(p.QuadEdgeBlend)}
         focus_view_shape={(p.QuadRoundFocus ? 2 : 8)}

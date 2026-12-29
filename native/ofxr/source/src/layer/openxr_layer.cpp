@@ -2192,6 +2192,7 @@ struct SessionState {
     std::uint32_t foveated_single_layer_scale{100};
     std::uint32_t recommended_view_width{};
     std::uint32_t recommended_view_height{};
+    xrfg::FoveatedEyeSize largest_view{}; // the runtime's limit for an image, the smaller eye's
     std::unique_ptr<xrfg::D3D12FoveatedComposer> foveated_composer;
     std::atomic<bool> foveated_composer_failed{false}; // read by the frame path too
     XrSwapchain composed_swapchain{XR_NULL_HANDLE};
@@ -8698,6 +8699,10 @@ XrResult layer_create_session_impl(
                         for (const auto& view : views)
                             eyes.push_back({view.recommendedImageRectWidth, view.recommendedImageRectHeight});
                         const auto size = xrfg::foveated_shared_size(eyes);
+                        state->largest_view = {views[0].maxImageRectWidth, views[0].maxImageRectHeight};
+                        for (const auto& view : views)
+                            state->largest_view = {std::min(state->largest_view.width, view.maxImageRectWidth),
+                                std::min(state->largest_view.height, view.maxImageRectHeight)};
                         state->recommended_view_width = size.width;
                         state->recommended_view_height = size.height;
                     }
@@ -12615,8 +12620,8 @@ void note_single_layer(SessionState& session, std::uint32_t state, std::uint32_t
     const XrCompositionLayerProjectionView& focus) noexcept {
     const double scale = session.foveated_single_layer_scale / 100.0;
     if (session.recommended_view_width != 0 && session.recommended_view_height != 0) {
-        return {std::max<std::uint32_t>(16U, static_cast<std::uint32_t>(std::lround(session.recommended_view_width * scale))),
-            std::max<std::uint32_t>(16U, static_cast<std::uint32_t>(std::lround(session.recommended_view_height * scale)))};
+        return {xrfg::foveated_scaled_side(session.recommended_view_width, scale, session.largest_view.width),
+            xrfg::foveated_scaled_side(session.recommended_view_height, scale, session.largest_view.height)};
     }
     const auto span = [](float low, float high) { return std::tan(high) - std::tan(low); };
     const double px = span(periphery.fov.angleLeft, periphery.fov.angleRight);
@@ -12642,13 +12647,27 @@ void note_single_layer(SessionState& session, std::uint32_t state, std::uint32_t
         }
         both = std::max(both, rims[v].both());
     }
-    if (width + both > 8192) {
-        return {};
-    }
     for (auto& rim : rims) {
         rim.right = both - rim.left;
     }
     return rims;
+}
+
+// The composed images are made at `size`, narrower where the rim would not fit beside it in what the runtime takes, but never
+// narrower than the runtime recommends: then without the rim.
+[[nodiscard]] bool make_composed_swapchain(
+    SessionState& session, std::int64_t format, std::span<const xrfg::D3D12FoveatedComposeView> views, xrfg::FoveatedEyeSize size) noexcept {
+    const std::uint32_t most = std::min(session.largest_view.width == 0 ? 8192U : session.largest_view.width, 8192U);
+    auto rims = composed_rims(session, views, size.width);
+    const std::uint32_t least = session.recommended_view_width == 0 ? size.width : session.recommended_view_width;
+    if (const std::uint32_t width = xrfg::edge_rim::width_within(size.width, rims[0].both(), most, least); width != size.width) {
+        size.width = width;
+        rims = composed_rims(session, views, width);
+    }
+    if (size.width + rims[0].both() > most) {
+        rims = {};
+    }
+    return ensure_composed_swapchain(session, format, static_cast<std::uint32_t>(views.size()), size.width, size.height, rims);
 }
 
 [[nodiscard]] bool compose_foveated_single_layer(
@@ -12771,12 +12790,18 @@ void note_single_layer(SessionState& session, std::uint32_t state, std::uint32_t
         }
         std::array<xrfg::FoveatedEyeSize, 2> eye_sizes{};
         for (std::size_t v = 0; v < view_count; ++v) eye_sizes[v] = composed_size(session, periphery.views[v], focus.views[v]);
-        const auto [width, height] = xrfg::foveated_shared_size(std::span(eye_sizes).first(view_count));
-        if (!ensure_composed_swapchain(session, format, static_cast<std::uint32_t>(view_count),
-                session.composed_swapchain != XR_NULL_HANDLE ? session.composed_width : width,
-                session.composed_swapchain != XR_NULL_HANDLE ? session.composed_height : height,
-                session.composed_swapchain != XR_NULL_HANDLE ? session.composed_rims
-                                                             : composed_rims(session, std::span(views).first(view_count), width))) {
+        const xrfg::FoveatedEyeSize size = xrfg::foveated_shared_size(std::span(eye_sizes).first(view_count));
+        const auto composed_views = std::span<const xrfg::D3D12FoveatedComposeView>(views).first(view_count);
+        const xrfg::FoveatedEyeSize recommended{session.recommended_view_width, session.recommended_view_height};
+        const bool made = session.composed_swapchain != XR_NULL_HANDLE
+            ? ensure_composed_swapchain(session, format, static_cast<std::uint32_t>(view_count), session.composed_width,
+                  session.composed_height, session.composed_rims)
+            : make_composed_swapchain(session, format, composed_views, size) ||
+                // A larger picture than the runtime asks for was refused (video memory, say): the one it asks for.
+                (recommended.width != 0 && recommended.height != 0 &&
+                    (size.width > recommended.width || size.height > recommended.height) &&
+                    make_composed_swapchain(session, format, composed_views, recommended));
+        if (!made) {
             session.foveated_composer_failed = true;
             note_single_layer(session, 2, 3);
             return false;
@@ -14704,6 +14729,7 @@ void continuous_presenter_main(
             // inflates the value under load cannot inflate the pace with it.
             constexpr XrDuration kShortestCredibleDisplayPeriod = 2'000'000;
             constexpr XrDuration kLongestCredibleDisplayPeriod = 50'000'000;
+            const XrDuration period_before = state->presenter_display_period;
             if (frame_state.predictedDisplayPeriod >=
                     kShortestCredibleDisplayPeriod &&
                 frame_state.predictedDisplayPeriod <=
@@ -14732,9 +14758,8 @@ void continuous_presenter_main(
             }
             // DCS Control (0063): a longer period reported for ~90 waits in a
             // row (and measured, where SteamVR measures the scanout) is the
-            // headset's refresh rate lowered: taken, and adaptive cadence's
-            // told time and resync start over on it, as at a cadence start.
-            // Applies with adaptive cadence off too (the presenter's pace).
+            // headset's refresh rate lowered: taken, with adaptive cadence off
+            // too (the presenter's pace).
             if (frame_state.predictedDisplayPeriod >= kShortestCredibleDisplayPeriod &&
                 frame_state.predictedDisplayPeriod <= kLongestCredibleDisplayPeriod) {
                 if (const auto risen = state->presenter_period_rise.observe(
@@ -14745,11 +14770,21 @@ void continuous_presenter_main(
                     period_rise_to = static_cast<XrDuration>(*risen);
                     period_rise_measured = credible_scanout.has_value();
                     state->presenter_display_period = period_rise_to;
-                    state->cadence_told_base = 0;
-                    state->cadence_resync.reset();
                 }
             } else {
                 state->presenter_period_rise = {};
+            }
+            // Another refresh rate, higher or lower: adaptive cadence's told
+            // time and resync start over on it, as at a cadence start. The
+            // times told so far sit on the old rate's grid, and stepped on
+            // from there they would stay off the new one's by up to half a
+            // period, less than the resync ever moves. The display time
+            // correction follows by itself (retime_display_time_correction).
+            if (xrfg::latency::display_period_changed(
+                    static_cast<xrfg::latency::Nanoseconds>(period_before),
+                    static_cast<xrfg::latency::Nanoseconds>(state->presenter_display_period))) {
+                state->cadence_told_base = 0;
+                state->cadence_resync.reset();
             }
         }
         state->presenter_condition.notify_all();
@@ -19306,7 +19341,8 @@ enum class GenerationPrepareReason : std::int64_t {
     // bound; frames pass through until the latch is re-armed (see
     // xrfg::latency::GenerationStall).
     generation_stalled = 22,
-    // DCS Control (0146): `[ofxr] reset_prime_private`. A swapchain refused
+    // DCS Control (0146): `[ofxr] reset_prime_private`, and always where the
+    // presenter composes two layers into one. A swapchain refused
     // its pair as busy (synthesis_busy, 19) and the frame went down as a
     // prime on the private swapchains instead of passing through: a= the
     // swapchain that refused, b= the swapchains primed again here, c= those
@@ -21065,12 +21101,14 @@ void note_foveated_mode(
 // image is not written yet). When a prime fails here the frame takes the
 // old path too: the resources primed so far stand in for the refused ones,
 // so their images are released by the same batches, and the caller resets
-// the continuity as before.
+// the continuity as before. `busy_budget`: a prime the GPU still owes its
+// image to may wait that long for it (null: refused at once).
 [[nodiscard]] PreparedProjectionFrame prime_busy_frame(
     const ProjectionSnapshot& snapshot,
     std::span<const ProjectionResourceMapping> mappings,
     PreparedProjectionFrame refused,
-    bool release_at_handover) noexcept {
+    bool release_at_handover,
+    xrfg::PairBusyFrameBudget* busy_budget = nullptr) noexcept {
     try {
         if (refused.kind != PreparedGenerationKind::none ||
             refused.reason != GenerationPrepareReason::synthesis_busy ||
@@ -21132,7 +21170,9 @@ void note_foveated_mode(
                     periphery_layer,
                     nullptr,
                     foveated_two_layers,
-                    foveated_premultiplied_layer(snapshot, mapping, periphery_layer));
+                    foveated_premultiplied_layer(snapshot, mapping, periphery_layer),
+                    false,
+                    busy_budget);
                 const bool prime_ready = prime.kind == PreparedGenerationKind::prime;
                 generation = std::move(prime);
                 if (!prime_ready) {
@@ -24892,6 +24932,12 @@ XrResult layer_end_frame_impl(
     if (capture_epoch_pass_through) {
         return bypass_stalled(false);
     }
+    // The presenter shows this frame's two layers as one image
+    // (compose_foveated_single_layer).
+    const bool presenter_composes = use_continuous_presenter &&
+        state->foveated_layers && current_snapshot.layers.size() == 2 &&
+        state->graphics_binding == SessionGraphicsBinding::d3d12 &&
+        !state->foveated_composer_failed && foveated_single_layer_enabled(*state);
     // DCS Control (0146): named, for prime_busy_frame as well.
     const bool prepare_release_at_handover =
         // Released at the hand-over where the runtime has the layer's own
@@ -24904,10 +24950,7 @@ XrResult layer_end_frame_impl(
         // the images just before they are released (the application's
         // queue then carries the join and the release, from the presenter).
         use_continuous_presenter &&
-            (state->binding_queue != nullptr ||
-             (state->foveated_layers && current_snapshot.layers.size() == 2 &&
-              state->graphics_binding == SessionGraphicsBinding::d3d12 &&
-              !state->foveated_composer_failed && foveated_single_layer_enabled(*state)));
+            (state->binding_queue != nullptr || presenter_composes);
     PreparedProjectionFrame prepared = prepare_projection_frame(
         current_snapshot,
         std::span<const ProjectionResourceMapping>(
@@ -24921,16 +24964,27 @@ XrResult layer_end_frame_impl(
     // DCS Control (0146): `[ofxr] reset_prime_private` (live; off unless 1):
     // a frame a swapchain refused as busy goes down as a prime on the
     // private swapchains (prime_busy_frame), not as the application's own.
+    // Always where the presenter composes from the ring's textures, as DCS
+    // Control sets it: the application's own is two layers,
+    // and one such frame among composed ones is seen as a flicker of the focus
+    // area (GitHub #100). There the prime may wait as any other prime does.
+    // Without textures a later frame can find its images already released and
+    // still go down as two layers (seen in the call chain): the old path there.
+    const bool prime_refused = presenter_composes && state->private_ring_textures;
     if (metadata_pairable && prepared.kind == PreparedGenerationKind::none &&
         prepared.reason == GenerationPrepareReason::synthesis_busy &&
-        xrfg::embedded::live_reset_prime_private() > 0) {
+        (prime_refused || xrfg::embedded::live_reset_prime_private() > 0)) {
+        xrfg::PairBusyFrameBudget prime_budget(prime_refused
+            ? xrfg::refused_wait_budget_us(xrfg::embedded::live_prime_busy_wait_us())
+            : 0U);
         prepared = prime_busy_frame(
             current_snapshot,
             std::span<const ProjectionResourceMapping>(
                 resource_mappings.mappings.data(),
                 resource_mappings.mappings.size()),
             std::move(prepared),
-            prepare_release_at_handover);
+            prepare_release_at_handover,
+            &prime_budget);
     }
     // Collected before anything below can reset `prepared`, so every image
     // left acquired is accounted for on every path out of this call.

@@ -346,9 +346,10 @@ struct DisplayTimeCorrector {
     Nanoseconds pending_step{};
     std::array<Nanoseconds, kModes> learned{-1, -1, -1, -1, -1, -1, -1};
     std::size_t mode{};
-    // DCS VR Control (0008): the display period of the last observation,
-    // for a rebase made where the presenter's period is not known (a new
-    // presenter's).
+    // The display period the correction and what was learned are whole
+    // numbers of: the first one seen, then each refresh rate taken since
+    // (retime_display_time_correction). Also for a rebase made where the
+    // presenter's period is not known (a new presenter's).
     Nanoseconds last_period{};
 
     void reset() noexcept { *this = DisplayTimeCorrector{}; }
@@ -376,6 +377,25 @@ struct DisplayTimeStep {
     Nanoseconds after{};
 };
 
+// Whether two display periods are two refresh rates, and not one reported
+// with a little noise: more than 5% apart, either way (as DisplayPeriodRise).
+// The usual rates (72, 80, 90, 120, 144 Hz) are further apart than that; 72 and
+// 75 Hz are not, and there a correction of four periods stays 2 ms off.
+[[nodiscard]] constexpr bool display_period_changed(Nanoseconds from, Nanoseconds to) noexcept {
+    return from > 0 && to > 0 && (to * 100 > from * 105 || from * 100 > to * 105);
+}
+
+// The headset's refresh rate changed (display_period_changed against
+// last_period): the correction becomes as many periods of the new rate - it
+// is the depth of the pipeline, which is counted in periods - and what was
+// learned at the old one is dropped and measured again. Steps are whole
+// periods, so what was left of the old rate would stay for good (90 to 72 Hz,
+// three periods: 5.6 ms). Every function below that is given a period does
+// this first. Returns whether it did.
+bool retime_display_time_correction(DisplayTimeCorrector& corrector, Nanoseconds period) noexcept;
+
+// `period` at another refresh rate than before: the correction is retimed and
+// the step says so (`changed`, no window closed); the residual is not judged.
 DisplayTimeStep observe_presented(
     DisplayTimeCorrector& corrector,
     Nanoseconds residual,
@@ -958,10 +978,12 @@ inline constexpr Nanoseconds kGpuBracketLead = 500 * kMillisecond;
 // slots (33.3 ms) the light mission just made it and the others never did:
 // every first synthetic went out late, the late-frame skip took over and
 // the headset saw 60 distinct frames a second at 30 real ones. Four slots
-// give the first synthetic five periods (55.6 ms at 90 Hz). A window with
-// kGrowLateFast or more late takes the next slot at once (a sustained
-// shortfall shows in every first synthetic); otherwise kGrowLate in
-// kGrowWindows windows in a row, so one hitch does not add a period.
+// give the first synthetic five periods (55.6 ms at 90 Hz). The
+// kGrowLateFast-th late one of a window takes the next slot at once (a
+// sustained shortfall shows in every first synthetic): the window closes
+// there, not at its end, which is a second away at 30 frames a second.
+// Otherwise kGrowLate in kGrowWindows windows in a row, so one hitch does not
+// add a period.
 // Slots are given back only by a new shape: a switch, a new presenter, or a
 // scene change (the application stalling drains the queue).
 //
@@ -1049,17 +1071,19 @@ struct TripleDepth {
         if (late) {
             shrink_pending = false;
         }
-        if (window < kWindow) {
+        // Closes early only to grow, so every window counted below (the
+        // dwell, the spare ones, those since a give-back) is a whole one.
+        const bool fast = slots < kMaxSlots && window_late >= kGrowLateFast;
+        if (window < kWindow && !fast) {
             return false;
         }
         const bool all_spare = window_late == 0 && window_spare >= window;
         late_windows = window_late >= kGrowLate ? late_windows + 1 : 0;
-        const bool fast = window_late >= kGrowLateFast; // 0009
         window = 0;
         window_late = 0;
         window_spare = 0;
         const bool grow =
-            slots < kMaxSlots && (fast || late_windows >= kGrowWindows);
+            fast || (slots < kMaxSlots && late_windows >= kGrowWindows);
         if (grow) {
             late_windows = 0;
             spare_windows = 0;

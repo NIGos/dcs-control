@@ -25,6 +25,7 @@ function resolveFeatures(p) {
   // Virtual Desktop has no Pimax Play: its route uses its own focus values. A Quest 3 has no eye tracking either: a fixed focus.
   // The other two routes without Pimax Play are marks: a SteamVR headset of its own, and a Quest over Meta's Link.
   if (p.steamVrHeadset && p.runtime !== 'SboysSteamVr') p.steamVrHeadset = false;
+  if (p.picoConnect && !p.steamVrHeadset) p.picoConnect = false;
   if (p.metaLink && p.runtime !== 'VirtualDesktop') p.metaLink = false;
   if (p.questPro && (p.runtime !== 'VirtualDesktop' || p.metaLink)) p.questPro = false;
   if (p.runtime === 'VirtualDesktop' && !p.questPro && !p.metaLink) p.gaze = 'Fixed';
@@ -45,17 +46,17 @@ function setFeature(p, key, on) {
   return resolveFeatures(p);
 }
 /** The headset routes: the name shown, the profile id prefix and the headset software. */
-const ROUTES = {Pimax:{name:'Pimax',id:'pimax',software:'Pimax Play'}, SboysSteamVr:{name:'Sboys',id:'sboys',software:'SteamVR'}, VirtualDesktop:{name:'Quest 3 VD',id:'vd',software:'Virtual Desktop'}, QuestPro:{name:'Quest Pro VD',id:'vdpro',software:'Virtual Desktop'}, SteamVr:{name:'SteamVR',id:'steamvr',software:'SteamVR'}, MetaLink:{name:'Quest Link',id:'link',software:'Meta Horizon Link'}};
+const ROUTES = {Pimax:{name:'Pimax',id:'pimax',software:'Pimax Play'}, SboysSteamVr:{name:'Sboys',id:'sboys',software:'SteamVR'}, VirtualDesktop:{name:'Quest 3 VD',id:'vd',software:'Virtual Desktop'}, QuestPro:{name:'Quest Pro VD',id:'vdpro',software:'Virtual Desktop'}, SteamVr:{name:'SteamVR',id:'steamvr',software:'SteamVR'}, Pico:{name:'PICO',id:'pico',software:'PICO Connect'}, MetaLink:{name:'Quest Link',id:'link',software:'Meta Horizon Link'}};
 // <uses-rules>
 /** A streamed Quest, through Virtual Desktop or over Meta's own Link: Quest refresh rates, no Pimax Play. */
 const vdRoute = p => p.runtime === 'VirtualDesktop';
-/** The two routes that are a mark on another one (C# VrProfile.OnMetaLink, OnSteamVrHeadset). */
-const metaLinkRoute = p => Boolean(vdRoute(p) && p.metaLink), steamVrHeadsetRoute = p => Boolean(p.runtime === 'SboysSteamVr' && p.steamVrHeadset);
+/** The routes that are a mark on another one (C# VrProfile.OnMetaLink, OnSteamVrHeadset, OnPicoConnect: a mark on the SteamVR headset's). */
+const metaLinkRoute = p => Boolean(vdRoute(p) && p.metaLink), steamVrHeadsetRoute = p => Boolean(p.runtime === 'SboysSteamVr' && p.steamVrHeadset), picoRoute = p => Boolean(steamVrHeadsetRoute(p) && p.picoConnect);
 /** No Pimax headset, so none of its software (C# !VrProfile.OnPimaxHeadset). */
 const noPimax = p => vdRoute(p) || steamVrHeadsetRoute(p);
 // </uses-rules>
 /** The entry of the headset menu a profile's route is: Virtual Desktop has two headsets, a Quest 3 and a Quest Pro. */
-const headsetOf = p => metaLinkRoute(p) ? 'MetaLink' : steamVrHeadsetRoute(p) ? 'SteamVr' : vdRoute(p) && p.questPro ? 'QuestPro' : p.runtime;
+const headsetOf = p => metaLinkRoute(p) ? 'MetaLink' : picoRoute(p) ? 'Pico' : steamVrHeadsetRoute(p) ? 'SteamVr' : vdRoute(p) && p.questPro ? 'QuestPro' : p.runtime;
 const routeOf = p => ROUTES[headsetOf(p)] || ROUTES.Pimax;
 /** A Quest 3 has no eye tracking; a Quest Pro has (C# VrProfile.HeadsetWithoutGaze). Over Link and on another SteamVR
  *  headset the pilot chooses: it depends on the headset. */
@@ -63,7 +64,7 @@ const routeOf = p => ROUTES[headsetOf(p)] || ROUTES.Pimax;
 const noEyes = p => vdRoute(p) && !p.questPro && !p.metaLink, NO_EYES = 'Quest 3 has no eye tracking.';
 // </uses-rules>
 /** The headset menu: [route, name, line, tag]. Optimizations only leaves DCS's VR settings, the runtime and the headset alone. */
-const HEADSETS = [['Pimax','Pimax headset','Connected through Pimax Play'],['SboysSteamVr','Pimax through SteamVR','Needs the Sboys driver'],['VirtualDesktop','Meta Quest 3','Streamed with Virtual Desktop'],['QuestPro','Meta Quest Pro','Virtual Desktop, with eye tracking'],['MetaLink','Meta Quest (Link)','Link cable or Air Link','Experimental'],['SteamVr','SteamVR headset','Bigscreen Beyond, Index, Vive, PS VR2, Reverb G2 (Oasis)','Experimental'],['Desktop','Optimizations only','Any headset or monitor. DCS keeps its own VR settings.']];
+const HEADSETS = [['Pimax','Pimax headset','Connected through Pimax Play'],['SboysSteamVr','Pimax through SteamVR','Needs the Sboys driver'],['VirtualDesktop','Meta Quest 3','Streamed with Virtual Desktop'],['QuestPro','Meta Quest Pro','Virtual Desktop, with eye tracking'],['MetaLink','Meta Quest (Link)','Link cable or Air Link','Experimental'],['SteamVr','SteamVR headset','Bigscreen Beyond, Index, Vive, PS VR2, Reverb G2 (Oasis)','Experimental'],['Pico','PICO Connect','Pico 4, 4 Ultra and others','Experimental'],['Desktop','Optimizations only','Any headset or monitor. DCS keeps its own VR settings.']];
 const routeName = p => HEADSETS.find(h => h[0] === (p.desktop ? 'Desktop' : headsetOf(p)))?.[1] ?? 'Pimax headset';
 // <uses-rules>
 /** Quest 3 starting focus values, the same as C# HeadsetRoute.WithQuest3Focus (fixed focus 0.55 × 0.75, periphery 0.40). */
@@ -76,10 +77,10 @@ const questRefresh = (hz, rates = QUEST3_REFRESH) => rates.reduce((best, r) => M
 const QUESTPRO_FOCUS = {foveaSource:'Profile', gaze:'EyeTracked', foveaWidth:.5, foveaHeight:.5, peripheralScale:.4, quadFocusScale:1, quadEdgeBlend:.2, quadVerticalOffset:0, quadHorizontalOffset:0};
 const QUESTPRO_REFRESH = [72, 80, 90];
 const questRates = p => p.questPro ? QUESTPRO_REFRESH : QUEST3_REFRESH;
-/** The starting focus values of each route without Pimax Play (C# HeadsetRoute.WithQuest3Focus, WithQuestProFocus, WithMetaLinkFocus, WithSteamVrHeadsetFocus). */
-const ROUTE_FOCUS = {VirtualDesktop:QUEST3_FOCUS, QuestPro:QUESTPRO_FOCUS, MetaLink:QUEST3_FOCUS, SteamVr:QUEST3_FOCUS};
+/** The starting focus values of each route without Pimax Play (C# HeadsetRoute.WithQuest3Focus, WithQuestProFocus, WithMetaLinkFocus, WithSteamVrHeadsetFocus, WithPicoConnectFocus). */
+const ROUTE_FOCUS = {VirtualDesktop:QUEST3_FOCUS, QuestPro:QUESTPRO_FOCUS, MetaLink:QUEST3_FOCUS, SteamVr:QUEST3_FOCUS, Pico:QUEST3_FOCUS};
 /** The runtime each headset menu entry is saved with; its marks say the rest. */
-const ROUTE_RUNTIME = {QuestPro:'VirtualDesktop', MetaLink:'VirtualDesktop', SteamVr:'SboysSteamVr'};
+const ROUTE_RUNTIME = {QuestPro:'VirtualDesktop', MetaLink:'VirtualDesktop', SteamVr:'SboysSteamVr', Pico:'SboysSteamVr'};
 // </uses-rules>
 /** The focus values (and refresh rate) a profile had before it switched to a headset without Pimax Play, so going back to a Pimax gives them back (this session only). */
 // A session value, not keyed by the profile object: every reply replaces that object (audit 2026-12-13). A preset load
@@ -96,7 +97,7 @@ function switchRoute(p, target) {
   if (focus && !leaving) preVdFocus = (Object.fromEntries([...Object.keys(QUEST3_FOCUS), 'headsetRefreshHz'].map(k => [k, p[k]])));
   // The profile's own runtime file belongs to one runtime: kept only between Virtual Desktop's two headsets.
   if (!(runtime === 'VirtualDesktop' && vdRoute(p) && target !== 'MetaLink' && !metaLinkRoute(p))) p.runtimeManifestPath = null;
-  p.runtime = runtime; p.questPro = target === 'QuestPro'; p.metaLink = target === 'MetaLink'; p.steamVrHeadset = target === 'SteamVr';
+  p.runtime = runtime; p.questPro = target === 'QuestPro'; p.metaLink = target === 'MetaLink'; p.picoConnect = target === 'Pico'; p.steamVrHeadset = target === 'SteamVr' || p.picoConnect;
   if (focus) Object.assign(p, focus, vdRoute(p) ? {headsetRefreshHz: questRefresh(p.headsetRefreshHz, questRates(p))} : {});
   else if (leaving) {
     const before = preVdFocus; preVdFocus = null;
@@ -245,7 +246,9 @@ function featureSummary(key, p) {
   const helpers = [p.freeVram ? 'video memory freed' : null, vr && !noPimax(p) && p.pauseTobiiDesktop ? 'desktop Tobii paused' : null, vr && p.smallDcsWindow ? 'small DCS window' : null, usesLowMemoryFg(p) ? 'low-memory frame generation' : null, usesMenuHangarUnload(p) ? 'menu hangar unloaded' : null, vr && p.lowerMonitor ? `monitor at ${p.flightDisplayWidth}×${p.flightDisplayHeight}` : null];
   if (!p.cpuBoost) return ['Windows runs DCS as usual', ...helpers].filter(Boolean).join(' · ');
   const apps = p.boostMoveBackgroundApps ? (p.boostBackgroundApps || []).length : 0;
-  return ['DCS at ' + (PRIORITY[p.boostDcsPriority] || p.boostDcsPriority), apps ? `${apps} app${apps > 1 ? 's' : ''} moved aside` : null, ...helpers].filter(Boolean).join(' · ');
+  // On a CPU with one thread per core Above normal stays Normal (BoostPlanner.DcsPriority): the state says which one it is.
+  const priority = p.boostDcsPriority === 'AboveNormal' && state?.boostPriority === 'Normal' ? 'Normal' : p.boostDcsPriority;
+  return ['DCS at ' + (PRIORITY[priority] || priority), apps ? `${apps} app${apps > 1 ? 's' : ''} moved aside` : null, ...helpers].filter(Boolean).join(' · ');
 }
 /** Short notes under a feature, only when they matter: [kind, text, field to reveal, link label]. */
 function featureNotes(p) {
@@ -278,6 +281,39 @@ const launchNoticeHtml = n => `<b>${escape(n.text)}</b><p>${escape(n.todo)}</p>`
 function renderLaunchNotice() {
   const n = state?.launchNotice, box = $('launchNotice'), html = n ? launchNoticeHtml(n) : '';
   box.hidden = !n; if (box.innerHTML !== html) box.innerHTML = html;
+}
+/** Foveated frame generation is worth offering: normal NVIDIA frame generation with an eye-tracked focus that is not very large, and
+ *  the graphics card was the limit in at least half of a last flight of a minute or more (10 s reports) that flew with it. */
+function foveatedFgOffer(p) {
+  const flown = flight?.running ? null : flight?.flight, cap = flown?.framegen ? flown.cap : null;
+  return Boolean(cap && !(state?.appliedDraft && usesFoveatedFg(state.appliedDraft)) && cap.reports >= 6 && cap.gpuReports / cap.reports >= .5 && foveatedFgCan(p) && !p.frameGenFoveated && p.gaze === 'EyeTracked' && !largeFocus(p));
+}
+const OPENXR_TOOLKIT = 'XR_APILAYER_MBUCCHIA_toolkit';
+/** What Home offers about the VR add-ons and other programs found (C# AddOnOffers) and about the last flight, each until it is done or closed for good. */
+const ADDON_OFFERS = {
+  toolkitOff:{title:'OpenXR Toolkit found', text:'It does not work with Quad Views. Other games keep it.', action:'Turn off for DCS', done:'OpenXR Toolkit is off for DCS from the next launch.', open:['addons','addOnList'],
+    path:'layersOffForDcs', isDone:p => p.desktop || layerOffForDcs(p, OPENXR_TOOLKIT), apply:() => setLayerOffForDcs(OPENXR_TOOLKIT, true)},
+  oneCpuManager:{title:'Process Lasso is running', text:'It does a similar job to CPU Boost. Let only one of them manage DCS: turn off CPU Boost here, or the rules for DCS in Process Lasso.', action:'Turn off CPU Boost', done:'CPU Boost is off from the next launch.', open:['boost'],
+    path:'cpuBoost', isDone:p => !p.cpuBoost, apply:() => { profile.cpuBoost = false; boostChanged(); }},
+  headRotation:{title:'VectorXR found', text:'To use its head rotation in DCS, turn it on here.', action:'Turn on', done:'VectorXR head rotation is on from the next launch.', open:['addons','group-rotation'],
+    path:'keepVectorXrHeadRotation', isDone:p => p.desktop || Boolean(p.keepVectorXrHeadRotation), apply:() => { profile.keepVectorXrHeadRotation = true; }},
+  foveatedFg:{title:'Graphics card at its limit', text:'It was in your last flight. Foveated frame generation takes less of its time.', action:'Turn on', done:'Foveated frame generation is on from the next launch.', open:['framegen','setting-frameGenFoveated'],
+    path:'frameGenFoveated', isDone:p => !foveatedFgOffer(p), apply:() => { profile.frameGenFoveated = true; }}
+};
+const offerClosedKey = id => 'addOnOfferClosed:'+id;
+const offerClosed = id => { try { return localStorage.getItem(offerClosedKey(id)) === '1'; } catch { return false; } };
+function renderAddOnOffers() {
+  const open = !profile ? [] : [...(state?.addOnOffers ?? []), 'foveatedFg'].filter(id => ADDON_OFFERS[id] && !ADDON_OFFERS[id].isDone(profile) && !offerClosed(id));
+  const html = open.map(id => { const o = ADDON_OFFERS[id]; return `<section class="notice" id="offer-${id}" aria-label="${o.title}"><button type="button" class="icon-button home-card-close" data-offer-close="${id}" aria-label="Don't show again" title="Don't show again">×</button><b>${o.title}</b><p>${o.text}</p><div class="banner-links"><button type="button" class="link-button" data-offer-apply="${id}">${o.action}</button><button type="button" class="link-button" data-offer-open="${id}">Open settings</button></div></section>`; }).join('');
+  const box = $('addOnOffers'); if (box.dataset.html !== html) { box.dataset.html = html; box.innerHTML = html; } box.hidden = !open.length;
+}
+function initializeAddOnOffers() {
+  $('addOnOffers').addEventListener('click',e => {
+    const {offerClose, offerApply, offerOpen} = e.target.closest('button')?.dataset ?? {};
+    if (offerClose) { try { localStorage.setItem(offerClosedKey(offerClose),'1'); } catch { } renderAddOnOffers(); }
+    if (offerOpen) navigate(...ADDON_OFFERS[offerOpen].open);
+    if (offerApply && !busy) { const o = ADDON_OFFERS[offerApply]; o.apply(); showProfile([o.path]); change(); renderAddOnOffers(); say(o.done, undoLast); }
+  });
 }
 function noteHtml([kind,text,path,action,keep]) { return `<div class="feature-note ${kind}"><span>${escape(text)}</span>${path ? `<button class="link-button" data-reveal="${path}"${action === 'Select file' ? ' data-browse-after="1"' : ''}>${escape(action)}</button>` : ''}${keep ? '<button type="button" class="link-button" data-keep-focus>Keep this size</button>' : ''}</div>`; }
 /** Home's rows, the presets and the facts beside the open tab. */

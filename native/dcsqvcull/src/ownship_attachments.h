@@ -10,7 +10,7 @@ namespace ownattach {
 constexpr size_t kMaxParents = 8;
 constexpr size_t kMaxDrawKeys = 16384;
 constexpr size_t kMaxLinkedKeys = 4096;
-constexpr size_t kMaxOwnKeys = 128;  // models mounted on the ownship (pylons, racks, stores, crew)
+constexpr size_t kMaxOwnKeys = 256;  // models mounted on the ownship (scene graph and rigid-follow together)
 
 struct Ancestry {
   const void* node = nullptr;
@@ -163,27 +163,25 @@ void Record(uint64_t epoch, const void* key, const Ancestry& ancestry) {
 // loadout and aircraft: a model joins the ownship group when its transform stays fixed relative to the airframe while
 // the airframe moves, and every one of its items lies within the airframe's radius. Pure (no DCS memory): the render
 // thread feeds one frame of observations from view 0's world vector (OwnNearCount) and publishes the joined keys.
-//  - Reference: up to kRefs items of the airframe (spread apart), each frame the first one that is still rigid with
-//    another (a moving flap, canopy or gear leg is never the reference); no rigid pair: nothing is decided.
+//  - References: up to kRefs items of the airframe, spread apart. A model's pose is kept against each of them and is
+//    the same when it is the same against any (a turning sensor, a flap or a gear leg can be one of them). A frame in
+//    which no two references are rigid with each other decides nothing.
 //  - Radius: the largest distance of an airframe item from the airframe's centre seen so far, plus kRadiusMargin.
 //    A wingman in close formation is a separate airframe beyond it (and its far items are, whatever its nearest one).
-//  - Evidence: only frames in which the airframe moved (kMoveMin / kTurnMin) count; parked, everything near looks
-//    rigid. kJoinFrames consecutive rigid moving frames join; kLeaveMisses non-rigid (or out of radius) frames leave (a
-//    released store falls away within a few frames); a key unseen for kForgetFrames is forgotten (a freed slot).
-//  - Reused slot: a key that turns up elsewhere is not rigid with its last relative pose: it leaves, starts over.
-//  - Only the items in view count: a model seen once with an item beyond the radius (a wingman whose far wing was out
-//    of view in the other frames, a released store falling away) is excluded until it is forgotten.
-//  - Recall (live 2026-11-28: the stores of the wing the head turned away from were forgotten after kForgetFrames and
-//    took kJoinFrames, about half a second at DCS's 45 fps, to join again when the head came back, drawn from DCS's
-//    camera meanwhile): a joined key that is forgotten keeps its relative pose for kRecallFrames; seen again with its
-//    tracked item at that same pose (kPosTol / kRotTol) and inside the radius, it joins in that frame. Any other pose
-//    (a released store, a freed instance reused by another model) drops the memory and the key starts over.
-//  - Review 2026-11-28: forgetting and memory expiry run on every frame, also one without a rigid reference pair (L2),
-//    and the references are picked again after kRepickFrames frames without a pair; evidence counts only while the
-//    airframe moves faster than kJoinSpeed (a carrier deck at up to ~15 m/s carries its props rigidly with a parked
-//    aircraft, L3; with dt unknown the old per-frame rule applies); a joined key whose pose jumps (kJumpPos /
-//    kJumpRot in one frame: a freed instance reused by another model inside the radius) leaves at once (L5).
-//  - Cost: one pass over the frame's observations, at most kKeys tracked keys, linear lookups.
+//    A model seen once with an item beyond it is excluded until it has been out of view for kForgetFrames.
+//  - Joining: rigid for kJoinFrames frames in which the airframe moves faster than kJoinSpeed. Slower than that a
+//    carrier deck (up to ~15 m/s) carries its props as rigidly as a parked aircraft its stores; there a model joins
+//    when it is where it was on the airframe after a motion no deck makes (Aloft): a turn of 60 degrees within kTurnPath
+//    metres of travel (a pedal turn, a taxiway corner; a ship needs its turning radius, hundreds of metres), or
+//    kClimb metres of height (a lift moves about 12, a deck's end heaves by less than 10 either way). Both are
+//    geometry, so a paused or accelerated simulation cannot fake them, and the model may be out of view in between.
+//  - Leaving: kLeaveMisses non-rigid frames, an item beyond the radius, or one jump (kJumpPos / kJumpRot: a freed
+//    instance reused by another model).
+//  - Out of view: a key unseen for kForgetFrames leaves, but its place is kept until the events that Reset (or until a
+//    full table needs the slot). Seen again with its item within kPlacePos / kPlaceRot of it, it joins in that frame
+//    (wide enough for a pylon that moved a few degrees; the next frame is judged by the tight limits again). After
+//    kPlaceLooks looks elsewhere the place is given up and the key starts over.
+//  - A key seen for kItemRepickFrames frames without its tracked item (a LOD change, a reused key) tracks one it shows.
 struct RigidXf {
   double r[3][3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};  // rows: the model's axes in world space
   double p[3] = {};
@@ -195,196 +193,54 @@ struct RigidObs {
 };
 class RigidTracker {
  public:
-  static constexpr int kKeys = 64, kRefs = 3;
-  static constexpr int kJoinFrames = 20, kLeaveMisses = 3, kForgetFrames = 90, kRecallFrames = 2700;
-  static constexpr double kPosTol = 0.02, kRotTol = 0.01;      // m, matrix element (about 0.6 deg)
+  static constexpr int kKeys = 128, kRefs = 3;  // (an AH-64D with four rocket pods: 80 models)
+  static constexpr int kJoinFrames = 20, kLeaveMisses = 3, kForgetFrames = 90;
+  static constexpr int kRepickFrames = 30;  // well before kForgetFrames: a store in view is judged again in time
+  static constexpr int kItemRepickFrames = 10, kPlaceLooks = 90;
+  static constexpr double kPosTol = 0.02, kRotTol = 0.01;       // m, matrix element (about 0.6 deg), frame to frame
+  static constexpr double kPlacePos = 0.10, kPlaceRot = 0.10;   // m, matrix element (about 6 deg), against its place
+  static constexpr double kJumpPos = 0.25, kJumpRot = 0.2;      // m, matrix element (about 11 deg) in one frame
   static constexpr double kMoveMin = 0.005, kTurnMin = 0.0005;  // per frame: m, matrix element
   static constexpr double kRadiusMargin = 1.5, kRadiusMin = 3.0, kRadiusMax = 25.0;
-  static constexpr int kRepickFrames = 90;
-  static constexpr double kJoinSpeed = 20.0;               // m/s
-  static constexpr double kJumpPos = 0.25, kJumpRot = 0.2;  // m, matrix element (about 11 deg) in one frame
-  // Review 2026-11-29 (4): a key seen for kItemRepickFrames frames without its tracked item (a LOD change swaps the
-  // items, a freed key reused by another model) tracks an item it shows now, from a first pose: its rigid checks run
-  // again (a store released after a LOD change leaves; a reused key that is not rigid leaves).
-  static constexpr int kItemRepickFrames = 10;
-  uint64_t joins = 0, leaves = 0, skipped = 0, forgotten = 0, recalled = 0, repicks = 0, jumps = 0, itemRepicks = 0;
+  static constexpr double kJoinSpeed = 20.0;                    // m/s
+  static constexpr double kTurnPath = 40.0, kClimb = 40.0;      // m
+  static constexpr double kStepMax = 30.0;                      // m in one frame: DCS moved its origin, no flight
+  uint64_t joins = 0, leaves = 0, skipped = 0, forgotten = 0, recalled = 0, aloft = 0, repicks = 0, jumps = 0,
+           itemRepicks = 0;
 
-  void Reset() { *this = RigidTracker{}; }
+  void Reset() { new (this) RigidTracker{}; }  // (in place: too large for a temporary on DCS's stack)
   double Radius() const { return radius_; }
+  int Tracked() const { return n_; }
   bool IsJoined(const void* key) const {
-    for (int i = 0; i < n_; ++i)
-      if (e_[i].key == key) return e_[i].joined;
-    return false;
+    const int i = IndexOf(key);
+    return i >= 0 && e_[i].joined;
   }
-  // The key was forgotten while joined and is remembered for a recall (the caller's log line).
+  // The key was joined and is waited for at its place (the caller's log line).
   bool Remembers(const void* key) const {
-    for (int i = 0; i < m_n_; ++i)
-      if (m_[i].key == key) return true;
-    return false;
+    const int i = IndexOf(key);
+    return i >= 0 && e_[i].Awaited();
   }
   // The key joined in this frame by a recall.
   bool RecalledAt(const void* key, uint64_t frame) const {
-    for (int i = 0; i < n_; ++i)
-      if (e_[i].key == key) return e_[i].recalledAt == frame && frame != 0;
-    return false;
+    const int i = IndexOf(key);
+    return i >= 0 && frame != 0 && e_[i].recalledAt == frame;
   }
-  int Tracked() const { return n_; }
   int Joined(const void** out, int max) const {
     int n = 0;
     for (int i = 0; i < n_ && n < max; ++i)
-      if (e_[i].joined) out[n++] = e_[i].key;
+      if (e_[i].joined) out[n++] = keys_[i];
     return n;
   }
 
-  // dt: seconds since the previous frame (0: unknown, the per-frame motion rule alone).
-  void Frame(uint64_t frame, const RigidObs* root, int nRoot, const RigidObs* other, int nOther, double dt = 0) {
-    FrameBody(frame, root, nRoot, other, nOther, dt);
+  // dt: seconds since the previous frame (0: unknown, the per-frame motion rule alone). originMoved: the space of the
+  // transforms has another origin than in the previous frame.
+  void Frame(uint64_t frame, const RigidObs* root, int nRoot, const RigidObs* other, int nOther, double dt = 0,
+             bool originMoved = false) {
+    if (originMoved) VoidGround();
+    if (nRoot) Decide(frame, root, nRoot, other, nOther, dt, originMoved);
     Expire(frame);
   }
 
- private:
-  void FrameBody(uint64_t frame, const RigidObs* root, int nRoot, const RigidObs* other, int nOther, double dt) {
-    if (!nRoot) return;
-    if (!refN_) PickRefs(root, nRoot);
-    const RigidObs* ref[kRefs] = {};
-    for (int k = 0; k < refN_; ++k)
-      for (int i = 0; i < nRoot && !ref[k]; ++i)
-        if (root[i].id == refId_[k]) ref[k] = &root[i];
-    // The frame's reference: a reference item still rigid with another one since the last frame.
-    int f = -1;
-    bool measured = false;
-    for (int a = 0; a < refN_ && f < 0; ++a) {
-      if (!ref[a]) continue;
-      for (int b = 0; b < refN_; ++b) {
-        if (b == a || !ref[b] || !refHave_[a][b]) continue;
-        measured = true;
-        if (Rigid(refRel_[a][b], Rel(ref[a]->xf, ref[b]->xf))) {
-          f = a;
-          break;
-        }
-      }
-    }
-    for (int a = 0; a < refN_; ++a)
-      for (int b = 0; b < refN_; ++b)
-        if (a != b && ref[a] && ref[b]) refRel_[a][b] = Rel(ref[a]->xf, ref[b]->xf), refHave_[a][b] = true;
-    if (f < 0) {
-      if (measured) ++skipped;  // every reference moved against the others: no decision this frame
-      for (int a = 0; a < refN_ && !measured; ++a)
-        if (ref[a]) lastRef_ = ref[a]->xf, lastRefId_ = refId_[a];
-      if (++noPair_ >= kRepickFrames) {  // the references are gone or all move: pick them again
-        refN_ = 0;
-        noPair_ = 0;
-        for (auto& row : refHave_)
-          for (bool& h : row) h = false;
-        ++repicks;
-      }
-      return;
-    }
-    noPair_ = 0;
-    const RigidXf& F = ref[f]->xf;
-    // The airframe's centre (its items' mean origin): the radius and the stores' extent are measured from it.
-    double c[3] = {};
-    for (int i = 0; i < nRoot; ++i)
-      for (int k = 0; k < 3; ++k) c[k] += root[i].xf.p[k] / nRoot;
-    double extent = 0;
-    for (int i = 0; i < nRoot; ++i) extent = std::max(extent, Dist(root[i].xf.p, c));
-    radius_ = std::max(radius_, std::clamp(extent + kRadiusMargin, kRadiusMin, kRadiusMax));
-    const double step = Dist(F.p, lastRef_.p);
-    const bool sameRef = lastRefId_ == refId_[f];  // poses relative to the same item as last frame's
-    const bool moved = sameRef && (step > kMoveMin || RotDiff(F.r, lastRef_.r) > kTurnMin) &&
-                       (!(dt > 0) || step > kJoinSpeed * dt);
-    lastRef_ = F;
-    lastRefId_ = refId_[f];
-    // Per key: its farthest item from the reference, and its tracked item's pose relative to the reference.
-    for (int i = 0; i < n_; ++i) e_[i].extent = -1, e_[i].hasNow = false, e_[i].hasAny = false;
-    for (int i = 0; i < nOther; ++i) {
-      const RigidObs& o = other[i];
-      if (!o.key || o.key == root[0].key) continue;
-      Entry* e = Find(o.key, true);
-      if (!e) continue;
-      if (!e->id) {  // a remembered key tracks the item it was remembered by
-        const Memo* m = FindMemo(o.key);
-        e->id = m ? m->id : o.id;
-      }
-      e->extent = std::max(e->extent, Dist(o.xf.p, c));
-      if (o.id == e->id && !e->hasNow) e->now = Rel(F, o.xf), e->hasNow = true;
-      if (!e->hasAny) e->anyId = o.id, e->anyNow = Rel(F, o.xf), e->hasAny = true;
-    }
-    for (int i = 0; i < n_; ++i) {
-      Entry& e = e_[i];
-      if (e.extent < 0) continue;  // not seen this frame
-      e.seen = frame;
-      if (e.hasNow) {
-        e.noNow = 0;
-      } else if (e.hasAny && ++e.noNow >= kItemRepickFrames) {
-        e.id = e.anyId;
-        e.now = e.anyNow;
-        e.hasNow = true;
-        e.hasLast = false;
-        e.noNow = 0;
-        ++itemRepicks;
-      }
-      const bool inside = e.extent <= radius_;
-      const bool hadLast = e.hasLast;
-      bool rigid = false;
-      if (inside && e.hasNow && hadLast) rigid = Rigid(e.last, e.now);
-      if (e.joined && e.hasNow && hadLast && sameRef &&
-          (Dist(e.last.p, e.now.p) > kJumpPos || RotDiff(e.last.r, e.now.r) > kJumpRot)) {
-        Leave(e);  // a jump: another model under a reused key, not a store sliding off its rail
-        ++jumps;
-      }
-      if (!hadLast && e.hasNow) {  // first pose of a key: a recall when it was forgotten while joined, at this pose
-        if (Memo* m = FindMemo(e.key)) {
-          if (inside && !e.outside && !e.joined && m->id == e.id && Rigid(m->rel, e.now)) {
-            e.joined = true;
-            e.streak = kJoinFrames;
-            e.recalledAt = frame;
-            ++joins;
-            ++recalled;
-          }
-          *m = m_[--m_n_];
-        }
-      }
-      if (e.hasNow) e.last = e.now, e.hasLast = true;
-      if (!inside) {  // sticky: a model ever seen reaching beyond the radius never joins, and leaves at once
-        e.outside = true;
-        if (e.joined) Leave(e);
-      }
-      if (!inside || (e.hasNow && hadLast && !rigid)) {
-        e.streak = 0;
-        if (e.joined && ++e.misses >= kLeaveMisses) Leave(e);
-      } else if (rigid) {
-        e.misses = 0;
-        if (!e.joined && !e.outside && moved && ++e.streak >= kJoinFrames) {
-          e.joined = true;
-          ++joins;
-        }
-      }
-    }
-  }
-
-  // Forgetting and memory expiry: every frame, whatever was decided (review L2).
-  void Expire(uint64_t frame) {
-    // Forget keys not seen for a while (a freed model instance; its pointer may come back as another model).
-    for (int i = 0; i < n_;) {
-      if (frame > e_[i].seen + kForgetFrames) {
-        if (e_[i].joined) {
-          ++leaves;
-          ++forgotten;
-          if (e_[i].hasLast) Remember(e_[i], frame);
-        }
-        e_[i] = e_[--n_];
-      } else {
-        ++i;
-      }
-    }
-    for (int i = 0; i < m_n_;) {
-      if (frame > m_[i].at + kRecallFrames) m_[i] = m_[--m_n_];
-      else ++i;
-    }
-  }
-
- public:
   static RigidXf Rel(const RigidXf& ref, const RigidXf& x) {  // x expressed in ref's frame
     RigidXf r;
     double ax[3][3];
@@ -405,36 +261,235 @@ class RigidTracker {
   }
 
  private:
-  struct Entry {
-    const void* key = nullptr;
-    uint64_t id = 0, seen = 0;
-    RigidXf last, now;
-    bool hasLast = false, hasNow = false, joined = false, outside = false;
-    int streak = 0, misses = 0;
-    double extent = -1;
-    uint64_t recalledAt = 0;
-    int noNow = 0;           // consecutive seen frames without the tracked item
-    uint64_t anyId = 0;      // this frame: the first item seen of the key, and its pose
-    RigidXf anyNow;
-    bool hasAny = false;
-  };
-  struct Memo {  // a joined key forgotten while unseen: its tracked item's last pose relative to the reference
-    const void* key = nullptr;
-    uint64_t id = 0, at = 0;
+  struct Pose {  // against one reference
+    uint64_t ref = 0;  // its item id (0: none)
     RigidXf rel;
   };
+  struct Entry {
+    uint64_t id = 0, seen = 0, recalledAt = 0;
+    bool joined = false, mounted = false, outside = false, away = false;  // mounted: joined, or joined when last in view
+    int streak = 0, misses = 0;
+    int noItem = 0;  // consecutive looks without the tracked item
+    int looks = 0;   // looks at an awaited key that was elsewhere
+    Pose last[kRefs];
+    // Awaited: where it was mounted. Else where it was first seen, with the references' own transforms then (ground)
+    // and the airframe's travel at that time (path).
+    Pose place[kRefs];
+    RigidXf ground[kRefs];
+    double path = 0;
+
+    bool Awaited() const { return mounted && !joined; }
+  };
+  struct Look {  // one key's items in this frame
+    double extent = -1;  // the farthest from the airframe's centre (-1: not seen)
+    const RigidObs *item = nullptr, *any = nullptr;  // the tracked one, the first one
+  };
+  using Refs = const RigidObs* [kRefs];
+  const void* keys_[kKeys] = {};  // (apart from the entries: searched for every item)
   Entry e_[kKeys];
   int n_ = 0;
-  Memo m_[kKeys];
-  int m_n_ = 0;
+  const RigidObs* root_ = nullptr;  // the airframe's items of the frame being decided
+  int nRoot_ = 0;
   uint64_t refId_[kRefs] = {};
   int refN_ = 0;
   RigidXf refRel_[kRefs][kRefs];
   bool refHave_[kRefs][kRefs] = {};
   RigidXf lastRef_;
-  uint64_t lastRefId_ = 0;
+  uint64_t lastRefId_ = 0, lastFrame_ = 0;
+  double path_ = 0;  // the airframe's travel, m
   int noPair_ = 0;
   double radius_ = 0;
+
+  void Decide(uint64_t frame, const RigidObs* root, int nRoot, const RigidObs* other, int nOther, double dt,
+              bool originMoved) {
+    root_ = root, nRoot_ = nRoot;
+    if (!refN_) PickRefs(root, nRoot);
+    Refs ref = {};
+    for (int k = 0; k < refN_; ++k) ref[k] = InView(refId_[k]);
+    const int f = RigidRef(ref);
+    if (f < 0) return;
+    const bool moved = Advance(frame, ref[f]->xf, refId_[f], dt) && !originMoved;
+    double c[3] = {};  // the airframe's centre: its items' mean origin
+    for (int i = 0; i < nRoot; ++i)
+      for (int k = 0; k < 3; ++k) c[k] += root[i].xf.p[k] / nRoot;
+    double extent = 0;
+    for (int i = 0; i < nRoot; ++i) extent = std::max(extent, Dist(root[i].xf.p, c));
+    radius_ = std::max(radius_, std::clamp(extent + kRadiusMargin, kRadiusMin, kRadiusMax));
+    Look look[kKeys];
+    int at = -1;  // items of one key follow each other
+    bool noted = false;
+    for (int i = 0; i < nOther; ++i) {
+      const RigidObs& o = other[i];
+      if (!o.key || o.key == root[0].key) continue;
+      if (at < 0 || keys_[at] != o.key) {
+        at = IndexOf(o.key);
+        if (at < 0 && n_ == kKeys && !noted) {  // a slot is about to go to another key: none of a key seen in this frame
+          for (int j = 0; j < nOther; ++j)
+            if (const int back = IndexOf(other[j].key); back >= 0) e_[back].away = false;
+          noted = true;
+        }
+        if (at < 0) at = NewSlot(o.key);
+      }
+      if (at < 0) continue;
+      if (!e_[at].id) e_[at].id = o.id;
+      Look& l = look[at];
+      l.extent = std::max(l.extent, Dist(o.xf.p, c));
+      if (!l.any) l.any = &o;
+      if (!l.item && o.id == e_[at].id) l.item = &o;
+    }
+    for (int i = 0; i < n_; ++i)
+      if (look[i].any) Judge(e_[i], look[i], ref, moved, frame);
+  }
+
+  // The first reference still rigid with another one since the last frame; -1: none, this frame decides nothing.
+  int RigidRef(const Refs& ref) {
+    int f = -1;
+    bool measured = false;
+    for (int a = 0; a < refN_; ++a)
+      for (int b = 0; b < refN_; ++b) {
+        if (a == b || !ref[a] || !ref[b]) continue;
+        const RigidXf rel = Rel(ref[a]->xf, ref[b]->xf);
+        if (refHave_[a][b]) {
+          measured = true;
+          if (f < 0 && Rigid(refRel_[a][b], rel)) f = a;
+        }
+        refRel_[a][b] = rel;
+        refHave_[a][b] = true;
+      }
+    if (f >= 0) {
+      noPair_ = 0;
+      return f;
+    }
+    if (measured) ++skipped;  // every reference moved against the others
+    if (++noPair_ >= kRepickFrames) {  // the references are gone or all move: pick them again
+      refN_ = 0;
+      noPair_ = 0;
+      for (auto& row : refHave_)
+        for (bool& h : row) h = false;
+      ++repicks;
+    }
+    return -1;
+  }
+
+  // The airframe's motion since the last decided frame; true: it counts as evidence.
+  bool Advance(uint64_t frame, const RigidXf& now, uint64_t id, double dt) {
+    const double step = Dist(now.p, lastRef_.p);
+    const double turn = id == lastRefId_ ? RotDiff(now.r, lastRef_.r) : 0;
+    // Unknown in between, or no motion of an aircraft (another origin, a ship put on another heading by the network).
+    if (step > kStepMax || turn > kJumpRot || frame > lastFrame_ + kForgetFrames) VoidGround();
+    const bool moved = id == lastRefId_ && step <= kStepMax && (step > kMoveMin || turn > kTurnMin) &&
+                       (!(dt > 0) || step > kJoinSpeed * dt);
+    path_ += step;
+    lastRef_ = now;
+    lastRefId_ = id;
+    lastFrame_ = frame;
+    return moved;
+  }
+
+  void Judge(Entry& e, const Look& l, const Refs& ref, bool moved, uint64_t frame) {
+    e.seen = frame;
+    e.away = false;
+    if (l.extent > radius_) {
+      e.outside = true;
+      e.streak = 0;
+      if (e.joined) Leave(e);
+    }
+    if (!l.item) {
+      if (++e.noItem >= (e.Awaited() ? kPlaceLooks : kItemRepickFrames)) Retrack(e, l.any->id);
+      return;
+    }
+    e.noItem = 0;
+    Pose now[kRefs];
+    for (int k = 0; k < refN_; ++k)
+      if (ref[k]) now[k] = Pose{refId_[k], Rel(ref[k]->xf, l.item->xf)};
+    bool rigid = false, known = false, jumped = true;
+    for (const Pose& p : now)
+      if (const Pose* was = Against(e.last, p.ref)) {
+        known = true;
+        rigid = rigid || Rigid(was->rel, p.rel);
+        jumped = jumped && (Dist(was->rel.p, p.rel.p) > kJumpPos || RotDiff(was->rel.r, p.rel.r) > kJumpRot);
+      }
+    if (e.joined && known && jumped) {
+      Leave(e);
+      ++jumps;
+    } else if (known && !rigid) {
+      e.streak = 0;
+      if (e.joined && ++e.misses >= kLeaveMisses) Leave(e);
+    } else if (rigid) {
+      e.misses = 0;
+    }
+    if (!e.joined && !e.outside) TryJoin(e, l.item->xf, now, ref, rigid, rigid && moved, frame);
+    for (int k = 0; k < kRefs; ++k)
+      if (now[k].ref) e.last[k] = now[k];
+  }
+
+  void TryJoin(Entry& e, const RigidXf& item, const Pose (&now)[kRefs], const Refs& ref, bool rigid, bool evidence, uint64_t frame) {
+    if (e.Awaited()) {
+      if (AtPlace(e, now) || AtOldPlace(e, item)) {
+        e.recalledAt = frame;
+        ++recalled;
+        return Join(e);
+      }
+      if (++e.looks >= kPlaceLooks) e.mounted = false;
+    }
+    if (evidence && ++e.streak >= kJoinFrames) return Join(e);
+    if (!e.Awaited() && Aloft(e, now, ref) && rigid) {
+      ++aloft;
+      Join(e);
+    }
+  }
+
+  // The key is where it was on the airframe after a motion that no deck makes. Its place is taken anew when it is not
+  // there any more; the turn starts over when the travel is used up.
+  bool Aloft(Entry& e, const Pose (&now)[kRefs], const Refs& ref) {
+    const bool there = AtPlace(e, now), turnOpen = path_ - e.path <= kTurnPath;
+    if (there)
+      for (int k = 0; k < kRefs; ++k) {
+        const Pose* was = Against(e.place, now[k].ref);
+        if (!was || !Near(was->rel, now[k].rel)) continue;
+        const RigidXf& then = e.ground[was - e.place];
+        if (std::fabs(ref[k]->xf.p[1] - then.p[1]) > kClimb || (turnOpen && Turned(then, ref[k]->xf))) return true;
+      }
+    if (there && turnOpen) return false;
+    RigidXf ground[kRefs];
+    for (int k = 0; k < kRefs; ++k) {
+      if (!now[k].ref) continue;
+      ground[k] = ref[k]->xf;
+      const Pose* was = there ? Against(e.place, now[k].ref) : nullptr;
+      if (was) ground[k].p[1] = e.ground[was - e.place].p[1];  // the height counts from the first look
+    }
+    std::copy(now, now + kRefs, e.place);
+    std::copy(ground, ground + kRefs, e.ground);
+    e.path = path_;
+    return false;
+  }
+
+  // Out of view for kForgetFrames (every frame, whatever was decided): the key leaves, its place is kept.
+  void Expire(uint64_t frame) {
+    for (int i = 0; i < n_;) {
+      Entry& e = e_[i];
+      if (e.away || frame <= e.seen + kForgetFrames) {
+        ++i;
+        continue;
+      }
+      if (e.joined) {
+        ++leaves;
+        ++forgotten;
+        e.joined = false;
+        e.looks = 0;
+        std::copy(e.last, e.last + kRefs, e.place);
+      }
+      if (e.outside) {  // no store: forgotten altogether
+        --n_;
+        e = e_[n_];
+        keys_[i] = keys_[n_];
+        continue;
+      }
+      e.away = true;
+      e.streak = e.misses = e.noItem = 0;
+      ++i;
+    }
+  }
 
   static double Dist(const double a[3], const double b[3]) {
     return std::sqrt((a[0] - b[0]) * (a[0] - b[0]) + (a[1] - b[1]) * (a[1] - b[1]) + (a[2] - b[2]) * (a[2] - b[2]));
@@ -448,16 +503,63 @@ class RigidTracker {
   static bool Rigid(const RigidXf& a, const RigidXf& b) {
     return Dist(a.p, b.p) < kPosTol && RotDiff(a.r, b.r) < kRotTol;
   }
+  static bool Near(const RigidXf& a, const RigidXf& b) {
+    return Dist(a.p, b.p) < kPlacePos && RotDiff(a.r, b.r) < kPlaceRot;
+  }
+  static bool Turned(const RigidXf& a, const RigidXf& b) {  // by 60 degrees or more: trace = 1 + 2 cos(angle)
+    const RigidXf d = Rel(a, b);
+    return d.r[0][0] + d.r[1][1] + d.r[2][2] <= 2.0;
+  }
+  static const Pose* Against(const Pose (&poses)[kRefs], uint64_t ref) {
+    for (const Pose& p : poses)
+      if (ref && p.ref == ref) return &p;
+    return nullptr;
+  }
+  static bool AtPlace(const Entry& e, const Pose (&now)[kRefs]) {
+    for (const Pose& p : now)
+      if (const Pose* was = Against(e.place, p.ref); was && Near(was->rel, p.rel)) return true;
+    return false;
+  }
+  // The place was taken against references that have been picked again since: they are looked up in the airframe itself.
+  bool AtOldPlace(const Entry& e, const RigidXf& item) const {
+    for (const Pose& was : e.place) {
+      const RigidObs* ref = was.ref ? InView(was.ref) : nullptr;
+      if (ref && Near(was.rel, Rel(ref->xf, item))) return true;
+    }
+    return false;
+  }
+  // The airframe's item in this frame; null: not in view, or its axes are no frame to measure in (a part scaled to nothing).
+  const RigidObs* InView(uint64_t id) const {
+    for (int i = 0; i < nRoot_; ++i)
+      if (root_[i].id == id) return IsFrame(root_[i].xf) ? &root_[i] : nullptr;
+    return nullptr;
+  }
+  static bool IsFrame(const RigidXf& x) {  // three axes with a length, square to each other
+    for (int i = 0; i < 3; ++i) {
+      const double *a = x.r[i], *b = x.r[(i + 1) % 3];
+      const double aa = a[0] * a[0] + a[1] * a[1] + a[2] * a[2], bb = b[0] * b[0] + b[1] * b[1] + b[2] * b[2];
+      const double ab = a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+      if (!(aa > 1e-6 && std::isfinite(aa)) || !(ab * ab < 0.01 * aa * bb)) return false;
+    }
+    return true;
+  }
+  void VoidGround() {
+    for (int i = 0; i < n_; ++i)
+      if (!e_[i].Awaited())
+        for (Pose& p : e_[i].place) p.ref = 0;
+  }
   void PickRefs(const RigidObs* root, int n) {
     // The first item, then the item farthest from the chosen ones (a spread of the airframe), distinct ids.
-    refId_[refN_++] = root[0].id;
+    for (int i = 0; i < n && !refN_; ++i)
+      if (IsFrame(root[i].xf)) refId_[refN_++] = root[i].id;
+    if (!refN_) return;
     while (refN_ < kRefs) {
       int best = -1;
       double bestD = 0.5;
       for (int i = 0; i < n; ++i) {
         bool used = false;
         for (int k = 0; k < refN_; ++k) used = used || root[i].id == refId_[k];
-        if (used) continue;
+        if (used || !IsFrame(root[i].xf)) continue;
         double d = 1e18;
         for (int k = 0; k < refN_; ++k)
           for (int j = 0; j < n; ++j)
@@ -468,37 +570,43 @@ class RigidTracker {
       refId_[refN_++] = root[best].id;
     }
   }
-  Memo* FindMemo(const void* key) {
-    for (int i = 0; i < m_n_; ++i)
-      if (m_[i].key == key) return &m_[i];
-    return nullptr;
+  int IndexOf(const void* key) const {
+    const auto* end = keys_ + n_;
+    const auto* at = std::find(keys_, end, key);
+    return at == end ? -1 : static_cast<int>(at - keys_);
   }
-  void Remember(const Entry& e, uint64_t frame) {
-    Memo* m = FindMemo(e.key);
-    if (!m) {
-      if (m_n_ == kKeys) {  // full: the oldest goes
-        int o = 0;
-        for (int i = 1; i < m_n_; ++i)
-          if (m_[i].at < m_[o].at) o = i;
-        m_[o] = m_[--m_n_];
-      }
-      m = &m_[m_n_++];
-    }
-    *m = Memo{e.key, e.id, frame, e.last};
+  // A new entry for the key; -1: every slot is of a model in view.
+  int NewSlot(const void* key) {
+    const int i = n_ < kKeys ? n_++ : LongestAway();
+    if (i < 0) return -1;
+    keys_[i] = key;
+    e_[i] = Entry{};
+    return i;
   }
-  Entry* Find(const void* key, bool add) {
+  int LongestAway() const {  // never joined ones first
+    int o = -1;
     for (int i = 0; i < n_; ++i)
-      if (e_[i].key == key) return &e_[i];
-    if (!add || n_ == kKeys) return nullptr;
-    e_[n_] = Entry{};
-    e_[n_].key = key;
-    return &e_[n_++];
+      if (e_[i].away && (o < 0 || (e_[i].mounted != e_[o].mounted ? e_[o].mounted : e_[i].seen < e_[o].seen))) o = i;
+    return o;
+  }
+  void Join(Entry& e) {
+    e.joined = e.mounted = true;
+    e.misses = 0;
+    ++joins;
   }
   void Leave(Entry& e) {
-    e.joined = false;
-    e.streak = 0;
-    e.misses = 0;
+    e.joined = e.mounted = false;
+    e.streak = e.misses = 0;
+    for (Pose& p : e.place) p.ref = 0;
     ++leaves;
+  }
+  void Retrack(Entry& e, uint64_t id) {  // the poses were the old item's
+    e.id = id;
+    e.noItem = 0;
+    e.mounted = e.joined;
+    for (Pose& p : e.last) p.ref = 0;
+    for (Pose& p : e.place) p.ref = 0;
+    ++itemRepicks;
   }
 };
 

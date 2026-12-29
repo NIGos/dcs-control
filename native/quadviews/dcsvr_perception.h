@@ -322,14 +322,16 @@ struct TemporalSettings {
     float confidence{1.f};  // history clamped this many standard deviations is dropped
     bool debug{false};      // shows the weight as a red tint instead of filtering
     float maxGapMs{100.f};  // a longer interval between submitted frames starts over
-    float maxTurnDeg{10.f}; // so does a larger head turn between two frames
+    // So does a turn no head makes (a recentred or lost pose): a slower one is followed by the reprojection, however
+    // many degrees it takes per frame at a low frame rate.
+    float maxTurnDegPerS{500.f};
     float focusShape{0.f};  // the composition's focus_view_shape (its focus edge; < 1: the rectangle)
-    // A saccade starts over (dcsvr_temporal_saccade_reset, default on). Off: the history is kept through saccades. It is
-    // the periphery as shown, reprojected by the head's rotation, wherever the focus was (inside the old focus area it
-    // is the unfiltered periphery, which is valid history too), so nothing in it is wrong after the focus moved. The
-    // reset is not free either: it is decided at the gaze's display time, and with frame generation that frame reaches
-    // the headset 55-90 ms later, after the landing, when the eye sees again; the ring just outside the new focus edge
-    // then shows unfiltered for a frame and settles over the next two or three.
+    // A saccade starts over (dcsvr_temporal_saccade_reset; on unless the app turns it off). Off: the history is kept
+    // through saccades. It is the periphery as shown, reprojected by the head's rotation, wherever the focus was
+    // (inside the old focus area it is the unfiltered periphery, which is valid history too), so nothing in it is wrong
+    // after the focus moved. The reset is not free either: it is decided at the gaze's display time, and with frame
+    // generation that frame reaches the headset 55-90 ms later, after the landing, when the eye sees again; the ring
+    // just outside the new focus edge then shows unfiltered for a frame and settles over the next two or three.
     bool saccadeReset{true};
 };
 
@@ -391,7 +393,7 @@ class TemporalController {
         else if (eyes[0].width != m_eyes[0].width || eyes[0].height != m_eyes[0].height ||
                  eyes[1].width != m_eyes[1].width || eyes[1].height != m_eyes[1].height)
             reset = TemporalReset::Size;
-        else if (AngleDeg(Multiply(Conjugate(m_eyes[0].pose), eyes[0].pose)) > s.maxTurnDeg)
+        else if (AngleDeg(Multiply(Conjugate(m_eyes[0].pose), eyes[0].pose)) > s.maxTurnDegPerS * dt)
             reset = TemporalReset::Turn;
         if (reset == TemporalReset::None) {
             // Frame rate for the far falloff, smoothed (2X and 3X differ, Auto switches between them).

@@ -755,7 +755,7 @@ public sealed class BoostRuntime
         // DCS always keeps every CPU, whatever it inherited from the process that started it. Not recorded for
         // restore: DCS exits before restore runs. Its priority is remembered only for a stand-down while it still runs
         // (a new launch's helper takes over this DCS): then it is set back (RestoreDcsPriority).
-        var priority = ToPriorityClass(_profile.BoostDcsPriority);
+        var priority = ToPriorityClass(BoostPlanner.DcsPriority(_profile, _topology));
         _dcsPriorityChange = null;
         try
         {

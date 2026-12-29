@@ -3,6 +3,8 @@
 // in process memory. The end-to-end checks through the layer and a fake runtime are in pupil_shift_harness.cpp.
 //   - Publisher: once per display time, display-time order, refused poses, normalisation, the eye-view fallback, the
 //     velocity derived when the runtime gives none;
+//   - the head at the moment of the call: runtimes that predict 17 ms, everything or nothing, at 45 and 30 pictures per
+//     second with the display time 85 and 105 ms on, against where the head is while the sound plays;
 //   - seqlock: two writers (the layer's lock) and three readers hammering a 16-entry ring: no accepted copy is torn,
 //     entry numbers and display times only go forward; the raw contract writer lapping readers the same;
 //   - reader: not ready / other writer / empty, staleness, extrapolation by angular and linear velocity, its horizon and
@@ -182,6 +184,111 @@ static void publisher_tests() {
                   std::fabs(e1.angularVelocity[1] - rate) < 1e-3,
               "derive: a sign-flipped quaternion is the same rotation", e1.angularVelocity[1], rate);
     }
+}
+
+// ---- The head at the moment of the call ----------------------------------------------------------------------------
+static head_pose::Sample sample_at(double yaw_rad, double x) {
+    namespace ef = hp::entry_flags;
+    head_pose::Sample s;
+    const hp::Quat q = yaw(yaw_rad);
+    s.orientation[0] = float(q.x); s.orientation[1] = float(q.y); s.orientation[2] = float(q.z); s.orientation[3] = float(q.w);
+    s.position[0] = float(x); s.position[1] = 1.2f; s.position[2] = -0.3f;
+    s.flags = ef::orientation_valid | ef::position_valid;
+    return s;
+}
+struct Pace {
+    double frame_ms, ahead_ms;  // between two calls; from a call to its display time
+};
+struct Behind {
+    double deg{}, mm{};  // the worst, of all blocks
+};
+// `head_yaw(ms)`, `head_x(ms)`: the head. The runtime predicts it for horizon_ms at most and gives half its true velocity (a
+// layer below amplifies the head's turns). A block of sound every 10 ms reads where the head will be 10 ms on.
+template <class Yaw, class X>
+static Behind sound_behind(Yaw head_yaw, X head_x, const Pace& pace, double horizon_ms) {
+    head_pose::Publisher pub;
+    auto b = new_block();
+    const auto ticks = [](double ms) { return static_cast<std::int64_t>(ms * 1e-3 * kFreq); };
+    Behind worst;
+    double block = 1300;
+    for (double call = 1000; call < 4000; call += pace.frame_ms) {
+        const double answered = call + std::min(horizon_ms, pace.ahead_ms);
+        head_pose::Sample s = sample_at(head_yaw(answered), head_x(answered));
+        const head_pose::Sample now = sample_at(head_yaw(call), head_x(call));
+        s.at_call = true;
+        std::copy(now.orientation, now.orientation + 4, s.call_orientation);
+        std::copy(now.position, now.position + 3, s.call_position);
+        s.angular_velocity[1] = float((head_yaw(answered + 0.5) - head_yaw(answered - 0.5)) * 1e3 / 2);
+        s.flags |= hp::entry_flags::angular_velocity_valid;
+        check(pub.publish(b.get(), static_cast<std::int64_t>((call + pace.ahead_ms) * 1e6), ticks(call), ticks(call + pace.ahead_ms), 0x77, s), "at the call: published");
+        hp::Entry e{};
+        check(hp::ReadLatest(b.get(), e) && deg(angle_between(hp::OrientationOf(e), yaw(head_yaw(answered)))) < 1e-4 && e.position[0] == s.position[0],
+              "at the call: DCS's pose stays the display time's");
+        for (; block < call + pace.frame_ms; block += 10) {
+            if (block < call) continue;
+            hp::PredictedPose p;
+            if (hp::ReadPredicted(b.get(), ticks(block), ticks(block + 10), {}, p) != hp::PoseStatus::kOk) { check(false, "at the call: read"); continue; }
+            worst.deg = std::max(worst.deg, deg(angle_between(p.orientation, yaw(head_yaw(block + 10)))));
+            worst.mm = std::max(worst.mm, 1e3 * std::fabs(p.position.x - head_x(block + 10)));
+        }
+    }
+    return worst;
+}
+static void call_tests() {
+    const auto steady = [](double ms) { return 90 * kPi / 180 * ms * 1e-3; };                       // 90 deg/s
+    const auto drift = [](double ms) { return 0.3 * ms * 1e-3; };                                   // 0.3 m/s
+    const auto looking = [](double ms) { return 25 * kPi / 180 * std::sin(ms / 250); };             // to and fro, up to 100 deg/s
+    const auto still = [](double) { return 0.1; };
+    for (const Pace& pace : {Pace{11.111, 45}, Pace{22.222, 85}, Pace{33.333, 105}})
+        for (const double horizon : {0.0, 17.0, 1000.0}) {
+            const Behind turn = sound_behind(steady, drift, pace, horizon), look = sound_behind(looking, still, pace, horizon);
+            std::printf("sound at %.0f ms a picture, display time %.0f ms on, runtime predicts %.0f ms: behind the head by %.3f deg, %.2f mm in a steady turn, %.2f deg looking around\n",
+                        pace.frame_ms, pace.ahead_ms, horizon, turn.deg, turn.mm, look.deg);
+            check(turn.deg < 0.01, "at the call: a steady turn is followed exactly", turn.deg, 0);
+            check(turn.mm < 0.1, "at the call: a steady drift is followed exactly", turn.mm, 0);
+            check(look.deg < 0.4 * pace.frame_ms / 11.111, "at the call: a head that looks around", look.deg, 0);
+        }
+
+    // Whether a runtime's answer for the call is one.
+    const auto before = [](double yaw_rad, bool known) {
+        return [=](head_pose::Sample& out) { out = sample_at(yaw_rad, 0); return known; };
+    };
+    const head_pose::Sample now = sample_at(0.10, 0);
+    check(head_pose::answers_for_the_call(now, sample_at(0.13, 0), before(0, false)), "the call: another pose for the display time, so this one is the call's");
+    check(head_pose::answers_for_the_call(now, now, before(0.07, true)), "the call: a runtime that never predicts");
+    check(!head_pose::answers_for_the_call(now, now, before(0.10, true)), "the call: a runtime that answers for the display time alone");
+    check(!head_pose::answers_for_the_call(now, now, before(0.07, false)), "the call: nothing to tell by");
+
+    // A head timed once at the call and once at the display time: no velocity from the two.
+    head_pose::Publisher pub;
+    auto b = new_block();
+    head_pose::Sample s = now;
+    s.at_call = true;
+    s.call_orientation[3] = 1;
+    hp::Entry e{};
+    check(pub.publish(b.get(), 100'000'000, 10'000, 900'000, 0x77, s) && hp::ReadLatest(b.get(), e) && e.qpcDisplay == 0, "at the call: the entry's time is the call's");
+    check(pub.publish(b.get(), 111'000'000, 120'000, 1'010'000, 0x77, sample_at(0.2, 0)) && hp::ReadLatest(b.get(), e) && e.qpcDisplay == 1'010'000 &&
+              !(e.flags & hp::entry_flags::angular_velocity_valid) && e.positionAheadS == 0, "display time alone: its time, and no velocity across the two");
+    s.call_orientation[3] = std::nanf("");
+    check(pub.publish(b.get(), 122'000'000, 230'000, 1'120'000, 0x77, s) && hp::ReadLatest(b.get(), e) && e.qpcDisplay == 1'120'000, "at the call: a pose that is none is not used");
+
+    // The first frame, and the first after a pause: nothing to derive from, so the runtime's velocity stands. Without it a
+    // reader would take the head as standing still until the next frame.
+    head_pose::Publisher resumed;
+    auto c = new_block();
+    const auto frame = [&](double call_ms, float runtime_rate) {
+        head_pose::Sample f = sample_at(1.5 * (call_ms + 20) * 1e-3, 0);  // the head turns at 1.5 rad/s
+        const head_pose::Sample at = sample_at(1.5 * call_ms * 1e-3, 0);
+        f.at_call = true;
+        std::copy(at.orientation, at.orientation + 4, f.call_orientation);
+        f.angular_velocity[1] = runtime_rate;
+        f.flags |= hp::entry_flags::angular_velocity_valid;
+        return resumed.publish(c.get(), static_cast<std::int64_t>((call_ms + 20) * 1e6), static_cast<std::int64_t>(call_ms * 1e-3 * kFreq), 0, 0x77, f) &&
+               hp::ReadLatest(c.get(), e) && (e.flags & hp::entry_flags::angular_velocity_valid);
+    };
+    check(frame(10, 1.4f) && std::fabs(e.angularVelocity[1] - 1.4f) < 1e-6f, "at the call: the first frame has the runtime's velocity", e.angularVelocity[1], 1.4);
+    check(frame(21, 1.4f) && std::fabs(e.angularVelocity[1] - 1.5f) < 1e-3f, "at the call: the next one its own", e.angularVelocity[1], 1.5);
+    check(frame(521, 1.4f) && std::fabs(e.angularVelocity[1] - 1.4f) < 1e-6f, "at the call: the runtime's again after a pause", e.angularVelocity[1], 1.4);
 }
 
 // ---- Seqlock under concurrent writes -------------------------------------------------------------------------------
@@ -440,6 +547,7 @@ static void reader_tests() {
 
 int main() {
     publisher_tests();
+    call_tests();
     reader_tests();
     stress_tests();
     std::printf("%d checks, %d failure(s)\n", checks, failures);

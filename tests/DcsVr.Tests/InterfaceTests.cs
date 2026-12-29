@@ -170,7 +170,7 @@ static class InterfaceTests
                 new() { Runtime = RuntimeKind.SboysSteamVr, QuadViews = QuadProvider.QuadViewsFoveated, FrameGen = FrameGeneration.Nvidia, FrameGenFoveated = true },
                 new() { Runtime = RuntimeKind.VirtualDesktop, QuadViews = QuadProvider.None, PupilShift = true },
                 // A SteamVR headset and Link: fixed and eye tracked, with and without Quad Views, and each mark on another route.
-                .. new Func<VrProfile, VrProfile>[] { HeadsetRoute.WithSteamVrHeadsetFocus, HeadsetRoute.WithMetaLinkFocus }.SelectMany(with => new[] { RuntimeKind.SboysSteamVr, RuntimeKind.VirtualDesktop, RuntimeKind.Pimax }.SelectMany(kind => new[] { GazeMode.Fixed, GazeMode.EyeTracked }.SelectMany(gaze => new[] { QuadProvider.None, QuadProvider.QuadViewsFoveated, QuadProvider.PimaxNative }.Select(quad =>
+                .. new Func<VrProfile, VrProfile>[] { HeadsetRoute.WithSteamVrHeadsetFocus, HeadsetRoute.WithPicoConnectFocus, HeadsetRoute.WithMetaLinkFocus }.SelectMany(with => new[] { RuntimeKind.SboysSteamVr, RuntimeKind.VirtualDesktop, RuntimeKind.Pimax }.SelectMany(kind => new[] { GazeMode.Fixed, GazeMode.EyeTracked }.SelectMany(gaze => new[] { QuadProvider.None, QuadProvider.QuadViewsFoveated, QuadProvider.PimaxNative }.Select(quad =>
                     with(new VrProfile { FrameGen = FrameGeneration.Nvidia, FrameGenFoveated = true, NeuralRendering = true, PeripheryStability = true }) with { Runtime = kind, Gaze = gaze, QuadViews = quad, QuadHeadFocus = true, PupilShift = true, GazeDof = true, DepthBoost = true })))),
                 // The focus that follows the head: a Quest 3 with a fixed focus.
                 new() { Runtime = RuntimeKind.VirtualDesktop, QuadViews = QuadProvider.QuadViewsFoveated, Gaze = GazeMode.Fixed, QuadHeadFocus = true }, new() { Runtime = RuntimeKind.VirtualDesktop, QuadViews = QuadProvider.QuadViewsFoveated, Gaze = GazeMode.Fixed, QuadHeadFocus = true, QuestPro = true }, new() { Runtime = RuntimeKind.VirtualDesktop, QuadViews = QuadProvider.QuadViewsFoveated, Gaze = GazeMode.Fixed, QuadHeadFocus = true, Desktop = true },
@@ -305,7 +305,7 @@ static class InterfaceTests
             foreach (var item in constants.GetProperty("questProFocus").EnumerateObject())
                 if (!(item.Value.ValueKind == System.Text.Json.JsonValueKind.String ? item.Value.GetString() == pro[item.Name]?.ToString() : pro[item.Name] is { } n && Math.Abs(item.Value.GetDouble() - (double)n) < 1e-9)) mismatches.Add($"QUESTPRO_FOCUS.{item.Name}: UI={item.Value.GetRawText()} C#={pro[item.Name]}");
             // Link and a SteamVR headset start from the values C# gives them (HeadsetRoute.WithMetaLinkFocus, WithSteamVrHeadsetFocus).
-            foreach (var (id, first) in new[] { ("MetaLink", HeadsetRoute.WithMetaLinkFocus(new VrProfile())), ("SteamVr", HeadsetRoute.WithSteamVrHeadsetFocus(new VrProfile())) })
+            foreach (var (id, first) in new[] { ("MetaLink", HeadsetRoute.WithMetaLinkFocus(new VrProfile())), ("SteamVr", HeadsetRoute.WithSteamVrHeadsetFocus(new VrProfile())), ("Pico", HeadsetRoute.WithPicoConnectFocus(new VrProfile())) })
             {
                 var given = JsonData.ProfileNode(first);
                 foreach (var item in constants.GetProperty("routeFocus").GetProperty(id).EnumerateObject())
@@ -392,7 +392,7 @@ static class InterfaceTests
             var features = File.ReadAllText(Path.Combine(workspace, "src/DcsVr.App/ui/features.js"));
             const string own = "{runtime:'Pimax', quadViews:'QuadViewsFoveated', foveaSource:'Profile', gaze:'EyeTracked', foveaWidth:.4, foveaHeight:.3, peripheralScale:.25, quadFocusScale:1.3, quadEdgeBlend:.1, headsetRefreshHz:144}";
             const string run = """
-                ;process.stdout.write(JSON.stringify(['VirtualDesktop','QuestPro','MetaLink','SteamVr'].map(away => {
+                ;process.stdout.write(JSON.stringify(['VirtualDesktop','QuestPro','MetaLink','SteamVr','Pico'].map(away => {
                   const keys = ['runtime','foveaSource','gaze','foveaWidth','foveaHeight','peripheralScale','quadFocusScale','quadEdgeBlend','headsetRefreshHz'], seen = p => keys.map(k => p[k]).join(' ');
                   preVdFocus = null; const p = {...OWN}, want = seen(p); switchRoute(p, away);
                   const none = gazeBefore(p, away), choice = {route:'Pimax', features:{quad:true}, gaze:gazeBefore(p, 'Pimax')};
@@ -411,7 +411,7 @@ static class InterfaceTests
                 node.StandardInput.Close();
                 if (!node.WaitForExit(30000)) { node.Kill(true); throw new Exception("node timed out"); }
                 Require(node.ExitCode == 0, "node: " + error.Result);
-                Require(output.Result == "[\"\",\"\",\"\",\"\"]", output.Result);
+                Require(output.Result == "[\"\",\"\",\"\",\"\",\"\"]", output.Result);
             }
         });
         Test("Last flight: the focus area followed the eyes only when the log says a gaze came (Node)", () =>

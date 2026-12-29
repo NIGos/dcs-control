@@ -56,6 +56,15 @@ inline bool PauseKeepsShift(PauseHold& p, bool paused, bool boosted, uint64_t fr
   }
   return true;
 }
+// Waits that belong to the clock are written in frames at 45 fps and scaled to the frame rate: as many seconds at 30 and
+// at 90 fps, and a hitch counts as one frame of them (render thread).
+constexpr double kWaitFps = 45;
+double g_waitFps = kWaitFps;
+bool g_waitFpsFixed = false;  // tests: their frames have no real rate
+inline void NoteFramePeriod(double s) {
+  if (!g_waitFpsFixed && s > 1 / 125.0 && s < 1 / 15.0) g_waitFps += (1 / s - g_waitFps) / 32;
+}
+inline int WaitFrames(int at45) { return std::max(1, static_cast<int>(std::lround(at45 * g_waitFps / kWaitFps))); }
 // R128: [Perception] CockpitIpdDormant (default 1): frames at scale 1 skip the work nothing uses at h 0.
 std::atomic<bool> g_cfgDormant{true};
 inline void SetDormant(bool on) { g_cfgDormant.store(on, std::memory_order_relaxed); }

@@ -14,7 +14,19 @@ fast look a strip at the leading edge has no picture: 1 degree per 100 deg/s for
 **Fast head-turn compensation** (one switch, off by default) does two things:
 
 1. DCS gets views that already point where the head will point when the picture lights up. This costs no GPU time.
-2. A soft edge of 2 degrees at the left and right side of the finished picture hides what the forecast misses.
+2. A soft edge of 2 degrees at the left and right side of the finished picture hides what the forecast misses, up to
+   those 2 degrees.
+
+What is left (calculated with the pilot's recorded head path, 5 minutes, a runtime that predicts 17 ms, the calm settings):
+
+| Pictures that miss more than 2 degrees | 1X | 2X | 3X |
+|---|---|---|---|
+| all, without -> with the forecast | 1.7 -> 0.0 % | 5.8 -> 0.9 % | 11.7 -> 4.8 % |
+| in turns of over 60 deg/s | 64 -> 0 % | 99 -> 15 % | 100 -> 39 % |
+
+A head that turns back while the picture is made (over 40 deg/s one way, then over 20 the other) is the worst case: the forecast
+then goes the wrong way and the strip is wider than without it, in the middle 1.7 degrees instead of 0.1 at 2X and 2.9
+instead of 0.6 at 3X. That is rare: 9 of 13,528 pictures at 2X, 19 of 9,014 at 3X.
 
 ## The turn
 
@@ -125,11 +137,16 @@ at the next start.
 learnt: display time told minus time handed over is a constant, whatever the cadence (the median of the last 9 pictures). At
 most 15 degrees; a head faster than 720 deg/s is taken for a recentre.
 
+**What the runtime predicts itself** is learnt too, in milliseconds: each of its answers for a display time is laid beside the
+way the head then made. Pimax's reaches about 20 ms ahead, however far DCS asks; other runtimes predict the whole time. The
+forecast starts where the runtime's answer ends, with the speed the head has slowed to by then, and goes to the
+hand-over. What was learnt at one frame rate holds at every other.
+
 It adds nothing, and the head comes back bit for bit, when
 
 - the head is slower than the settings above,
 - fewer than 5 pictures were handed over, or there is a gap or a recentre in the head's path,
-- the runtime predicts by itself (60 % of the lead or more, or not known yet),
+- the runtime predicts to within 5 ms of the hand-over or beyond, or how far is not known yet,
 - the head's noise at rest is above 0.03 degrees (back on below 0.02),
 - the runtime gives no valid pose.
 
@@ -151,9 +168,9 @@ first question for a display time it asks the runtime for the head twice, now an
   estimate runs a little ahead of the runtime's clock, never behind it.
 - **A recentre** the runtime announces cuts the head's path at its time.
 - **The flight log** has one operation, `edge_lead`, every 10 seconds while the option is on. Its fields are described in
-  [`bridge_flight_logger.hpp`](../native/ofxr/source/include/xrfg/bridge_flight_logger.hpp): noise at rest, how close the lead
+  [`bridge_flight_logger.hpp`](../native/ofxr/source/include/xrfg/bridge_flight_logger.hpp): noise at rest, how far the runtime predicts, how close the lead
   was, the cost of the head questions, eye places that came back changed, and the strip without a picture at three head
-  speeds, with and without the forecast. The strip is computed from the poses. It is not a look at the panel.
+  speeds and after a fast turn that ended or went back (result 10), with and without the forecast. The strip is computed from the poses. It is not a look at the panel.
 
 ## The soft rim
 
@@ -161,6 +178,9 @@ The composed picture gets whole extra pixels at both sides, at the pixel pitch i
 widened by exactly those pixels ([`edge_rim.hpp`](../native/ofxr/source/include/xrfg/edge_rim.hpp)). The picture itself is
 composed as before. The rim repeats its nearest border, blurred more the farther out
 ([`edge_rim.hlsl`](../native/ofxr/source/src/d3d12/edge_rim.hlsl)). The renderer draws nothing more.
+
+Picture and rim together stay within the largest image the runtime takes (8192 pixels at most): a picture enlarged by Focus
+resolution gets a little narrower for it, but never narrower than the runtime recommends.
 
 There is no rim where the runtime hides the edges of the view with a mesh, or says that the field of view cannot change; the
 forecast then keeps its designed settings. And OFXR draws none where it does not compose the picture: with the foveated single
@@ -179,7 +199,7 @@ costs one load.
 
 ## Tests
 
-- `xrfg_edge_lead_tests`: the rules above, 200 forecasts against a second implementation in Python
+- `xrfg_edge_lead_tests`: the rules above, with runtimes that predict nothing, 17 ms or everything at 1X, 2X and 3X, 200 forecasts against a second implementation in Python
   (`edge_lead_reference.py`, limit 0.05 degrees), and the block: absent, empty, another version, overwritten, switched
   off, undone, read while written.
 - `qv_edge_test`: the built Quad Views over a pretend runtime. With turned views the filter gets the same gaze, decides the same

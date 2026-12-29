@@ -100,6 +100,7 @@ public static class Readiness
         }
         // VectorXR: off for DCS, or kept for its head rotation with its settings read (VectorXr.Checks).
         checks.AddRange(VectorXr.Checks(profile, inventory));
+        if (ProcessLasso.Check(profile, inventory) is { } lasso) checks.Add(lasso);
         // Turbo mode of a Quad Views that is not the bundled one, with frame generation (OwnQuadTurbo).
         if (OwnQuadTurbo.Check(profile, inventory) is { } turbo) checks.Add(turbo);
         // Ultraleap with Quad Views in the chain is moved below it (GitHub #20, #35): not one of the add-ons that load first.
@@ -167,6 +168,8 @@ public static class Readiness
             Add("desktop", CheckState.Manual, "Optimizations only", "DCS runs as you set it up, on the monitor or with another headset, with your own VR settings and headset software. DCS Control adds only Engine Optimizations, CPU Boost and the flight helpers you turned on.");
         else if (profile.OnMetaLink)
             Add("headset", CheckState.Manual, "Headset and tracking", "Start Link in the headset (cable or Air Link), and set its refresh rate and resolution in Meta Horizon Link. Turn off Asynchronous Spacewarp in Meta's Oculus Debug Tool: it halves the frame rate.", HeadsetRoute.HeadsetGuide(profile));
+        else if (profile.OnPicoConnect)
+            Add("headset", CheckState.Manual, "Headset and tracking", "Connect the Pico in PICO Connect, and set its refresh rate and resolution there.", HeadsetRoute.HeadsetGuide(profile));
         else if (profile.OnSteamVrHeadset)
             Add("headset", CheckState.Manual, "Headset and tracking", "Start SteamVR and check that it shows your headset as ready. Set the refresh rate and resolution there, and turn off Motion Smoothing: it halves the frame rate.", HeadsetRoute.HeadsetGuide(profile));
         else if (profile.Runtime == RuntimeKind.VirtualDesktop)
@@ -180,6 +183,8 @@ public static class Readiness
                 Add("gaze-live", CheckState.Manual, "Eye tracking needs Quad Views", "Over Link, the focus area follows your eyes only with Quad Views on. Without Quad Views it stays in the center: turn on Quad Views, or set Focus movement to Fixed.", "eyetracking");
             else if (profile.OnMetaLink)
                 Add("gaze-live", CheckState.Manual, "Eye tracking calibration", "Only a Quest Pro sends eye tracking over Link, with a developer account: in Meta Horizon Link, turn on Developer runtime features and Eye tracking over Link. Then check in the headset that the focus area follows your eyes. Without it, the focus area stays in the center.", "eyetracking");
+            else if (profile.OnPicoConnect)
+                Add("gaze-live", CheckState.Manual, "Eye tracking calibration", "Check in the headset that the focus area follows your eyes. If PICO Connect sends no eye tracking, it stays in the center: set Focus movement to Fixed.", "eyetracking");
             else if (profile.OnSteamVrHeadset)
                 Add("gaze-live", CheckState.Manual, "Eye tracking calibration", "Turn on and calibrate eye tracking in your headset's software, and turn it on in SteamVR. Then check in the headset that the focus area follows your eyes. If the headset sends SteamVR no eye tracking, the focus area stays in the center.", "eyetracking");
             else if (profile.Runtime == RuntimeKind.VirtualDesktop)

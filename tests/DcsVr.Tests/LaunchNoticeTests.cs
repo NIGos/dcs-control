@@ -66,6 +66,7 @@ static class LaunchNoticeTests
             require(Case(profile: panel with { DiagnosticOverlayKey = "joy:044F:0402:5" }) is not null, "a joystick button");
             require(Case(profile: panel with { DiagnosticOverlayKey = "Off", DiagnosticOverlayAtStart = true }) is not null, "shown at start, without a key");
             require(LaunchNotice.For(flying with { HeadsetPanel = true, FrameGen = FrameGeneration.Nvidia }, true)?.Text.Contains(" Quad Views, DLSS 5, frame generation and the headset panel from this profile are not active ") == true, "with other parts");
+            require(LaunchNotice.Parts(flying with { FrameGen = FrameGeneration.Nvidia, DiagnosticOverlayAtStart = true }).Any(p => p.Key == "panel") && !LaunchNotice.Parts(flying with { FrameGen = FrameGeneration.Nvidia }).Any(p => p.Key == "panel"), "with frame generation: when it was to show at start");
             Nothing(Case(profile: panel with { DiagnosticOverlayKey = "Off" }), "no key and not at start: Launch DCS would not load it either");
             Nothing(Case(profile: panel with { Desktop = true }), "monitor profile");
             Nothing(Case(profile: panel, log: "OpenXR: Available Layers: (1)\n2026-12-16 15:52:04.041 INFO    VISUALIZER (Main): OpenXR:   Name=XR_APILAYER_XRFrameBridge_diagnostic SpecVersion=1.0.0 LayerVersion=401"), "its layer is there: Launch DCS");

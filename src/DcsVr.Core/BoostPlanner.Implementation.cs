@@ -84,6 +84,12 @@ public static partial class BoostPlanner
         return cpu with { FreeVram = vram, FreeVramBytes = videoMemory is null ? null : vram.Sum(v => v.DedicatedBytes ?? 0), Monitor = monitor, SmallWindow = small, TobiiServices = TobiiDesktop.InstalledServices() };
     }
 
+    /// <summary>The priority CPU Boost gives DCS. Above normal lets other threads of DCS reach the priority of its render
+    /// thread; where a render core runs one thread at a time they then hold it up for 16 ms or more (GitHub #86), so DCS
+    /// stays at Normal there. High is the pilot's own choice and is kept.</summary>
+    public static BoostPriority DcsPriority(VrProfile profile, CpuTopology topology) =>
+        profile.BoostDcsPriority == BoostPriority.AboveNormal && topology.OneThreadPerRenderCore ? BoostPriority.Normal : profile.BoostDcsPriority;
+
     private static BoostPlan ComposeCpu(VrProfile profile, CpuTopology topology, BoostSnapshot snapshot)
     {
         var notes = new List<string>();
@@ -106,9 +112,12 @@ public static partial class BoostPlanner
         }
 
         // DCS always keeps every CPU; only its priority changes.
+        var priority = DcsPriority(profile, topology);
+        if (priority != profile.BoostDcsPriority)
+            notes.Add("DCS stays at normal priority: this CPU runs one thread per core, and DCS stutters there at a higher one.");
         var dcs = snapshot.Processes.FirstOrDefault(p => string.Equals(TrimExe(p.Name), DcsProcessName, StringComparison.OrdinalIgnoreCase));
         processes.Add(new BoostProcess(DcsProcessName, "DCS",
-            $"Priority {Describe(profile.BoostDcsPriority)}" + (topology.HasRanking ? $", all {topology.LogicalCount} CPUs" : ", CPU affinity unchanged"),
+            $"Priority {Describe(priority)}" + (topology.HasRanking ? $", all {topology.LogicalCount} CPUs" : ", CPU affinity unchanged"),
             Running: dcs is not null, NeedsAdministrator: dcs is { AccessibleForSetInfo: false }));
 
         var canMove = topology.HasRanking;
@@ -117,7 +126,7 @@ public static partial class BoostPlanner
                 ? "Only DCS priority is applied; no process is moved between cores." : "Headset services and background apps are not moved between cores."));
 
         // VR runtime services.
-        if (profile.Runtime == RuntimeKind.SboysSteamVr && !profile.Desktop)
+        if (profile.Runtime == RuntimeKind.SboysSteamVr && !profile.OnPicoConnect && !profile.Desktop)
             notes.Add("SteamVR route: the OpenXR compositor (vrcompositor) and vrserver are left untouched. Confining them has not been shown to be safe and can stall presentation.");
         if (profile.Runtime == RuntimeKind.VirtualDesktop && !profile.Desktop)
             notes.Add(profile.MetaLink ? HeadsetRoute.MetaLinkName + ": Meta's Link services are never moved; confining them can make the stream stutter."
@@ -163,7 +172,7 @@ public static partial class BoostPlanner
             notes.Add("Some targets run under another account; they can be changed only with the administrator rights this profile requests.");
 
         return new BoostPlan(profile.CpuBoost, topology.Source, topology.Description,
-            topology.RenderCores, topology.VrRuntimeCores, topology.BackgroundCores, processes, notes);
+            topology.RenderCores, topology.VrRuntimeCores, topology.BackgroundCores, processes, notes) { DcsPriority = priority };
     }
 
     internal static string TrimExe(string name) =>

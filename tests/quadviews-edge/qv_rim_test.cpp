@@ -6,7 +6,7 @@
 //     is (99.9 % of the bytes, the rest one step), the soft edge is no darker and no brighter than the picture beside it, begins
 //     in its colour, has no steps, and the submitted field of view is wider by exactly its pixels.
 //   - Off and on again in flight; none where the runtime hides the view's edges, says the field of view cannot change, or
-//     takes no wider image; none for a frame with depth.
+//     takes no wider image; a picture enlarged by stereo_output_multiplier that it refuses comes at the recommended size; none for a frame with depth.
 // Usage: qv_rim_test <layer.dll> <folder>                 everything, each case in a process of its own
 //        qv_rim_test <layer.dll> <folder> <case> <file>   one case, its images to <file>
 #include "../quadviews-locate/pretend_runtime.h"
@@ -138,6 +138,8 @@ namespace {
         {L"mesh", "dcsvr_edge_rim=2\n", Small, true},
         {L"fixed-view", "dcsvr_edge_rim=2\n", Small, false, true},
         {L"narrow", "dcsvr_edge_rim=2\n", Small, false, false, true},
+        {L"refused", "stereo_output_multiplier=1.5\n", Small, false, false, true},
+        {L"refused-rim", "stereo_output_multiplier=1.5\ndcsvr_edge_rim=2\n", Small, false, false, true},
         {L"depth", "dcsvr_edge_rim=2\n", Small, false, false, false, true},
         {L"in-flight", "dcsvr_edge_rim=2\n", Small, false, false, false, false, true},
     };
@@ -350,7 +352,7 @@ int wmain(int argc, wchar_t** argv) {
         Check(ran, std::string(n) + ": the run ends well");
         if (!ran) continue;
         if (name == L"zero") Check(Same(today, shown), "0 is the same as no key, to the byte");
-        if (name == L"nan" || name == L"fixed-view" || name == L"narrow") Check(Same(smallView, shown), std::string(n) + ": the same as no key, to the byte");
+        if (name == L"nan" || name == L"fixed-view" || name == L"narrow" || name == L"refused" || name == L"refused-rim") Check(Same(smallView, shown), std::string(n) + ": the same as no key, to the byte");
         if (name != L"two") continue;
         uint64_t equal = 0, outside = 0, alpha = 0;
         int off = 0, seam = 0, step = 0, own = 0, darkest = 255, brightest = 0;

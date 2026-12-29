@@ -6,6 +6,9 @@ namespace DcsVr.App;
 // The whole state, as every command answers with it, and its parts.
 internal sealed partial class WebBridge
 {
+    /// <summary>This PC's processor, read once: it does not change while the app runs.</summary>
+    private static readonly Lazy<CpuTopology> Cpu = new(() => CpuTopology.Detect());
+
     /// <summary>"Pimax Play changed …" while the applied profile follows Pimax Play and its values changed since Apply;
     /// Launch DCS updates the focus area first.</summary>
     private static string? FoveaChanged(AppliedProfile? applied) =>
@@ -70,7 +73,7 @@ internal sealed partial class WebBridge
         // Profiles go to the page with every setting (JsonData.ProfileNode): the file leaves out those at their default.
         return new { version = ProductInfo.Version, profile = JsonData.ProfileNode(_profile), presets = PresetsView(), dcs = _dcs, options = _options, inventory = CurrentInventory with { DcsRunning = dcsNow }, pimax = PimaxView(),
             activeRoute = new { route = activeRoute.Id, summary = activeRoute.Summary },
-            issues, cadence = Enum.IsDefined(_profile.FpsLimit) ? FramePacing.Describe(paced, service.PacingInventory(paced, CurrentInventory)) : null, ownFrameLimit = FramePacing.PositiveNumber(ownCap.DcsSettings.GetValueOrDefault("graphics.maxFPS")), headsetRefresh = HeadsetRefresh.Detect(_profile.Runtime), foreignDxgi = service.ForeignDxgi(_profile, CurrentInventory), dcsCustomIpd = CurrentInventory.DcsSettings.GetValueOrDefault("VR.custom_IPD_enable") == "true" ? CurrentInventory.DcsSettings.GetValueOrDefault("VR.custom_IPD")?.Trim('"') : null, gpu = new { nvidiaRtx = GpuInfo.Unknown || GpuInfo.HasNvidiaRtx, names = GpuInfo.Names, vramGb = GpuInfo.DcsAdapter?.MemoryBytes is { } vramBytes ? VramAdvice.Gb(vramBytes) : (int?)null, lowVram = VramAdvice.IsLow(GpuInfo.DcsAdapter?.MemoryBytes), amdOnly = EngineOptimizations.AmdOnly(GpuInfo.Adapters()), autoEmulatedLists = EngineOptimizations.EmulatedListsAutoOn(), amdCpu = CpuInfo.IsAmd() }, status = _status, report = _report,
+            issues, boostPriority = BoostPlanner.DcsPriority(_profile, Cpu.Value).ToString(), headsetPicture = HeadsetPicture.Estimate(_profile, _eyeResolution, GpuInfo.DcsAdapter?.MemoryBytes), cadence = Enum.IsDefined(_profile.FpsLimit) ? FramePacing.Describe(paced, service.PacingInventory(paced, CurrentInventory)) : null, ownFrameLimit = FramePacing.PositiveNumber(ownCap.DcsSettings.GetValueOrDefault("graphics.maxFPS")), headsetRefresh = HeadsetRefresh.Detect(_profile), foreignDxgi = service.ForeignDxgi(_profile, CurrentInventory), dcsCustomIpd = CurrentInventory.DcsSettings.GetValueOrDefault("VR.custom_IPD_enable") == "true" ? CurrentInventory.DcsSettings.GetValueOrDefault("VR.custom_IPD")?.Trim('"') : null, gpu = new { nvidiaRtx = GpuInfo.Unknown || GpuInfo.HasNvidiaRtx, names = GpuInfo.Names, runtimeSearch = GpuInfo.RuntimeSearchHint, vramGb = GpuInfo.DcsAdapter?.MemoryBytes is { } vramBytes ? VramAdvice.Gb(vramBytes) : (int?)null, lowVram = VramAdvice.IsLow(GpuInfo.DcsAdapter?.MemoryBytes), amdOnly = EngineOptimizations.AmdOnly(GpuInfo.Adapters()), autoEmulatedLists = EngineOptimizations.EmulatedListsAutoOn(), amdCpu = CpuInfo.IsAmd() }, status = _status, report = _report,
             plan = _plan is null ? null : new { foveaStamp = _previewFoveaStamp, files = _plan.Files.Select(f => new { f.Path, f.Purpose, bytes = f.Source.Length, replaces = f.ExpectedSha256 is not null, f.LuaChanges }), environment = _plan.LaunchEnvironment },
             // Recovery: one record of original files, restored with one action.
             originals = new { count = originals.Count + leftovers.Count, files = originals.Files.Concat(leftovers.Select(l => new OriginalItem(l.Path, l.RenameTo is null ? "remove" : "restore", false, l.Detail + "; not in the record of originals"))).ToArray(), state = originals.State, problem = originals.Problem, lastAction = originals.LastAction, lastActionAt = originals.LastActionAt, folder = originals.Folder },
@@ -85,7 +88,7 @@ internal sealed partial class WebBridge
             // 3D headphone audio: the pilot's own HRTF sets (the generic one is always there), and whether this build has
             // the pupil shift layer that publishes the head pose.
             // The SOFA converter (DcsVr.Cli hrtf-convert, out of process) ships with every build: nothing is probed here.
-            ownQuadViews = OwnQuadViewsView(_profile), addOns = OtherLayers.AddOns(_profile, CurrentInventory, service.PerceptionLayerPresent), engine = EngineView(_profile), appliedEngine = applied?.Profile is { } appliedFacts ? EngineView(appliedFacts) : null, appliedEngineRuns = applied?.Profile.EngineRuns, hrtfSets = service.Hrtf.List(), headPoseLayer = service.PerceptionLayerPresent };
+            ownQuadViews = OwnQuadViewsView(_profile), addOnOffers = AddOnOffers.For(_profile, CurrentInventory, service.PerceptionLayerPresent), addOns = OtherLayers.AddOns(_profile, CurrentInventory, service.PerceptionLayerPresent), engine = EngineView(_profile), appliedEngine = applied?.Profile is { } appliedFacts ? EngineView(appliedFacts) : null, appliedEngineRuns = applied?.Profile.EngineRuns, hrtfSets = service.Hrtf.List(), headPoseLayer = service.PerceptionLayerPresent };
     }
     /// <summary>The Quad Views summary's facts (GitHub #65): off = Launch DCS turns off the pilot's own Quad Views for DCS
     /// (the planner's rule), installed = one is registered and on in Windows.</summary>

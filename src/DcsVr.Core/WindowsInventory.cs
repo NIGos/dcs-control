@@ -67,43 +67,49 @@ public sealed class WindowsInventory
 
     /// <summary>Virtual Desktop's OpenXR runtime manifest (VDXR): under Program Files, else wherever the registered
     /// runtimes say; null when Virtual Desktop Streamer is not installed.</summary>
-    public static string? VirtualDesktopRuntimeManifest(string? activeRuntime)
-    {
-        var standard = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), @"Virtual Desktop Streamer\OpenXR\virtualdesktop-openxr.json");
-        if (File.Exists(standard)) return standard;
-        if (IsVirtualDesktopRuntime(activeRuntime) && File.Exists(activeRuntime)) return Path.GetFullPath(activeRuntime!);
-        try
-        {
-            using var runtimes = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Khronos\OpenXR\1\AvailableRuntimes");
-            if (runtimes?.GetValueNames().FirstOrDefault(p => IsVirtualDesktopRuntime(p) && File.Exists(p)) is { } found) return Path.GetFullPath(found);
-        }
-        catch (Exception e) when (e is System.Security.SecurityException or UnauthorizedAccessException or IOException) { }
-        return null;
-    }
+    public static string? VirtualDesktopRuntimeManifest(string? activeRuntime) =>
+        RuntimeManifest(@"Virtual Desktop Streamer\OpenXR\virtualdesktop-openxr.json", IsVirtualDesktopRuntime, activeRuntime);
 
     /// <summary>Meta's own OpenXR runtime manifest (Meta Horizon Link, formerly the Oculus software): in its standard folder,
     /// else wherever the registered runtimes say; null when it is not installed.</summary>
-    public static string? MetaRuntimeManifest(string? activeRuntime)
+    public static string? MetaRuntimeManifest(string? activeRuntime) =>
+        RuntimeManifest(@"Oculus\Support\oculus-runtime\" + MetaManifest, IsMetaRuntime, activeRuntime);
+
+    /// <summary>PICO Connect's OpenXR runtime manifest, looked for the same way; null when it is not installed.</summary>
+    public static string? PicoRuntimeManifest(string? activeRuntime) =>
+        RuntimeManifest(@"PICO Connect\openvr_driver\resources\ps_xrt\" + PicoManifest, IsPicoRuntime, activeRuntime);
+
+    /// <summary>A runtime's manifest: at its usual place under Program Files, else the active runtime, else a registered one.</summary>
+    private static string? RuntimeManifest(string underProgramFiles, Func<string?, bool> isIt, string? activeRuntime)
     {
-        var standard = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), @"Oculus\Support\oculus-runtime", MetaManifest);
+        var standard = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), underProgramFiles);
         if (File.Exists(standard)) return standard;
-        if (IsMetaRuntime(activeRuntime) && File.Exists(activeRuntime)) return Path.GetFullPath(activeRuntime!);
+        if (isIt(activeRuntime) && File.Exists(activeRuntime)) return Path.GetFullPath(activeRuntime!);
         try
         {
             using var runtimes = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Khronos\OpenXR\1\AvailableRuntimes");
-            if (runtimes?.GetValueNames().FirstOrDefault(p => IsMetaRuntime(p) && File.Exists(p)) is { } found) return Path.GetFullPath(found);
+            if (runtimes?.GetValueNames().FirstOrDefault(p => isIt(p) && File.Exists(p)) is { } found) return Path.GetFullPath(found);
         }
         catch (Exception e) when (e is System.Security.SecurityException or UnauthorizedAccessException or IOException) { }
         return null;
     }
-    private const string MetaManifest = "oculus_openxr_64.json";
+    private const string MetaManifest = "oculus_openxr_64.json", PicoManifest = "picostreaming-openxr.json";
     /// <summary>True for the 64-bit manifest of Meta's PC runtime (the -32 one is for 32-bit games).</summary>
     public static bool IsMetaRuntime(string? manifest) =>
         manifest is not null && Path.GetFileName(manifest).Equals(MetaManifest, StringComparison.OrdinalIgnoreCase);
 
+    /// <summary>True for PICO Connect's manifest.</summary>
+    public static bool IsPicoRuntime(string? manifest) =>
+        manifest is not null && Path.GetFileName(manifest).Equals(PicoManifest, StringComparison.OrdinalIgnoreCase);
+
     /// <summary>True for VDXR's 64-bit manifest (virtualdesktop-openxr.json; the -32 one is for 32-bit games).</summary>
     public static bool IsVirtualDesktopRuntime(string? manifest) =>
         manifest is not null && Path.GetFileName(manifest).Equals("virtualdesktop-openxr.json", StringComparison.OrdinalIgnoreCase);
+
+    private const string SteamVrManifestName = "steamxr_win64.json";
+    /// <summary>SteamVR's OpenXR runtime manifest: in the first of <paramref name="folders"/> that holds it; null when none does.</summary>
+    public static string? SteamVrManifest(IEnumerable<string?> folders) =>
+        folders.Where(f => !string.IsNullOrWhiteSpace(f) && Path.IsPathFullyQualified(f)).Select(f => Path.Combine(f!, SteamVrManifestName)).FirstOrDefault(File.Exists) is { } found ? Path.GetFullPath(found) : null;
 
     /// <summary>The active OpenXR runtime manifest (HKLM ...\Khronos\OpenXR\1 ActiveRuntime); null when unset or unreadable.</summary>
     public static string? ActiveOpenXrRuntime()
@@ -169,9 +175,13 @@ public sealed class WindowsInventory
         if (options is not null && !File.Exists(options)) { observations.Add("The selected options.lua file does not exist."); options = null; }
         var activeRuntime = ReadString(RegistryHive.LocalMachine, @"SOFTWARE\Khronos\OpenXR\1", "ActiveRuntime", observations);
         var pimaxManifest = PimaxRuntimeManifest(activeRuntime);
-        var steamDirectory = installed.FirstOrDefault(p => p.Name.Equals("SteamVR", StringComparison.OrdinalIgnoreCase)).Directory;
-        steamDirectory ??= libraries.Select(p => Path.Combine(p, "steamapps/common/SteamVR")).FirstOrDefault(p => File.Exists(Path.Combine(p, "steamxr_win64.json")));
-        var steamManifest = steamDirectory is not null ? Path.Combine(steamDirectory, "steamxr_win64.json") : null;
+        // An uninstall entry or a Steam library can still name a folder SteamVR was moved away from.
+        var steamManifest = SteamVrManifest([
+            .. installed.Where(p => p.Name.Equals("SteamVR", StringComparison.OrdinalIgnoreCase)).Select(p => p.Directory),
+            .. libraries.Select(p => Path.Combine(p, "steamapps/common/SteamVR")),
+            DetectionSources.OpenVrPath("runtime"),
+            Path.GetFileName(activeRuntime) is { } name && name.Equals(SteamVrManifestName, StringComparison.OrdinalIgnoreCase) ? Path.GetDirectoryName(activeRuntime) : null]);
+        var steamDirectory = Path.GetDirectoryName(steamManifest);
         var files = new List<FileFact>();
         if (executable is not null)
         {
@@ -198,13 +208,13 @@ public sealed class WindowsInventory
             catch (Exception e) when (e is IOException or UnauthorizedAccessException) { autoexecUnknown = true; observations.Add("Cannot inspect autoexec.cfg: " + e.Message); }
         }
         else autoexecPath = null;
-        var limiterProcesses = new List<string>();
-        foreach (var name in new[] { "RTSS", "RTSSHooksLoader", "RTSSHooksLoader64" })
+        static bool Runs(string name)
         {
             var processes = Process.GetProcessesByName(name);
-            if (processes.Length > 0) limiterProcesses.Add(name);
             foreach (var process in processes) process.Dispose();
+            return processes.Length > 0;
         }
+        var limiterProcesses = new[] { "RTSS", "RTSSHooksLoader", "RTSSHooksLoader64" }.Where(Runs).ToList();
         // Pimax Play (or EVO) by name first; "PimaxXR" (mbucchia's runtime) or another Pimax entry is not its version (audit 2026-12-13).
         var pimax = installed.Where(p => p.Name.Contains("Pimax", StringComparison.OrdinalIgnoreCase) && !p.Name.Contains("PimaxXR", StringComparison.OrdinalIgnoreCase))
             .OrderBy(p => p.Name.StartsWith("Pimax Play", StringComparison.OrdinalIgnoreCase) || p.Name.StartsWith("Pimax EVO", StringComparison.OrdinalIgnoreCase) ? 0 : 1).FirstOrDefault();
@@ -215,12 +225,13 @@ public sealed class WindowsInventory
         {
             DcsExecutable = executable, OptionsPath = options,
             ActiveRuntime = activeRuntime, PimaxRuntime = File.Exists(pimaxManifest) ? pimaxManifest : null,
-            SteamVrRuntime = steamManifest is not null && File.Exists(steamManifest) ? steamManifest : null,
-            VirtualDesktopRuntime = VirtualDesktopRuntimeManifest(activeRuntime), MetaRuntime = MetaRuntimeManifest(activeRuntime),
+            SteamVrRuntime = steamManifest,
+            VirtualDesktopRuntime = VirtualDesktopRuntimeManifest(activeRuntime), MetaRuntime = MetaRuntimeManifest(activeRuntime), PicoRuntime = PicoRuntimeManifest(activeRuntime),
             PimaxVersion = pimax.Version,
             DcsRunning = dcsRunning,
             Files = files, Layers = layers, Drivers = drivers, DcsSettings = settings, Observations = observations,
-            AutoexecPath = autoexecPath, AutoexecMaxFps = autoexecFps, AutoexecPacingUnknown = autoexecUnknown, AutoexecHudAfterDlss = autoexecPath is null ? null : hudAfterDlss,LimiterProcesses = limiterProcesses
+            AutoexecPath = autoexecPath, AutoexecMaxFps = autoexecFps, AutoexecPacingUnknown = autoexecUnknown, AutoexecHudAfterDlss = autoexecPath is null ? null : hudAfterDlss,
+            LimiterProcesses = limiterProcesses, ProcessLassoRunning = ProcessLasso.ProcessNames.Any(Runs)
         };
     }
 

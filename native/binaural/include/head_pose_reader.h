@@ -106,8 +106,7 @@ inline PoseStatus ReadNewest(const Block* b, const ReaderLimits& limits, Entry& 
 
 inline double Clamp(double v, double lo, double hi) { return v < lo ? lo : (v > hi ? hi : v); }
 
-// Seconds from the entry's time (QpcOf: display time when known, else locate time) to qpcTarget, clamped to the
-// horizon. 0 without a QPC frequency.
+// Seconds from the entry's time (QpcOf) to qpcTarget, clamped to the horizon. 0 without a QPC frequency.
 inline double AheadSeconds(const Entry& e, std::int64_t qpcTarget, std::int64_t qpcFrequency, const ReaderLimits& limits) {
     if (qpcFrequency <= 0) return 0;
     const double horizon = Clamp(limits.maxPredictionS, 0.0, kMaxPredictionS);
@@ -129,6 +128,7 @@ inline Quat ExtrapolateOrientation(const Entry& e, double dt, const ReaderLimits
     return Normalize(Mul(AxisAngle({w.x / speed, w.y / speed, w.z / speed}, speed * dt), q));
 }
 
+// The position `dt` seconds after the time it is of.
 inline Vec3 ExtrapolatePosition(const Entry& e, double dt, const ReaderLimits& limits, bool& translated) {
     translated = false;
     const Vec3 p = PositionOf(e);
@@ -156,7 +156,7 @@ inline PoseStatus ReadPredicted(const Block* b, std::int64_t qpcNow, std::int64_
     out.ageS = age;
     out.aheadS = AheadSeconds(e, qpcTarget, f, limits);
     out.orientation = ExtrapolateOrientation(e, out.aheadS, limits, out.rotated);
-    out.position = ExtrapolatePosition(e, out.aheadS, limits, out.translated);
+    out.position = ExtrapolatePosition(e, out.aheadS - e.positionAheadS, limits, out.translated);
     return PoseStatus::kOk;
 }
 

@@ -40,7 +40,7 @@ const PIMAX = {
   offsetFromStored: s => s * 200, storedFromOffset: v => fixed4(v / 200)
 };
 /** The bounds [min, max, step] of the focus fields, in Pimax Play's units. The tests drive ProfileValidation with them: each end is accepted there and one step beyond it is not. */
-const FOCUS_RANGES = {center:[50,200,1], peripheral:[16,100,1], fov:[10,90,1]};
+const FOCUS_RANGES = {center:[50,200,1], picture:[70,200,1], peripheral:[16,100,1], fov:[10,90,1]};
 // </uses-rules>
 /** Shown like Pimax Play shows its sliders: whole percent, rounded half up. Stored values change only when edited. */
 const whole = v => Math.round(v);
@@ -79,7 +79,8 @@ function sendChangedSoon(keep = false) {
 }
 function applyChanged(r) {
   if (!state || !r || !r.issues) return;
-  state.issues = r.issues; if (r.activeRoute) state.activeRoute = r.activeRoute; state.foreignDxgi = r.foreignDxgi ?? null; if ('headsetRefresh' in r) state.headsetRefresh = r.headsetRefresh; if ('ownQuadViews' in r) state.ownQuadViews = r.ownQuadViews;
+  state.issues = r.issues; state.headsetPicture = r.headsetPicture ?? null; if (r.activeRoute) state.activeRoute = r.activeRoute; state.foreignDxgi = r.foreignDxgi ?? null; if ('headsetRefresh' in r) state.headsetRefresh = r.headsetRefresh; if ('ownQuadViews' in r) state.ownQuadViews = r.ownQuadViews;
+  if ('addOnOffers' in r) { state.addOnOffers = r.addOnOffers; renderAddOnOffers(); }
   if (r.dcsSettings && state.inventory) state.inventory.dcsSettings = r.dcsSettings;
   if ('addOns' in r) { state.addOns = r.addOns; renderAddOns(); }
   if ('engine' in r) { state.engine = r.engine; renderFeatures(); if (engineStatus) renderEngine(); }

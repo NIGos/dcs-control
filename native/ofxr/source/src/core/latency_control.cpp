@@ -294,6 +294,25 @@ std::size_t display_time_mode(
     return deep_pipeline ? 1 : 0;
 }
 
+bool retime_display_time_correction(DisplayTimeCorrector& corrector, Nanoseconds period) noexcept {
+    if (period <= 0) {
+        return false;
+    }
+    if (corrector.last_period <= 0) {
+        corrector.last_period = period;
+        return false;
+    }
+    if (!display_period_changed(corrector.last_period, period)) {
+        return false;
+    }
+    corrector.correction = period * std::clamp(
+        round_periods(corrector.correction, corrector.last_period),
+        Nanoseconds{0}, DisplayTimeCorrector::kMaxPeriods);
+    corrector.last_period = period;
+    restart_display_time_learning(corrector);
+    return true;
+}
+
 DisplayTimeStep observe_presented(
     DisplayTimeCorrector& corrector,
     Nanoseconds residual,
@@ -304,7 +323,11 @@ DisplayTimeStep observe_presented(
     if (period <= 0) {
         return step;
     }
-    corrector.last_period = period; // 0008
+    if (retime_display_time_correction(corrector, period)) {
+        step.after = corrector.correction;
+        step.changed = step.after != step.before;
+        return step;
+    }
     if (corrector.skip > 0) {
         --corrector.skip;
         return step;
@@ -358,6 +381,7 @@ Nanoseconds rebase_display_time_correction(
     Nanoseconds new_virtual_period,
     Nanoseconds period) noexcept {
     new_mode = std::min(new_mode, DisplayTimeCorrector::kModes - 1);
+    static_cast<void>(retime_display_time_correction(corrector, period));
     if (corrector.learned[new_mode] >= 0) {
         corrector.correction = corrector.learned[new_mode];
     } else if (old_virtual_period > 0 && new_virtual_period > 0 && period > 0) {
@@ -396,6 +420,7 @@ Nanoseconds rebase_display_time_for_depth(
     if (period <= 0) {
         period = corrector.last_period;
     }
+    static_cast<void>(retime_display_time_correction(corrector, period));
     if (corrector.learned[new_mode] >= 0) {
         corrector.correction = corrector.learned[new_mode];
     } else if (period > 0) {

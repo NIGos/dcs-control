@@ -155,6 +155,13 @@ private:
     return static_cast<std::uint32_t>(std::lround(std::clamp(pixels, low, 8192.0)));
 }
 
+// DCS Control (0099): a side of the composed image from the runtime's
+// recommended one, at most what the runtime takes (0: it does not say).
+[[nodiscard]] inline std::uint32_t foveated_scaled_side(std::uint32_t recommended, double scale, std::uint32_t most) noexcept {
+    const double limit = std::max<double>(recommended, std::min(most == 0 ? 8192U : most, 8192U));
+    return static_cast<std::uint32_t>(std::lround(std::clamp(recommended * scale, 16.0, std::max(limit, 16.0))));
+}
+
 // DCS Control (0287): the size of the composed images, one swapchain with a
 // slice per eye: the larger eye's, per side. The eyes can differ (a horizontal
 // lens offset or a field of view set per eye): the left eye's size alone gave a

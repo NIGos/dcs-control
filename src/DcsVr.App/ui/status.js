@@ -35,15 +35,19 @@ function rereadRan(delay) {
   clearTimeout(ranTimer); ranSequence++; ranCopy = '';
   ranTimer = setTimeout(() => { if (page === 'flight') refreshRan(); }, delay);
 }
-/** Copies the table as text; the clipboard API first, the selection copy where it is refused. */
+/** Copies the table as text. */
 async function copyRan() {
   if (!ranCopy) await refreshRan();
-  try { await navigator.clipboard.writeText(ranCopy); }
+  await copyText(ranCopy, $('copyRan'));
+}
+/** The clipboard API first, the selection copy where it is refused; the button says it was copied. */
+async function copyText(text, button) {
+  try { await navigator.clipboard.writeText(text); }
   catch {
-    const area = document.createElement('textarea'); area.value = ranCopy; area.setAttribute('readonly',''); area.className = 'copy-area';
+    const area = document.createElement('textarea'); area.value = text; area.setAttribute('readonly',''); area.className = 'copy-area';
     document.body.appendChild(area); area.select(); try { document.execCommand('copy'); } finally { area.remove(); }
   }
-  const button = $('copyRan'); if (button) { button.textContent = 'Copied'; setTimeout(() => { button.textContent = 'Copy'; }, 1500); }
+  if (button) { button.textContent = 'Copied'; setTimeout(() => { button.textContent = 'Copy'; }, 1500); }
 }
 // ---- CPU Boost plan ---------------------------------------------------------------------------------------------
 let boostTimer, boostSequence = 0;
@@ -84,7 +88,7 @@ function renderBoostPlan({plan:b, dcsLog, dcsRunning, readAt}) {
   const rows = [['DCS main and render threads',b.renderCores],['VR runtime and headset services',b.vrRuntimeCores],['Background apps',b.backgroundCores]];
   const processes = b.processes.length ? `<table class="boost-table"><thead><tr><th>Process</th><th>Change</th><th>Running</th><th>Admin</th></tr></thead><tbody>${b.processes.map(p => `<tr><td><b>${escape(p.name)}</b><small>${escape(p.category)}</small></td><td>${escape(p.action)}</td><td>${p.running ? 'Yes' : 'No'}</td><td>${p.needsAdministrator ? (profile.boostElevated ? 'Yes · asked at launch' : 'Needed · left as is') : '—'}</td></tr>`).join('')}</tbody></table>` : '<p class="fine">No processes would change.</p>';
   const count = category => b.processes.filter(p => p.category === category).length, vr = count('VR runtime'), background = count('Background') + count('Other programs');
-  const priority = {Normal:'Normal',AboveNormal:'Above normal',High:'High'}[profile.boostDcsPriority] || profile.boostDcsPriority;
+  const priority = {Normal:'Normal',AboveNormal:'Above normal',High:'High'}[b.dcsPriority] || b.dcsPriority;
   const moved = [vr ? plural(vr,'headset service','headset services') : '', background ? plural(background,'app','apps') : ''].filter(Boolean);
   const cpu = profile.cpuBoost
     ? section('CPU Boost',`DCS gets ${escape(priority)} priority and ${escape(cores(b.renderCores))}` + (moved.length ? `; ${moved.join(' and ')} move to other cores.` : '.'),
@@ -165,7 +169,7 @@ function updateControls() {
     for (const el of [f.range, f.input]) { el.min = f.values[0]; el.max = f.values[1]; }
     f.range.value = profile.headsetRefreshHz; paintRange(f.range);
     $('help-headsetRefreshHz').textContent = vdRoute(profile) ? `The rate set in ${routeOf(profile).software}: ${profile.questPro ? '72, 80 or 90' : '72, 80, 90 or 120'} Hz.`
-      : !profile.refreshFromHeadset ? f.description : hz ? `Read from the headset: ${num(hz)} Hz.` : profile.runtime !== 'Pimax' ? 'SteamVR has no refresh rate set: this value is used.' : 'Not known now, so Match refresh sets no limit. It is read while the headset is on.'; }
+      : !profile.refreshFromHeadset ? f.description : hz ? `Read from the headset: ${num(hz)} Hz.` : headsetOf(profile) === 'Pico' ? 'The rate set in PICO Connect.' : profile.runtime !== 'Pimax' ? 'SteamVR has no refresh rate set: this value is used.' : 'Not known now, so Match refresh sets no limit. It is read while the headset is on.'; }
   // Stereo Cheeky clamps these ratios to 0.2 or more: say which value is written when the field holds less.
   fields.filter(f => ['foveaWidth','foveaHeight'].includes(f.path)).forEach(f => {
     const help = $('help-'+f.path), clamped = stereoCheeky(profile) && Number(profile[f.path]) < CHEEKY_MIN;
@@ -208,7 +212,7 @@ function updateControls() {
   { const large = largeFocusNotice(profile), source = !large || !e.pimax ? 'Lower Focus width or Focus height' : state.pimax.mode === 'Fine' ? 'Raise the → Center sliders in Pimax Play' : 'Lower Horizontal and Vertical FOV in Pimax Play'; $('largeFocus').hidden = !large;
     $('largeFocusText').textContent = large ? `The focus area is very large: ${focusShare(large.w,large.h)}.` : '';
     $('largeFocusMore').textContent = large ? `The larger it is, the less performance Quad Views gains. ${source} to make it smaller.` : ''; }
-  renderPimax(); renderFeatures(); renderSavedRuntime();
+  renderPimax(); renderPicture(); renderFeatures(); renderSavedRuntime();
   // Inside a job that forbids breakaway the DCS launcher cannot start the game (LaunchSafety.CurrentJob).
   const launcher = fields.find(f => f.path === 'keepDcsLauncher'), blocked = Boolean(state?.launcherBlocked);
   $('help-keepDcsLauncher').textContent = launcher.description + (blocked ? ' Not available now: this copy of DCS Control was started by another program inside a Windows job, where the launcher cannot start the game (error 5). Open DCS Control from the Start menu or Explorer to use it.'
@@ -238,7 +242,8 @@ function updateControls() {
 function renderRoutes(live) {
   // Virtual Desktop does not say which Quest is connected. Meta's Link service always runs once installed: it is never "the other" headset (C# ActiveRouteState.Contradicts).
   const running = route => live === (route === 'QuestPro' ? 'VirtualDesktop' : route);
-  const now = profile.desktop ? 'Desktop' : headsetOf(profile), wrong = !profile.desktop && Boolean(live) && live !== 'MetaLink' && !running(now), button = $('routeButton');
+  // PICO Connect has a SteamVR driver too: SteamVR beside it is no other headset.
+  const now = profile.desktop ? 'Desktop' : headsetOf(profile), wrong = !profile.desktop && Boolean(live) && live !== 'MetaLink' && !(live === 'SteamVr' && now === 'Pico') && !running(now), button = $('routeButton');
   $('routeName').textContent = routeName(profile); button.classList.toggle('bad', wrong); button.classList.toggle('quiet', !wrong);
   button.title = wrong ? `Running now: ${ROUTES[live]?.software ?? live}` : ''; button.setAttribute('aria-label', `Headset: ${routeName(profile)}`+(wrong ? `. Running now: ${ROUTES[live]?.software ?? live}` : ''));
   const html = HEADSETS.map(([route,name,line,tag]) => `<button type="button" role="menuitemradio" class="mi" data-route="${route}" aria-checked="${route === now}">${route === now ? icon('check') : '<i></i>'}<span><b>${name}${tag ? ` <span class="tag">${tag}</span>` : ''}</b><small>${line}</small></span>${live && running(route) && (live !== 'VirtualDesktop' || !vdRoute(profile) || route === headsetOf(profile)) ? '<em class="good">Running</em>' : ''}</button>`).join('');
@@ -253,18 +258,20 @@ function renderHeadsetSoftware() {
   const other = state?.inventory?.otherOpenXrRuntime, otherLine = $('otherRuntime');
   // These routes run on their own runtime by design: the line is for headsets without a route of their own.
   otherLine.hidden = !other || noPimax(profile);
-  otherLine.textContent = !otherLine.hidden ? `Your OpenXR runtime is ${other}. Engine Optimizations and CPU Boost work with it; the VR features need Pimax Play, SteamVR, Virtual Desktop or Meta Horizon Link.` : '';
+  otherLine.textContent = !otherLine.hidden ? `Your OpenXR runtime is ${other}. Engine Optimizations and CPU Boost work with it; the VR features need Pimax Play, SteamVR, Virtual Desktop, Meta Horizon Link or PICO Connect.` : '';
 }
-/** VectorXR is registered and on in Windows (a line of OtherLayers.AddOns): Keep VectorXR head rotation shows only then,
- *  or while it is on, so it can be turned off. */
+/** VectorXR is registered and on in Windows (a line of OtherLayers.AddOns): Keep VectorXR head rotation can be turned on only then. */
 const vectorXrFound = () => (state?.addOns ?? []).some(a => a.name.toUpperCase() === 'XR_APILAYER_DIENERTECH_VECTORXR');
+/** Off for DCS (VrProfile.LayersOffForDcs), by layer name in any case. Empty is the default, saved as nothing. */
+const layerOffForDcs = (p, name) => (p.layersOffForDcs ?? []).some(n => n.toLowerCase() === name.toLowerCase());
+function setLayerOffForDcs(name, off) { profile.layersOffForDcs = [...(profile.layersOffForDcs ?? []).filter(n => n.toLowerCase() !== name.toLowerCase()), ...(off ? [name] : [])]; }
 /** VR add-ons: the other programs' OpenXR layers (OtherLayers.AddOns) and the Off for DCS switches. */
 function renderAddOns() {
   const list = $('addOnList'); if (!list) return;
-  const items = state?.addOns ?? [], off = new Set((profile.layersOffForDcs ?? []).map(n => n.toLowerCase()));
+  const items = state?.addOns ?? [];
   const html = !items.length ? '<p class="fine">None found. Kneeboards, head rotation and similar programs show up here.</p>'
     : items.map(a => `<div class="addon-row ${escape(a.state)}"><div class="addon-text"><b>${escape(a.title)}</b><span class="fine">${escape(a.note)}</span></div>`
-      + (a.canTurnOff ? `<label class="addon-off"><input type="checkbox" class="switch" role="switch" data-off="${escape(a.name)}"${off.has(a.name.toLowerCase()) ? ' checked' : ''}${busy ? ' disabled' : ''} aria-label="${escape(a.title)}: off for DCS"><span>Off for DCS</span></label>` : '') + '</div>').join('');
+      + (a.canTurnOff ? `<label class="addon-off"><input type="checkbox" class="switch" role="switch" data-off="${escape(a.name)}"${layerOffForDcs(profile, a.name) ? ' checked' : ''}${busy ? ' disabled' : ''} aria-label="${escape(a.title)}: off for DCS"><span>Off for DCS</span></label>` : '') + '</div>').join('');
   if (list.dataset.html !== html) { list.dataset.html = html; list.innerHTML = html; }
 }
 function renderCadence() {
@@ -280,7 +287,8 @@ function renderCadence() {
     ['DCS needs to render',target ? n(target)+' FPS' : 'Unknown',native ? 'The full refresh rate; no generated frames until you switch.' : adaptive ? 'The full refresh rate; generated frames only while DCS falls behind.' : fg ? (profile.frameGenFactor === 0 ? 'Half the refresh rate; a third while DCS falls behind.' : multiplier === 3 ? 'A third of the refresh rate.' : 'Half the refresh rate.') : 'The full refresh rate; frame generation is off.'],
     ['DCS frame limit',cap === null ? 'Not set' : n(cap)+' FPS',limit === 'Preserve' ? (cap === null ? 'DCS has no limit set; left as it is.' : 'DCS\'s own limit, left as it is.') : limit === 'MatchRefresh' && !hz ? (cap === null ? 'You have none set; the' : 'Your own limit: the') + ' headset\'s refresh rate is not known now.' : profile.fpsLimit === 'Preserve' ? (native ? 'Set to the refresh rate for Native.' : 'Set to the refresh rate for Only when needed.') : 'Set in DCS at launch.'],
     !hz ? ['Headset','Unknown','The refresh rate is read while the headset is on. To enter it yourself, turn off Read the refresh rate.']
-      : ['Headset',n(hz)+' Hz' + (profile.refreshFromHeadset && state?.headsetRefresh ? ' · '+escape(state.headsetRefresh.source) : ''),fg ? `Up to ${n(cap === null ? hz : Math.min(hz,cap*multiplier))} FPS with generated frames.` : 'Set this refresh rate in ' + routeOf(profile).software + '.']
+      : ['Headset',n(hz)+' Hz' + (profile.refreshFromHeadset && state?.headsetRefresh ? ' · '+escape(state.headsetRefresh.source) : ''),fg ? `Up to ${n(cap === null ? hz : Math.min(hz,cap*multiplier))} FPS with generated frames.` : 'Set this refresh rate in ' + routeOf(profile).software + '.'],
+    ...(quad(profile) && state?.headsetPicture ? [['Picture per eye',pictureSize(state.headsetPicture),pictureMemory(state.headsetPicture)+', estimated. Change it under Quad Views.']] : [])
   ];
   $('cadenceMetrics').innerHTML = metrics.map(b => `<div class="budget"><span>${b[0]}</span><b>${b[1]}</b><p>${b[2]}</p></div>`).join('');
   const warnings = [];
@@ -298,7 +306,7 @@ function renderCadence() {
 const derivedField = k => /^uses[A-Z]/.test(k) || ['quadSaccadeLeadMs','quadSaccadeHoldMs','quadSaccadeMaxExtend','depthBoostActiveMax','neuralEdgeFeather','boostHelperElevated'].includes(k);
 /** Settings profile.json holds only when set ([JsonIgnore(WhenWritingDefault)] in Models.cs), each with the default a
  *  missing key means: the default written out compares equal to the key left out. */
-const SAVED_WHEN_SET = {developerOptions:false,questPro:false,steamVrHeadset:false,metaLink:false,frameGenSkyOcclusion:false,frameGenCover:false,frameGenHudGuard:false,frameGenEdgeChoice:false,frameGenMaskBand:false};
+const SAVED_WHEN_SET = {developerOptions:false,questPro:false,steamVrHeadset:false,picoConnect:false,metaLink:false,frameGenSkyOcclusion:false,frameGenCover:false,frameGenHudGuard:false,frameGenEdgeChoice:false,frameGenMaskBand:false};
 const canonical = value => Array.isArray(value) ? value.map(canonical) : value && typeof value === 'object'
   ? Object.fromEntries(Object.keys(value).filter(k => k !== 'id' && k !== 'name' && !derivedField(k) && !(k in SAVED_WHEN_SET && value[k] === SAVED_WHEN_SET[k])).sort().map(k => [k, canonical(value[k])])) : value;
 /** The same file, as ControlService.SamePaths compares them: an empty side (detected automatically, or a profile that

@@ -178,6 +178,9 @@ function buildFields() {
   // This profile's own focus with bundled Quad Views, edited like Pimax Play's Quick sliders and converted exactly as Pimax converts them.
   const ownFocusHidden = p => p.quadViews !== 'QuadViewsFoveated' || pimaxSource(p);
   field('quadFocusScale', 'number', FOCUS_RANGES.center, quad, '%', ownFocusHidden, {prop:'quadFocusScale',get:p => whole(PIMAX.centerFromDensity(p.quadFocusScale)),set:(p,v) => p.quadFocusScale = PIMAX.densityFromCenter(v)});
+  field('headsetPicture', 'select', null, quad, '', p => p.quadViews !== 'QuadViewsFoveated');
+  $('setting-headsetPicture').append($('pictureEstimate'));
+  field('headsetPictureScale', 'number', FOCUS_RANGES.picture, quad, '%', p => p.quadViews !== 'QuadViewsFoveated' || p.headsetPicture !== 'Custom', {prop:'headsetPictureScale',get:p => whole(p.headsetPictureScale*100),set:(p,v) => p.headsetPictureScale = v/100});
   field('pimaxPeripheral', 'number', FOCUS_RANGES.peripheral, quad, '%', ownFocusHidden, {prop:'peripheralScale',get:p => whole(PIMAX.peripheralPercent(p.peripheralScale)),set:(p,v) => p.peripheralScale = PIMAX.peripheryFromPercent(v)});
   field('pimaxHorizontalFov', 'number', FOCUS_RANGES.fov, quad, '%', ownFocusHidden, {prop:'foveaWidth',get:p => whole(PIMAX.quickFromShare(p.foveaWidth)),set:(p,v) => p.foveaWidth = PIMAX.shareFromQuick(v)});
   field('pimaxVerticalFov', 'number', FOCUS_RANGES.fov, quad, '%', ownFocusHidden, {prop:'foveaHeight',get:p => whole(PIMAX.quickFromShare(p.foveaHeight)),set:(p,v) => p.foveaHeight = PIMAX.shareFromQuick(v)});
@@ -206,7 +209,7 @@ function buildFields() {
   field('quadSharpenTaper', 'toggle', null, quad);
   field('neuralRendering', 'toggle');
   field('neuralRuntimePath', 'path', null, nr);
-  $('setting-neuralRuntimePath').append($('savedRuntime'));
+  $('setting-neuralRuntimePath').append($('runtimeSearch'), $('savedRuntime'));
   field('neuralModel', 'select', null, nr, '', p => !neuralModels(p));
   field('keepOtherDxgi', 'toggle', null, p => Boolean(p.neuralRendering || p.foveatedDlss));
   field('neuralFocusArea', 'select', null, p => nr(p) && p.quadViews === 'QuadViewsFoveated' && p.quadFocusAdapter);
@@ -451,13 +454,11 @@ function buildFields() {
   // where its manifest allows it (VrProfile.LayersOffForDcs). On every route: Optimizations only uses the same switches.
   $('addOnList').addEventListener('change', e => {
     const name = e.target.dataset.off; if (!name) return;
-    const now = (profile.layersOffForDcs ?? []).filter(n => n.toLowerCase() !== name.toLowerCase()); if (e.target.checked) now.push(name);
-    // The page's profile has every setting (JsonData.ProfileNode): empty is the default, saved as nothing.
-    profile.layersOffForDcs = now;
-    change();
+    setLayerOffForDcs(name, e.target.checked); change();
   });
   // VectorXR (an OpenXR layer of another program) is turned off for DCS; this keeps its head rotation (Pivot) on.
-  field('keepVectorXrHeadRotation', 'toggle', null, p => !p.desktop, '', p => p.desktop || (!p.keepVectorXrHeadRotation && !vectorXrFound()));
+  // Without VectorXR it can only be turned off.
+  field('keepVectorXrHeadRotation', 'toggle', null, p => p.keepVectorXrHeadRotation || vectorXrFound(), '', p => p.desktop);
   field('runtimeManifestPath', 'path', null, p => !p.desktop);
   // The switches the catalogue describes completely (needs): an engine part needs no line here.
   for (const [path, o] of Object.entries(UI.settings)) if (o.needs) field(path, 'toggle', null, o.needs.length ? p => o.needs.every(k => p[k]) : null, '', o.shown === 'dev' ? p => devHidden(p) && !p[path] : null, null,
@@ -527,6 +528,7 @@ function buildFields() {
   because(at('gazeDof'),eyes);
   because(f => f.condition === usesGazeDof,p => layerGaze(p) ? on('gazeDof') : eyes);
   because(f => f.condition === gVisionOn,on('gVision'));
+  because(at('keepVectorXrHeadRotation'),'Install VectorXR first.');
   because(at('gVisionUseGaze'),p => gVisionOn(p) ? eyes : on('gVision'));
   because(at('binauralLateHeadTracking'),p => !audioOn(p) ? on('binauralAudio') : p.desktop ? NEEDS_VR : 'Not in this version of DCS Control.');
   because(f => f.condition === spaceOn,p => on(audioOn(p) ? 'cockpitSpace' : 'binauralAudio'));
@@ -569,6 +571,15 @@ function keepsShownSize(p, pimax) {
   const s = pimax.shownSize, c = pimax.converted, same = (a,b) => Math.abs((Number(a) || 0) - b) < 1e-6;
   return Boolean(s) && quad(p) && !noPimax(p) && p.foveaSource === 'Profile' && same(p.foveaWidth,s.width) && same(p.foveaHeight,s.height)
     && same(p.quadFocusScale,c.focusScale) && same(p.peripheralScale,c.peripheralScale) && same(p.quadVerticalOffset,0) && same(p.quadHorizontalOffset,0);
+}
+/** The picture's size and its video memory, from the app's own estimate (HeadsetPicture.Estimate); shown in Quad Views and
+ *  under Frame rate with these settings. */
+const pictureSize = e => `${e.width} × ${e.height}`, pictureMemory = e => `About ${e.gigabytes.toFixed(1)} GB of video memory${e.frameGeneration ? ' with frame generation' : ''}`;
+function renderPicture() {
+  const e = state?.headsetPicture, box = $('pictureEstimate');
+  box.hidden = !quad(profile);
+  box.innerHTML = e ? `<p class="fine"><b>${pictureSize(e)} per eye.</b> ${pictureMemory(e)}${e.gigabytes === e.gigabytesAt100 ? '' : `, ${e.gigabytesAt100.toFixed(1)} GB at 100%`}. Estimated.</p>`
+    : '<p class="fine">Fly once in VR to see the size and the video memory here.</p>';
 }
 function renderPimax() {
   const box = $('pimaxFovea'), pimax = state?.pimax, mode = profile.quadViews === 'PimaxNative' ? 'native' : pimaxSource(profile) ? 'bundled' : null;
@@ -622,6 +633,9 @@ function renderSavedRuntime() {
   $('input-neuralRuntimePath').placeholder = s ? 'Saved copy · version '+(s.version || 'unknown') : 'nvngx_dlssnr.dll';
   // With a saved copy, Change… replaces Browse.
   $('browse-neuralRuntimePath').hidden = Boolean(s);
+  // No file yet: its name to search for, with what this card needs.
+  const search = !s && !own ? state?.gpu?.runtimeSearch : null;
+  $('runtimeSearch').hidden = !search; $('runtimeSearchText').textContent = search || '';
   box.hidden = !s && !retained; if (box.hidden) { box.innerHTML = ''; return; }
   const kept = retained ? `<p class="fine">The forgotten copy stays at ${escape(retained)} because the applied profile uses it. It is deleted once that profile is no longer applied.</p>` : '';
   if (!s) { box.innerHTML = kept; return; }
@@ -630,7 +644,8 @@ function renderSavedRuntime() {
 }
 document.addEventListener('click', e => {
   if (busy) return;
-  if (e.target.closest('#changeRuntime')) $('browse-neuralRuntimePath').click();
+  if (e.target.closest('#copyRuntimeName')) copyText('nvngx_dlssnr.dll', $('copyRuntimeName')).catch(() => {});
+  else if (e.target.closest('#changeRuntime')) $('browse-neuralRuntimePath').click();
   else if (e.target.closest('#forgetRuntime')) forgetRuntime();
   else if (e.target.closest('#engineClearCache')) engineAction('engineClearShaderCache');
 });

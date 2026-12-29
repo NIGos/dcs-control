@@ -8,6 +8,7 @@
 #include <array>
 
 #include "../tools/vrfx_rig.h"
+#include "vrfx_gaze_test.h"
 
 namespace vfxtest {
 
@@ -85,54 +86,63 @@ inline void PureTests() {
     DofState s;
     DofIn in;
     in.dt = 1 / 90.0, in.gazeValid = true, in.depthValid = true, in.medianM = 20000, in.conf = 0.9;
-    StepDof(s, in, p);  // first plane: focus at infinity, released
+    const auto step = [&] {
+      in.displayTime += 11'111'111;
+      StepDof(s, in, p);
+    };
+    const auto steps = [&](int n) {
+      for (int i = 0; i < n; ++i) step();
+    };
+    step();  // first plane: focus at infinity, released
     int frames = 0;
-    while (s.gain < 1 && frames < 200) StepDof(s, in, p), ++frames;
+    while (s.gain < 1 && frames < 200) step(), ++frames;
     // settle 120 ms + fade-in 250 ms at 90 Hz = 33 frames
     Check(s.haveFocus && s.focusD < 0.001 && frames >= 32 && frames <= 35 && s.gain == 1,
           "vrfx focus: first fixation: sharp for the settle time, then the blur fades in (120 + 250 ms)");
     in.saccade = true;
-    StepDof(s, in, p);
-    Check(s.gain == 0 && s.saccades == 1, "vrfx focus: saccade onset releases the blur in the same frame");
+    step();
+    const bool begins = s.gain > 0.8 && s.gain < 1;
+    steps(9);
+    Check(begins && s.gain == 0 && s.saccades == 1, "vrfx focus: from the saccade's onset the blur fades out within 0.1 s, counted once");
     in.saccade = false;
     in.medianM = 0.7;  // landed on the panel
-    StepDof(s, in, p);
+    step();
     const bool sharpNow = s.gain == 0 && Near(s.focusD, 1 / 0.7, 1e-9) && s.newPlanes == 1;
     int back = 0;
-    while (s.gain == 0 && back < 100) StepDof(s, in, p), ++back;
+    while (s.gain == 0 && back < 100) step(), ++back;
     Check(sharpNow && back >= 10 && back <= 12, "vrfx focus: new fixation plane re-targets at once and stays sharp for the settle time");
     // velocity backup: gaze jumps 10 deg in one frame without the layer's flag
-    for (int i = 0; i < 40; ++i) StepDof(s, in, p);
+    steps(40);
     in.gazeX = std::tan(10 * kPi / 180);
-    StepDof(s, in, p);
+    steps(9);
     Check(s.gain == 0, "vrfx focus: a 900 deg/s gaze jump without the saccade flag releases too (velocity backup)");
     // edge flicker: alternating panel / sky estimates never let the blur come back
     double gmax = 0;
     for (int i = 0; i < 300; ++i) {
       in.medianM = (i / 3) % 2 ? 0.7 : 20000;
-      StepDof(s, in, p);
+      step();
       gmax = std::max(gmax, s.gain);
     }
     Check(gmax == 0, "vrfx focus: an estimate flipping between two planes every 33 ms keeps everything sharp");
     // low confidence fades out within 0.1 s, no gaze too
     in.medianM = 0.7;
-    for (int i = 0; i < 60; ++i) StepDof(s, in, p);
+    steps(60);
     const double g1 = s.gain;
     in.conf = 0.3;
-    for (int i = 0; i < 9; ++i) StepDof(s, in, p);
+    steps(9);
     const double g2 = s.gain;
     in.conf = 0.9;
-    for (int i = 0; i < 60; ++i) StepDof(s, in, p);
+    steps(60);
     in.gazeValid = false;
-    for (int i = 0; i < 9; ++i) StepDof(s, in, p);
+    steps(9);
     Check(g1 == 1 && g2 == 0 && s.gain == 0, "vrfx focus: low confidence and lost gaze fade the blur out within 0.1 s");
     // release off: a saccade alone does not release
     p.dofSaccadeRelease = 0;
     in.gazeValid = true;
     in.gazeX = 0;
-    for (int i = 0; i < 60; ++i) StepDof(s, in, p);
+    steps(60);
     in.saccade = true;
-    StepDof(s, in, p);
+    step();
     Check(s.gain > 0, "vrfx focus: GazeDofSaccadeRelease=0 keeps the blur through a saccade on the same plane");
     Check(Near(HistConf(std::array<uint16_t, 16>{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 60, 40}.data()), 1.0, 1e-9) &&
               Near(HistConf(std::array<uint16_t, 16>{50, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 50}.data()), 0.5, 1e-9),
@@ -605,6 +615,93 @@ inline void GVisionR58() {
   vfxrig::Clear();
 }
 
+// The head's straight ahead read back from DCS's eye poses, taken only when both are of one frame, and the G field's
+// centre through the frame step: held when the gaze goes.
+inline void GVisionCentre() {
+  using namespace vfxrig;
+  using namespace vrfx;
+  Clear();
+  Rig r;
+  Scene sc;
+  sc.w = sc.h = 8;
+  sc.l = -1, sc.r = 1, sc.u = 1, sc.d = -1;
+  sc.rgb.assign(8 * 8 * 3, 0.1f);
+  sc.rangeM.assign(8 * 8, 100.0f);
+  std::string err;
+  if (!Make(r, sc, err)) {
+    Check(false, "vrfx G centre: WARP rig");
+    r.Release();
+    return;
+  }
+  cpass::g_rt = cpass::Rt{};
+  cpass::g_obj.store(&r.obj);
+  const auto eye = [&](int v, double yaw) {  // DCS's constants of view v at its G-buffer run's end
+    float pose[16];
+    vfxgaze::EyePose(v ? 5 : -5, yaw, 0, pose);
+    D3D11_MAPPED_SUBRESOURCE m{};
+    if (FAILED(r.ctx->Map(r.perView, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) return;
+    memset(m.pData, 0, 320);
+    memcpy(static_cast<uint8_t*>(m.pData) + 192, pose, 64);
+    memcpy(static_cast<uint8_t*>(m.pData) + 256, r.projStored, 64);
+    r.ctx->Unmap(r.perView, 0);
+    cpass::FxNoteProj(r.ctx, v, r.perView, 0);
+  };
+  const auto readBack = [&] {
+    cpass::g_rbWant = true;
+    cpass::ReadbackStep(r.ctx, &r.obj);
+    r.ctx->Flush();
+    for (int i = 0; i < 200 && cpass::g_rt.rbPending >= 0; ++i) cpass::ReadbackStep(r.ctx, &r.obj), Sleep(1);
+    return cpass::g_headForward[0][0];
+  };
+  eye(0, 40), eye(1, 40);
+  eye(0, 43);  // the next frame's first view, the head turning
+  const float split = readBack();
+  eye(1, 43);
+  const float whole = readBack();
+  const float in5 = static_cast<float>(vfxgaze::TanDeg(5));
+  Check(split == 0 && Near(whole, in5, 1e-4) && Near(cpass::g_headForward[1][0], -in5, 1e-4),
+        "vrfx G centre: straight ahead read back from the two eyes' poses of one frame, never of two");
+
+  Params p;
+  p.gv = 1;
+  while (g_paramLock.test_and_set()) {
+  }
+  g_params = p;
+  g_paramLock.clear();
+  g_paramVer++;
+  g_wantGv = true;
+  cpass::FxRt& f = cpass::g_fx;
+  cpass::g_fxIn.gazeValid = true;
+  for (auto& g : cpass::g_fxIn.gaze) g[0] = 0.4f;
+  const auto centre = [&](int v) {
+    f.g.loss = 0.8;
+    cpass::FxFrame(false, 0);
+    return cpass::FxBuild(v, 8, 8, false).gvX;
+  };
+  centre(0);  // takes the parameters
+  const float seen = centre(0);
+  cpass::g_fxIn = cpass::FxFrameIn{};
+  const float blink = centre(1);
+  f.centre.lostS = 10;
+  centre(0);
+  f.centre.way = 1;  // arrived
+  const float gone = centre(1);
+  f.p.gvUseGaze = 0;
+  cpass::g_fxIn.gazeValid = true;
+  const float fixed = centre(0);
+  Check(Near(seen, 0.4, 1e-4) && Near(blink, 0.4, 1e-4) && Near(gone, -in5, 1e-4) && Near(fixed, in5, 1e-4),
+        "vrfx G centre: on the gaze, held when it goes, then straight ahead; with GVisionUseGaze=0 always straight ahead");
+  while (g_paramLock.test_and_set()) {
+  }
+  g_params = Params{};
+  g_paramLock.clear();
+  g_paramVer++;
+  cpass::g_obj.store(nullptr);
+  cpass::g_rt = cpass::Rt{};
+  r.Release();
+  Clear();
+}
+
 // R77: a NaN texel in DCS's HDR counts as black in the DoF prep (it was clamped to 65504 by min(): a white disc
 // over the defocused neighbours). The GPU prep and the CPU reference agree on it.
 inline void DofNanR77() {
@@ -677,10 +774,12 @@ inline void DofNanR77() {
 
 inline void Run() {
   PureTests();
+  vfxgaze::Run();
   GpuTests();
   GuardBandTests();
   FxTargetsGrowOnly();
   GVisionR58();
+  GVisionCentre();
   DofNanR77();
 }
 

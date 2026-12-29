@@ -397,7 +397,7 @@ Summary Summarize(const Window& w, double coneDeg = kConeDeg, double ringDeg = k
   }
   s.nearestM = nearest;
   s.medianM = Median(cone);
-  s.farMedianM = Median(farv);
+  s.farMedianM = dcsvr_far_object::Distance(farv, s.cone);
   for (int b = 0; b < 16; ++b) s.hist[b] = static_cast<uint16_t>(std::min<uint32_t>(hist[b], 65535));
   s.valid = true;
   return s;

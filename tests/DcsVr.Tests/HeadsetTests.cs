@@ -176,6 +176,14 @@ static class HeadsetTests
             Make("steam-discovery/steamapps/libraryfolders.vdf", "\"libraryfolders\" { \"0\" { \"path\" \"" + library.Replace("\\", "\\\\") + "\" \"apps\" { \"250820\" \"1234\" } } }");
             Require(WindowsInventory.SteamLibraries(steam).SequenceEqual(new[] { steam, library }));
         });
+        Test("SteamVR is found past a folder it was moved away from", () =>
+        {
+            Make("steamvr-old/drivers/gamepad/readme.txt", ""); var real = Make("steamvr-real/steamxr_win64.json", "{}");
+            string old = Path.Combine(root, "steamvr-old"), here = Path.Combine(root, "steamvr-real");
+            Require(WindowsInventory.SteamVrManifest(["C:\\a\0b", @"C:\" + new string((char)120, 40000), here]) == Path.GetFullPath(real), "a broken folder in Windows is passed over");
+            Require(WindowsInventory.SteamVrManifest([null, "", old, here]) == Path.GetFullPath(real), "the folder that holds the manifest");
+            Require(WindowsInventory.SteamVrManifest([null, "", old]) is null, "leftovers alone are not SteamVR");
+        });
         Test("Driver checks distinguish registration, missing DLL and SteamVR blocking", () =>
         {
             var directory = Path.Combine(root, "registered-driver"); Make("registered-driver/driver.vrdrivermanifest", "{\"name\":\"CustomHeadsetOpenVR\"}");
@@ -660,6 +668,26 @@ static class HeadsetTests
             Require(Follows(steam) && !ConfigurationWriters.Ofxr(steam).Contains("compositor_pacing") && !Follows(link) && !Follows(steam with { SteamVrHeadset = false }) && !Follows(new VrProfile()), "compositor pacing");
             Require(Notices.RouteKey(steam) == "steamvr" && Notices.RouteKey(link) == "metalink", "notices");
         });
+        Test("PICO Connect: PICO's own runtime, and nothing asked of SteamVR (GitHub #80)", () =>
+        {
+            const string manifest = @"C:\Program Files\PICO Connect\openvr_driver\resources\ps_xrt\picostreaming-openxr.json";
+            var pico = HeadsetRoute.WithPicoConnectFocus(new VrProfile { Runtime = RuntimeKind.SboysSteamVr, QuadViews = QuadProvider.QuadViewsFoveated });
+            Require(pico.OnPicoConnect && pico.OnSteamVrHeadset && !pico.OnPimaxHeadset && ProfileValidation.ResolveFeatures(pico) == pico, "settled");
+            Require(!ProfileValidation.ResolveFeatures(pico with { Runtime = RuntimeKind.VirtualDesktop }).PicoConnect && !ProfileValidation.ResolveFeatures(pico with { SteamVrHeadset = false }).PicoConnect, "the mark goes with its route");
+            Require(JsonData.Deserialize<VrProfile>(JsonData.Serialize(pico)) == pico && !JsonData.Serialize(pico with { PicoConnect = false }).Contains("picoConnect", StringComparison.OrdinalIgnoreCase), "saved only when on");
+            Require(WindowsInventory.IsPicoRuntime(manifest) && !WindowsInventory.IsPicoRuntime(Vdxr) && !WindowsInventory.IsPicoRuntime(null), "PICO's runtime by its file name");
+            var pc = new InventorySnapshot { PicoRuntime = manifest };
+            Require(HeadsetRoute.Manifest(pico, pc) == manifest && HeadsetRoute.Manifest(pico with { PicoConnect = false }, pc) is null, "DCS is pointed at PICO's runtime");
+            Require(!ProfileValidation.Validate(pico, pc).Any(i => i.Code is "steamvr-not-found" or "pico-not-found"), "SteamVR is not needed");
+            Require(ProfileValidation.Validate(pico, new InventorySnapshot { SteamVrRuntime = SteamVrRuntime }).Single(i => i.Code is "steamvr-not-found" or "pico-not-found") is { Code: "pico-not-found", Severity: IssueSeverity.Error }, "PICO Connect missing");
+            Require(!ConfigurationWriters.Ofxr(pico with { FrameGen = FrameGeneration.Nvidia }).Contains("compositor_pacing"), "SteamVR's pacing is not asked for");
+            // PICO Connect has a SteamVR driver: SteamVR beside it is no other headset, and no sign of this route either.
+            var steamVr = new ActiveRouteState(RuntimeKind.SboysSteamVr, "SteamVR runs.", TrackingKind.Unknown, SteamVrHeadset: true);
+            Require(!steamVr.Contradicts(pico) && !steamVr.Runs(pico) && steamVr.Runs(pico with { PicoConnect = false }), "SteamVR beside it");
+            Require(new ActiveRouteState(RuntimeKind.Pimax, "Pimax Play runs.", TrackingKind.Unknown).Contradicts(pico), "a Pimax is another headset");
+            var sources = new DetectionSources { SteamVrServerLog = Path.Combine(root, "missing.txt"), PimaxPlaySettings = Path.Combine(root, "missing.json"), NeuralRuntimeFolders = [], ProcessRunning = _ => false, ActiveOpenXrRuntime = () => manifest };
+            Require(SetupDetection.DetectActiveRoute(sources) is { Route: null } found && found.Summary.Contains("choose PICO Connect under Headset"), "Read settings names it");
+        });
         Test("SteamVR headset and Meta Link: Checks and Read settings from this PC", () =>
         {
             var previous = Readiness.ActiveRouteProvider;
@@ -705,6 +733,8 @@ static class HeadsetTests
             Require(toSteam.OnSteamVrHeadset && toSteam == HeadsetRoute.WithSteamVrHeadsetFocus(toSteam) && toSteam.HeadsetRefreshHz == 144, "Pimax to a SteamVR headset");
             Require(toLink.OnMetaLink && toLink == HeadsetRoute.WithMetaLinkFocus(toLink) && toLink.HeadsetRefreshHz == 120, "Pimax to Link");
             var tuned = toSteam with { FoveaWidth = .6, Gaze = GazeMode.EyeTracked };
+            var pico = HeadsetRoute.WithPicoConnectFocus(pimax with { Runtime = RuntimeKind.SboysSteamVr, HeadsetRefreshHz = 72 });
+            Require(SetupDetection.Detect(pico, pc, index).Profile is { PicoConnect: true, HeadsetRefreshHz: 72 } && !toSteam.PicoConnect, "SteamVR beside PICO Connect changes nothing");
             Require(SetupDetection.Detect(tuned, pc, index).Profile is { FoveaWidth: .6, Gaze: GazeMode.EyeTracked, SteamVrHeadset: true }, "a tuned focus survives");
             Require(SetupDetection.Detect(toLink with { FoveaHeight = .8 }, pc, meta).Profile is { FoveaHeight: .8, MetaLink: true }, "also over Link");
             // With Quad Views off as well, as in the headset menu, and said only when something uses the focus.
@@ -735,6 +765,10 @@ static class HeadsetTests
                 var file = Make("openvr-steam/config/steamvr.vrsettings", "{\"steamvr\":{\"preferredRefreshRate\":120}}");
                 Make("openvr-later/openvrpaths.vrpath", JsonData.Serialize(new { config = new[] { Path.GetDirectoryName(file) } }));
                 Require(HeadsetRefresh.Detect(RuntimeKind.SboysSteamVr)?.Hz == 120, "read where SteamVR now says: " + HeadsetRefresh.SteamVrSettings);
+                // PICO Connect without SteamVR: its headset's rate is the profile's, not the one a SteamVR on this PC has set.
+                var steam = HeadsetRoute.WithSteamVrHeadsetFocus(new VrProfile { Runtime = RuntimeKind.SboysSteamVr, RefreshFromHeadset = true, HeadsetRefreshHz = 90 });
+                var pico = HeadsetRoute.WithPicoConnectFocus(steam);
+                Require(HeadsetRefresh.Resolve(steam).HeadsetRefreshHz == 120 && HeadsetRefresh.Detect(pico) is null && HeadsetRefresh.Resolve(pico) is { HeadsetRefreshHz: 90, RefreshUnknown: false }, "PICO Connect keeps its own");
             }
             finally { DetectionSources.OpenVrFolder = openVr; HeadsetRefresh.SteamVrSettings = settings; }
         });

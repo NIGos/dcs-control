@@ -1225,16 +1225,16 @@ enum class BridgeFlightOperation : std::uint32_t {
     //   result=8, beside each 9: a= frames with such a pending GPU wait, b=
     //     stalled frames with one.
     stall_note,
-    // "Fast head-turn compensation" (docs/EDGE_LEAD.md, xrfg/edge_lead_layer.hpp), nothing while it is off. Results 2 to 8 are written every
+    // "Fast head-turn compensation" (docs/EDGE_LEAD.md, xrfg/edge_lead_layer.hpp), nothing while it is off. Results 2 to 8 and 10 are written every
     // 10 s and before each new 1, and count from the last 1. "x, y" is x in bits 0-31, y in bits 32-63.
     //   result=1, the keys as followed from here on: a= edge_lead (0-15), edge_lead_light_ms (16-31, signed), edge_rim
     //     (32-39); b= the display time they count from; c= 1 the runtime tells its clock (else it is estimated), 2 the block
     //     for the other layers is there, 4 the runtime gave no spaces to ask the head in: nothing is done, 8 the runtime
     //     leaves no room for a rim.
     //   result=2, the forecast: a= display times answered, of them turned; b= the turn's mean, its most (1/1000 degree);
-    //     c= the head's noise at rest (1/1000000 degree), the share of the way the runtime predicts itself (1/1000; 1000
-    //     also while it is not known: move the head).
-    //   result=3, the lead: a= real pictures with a forecast hand-over, of them handed over within 11 ms of it; b= the
+    //     c= the head's noise at rest (1/1000000 degree), how far ahead the runtime predicts itself (us; 4294967295: as far
+    //     as DCS asks, or not known yet: move the head).
+    //   result=3, the lead: a= real pictures with an expected hand-over, of them handed over within 11 ms of it; b= the
     //     distance's mean, its most (us); c= its signed mean (us, int32; positive: later than forecast).
     //   result=4, the layer's own questions for the head: a= how many, of them without an answer; b= mean, most (ns).
     //   result=5, DCS's views as they came back in xrEndFrame against what it was given: a= compared, no match (another
@@ -1245,6 +1245,8 @@ enum class BridgeFlightOperation : std::uint32_t {
     //     covers its width of it.
     //   result=9, the composed images were made with a rim: a= pixels left, right of the left eye's picture; b= the picture's
     //     own width, height.
+    //   result=10, the strip as in results 6 to 8 of the pictures shown at under 20 deg/s that DCS asked for at 60 deg/s or
+    //     more: the head stopped or turned back meanwhile.
     edge_lead,
 };
 

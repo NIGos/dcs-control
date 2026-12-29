@@ -153,7 +153,7 @@ static_assert(offsetof(DepthGrid, displayTime) == 8 && offsetof(DepthGrid, flags
 constexpr int grid_cells = 1024;
 
 namespace gaze_flags {
-constexpr std::uint32_t valid = 1u;      // a real gaze (or SimulateGaze); without it gazeTan is straight ahead
+constexpr std::uint32_t valid = 1u;      // a real gaze (or SimulateGaze); without it gazeTan is 0,0, each view's own axis
 constexpr std::uint32_t saccade = 2u;    // the eyes are in a saccade
 constexpr std::uint32_t per_eye = 4u;    // each eye's own gaze (vergence available, vergenceM may be set)
 }  // namespace gaze_flags

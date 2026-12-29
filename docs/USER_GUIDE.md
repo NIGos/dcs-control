@@ -1,6 +1,6 @@
 # DCS Control — User Guide
 
-**Version 0.8.2-preview (early beta).** This guide is for pilots. It explains what the app does, how to set it up and how to get help. Developers: see [Building DCS Control](BUILDING.md). A printable book with a Quick Start and numbered screenshots: **[User Manual (PDF)](https://github.com/NIGos/dcs-control/releases/download/v0.8.2-preview/DcsControl-0.8.2-User-Manual.pdf)**.
+**Version 0.8.3-preview (early beta).** This guide is for pilots. It explains what the app does, how to set it up and how to get help. Developers: see [Building DCS Control](BUILDING.md). A printable book with a Quick Start and numbered screenshots: **[User Manual (PDF)](https://github.com/NIGos/dcs-control/releases/download/v0.8.3-preview/DcsControl-0.8.3-User-Manual.pdf)**.
 
 > **Early beta.** Every file DCS Control changes is backed up and can be put back with one click (**Back to stock DCS**), so trying it is safe. The gains in this guide are a guide only: they depend on your PC, the mission and the view. Please read [Requirements](#requirements) and [Launch DCS](#launch-dcs) before your first flight.
 
@@ -8,7 +8,7 @@
 
 ## Contents
 
-- [New in 0.8.2](#new-in-082), [0.8.1](#new-in-081) and [0.8.0](#new-in-080)
+- [New in 0.8.3](#new-in-083), [0.8.2](#new-in-082) and [0.8.1](#new-in-081)
 - [What the app does](#what-the-app-does)
 - [Requirements](#requirements)
 - [Install](#install), [Updates](#updates) and [DCS versions and notices](#dcs-versions-and-notices)
@@ -22,19 +22,29 @@
   - Sound: [3D headphone audio](#3d-headphone-audio)
   - Keys and panel: [In-flight keys](#in-flight-keys), [Headset panel](#headset-panel)
   - [In flight](#in-flight), [Last flight](#last-flight), [Presets](#presets)
-  - Setup: [DCS and headset](#dcs-and-headset), [VR add-ons](#vr-add-ons)
+  - [VR add-ons](#vr-add-ons), with [VectorXR head rotation](#vectorxr-head-rotation)
+  - Setup: [DCS and headset](#dcs-and-headset)
   - Help: [Help](#help), [Checks](#checks), [Stock DCS](#stock-dcs)
 - [Launch DCS](#launch-dcs) and [Live changes while DCS runs](#live-changes-while-dcs-runs)
 - [Troubleshooting and FAQ](#troubleshooting-and-faq)
 - [Reporting a problem](#reporting-a-problem)
 - [Support](#support)
 
+## New in 0.8.3
+
+- **Less video memory.** **Low-memory frame generation** is on by default and saves up to about 4 GB with normal frame generation. See [Flight helpers](#flight-helpers).
+- **Picture for the headset.** Choose between a sharper picture and less video memory, and see how much it needs. See [Quad Views](#quad-views).
+- **Pico through PICO Connect.** Quad Views, frame generation and DLSS 5 without SteamVR. **Experimental.** See [Pico 4](#pico-4).
+- **VR add-ons** has its own page, and Home helps you keep VectorXR's head rotation. See [VR add-ons](#vr-add-ons).
+- **Hints on Home** when another program gets in the way, or when Foveated frame generation would help your graphics card. See [Home](#home).
+- **Steadier depth.** Depth boost no longer pulses when you look around, and Pupil shift follows your eyes smoothly in head turns. See [Depth boost](#depth-boost) and [Pupil shift](#pupil-shift).
+
 ## New in 0.8.2
 
 - **Light fixes.** City lights, stars and sun glare look the same inside and outside the Quad Views focus area. They correct a bug in DCS and are on by default. See [Light fixes](#light-fixes).
 - **More headsets.** Quad Views, frame generation and DLSS 5 also run on a [SteamVR headset](#steamvr-headset), such as a Bigscreen Beyond, Valve Index, HTC Vive or PlayStation VR2, and on a Quest or Rift with [Meta Quest (Link)](#meta-quest-link). Both are **experimental**.
 - **DLSS 5 model.** With version 310.9 of the DLSS 5 file, **Faster** takes about 40 to 45% less graphics card time than **Original**. See [DLSS 5](#dlss-5).
-- **Less video memory.** **Low-memory frame generation** saves up to about 2 GB. See [Flight helpers](#flight-helpers). On AMD graphics cards, the multi-threaded shadows and G-buffer use far less.
+- **Less video memory.** **Low-memory frame generation** saves up to about 4 GB. See [Flight helpers](#flight-helpers). On AMD graphics cards, the multi-threaded shadows and G-buffer use far less.
 - **Unload the menu hangar** removes DCS's VR menu hangar while you fly. See [Flight helpers](#flight-helpers).
 - **Fast head-turn compensation** reduces the black edges you see when you turn your head quickly. See [Fast head-turn compensation](#fast-head-turn-compensation).
 - **Focus area.** **Move focus with head angle** shifts a fixed focus area as you turn or tilt your head, on a Quest 3, a Quest with Link and SteamVR headsets, and **From Pimax Play** also takes over the position you set there. See [Quad Views](#quad-views).
@@ -44,13 +54,6 @@
 
 - **Holiday snow.** Until 6 January, snow falls over the app and settles on a few buttons. It stops while DCS runs. To turn it off, open **Help** and look under **Updates and notices**.
 - **Video tour.** The new 10-minute video is on the Help page.
-
-## New in 0.8.0
-
-- **Better performance in heavy scenes.** Terrain that is empty or out of view is no longer drawn, cockpit reflections are faster, and Quad Views skips terrain detail too small to see. See [Engine Optimizations](#engine-optimizations).
-- **Smoother frame generation.** Fixed 2× is faster in heavy scenes and the picture keeps moving when the graphics card is busy. Foveated frame generation uses about 0.5 GB less video memory. See [Frame generation](#frame-generation).
-- **Redesigned interface.** Fewer pages, with rarely used settings under **Advanced**. **Home** shows what ran in your last flight, **In flight** has the settings you can change while flying, and presets can be compared side by side.
-- **Meta Quest Pro** through Virtual Desktop, with eye tracking.
 
 What changed in earlier versions is in the [release notes](RELEASE_NOTES.md).
 
@@ -96,13 +99,14 @@ What it does **not** do: it does not change Windows settings (apart from the mon
 - Or a **Meta Quest 3** or **Meta Quest Pro** with **Virtual Desktop** and its OpenXR runtime, **VDXR**.
 - Or another headset with **SteamVR**, such as a Bigscreen Beyond, Valve Index, HTC Vive or PlayStation VR2 (see [SteamVR headset](#steamvr-headset)).
 - Or a Meta headset with **Meta Horizon Link**, by cable or Air Link (see [Meta Quest (Link)](#meta-quest-link)).
+- Or a **Pico** with **PICO Connect** or Virtual Desktop (see [Pico 4](#pico-4)).
 - **DCS World 2.9**, Steam edition or standalone.
 - **Microsoft Edge WebView2 Runtime** (already on most Windows 10 and 11 PCs) and the **Microsoft Visual C++ x64 runtime 14.50 or newer**. The setup (and `Install DCS Control.cmd`) checks both and installs them from Microsoft if they are missing.
 - For DLSS 5: your own NVIDIA **`nvngx_dlssnr.dll`, version 310.8 or 310.9** (see [DLSS 5](#dlss-5)). It is not included, and NVIDIA does not offer it for download on its own. It runs on RTX 50 cards; on RTX 20, 30 and 40 cards a file changed by a community patch is accepted too.
 
 ## Install
 
-**With the setup (recommended):** download `DcsControl-0.8.2-preview-Setup.exe` from the [Releases page](https://github.com/NIGos/dcs-control/releases) and double-click it. Its first page lets you choose:
+**With the setup (recommended):** download `DcsControl-0.8.3-preview-Setup.exe` from the [Releases page](https://github.com/NIGos/dcs-control/releases) and double-click it. Its first page lets you choose:
 
 - the **install folder**: `%LOCALAPPDATA%\Programs\DcsControl` unless you pick another one with **Browse...** (it shows the space needed and free). Any folder your Windows user can write to works, for example `D:\Games\DcsControl`; `Program Files` needs administrator rights, so it is refused. A folder that already holds other files gets a `DcsControl` folder inside it;
 - whether DCS Control goes in the **Start menu** and on the **desktop**.
@@ -111,7 +115,7 @@ What it does **not** do: it does not change Windows settings (apart from the mon
 
 It waits until DCS and DCS Control are closed (the page says which one is still open). Running it again over an installed copy updates it in place; if anything goes wrong the installation is rolled back to the version you had. Its log is `%TEMP%\DcsControl-Setup.log`.
 
-**Portable, from the ZIP:** download `DcsControl-0.8.2-preview-win-x64.zip` and extract it to a folder of your choice. Then either:
+**Portable, from the ZIP:** download `DcsControl-0.8.3-preview-win-x64.zip` and extract it to a folder of your choice. Then either:
 
 - **Run it directly:** double-click `DcsControl.exe` in the extracted folder (.NET is included), or
 - **Install it:** double-click `Install DCS Control.cmd`. It does what the setup does, in a console window, with the Start menu entry but no desktop shortcut.
@@ -157,7 +161,7 @@ Before the first flight on a DCS version that is new on your PC, one line says *
 
 ## First run
 
-Pick your **headset** in the top bar: **Pimax headset** (connected through Pimax Play), **Pimax through SteamVR** (needs the Sboys driver), **Meta Quest 3** or **Meta Quest Pro** (streamed with Virtual Desktop), **SteamVR headset** (any other headset that runs in SteamVR), **Meta Quest (Link)** (Link cable or Air Link) or **Optimizations only** (any headset or monitor; DCS starts as set up in DCS). **Read settings from this PC** or **Guided setup** can choose it for you and fill in the rest. Not sure what to turn on? **All features** on the [Help](#help) page explains each one in a few lines.
+Pick your **headset** in the top bar: **Pimax headset** (connected through Pimax Play), **Pimax through SteamVR** (needs the Sboys driver), **Meta Quest 3** or **Meta Quest Pro** (streamed with Virtual Desktop), **SteamVR headset** (any other headset that runs in SteamVR), **Meta Quest (Link)** (Link cable or Air Link), **PICO Connect** (a Pico with PICO's own software) or **Optimizations only** (any headset or monitor; DCS starts as set up in DCS). **Read settings from this PC** or **Guided setup** can choose it for you and fill in the rest. Not sure what to turn on? **All features** on the [Help](#help) page explains each one in a few lines.
 
 ### Read settings from this PC
 
@@ -178,7 +182,7 @@ Closing it before **Launch DCS** writes nothing.
 ### The window
 
 - **Top bar**: your headset, the preset in use, and **Launch DCS**, the one button you need. The menu beside it has **Launch in 2D**, **Apply only** (writes the settings without starting DCS), **Files Launch DCS writes**, **Back to stock DCS** and **End DCS**. While DCS runs, **Change live** turns live changes on or off ([Live changes](#live-changes-while-dcs-runs)).
-- **Page list**: Home, Performance, Picture, Color and vision, Depth, Sound, Keys and panel, then In flight, Last flight, Presets, Setup and Help. A page with several features has a tab for each. With Optimizations only, what needs a headset is hidden.
+- **Page list**: Home, Performance, Picture, Color and vision, Depth, Sound, Keys and panel, then In flight, Last flight, Presets, VR add-ons, Setup and Help. A page with several features has a tab for each. With Optimizations only, what needs a headset is hidden.
 - **Settings**: the main ones are on the page. The ones you rarely touch are under **Advanced**. A greyed-out setting says what it is waiting for.
 - **Undo**: when you change something, a bar names it, with **Undo** next to it. **Review** lists all changes, each with **Put back**. **Back to the last launch** brings back the settings DCS last started with.
 - **Search** finds settings and actions, also by everyday words such as *stutter* or *shimmer*.
@@ -209,12 +213,16 @@ The app does not touch DCS's VR, frame limit or vertical sync options. Choosing 
 
 ### Pico 4
 
-The headset menu has no Pico of its own. There are two ways:
+**With PICO Connect** (**Experimental**):
 
-- **Optimizations only** leaves your VR setup as it is and adds Engine Optimizations, CPU Boost and the other features for every headset.
-- **Meta Quest 3** adds the VR features. With Virtual Desktop, set it up as for a [Quest 3](#quest-3-through-virtual-desktop). With PICO Connect, also choose PICO's own OpenXR file (`.json`) under **Setup → DCS and headset → Advanced → OpenXR runtime file**. Checks still asks for Virtual Desktop then; that line does not stop the launch.
+1. Connect the Pico in PICO Connect and set its refresh rate and resolution there.
+2. In DCS Control, choose **PICO Connect** and set the same refresh rate.
 
-The focus area stays in the center. Set **Refresh rate** to the rate your headset runs at.
+SteamVR is not needed. The focus area starts fixed in the center.
+
+**With Virtual Desktop**, choose **Meta Quest 3** and set it up as for a [Quest 3](#quest-3-through-virtual-desktop).
+
+**Optimizations only** leaves your VR setup as it is and adds Engine Optimizations, CPU Boost and the other features for every headset.
 
 ### Quest Pro through Virtual Desktop
 
@@ -313,7 +321,7 @@ Each part looks for the DCS code it needs and stays off when it does not find it
 
 DCS goes first while you fly. Off by default, and undone when DCS exits.
 
-- **DCS priority**: Above normal (default), Normal or High. High can leave too little processor time for sound, input and headset services.
+- **DCS priority**: Above normal (default), Normal or High. High can leave too little processor time for sound, input and headset services. On a processor without Hyper-Threading, or with it turned off, Above normal leaves DCS at normal priority, which runs smoother there.
 - **Move Pimax services** keeps them off the main DCS cores.
 - **Move background apps** runs the programs in your list, such as browsers or OneDrive, on slower cores at lower priority. It also moves Razer programs and SimHaptic off the cores DCS renders on, with their priority unchanged, where the processor has enough other cores.
 - **Administrator rights** lets it move system services too, and SimHaptic when it runs as administrator. Windows asks at launch. DCS still runs under your user account. Turn it on only on a PC whose programs you trust: any program of your Windows account could change the helper it starts.
@@ -323,10 +331,10 @@ DCS needs to have run once on this PC, because the ranking of the cores comes fr
 
 ### Flight helpers
 
-Changes at launch, undone when DCS exits. All off by default, and usable without CPU Boost.
+Changes at launch, undone when DCS exits. All off by default except **Low-memory frame generation**, and usable without CPU Boost.
 
 - **Free video memory** closes the programs in **Programs to close** when DCS starts. They get a normal close request; **Force close** ends the ones that do not close within 5 seconds, and unsaved work in them is lost. **Reopen after DCS exits** starts them again. Leave out voice chat and recording tools you use in flight.
-- **Low-memory frame generation** trades GPU time for video memory; the picture stays the same. Frame generation holds fewer copies of the picture and copies each one once more before you see it. On an RTX 5090 at 5424 × 5356 pixels per eye and 90 Hz, that is about 2 GB less for about 3% of the GPU's time. A lower resolution saves and costs less; a slower card pays more GPU time. Turn it on when video memory is full and DCS stutters; with memory to spare, leave it off. It is for normal frame generation: the foveated kind already saves this memory. Applies at the next DCS start.
+- **Low-memory frame generation** trades GPU time for video memory; the picture stays the same. Frame generation holds fewer copies of the picture and copies each one once more before you see it. On an RTX 5090 at 5424 × 5356 pixels per eye and 90 Hz, that is about 4 GB less for about 3% of the GPU's time. A lower resolution saves and costs less; a slower card pays more GPU time. It is on by default; if you have video memory to spare and the graphics card is at its limit, turning it off can give you a frame or two. It is for normal frame generation: the foveated kind already saves this memory. Applies at the next DCS start.
 - **Pause the desktop Tobii**: a Tobii Eye Tracker 5 or 4C on the desk can take hold of the headset's eye tracker, and the focus area then stops following your eyes. This stops the desk tracker's services while DCS runs and starts them again afterwards. Windows asks at launch.
 - **Smaller mirror window** runs the DCS window on the monitor at 1280×720. The picture in the headset stays the same.
 - **Unload the menu hangar** removes the hangar and aircraft of DCS's VR main menu while you fly. They load again when the mission ends, so the menu may take a moment to show them. No DCS file is changed.
@@ -351,6 +359,12 @@ Full detail in the focus area, less in the periphery. How much it saves depends 
 - The focus area also sits where Pimax Play puts it: **Vertical Offset** moves it up or down, and in Fine mode two sides that are not equal move it to one side. Left 33 and right 10 bring it 8.6% of the view toward the nose. The page and **Coverage preview** show where it ends up. For a focus area centered on the point you look at, set opposite sliders to the same value, or choose **Set here**.
 - **Focus width** and **Focus height** are shares of the view, as in Pimax Play's Quick mode: 25 is a quarter of the view.
 - **Focus resolution** above 100% adds detail and load. **Periphery resolution** lowers the load; the bundled Quad Views needs at least 16%.
+- **Picture for the headset** sets how large the finished picture is, after DCS has drawn the focus area. DCS does the same work with every choice; the video memory changes, most of all with normal frame generation. The page shows the size and the estimated memory once you have flown in VR.
+  - **Recommended** (default) keeps all the detail of the focus area. With normal frame generation on a card with 16 GB or less, the picture stays at the size the headset asks for. So it does on a Pimax, unless **Low-memory frame generation** is on and the card has more than 24 GB.
+  - **Same as focus** always keeps all the detail DCS draws.
+  - **Custom** uses your own **Picture size**, from 70%. Above 100% it goes no further than **Focus resolution**.
+  - Short of video memory? Make this picture smaller before you lower **Focus resolution**: the focus area stays cleaner that way. Lower **Focus resolution** when the graphics card is too slow for DCS itself.
+  - Virtual Desktop's overlay shows this size as Render resolution.
 - **Vertical position** moves the focus area up or down. For cockpit gauges, try −10 to −20. **Horizontal position** moves a fixed focus area toward the nose (negative) or outward. For both, 0 is straight ahead and 100 is a quarter of the view.
 - **Move focus with head angle** (off, under **Advanced**), with **Meta Quest 3**, **Meta Quest (Link)** or **SteamVR headset**, the bundled Quad Views and a fixed focus: the focus area shifts as you turn or tilt your head. **Gain** sets how far, **dead zone** how much head movement is ignored. Center the view in DCS while you look straight ahead, and again after you switch this on in flight.
 - **Coverage preview** shows the focus area to scale. Compare the frame rate in the same scene as you change it.
@@ -414,7 +428,7 @@ Adds frames between those of DCS. **Frame rate with these settings** shows what 
   - **Early**: sooner, and it starts again when frames come late. Least latency, with a repeated frame now and then.
 - **Smoothness buffer** (on) keeps one more frame ready to even out uneven frame times. It adds about 11 ms of latency at 90 Hz while frames are generated. Off means less latency and more stutter when frame times jump.
 - **Keep the buffer in 3×** (off): the Smoothness buffer stays full after a late frame. Only with Generated frames at 3× and Smoothness buffer on, and not through SteamVR.
-- **Foveated frame generation** (off by default) generates the focus area and the periphery separately. It can halve the graphics card time of frame generation with a small focus area, and saves video memory. A very large focus area can cost more. It needs the bundled Quad Views and an NVIDIA RTX card. The loading screen pauses for a moment.
+- **Foveated frame generation** (off by default) generates the focus area and the periphery separately. It can halve the graphics card time of frame generation with a small focus area, and saves video memory. A very large focus area can cost more. It needs the bundled Quad Views and an NVIDIA RTX card. The loading screen pauses for a moment. Home suggests it when the graphics card was at its limit in your last flight and your focus follows your eyes.
 - **Faster return from the F10 map** (off): also after other view changes.
 - **Motion resolution** and **Motion quality** (NVIDIA): finer takes more graphics card time. RTX 20 cards take smaller pictures than later ones: when yours cannot do the Motion resolution you chose, the next lower one is used.
 
@@ -462,9 +476,9 @@ The presets need the bundled Quad Views. Another letter chosen in flight applies
 
 NVIDIA's neural rendering of light and materials. With Quad Views it works on the focus area; DCS's own DLSS keeps running as usual.
 
-**The DLSS 5 file: bring your own.** You need NVIDIA's `nvngx_dlssnr.dll`, version **310.8** or **310.9**. It is not included, NVIDIA does not offer it for download on its own, and DCS Control cannot provide it or point you to one. It is not `nvngx_dlss.dll`, the DLSS file games ship. Choose it once with **Browse**, or let **Read settings from this PC** find it: the app checks it and keeps a copy for all presets. A file that does not fit is refused with the reason.
+**The DLSS 5 file: bring your own.** You need NVIDIA's `nvngx_dlssnr.dll`, version **310.8** or **310.9**. It is not included, NVIDIA does not offer it for download on its own, and DCS Control cannot provide it or point you to one. It is not `nvngx_dlss.dll`, the DLSS file games ship. While it is missing, the page shows its name with **Copy**, to search the web for it. Choose it once with **Browse**, or let **Read settings from this PC** find it: the app checks it and keeps a copy for all presets. A file that does not fit is refused with the reason.
 
-**RTX 20, 30 and 40 cards.** NVIDIA's file runs on RTX 50 cards only. Community patches make it run on older RTX cards, and DCS Control accepts such a file when you choose it with **Browse**. It is not NVIDIA's release: use it at your own risk. On an RTX 50 card use NVIDIA's original file.
+**RTX 20, 30 and 40 cards.** NVIDIA's file runs on RTX 50 cards only. Community patches make it run on older RTX cards, and DCS Control accepts such a file when you choose it with **Browse**. It is not NVIDIA's release and DCS Control cannot check that it is safe: use only a source you trust, at your own risk. You need a `.dll` file, never an installer. On an RTX 50 card use NVIDIA's original file.
 
 - **DLSS 5 area**: the whole focus area, or its central 90, 80, 70 or 50%. This decides most of the cost. On an RTX 5090 at full resolution the whole area takes about 11 ms per frame for both eyes with the model **Original** and about 6 ms with **Faster**; its central 50% takes about 5 and 3 ms. The page shows the time of each choice for your model.
 - **Working scale**: lower values reduce load and detail.
@@ -642,11 +656,11 @@ A preset is a named copy of all your settings: one for day flying, one for night
 - **DCS program** and **DCS settings file** are found by themselves. Change them only if you have more than one DCS.
 - **Show the DCS launcher** (off): see [The DCS launcher option](#the-dcs-launcher-option).
 - **Sboys driver**, with Pimax through SteamVR: **Download and verify** gets the official 1.3.1 release into `%LOCALAPPDATA%\Programs\CustomHeadset-1.3.1`. In its tool choose About, Install driver. SteamVR then runs the driver from that folder, so keep it. More in [SETUP.md](SETUP.md#sboys--steamvr-route).
-- **OpenXR runtime file**: leave it empty to use the runtime of the headset you chose. Choose a file only for another runtime, such as PICO's (see [Pico 4](#pico-4)).
+- **OpenXR runtime file**: leave it empty to use the runtime of the headset you chose. Choose a file only for another runtime, one your headset choice does not find.
 
 ### VR add-ons
 
-Other programs that add to VR in every game, such as OpenKneeboard, OpenXR Toolkit, XRNeckSafer or motion compensation, and whether each works with your settings. **Off for DCS** turns one off only when DCS starts from DCS Control; other games keep it. It shows only for programs that allow this. An OpenXR frame generation (OFXR) of your own stays off for DCS, except with **Optimizations only**; use **Frame generation** under Picture instead. **Keep VectorXR head rotation** is explained in [VectorXR head rotation](#vectorxr-head-rotation).
+Other programs that add to VR in every game, such as OpenKneeboard, OpenXR Toolkit, XRNeckSafer or motion compensation, and whether each works with your settings. **Off for DCS** turns one off only when DCS starts from DCS Control; other games keep it. It shows only for programs that allow this. OpenXR Toolkit does not work with Quad Views, so Home offers to turn it off for DCS when it finds both. An OpenXR frame generation (OFXR) of your own stays off for DCS, except with **Optimizations only**; use **Frame generation** under Picture instead. For VectorXR's head rotation, see [VectorXR head rotation](#vectorxr-head-rotation).
 
 ### Help
 
@@ -731,7 +745,7 @@ With DLSS 5 or Foveated Super Resolution the app adds files to DCS's `bin` folde
 
 ### Can I use Process Lasso with CPU Boost?
 
-Yes, but let only one of them manage DCS. CPU Boost keeps the cores you chose for DCS in Process Lasso. If Process Lasso also changes DCS's priority while you fly, turn that rule off or leave CPU Boost off.
+Yes, but let only one of them manage DCS. Home and Checks remind you when Process Lasso is running with CPU Boost on. CPU Boost keeps the cores you chose for DCS in Process Lasso. If Process Lasso also changes DCS's priority while you fly, turn that rule off or leave CPU Boost off.
 
 ### My frame rate stayed the same
 
@@ -858,11 +872,11 @@ The first flights on a PC take longest. Later flights use what was prepared befo
 
 ### VectorXR head rotation
 
-[VectorXR](https://github.com/DienerTech/vectorxr)'s **Pivot** turns your view further than your head, so you can check six without turning all the way round. DCS Control turns VectorXR off in the DCS it starts, because its frame generation, Quad Views and Depth would stack on the profile's own. **Keep VectorXR head rotation** (Setup, VR add-ons; off by default) leaves it on, for Pivot and, if you want, its Quadviews:
+[VectorXR](https://github.com/DienerTech/vectorxr)'s **Pivot** turns your view further than your head, so you can check six without turning all the way round. DCS Control turns VectorXR off in the DCS it starts, because its frame generation, Quad Views and Depth would stack on the profile's own. **Keep VectorXR head rotation** (VR add-ons; off by default) leaves it on, for Pivot and, if you want, its Quadviews:
 
 1. Install VectorXR and set up Pivot for DCS in its app (a profile for `DCS.exe`, or its Default Profile).
 2. In VectorXR, keep **Frame Generation**, **Quadviews**, **Depth** and **Turbo** off for DCS. DCS Control does those jobs. To use VectorXR's **Quadviews** instead of the bundled one, leave it on there and set **Quad Views** to **Off** here: DCS Control turns on DCS's quad views option for it. Not with DLSS 5 or Foveated Super Resolution, which need normal stereo then.
-3. Turn on **Keep VectorXR head rotation** and press **Check this PC**. Checks reads VectorXR's settings (it never changes them) and names any VectorXR module besides Pivot that is on for DCS.
+3. Turn on **Keep VectorXR head rotation**, or press **Turn on** in the note on Home (it appears when VectorXR's Pivot is on for DCS and XRNeckSafer is not), and press **Check this PC**. Checks reads VectorXR's settings (it never changes them) and names any VectorXR module besides Pivot that is on for DCS.
 
 - Use **Bundled Quad Views**, or Quad Views off. Pivot does not work with Pimax's own Quad Views, and Checks says so.
 - DCS Control loads VectorXR itself, below Quad Views, only for the DCS it starts: DCS draws the turned view, the focus area still follows your eyes, and the headset gets your real head position, so the image stays steady. Started from Steam or a shortcut, DCS loads VectorXR where Windows registers it, above everything, and loses Quad Views.

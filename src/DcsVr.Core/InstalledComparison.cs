@@ -105,6 +105,20 @@ internal static class InstalledComparison
             && PimaxFovea.ReadApplied(profile.Path) is { } written && !PimaxFovea.SameFovea(now.Profile, written);
     }
 
+    /// <summary>OFXR's file differs only in the size of the composed picture, which follows Pimax Play's Center Resolution, and
+    /// Pimax Play cannot be read now: the installed size stays, as Quad Views' focus does (<see cref="KeepsPimaxFocus"/>).</summary>
+    private static bool OnlyUnknownPictureSize(VrProfile draft, FileMutation? wanted, JournalEntry? installed)
+    {
+        if (wanted is null || installed is null || !PimaxFovea.UsesPimaxPlay(draft) || PimaxFovea.Resolve(draft).Pimax is not null) return false;
+        try
+        {
+            var bytes = File.ReadAllBytes(installed.Path);
+            return Hashing.BytesSha256(bytes) == installed.InstalledSha256
+                && ConfigurationWriters.WithoutPictureSize(IniFile.Decode(bytes)) == ConfigurationWriters.WithoutPictureSize(IniFile.Decode(wanted.Content));
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return false; }
+    }
+
     /// <summary>
     /// This version's writers would install other component settings for the applied draft than the applied record
     /// holds: an earlier version wrote them, or a new setting's default (read into the older profile.json) reaches the
@@ -127,6 +141,7 @@ internal static class InstalledComparison
             var installed = journal.Entries.FirstOrDefault(e => Path.GetFileName(e.Path).Equals(name, StringComparison.OrdinalIgnoreCase));
             if (wanted is null && installed is null) continue;
             if (name == LiveSettings.QuadFile && KeepsPimaxFocus(draft, journal)) continue;
+            if (name == LiveSettings.FlowFile && OnlyUnknownPictureSize(draft, wanted, installed)) continue;
             // Cheeky rewrites its own INI (formatting, calibration): its owned values count there, not the bytes.
             var differs = wanted is null || installed is null || (LiveSettings.SelfWritten(name) && wanted.IniValues is { } want && installed.IniValues is { } have
                 ? !LiveSettings.SameNeuralValues(want, have) : wanted.Source.Sha256 != installed.InstalledSha256);

@@ -259,6 +259,8 @@ static class FlightLogTests
             Require(cap is { Fps: 36, RefreshHz: 72, CappedReports: 2, Reports: 4, Divider: 2 }, "capped share and rate; CPU and GPU reports count");
             Require(LastFlight.ParseFrameCap(["08:13:01.357 governor: capped at 36,0 fps (72 Hz / 2): holding", "08:13:10.807 perf: fps=35,4 ft p50/p95=27,9/28,5 ms verdict=capped 36,0 fps = 72/2 (0 s GPU)"]) is { Fps: 36, RefreshHz: 72, Divider: 2, CappedReports: 1 }, "comma decimals of older payloads");
             Require(LastFlight.ParseFrameCap(["08:13:01.357 governor: capped at 1e999 fps (72 Hz / 2)", "08:13:10.807 perf: fps=35.4 ft p50/p95=27.9/28.5 ms verdict=capped (0 s GPU)"]) is { Fps: null, CappedReports: 1, Reports: 1 }, "no named rate");
+            Require(LastFlight.ParseFrameCap(["08:00:01.000 perf: fps=30.0 ft p50/p95=33.0/40.0 ms verdict=GPU (9 s GPU)", "08:07:14.884 DcsQvCull loader started from x", "08:13:10.807 perf: fps=30.0 ft p50/p95=33.0/40.0 ms verdict=GPU (9 s GPU)",
+                "08:13:20.807 perf: fps=30.0 ft p50/p95=33.0/40.0 ms verdict=CPU (0 s GPU)"]) is { GpuReports: 1, CappedReports: 0, Reports: 2 }, "reports at the graphics card's limit, of the last DCS start only");
             Require(LastFlight.ParseFrameCap(["garbage", "08:00:00.000 DcsQvCull loader started from x"]) is null, "no reports");
             // The engine optimizations row: the features line (perf_mon.h FeatureText), the in-flight key (engine.inc ToggleEngine,
             // config_load.inc), the shader warm-up (perf_mon.h WarmTick) and the GPU line (LogGpuEnv). Lines of a real flight (s11).

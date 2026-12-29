@@ -236,9 +236,9 @@ public sealed record VrProfile
     public bool UsesFoveatedFrameGen => FrameGenFoveated && FrameGen == FrameGeneration.Nvidia && !Desktop && UsesBundledQuadViews;
     /// <summary>Low-memory frame generation (OFXR <c>composed_ring_textures</c>, fork patch 0277): one runtime swapchain per
     /// eye shows textures of the layer's own. Flown 2026-12-24 at 5424 × 5356: 2,670 to 668 MB in 2X and 3X, for one copy
-    /// more per image shown (0.29 ms both eyes on an RTX 5090, tools/bench/copybench). Off by default: a choice for cards
-    /// short of memory.</summary>
-    [WrittenWhenChanged] public bool FrameGenLowMemory { get; init; }
+    /// more per image shown (0.29 ms both eyes on an RTX 5090, tools/bench/copybench). On by default
+    /// (owner's decision 2026-12-28); 0.8.2 had it off and wrote only true, so its profiles get it too.</summary>
+    [WrittenWhenChanged] public bool FrameGenLowMemory { get; init; } = true;
     /// <summary>It runs: frame generation in VR without the foveated kind, which holds textures of its own already.</summary>
     [JsonIgnore] public bool UsesLowMemoryFrameGen => FrameGenLowMemory && FrameGen != FrameGeneration.Off && !Desktop && !UsesFoveatedFrameGen;
     /// <summary>Fast head-turn compensation (docs/EDGE_LEAD.md): DCS draws for where the head will point when the picture lights up, and the
@@ -303,8 +303,13 @@ public sealed record VrProfile
     /// <summary>A Meta headset through Meta's own Link software (Link cable, Air Link, a Rift S) and its OpenXR runtime,
     /// without Virtual Desktop. Only with <see cref="RuntimeKind.VirtualDesktop"/>; cleared on the other routes. Not flown yet.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] public bool MetaLink { get; init; }
+    /// <summary>A Pico through PICO Connect and its own OpenXR runtime. Goes with <see cref="SteamVrHeadset"/>, whose choices
+    /// fit it (any refresh rate, nothing of Pimax), and is cleared without it. A user flew it that way (GitHub #80).</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] public bool PicoConnect { get; init; }
     /// <summary>The SteamVR route of <see cref="SteamVrHeadset"/>.</summary>
     [JsonIgnore] public bool OnSteamVrHeadset => Runtime == RuntimeKind.SboysSteamVr && SteamVrHeadset;
+    /// <summary>The PICO Connect route of <see cref="PicoConnect"/>: SteamVR has no part in it.</summary>
+    [JsonIgnore] public bool OnPicoConnect => OnSteamVrHeadset && PicoConnect;
     /// <summary>The Link route of <see cref="MetaLink"/>.</summary>
     [JsonIgnore] public bool OnMetaLink => Runtime == RuntimeKind.VirtualDesktop && MetaLink;
     /// <summary>A Pimax headset, whichever way: Pimax's software runs, and its settings and logs say something about the flight.</summary>
@@ -379,6 +384,12 @@ public sealed record VrProfile
     public static double QuadSharpHalfHeight(VrProfile p) => Math.Min(p.FoveaHeight, .9) * (1 - Math.Clamp(2 * p.QuadEdgeBlend, .01, .95));
     public double PeripheralScale { get; init; } = 0.19;
     public double QuadFocusScale { get; init; } = 1.125;
+    /// <summary>Bundled Quad Views: the size of the picture handed to the headset (<see cref="HeadsetPictureSize"/>).</summary>
+    [WrittenWhenChanged] public HeadsetPictureSize HeadsetPicture { get; init; }
+    /// <summary>Its size with <see cref="HeadsetPictureSize.Custom"/>, times the one the headset asks for.</summary>
+    [WrittenWhenChanged] public double HeadsetPictureScale { get; init; } = 1;
+    /// <summary>The size written (stereo_output_multiplier; OFXR foveated_single_layer_scale).</summary>
+    [JsonIgnore] public double QuadOutputScale => DcsVr.Core.HeadsetPicture.Scale(this, GpuInfo.DcsAdapter?.MemoryBytes);
     public double QuadSharpening { get; init; } = 0.7;
     /// <summary>Bundled Quad Views: CAS on the periphery at its own resolution before Quad Views enlarges it, restoring
     /// the local contrast the enlargement takes (dcsvr_periphery_sharpen; 0 = off).</summary>
@@ -899,7 +910,7 @@ public sealed record VrProfile
 
     /// <summary>[D3D] EarlyShaders=3: bit 0 SSAO water skip (SSAO not computed on water pixels, where it adds nothing:
     /// proven bit-identical) and bit 1 hot-air idle skip (the heat-haze copy and compose passes skipped when no heat was
-    /// drawn that frame: the stock picture). Small gains (about 0.23 ms on open sea, 0.02-0.08 ms for hot air), so one
+    /// drawn that frame: the stock picture). The module leaves both to DCS with MSAA (GitHub #101). Small gains (about 0.23 ms on open sea, 0.02-0.08 ms for hot air), so one
     /// switch for both. On by default since the small exact levers round (2026-12-03: exact gains ship even when small);
     /// 0.7.0-0.7.4 wrote the key always (off by default then); the one-time update of the saved profiles at the first
     /// start turns their false on (pilot, 2026-12-05: <see cref="ProfileMigrations.IdleEffectSkipOn"/>).</summary>
@@ -977,8 +988,9 @@ public sealed record VrProfile
 
     /// <summary>Periphery stability (bundled Quad Views; native/quadviews/dcsvr_perception.h, docs/PERCEPTION.md): a
     /// temporal low-pass on the periphery outside the focus area, against the shimmer its enlargement makes visible.
-    /// The history follows the head's rotation and is clipped to the current neighbourhood against trails; saccades
-    /// and gaps start it over. Works with a fixed or an eye-tracked focus.</summary>
+    /// The history follows the head's rotation and is clipped to the current neighbourhood against trails; gaps
+    /// and pose jumps start it over, saccades unless <see cref="QuadKeepHistoryOnSaccade"/> applies. Works with a fixed
+    /// or an eye-tracked focus.</summary>
     public bool PeripheryStability { get; init; }
     /// <summary>0 to 1: the filter's time constant as a share of <see cref="PeripheryStabilityMaxTauMs"/> (0.5 = 40 ms).
     /// More steadies more; on content that moves on its own (outside world while the aircraft rolls) it can leave a

@@ -2023,15 +2023,30 @@ namespace openxr_api_layer {
                                                       TLArg(m_fullFovResolution.height, "Height"));
                                     // DCSVR edge rim: wider by its columns; not taken by the runtime, the picture alone.
                                     dcsvr::rim::Pixels& dcsvrRim = swapchainForStereoView.dcsvrRim[viewIndex];
-                                    dcsvrRim = m_dcsvrRim[viewIndex];
-                                    createInfo.width += dcsvrRim.Both();
-                                    XrResult dcsvrCreated = OpenXrApi::xrCreateSwapchain(
-                                        session, &createInfo, &swapchainForStereoView.fullFovSwapchain[viewIndex]);
-                                    if (XR_FAILED(dcsvrCreated) && dcsvrRim.Both()) {
-                                        createInfo.width -= dcsvrRim.Both();
-                                        dcsvrRim = {};
-                                        dcsvrCreated = OpenXrApi::xrCreateSwapchain(
+                                    const auto dcsvrCreate = [&] {
+                                        dcsvrRim = m_dcsvrRim[viewIndex];
+                                        createInfo.width = m_fullFovResolution.width + dcsvrRim.Both();
+                                        createInfo.height = m_fullFovResolution.height;
+                                        XrResult made = OpenXrApi::xrCreateSwapchain(
                                             session, &createInfo, &swapchainForStereoView.fullFovSwapchain[viewIndex]);
+                                        if (XR_FAILED(made) && dcsvrRim.Both()) {
+                                            createInfo.width -= dcsvrRim.Both();
+                                            dcsvrRim = {};
+                                            made = OpenXrApi::xrCreateSwapchain(
+                                                session, &createInfo, &swapchainForStereoView.fullFovSwapchain[viewIndex]);
+                                        }
+                                        return made;
+                                    };
+                                    XrResult dcsvrCreated = dcsvrCreate();
+                                    // DCSVR: a larger picture than the runtime asks for, refused (video memory, say): from here on
+                                    // the size it asks for. Images made before stay: they show that part of themselves.
+                                    if (XR_FAILED(dcsvrCreated) && (m_fullFovResolution.width > m_dcsvrRecommendedOutput.width ||
+                                                                         m_fullFovResolution.height > m_dcsvrRecommendedOutput.height)) {
+                                        Log(fmt::format("Composited stereo resolution: {}x{} refused ({}), {}x{} instead\n",
+                                                        m_fullFovResolution.width, m_fullFovResolution.height, xr::ToCString(dcsvrCreated),
+                                                        m_dcsvrRecommendedOutput.width, m_dcsvrRecommendedOutput.height));
+                                        dcsvrSetOutput(m_dcsvrRecommendedOutput);
+                                        dcsvrCreated = dcsvrCreate();
                                     }
                                     CHECK_XRCMD(dcsvrCreated);
                                     dcsvrNoteSwapchain(swapchainForStereoView.fullFovSwapchain[viewIndex], createInfo);
@@ -2924,13 +2939,6 @@ namespace openxr_api_layer {
             input.enabled = enabled;
             input.depthValid = depthValid;
             input.fieldReusable = reusable;
-            input.tracker = m_trackerType != Tracker::None;
-            input.gazeValid = gaze.valid;
-            input.inSaccade = gaze.valid && gaze.inSaccade;
-            const dcsvr::GazeEventCounters& events = dcsvr::GazeEvents();
-            input.externalEvents = events.any.load(std::memory_order_relaxed) != 0;
-            input.saccadeEvents = events.saccades.load(std::memory_order_relaxed);
-            input.blinkEvents = events.blinks.load(std::memory_order_relaxed);
             // A switch back on counts as a scene cut: the full effect at once, as the A/B asks.
             input.sceneCuts = dcsvr::SceneCuts().load(std::memory_order_relaxed) + m_dcsvrFarToggles;
             m_dcsvrFarDecision = m_dcsvrFarControl.BeginFrame(input, m_dcsvrFarDepth);
@@ -2993,11 +3001,11 @@ namespace openxr_api_layer {
             if (statsNow - m_dcsvrFarStatsAt >= std::chrono::seconds(30) && stats.frames > 0) {
                 using Reject = dcsvr::DepthReject;
                 Log(fmt::format("DCSVR Far depth: {} frames, {} warped ({} held), skipped {} without depth and {} at gain 0, gain {:.2f}, "
-                                "steps saccade {} blink {} cut {}; engine since start: {} pushes accepted, frames rejected missing {} "
+                                "{} scene cuts; engine since start: {} pushes accepted, frames rejected missing {} "
                                 "frame {} generation {} flags {} projection {} aspect {} time {} swap {} coverage {}; overlay coverage {} frames, "
                                 "{:.2f}%% of the focus view drawn by overlays ({} samples, {} above {:.0f}%%), {} frames without it, copy read {}\n",
                                 stats.frames, stats.warped, stats.reused, stats.skipDepth, stats.skipGain, m_dcsvrFarControl.Gain(),
-                                stats.saccadeSteps, stats.blinkSteps, stats.cutSteps, depthImport.Accepted(),
+                                stats.cutSteps, depthImport.Accepted(),
                                 depthImport.Rejects(Reject::Missing), depthImport.Rejects(Reject::Frame),
                                 depthImport.Rejects(Reject::Generation), depthImport.Rejects(Reject::Flags),
                                 depthImport.Rejects(Reject::Projection), depthImport.Rejects(Reject::Aspect),
@@ -5122,32 +5130,40 @@ namespace openxr_api_layer {
                                                                          stereoViews));
                 // DCSVR uneven eyes (0050): one size for both eyes' pictures, the larger view's on each axis (it was the
                 // left eye's: a wider or taller right view lost pixels).
-                m_fullFovResolution = {};
-                int32_t dcsvrWidest = std::numeric_limits<int32_t>::max();
+                XrExtent2Di dcsvrOutput{};
+                m_dcsvrRecommendedOutput = {};
+                m_dcsvrWidest = std::numeric_limits<int32_t>::max();
                 for (const auto& eye : stereoViews) {
-                    dcsvrWidest = std::min(dcsvrWidest, (int32_t)std::min(eye.maxImageRectWidth, 16384u));
+                    m_dcsvrRecommendedOutput.width = std::max(m_dcsvrRecommendedOutput.width, (int32_t)eye.recommendedImageRectWidth);
+                    m_dcsvrRecommendedOutput.height = std::max(m_dcsvrRecommendedOutput.height, (int32_t)eye.recommendedImageRectHeight);
+                    m_dcsvrWidest = std::min(m_dcsvrWidest, (int32_t)std::min(eye.maxImageRectWidth, 16384u));
                     const float newWidth =
                         (m_stereoOutputMultiplier > 0.f ? m_stereoOutputMultiplier : m_focusPixelDensity) * eye.recommendedImageRectWidth;
                     const float ratio = (float)eye.recommendedImageRectHeight / eye.recommendedImageRectWidth;
                     const float newHeight = newWidth * ratio;
 
-                    m_fullFovResolution.width =
-                        std::max(m_fullFovResolution.width, (int32_t)std::min((uint32_t)newWidth, eye.maxImageRectWidth));
-                    m_fullFovResolution.height =
-                        std::max(m_fullFovResolution.height, (int32_t)std::min((uint32_t)newHeight, eye.maxImageRectHeight));
+                    dcsvrOutput.width =
+                        std::max(dcsvrOutput.width, (int32_t)std::min((uint32_t)newWidth, eye.maxImageRectWidth));
+                    dcsvrOutput.height =
+                        std::max(dcsvrOutput.height, (int32_t)std::min((uint32_t)newHeight, eye.maxImageRectHeight));
                 }
-                // DCSVR edge rim: its columns, for this session's images. None where they do not fit or are never shown.
-                for (uint32_t eye = 0; eye < xr::StereoView::Count; eye++) {
-                    m_dcsvrRim[eye] = dcsvr::rim::Measure(dcsvrBorders(m_cachedEyeFov[eye]), m_fullFovResolution.width,
-                                                          m_dcsvrTwoLayers || m_dcsvrFovFixed ? 0.f : m_dcsvrEdgeRim);
-                    if (m_fullFovResolution.width + m_dcsvrRim[eye].Both() > dcsvrWidest) m_dcsvrRim[eye] = {};
-                }
+                dcsvrSetOutput(dcsvrOutput);
             }
 
             Log(fmt::format("Composited stereo resolution: {}x{}\n", m_fullFovResolution.width, m_fullFovResolution.height));
             if (m_dcsvrEdgeRim > 0.f) {
                 Log(fmt::format("DCSVR edge rim: {:g} degrees, {} and {} pixels at the left eye's sides, {} and {} at the right eye's\n",
                                 m_dcsvrEdgeRim, m_dcsvrRim[0].left, m_dcsvrRim[0].right, m_dcsvrRim[1].left, m_dcsvrRim[1].right));
+            }
+        }
+
+        // The pictures' size and, DCSVR edge rim, its columns, for this session's images. None where they do not fit or are never shown.
+        void dcsvrSetOutput(XrExtent2Di size) {
+            m_fullFovResolution = size;
+            for (uint32_t eye = 0; eye < xr::StereoView::Count; eye++) {
+                m_dcsvrRim[eye] = dcsvr::rim::Measure(dcsvrBorders(m_cachedEyeFov[eye]), size.width,
+                                                      m_dcsvrTwoLayers || m_dcsvrFovFixed ? 0.f : m_dcsvrEdgeRim);
+                if (size.width + m_dcsvrRim[eye].Both() > m_dcsvrWidest) m_dcsvrRim[eye] = {};
             }
         }
 
@@ -5829,14 +5845,11 @@ namespace openxr_api_layer {
                     } else if (name == "dcsvr_far_depth_outer_deg") {
                         m_dcsvrFarDepth.outerDeg = std::clamp(std::stof(value), 0.f, 90.f);
                         parsed = true;
-                    } else if (name == "dcsvr_far_depth_saccade_step") {
-                        m_dcsvrFarDepth.saccadeStep = std::clamp(std::stof(value), 0.f, 1.f);
-                        parsed = true;
                     } else if (name == "dcsvr_far_depth_drift_per_s") {
                         m_dcsvrFarDepth.driftPerS = std::clamp(std::stof(value), 0.f, 1.f);
                         parsed = true;
                     } else if (name == "dcsvr_far_depth_gating") {
-                        // gated: the gain changes only where a change cannot be seen; immediate: live A/B only.
+                        // gated: the gain drifts too slowly to be seen; immediate: live A/B only.
                         const std::string gating = dcsvrSettingWord(value);
                         if (gating == "gated" || gating == "1") {
                             m_dcsvrFarDepth.gated = true;
@@ -6338,6 +6351,8 @@ namespace openxr_api_layer {
         std::chrono::steady_clock::time_point m_dcsvrStatsAt{};
 
         XrExtent2Di m_fullFovResolution{};
+        XrExtent2Di m_dcsvrRecommendedOutput{};  // the size the runtime asks for, both eyes' larger one
+        int32_t m_dcsvrWidest{0};                // the widest image it takes
         // DCSVR edge rim (dcsvr_edge_rim.h): the key in degrees, the columns of this session's images, and this frame's answer.
         float m_dcsvrEdgeRim{0.f};
         dcsvr::rim::Pixels m_dcsvrRim[xr::StereoView::Count];

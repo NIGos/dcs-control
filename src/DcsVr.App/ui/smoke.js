@@ -64,7 +64,7 @@ window.runWebSmoke = async function(userGuide) {
   // here; a failure names the paths that differ. frameGenPipelinedDeepHold is deliberately absent: it follows the
   // Smoothness buffer and stays in the profile file only, as does frameGenLeaderLeadFixed (off until a flight shows a gain), and frameGenHelmetSymbologyOff (#64's A/B).
   const PROFILE_FIELDS = [
-    'quadViews','gaze','quadSaccadeLead','quadSaccadeTail','quadGazeStabilize','quadLostGazeEase','quadTurbo','quadViewsLayerDirectory','foveaSource','quadFocusScale','pimaxPeripheral','pimaxHorizontalFov','pimaxVerticalFov','pimaxVerticalOffset','pimaxHorizontalOffset',
+    'quadViews','gaze','quadSaccadeLead','quadSaccadeTail','quadGazeStabilize','quadLostGazeEase','quadTurbo','quadViewsLayerDirectory','foveaSource','quadFocusScale','headsetPicture','headsetPictureScale','pimaxPeripheral','pimaxHorizontalFov','pimaxVerticalFov','pimaxVerticalOffset','pimaxHorizontalOffset',
     'quadHeadFocus','quadHeadYawGain','quadHeadPitchGain','quadHeadYawDeadzone','quadHeadPitchDeadzone',
     'quadHideFocusEdge','evenLightsCity','evenLightsStars','evenLightsSun','quadGazeGlideMs','quadEdgeMatch','quadFocusFadeIn','quadKeepHistoryOnSaccade','quadBandMatch','quadBandMatchColor','quadEdgeBlend','quadRoundFocus','quadSharpening','quadPeripheryContrast','quadSharpenTaper',
     'neuralRendering','neuralRuntimePath','neuralModel','keepOtherDxgi','neuralFocusArea','neuralWorkingScale','neuralIntensity','neuralStyle','quadNeuralEdgeFade','neuralBeforeUpscaling',
@@ -132,7 +132,7 @@ window.runWebSmoke = async function(userGuide) {
     for (const [key] of ui.FEATURES) { const box = $('featureCheck-'+rowOf(key)); if (box.checked !== Boolean(features[key])) { box.checked = Boolean(features[key]); box.dispatchEvent(new Event('change',{bubbles:true})); } }
   }
   try {
-    check('Real WebView2 bridge bootstrap with the features on Home',[...document.querySelectorAll('#featureList input[data-group]')].map(b => b.dataset.group).join() === 'engine,boost,quad,framegen,audio,dlss,color,far,depthboost,stability,dlss5' && !$('profilePreset'));
+    check('Real WebView2 bridge bootstrap with the features on Home',[...document.querySelectorAll('#featureList input[data-group]')].map(b => b.dataset.group).join() === 'engine,boost,quad,framegen,audio,dlss,color,far,depthboost,stability,rotation,dlss5' && !$('profilePreset'));
     // Updates and What's new, against the host's fixtures (never the network): the settings record an earlier version,
     // so this version's notes open once at start; GitHub's fixture list offers the next patch version.
     { const until = async test => { for (let i = 0; i < 1500 && !test(); i++) await sleep(20); return test(); };
@@ -244,7 +244,7 @@ window.runWebSmoke = async function(userGuide) {
     check('One primary action: Launch DCS; Launch in 2D, Apply only, the file list and Back to stock DCS are in the menu beside it',!$('preview') && $('launch').classList.contains('launch') && ['launch2d','apply','reviewPlan','openRecovery','endDcs'].every(id => $('launchMenu').contains($(id)) && $(id).getAttribute('role') === 'menuitem') && $('launchMenu').hidden
       && ['launch2d','apply','reviewPlan','openRecovery'].map(id => $(id).querySelector('b').textContent).join() === 'Launch in 2D,Apply only,Files Launch DCS writes,Back to stock DCS');
     { const diff = listDiff(PROFILE_FIELDS,ui.fields.map(f => f.path));
-      check('All editable profile controls available'+diff,!diff && document.querySelectorAll('#routeMenu [data-route]').length === 7); }
+      check('All editable profile controls available'+diff,!diff && document.querySelectorAll('#routeMenu [data-route]').length === 8); }
     check('Quality presets, self-reported limiters and the unused Sboys folder are gone',!$('tuningPreset') && !$('undoTune') && !$('tuningDialog') && !$('budgets') && !['externalLimiter','externalLimiterFps','runtimeReprojection','sboysDriverDirectory'].some(p => ui.fields.some(f => f.path === p)));
     const folds = [...document.querySelectorAll('details.advanced')], foldDiff = listDiff(ADVANCED_FOLDS,folds.map(d => d.id));
     check('Background preparation sits in the Frame generation Advanced fold with the pacing settings and the per-frame records; the deep hold has no control',$('setting-frameGenAsyncArm').closest('details') === $('more-framegen') && ['frameGenDeepPipeline','showOverlay','diagnosticFrameRecords'].every(p => $('setting-'+p).closest('details') === $('more-framegen')) && !$('setting-frameGenPipelinedDeepHold') && ui.fields.find(f => f.path === 'frameGenAsyncArm').page === 'framegen');
@@ -297,7 +297,7 @@ window.runWebSmoke = async function(userGuide) {
       check('The Sboys driver card shows on the Sboys route',!$('sboysCard').hidden); document.querySelector('#routeMenu [data-route="Pimax"]').click(); check('The Sboys driver card is hidden on the Pimax route',$('sboysCard').hidden); document.querySelector(`#routeMenu [data-route="${before}"]`).click(); }
     { const inventory = ui.state.inventory; check('No other-runtime line with Pimax\'s or SteamVR\'s runtime',$('otherRuntime').hidden || Boolean(inventory?.otherOpenXrRuntime));
       ui.state.inventory = {...inventory,otherOpenXrRuntime:'Varjo'}; ui.invalidate();
-      check('Another headset\'s OpenXR runtime gets one plain line on the DCS & headset page',!$('otherRuntime').hidden && $('otherRuntime').textContent === 'Your OpenXR runtime is Varjo. Engine Optimizations and CPU Boost work with it; the VR features need Pimax Play, SteamVR, Virtual Desktop or Meta Horizon Link.');
+      check('Another headset\'s OpenXR runtime gets one plain line on the DCS & headset page',!$('otherRuntime').hidden && $('otherRuntime').textContent === 'Your OpenXR runtime is Varjo. Engine Optimizations and CPU Boost work with it; the VR features need Pimax Play, SteamVR, Virtual Desktop, Meta Horizon Link or PICO Connect.');
       ui.state.inventory = {...inventory,otherOpenXrRuntime:'Virtual Desktop (VDXR)'}; { const runtime = ui.profile.runtime; ui.profile.runtime = 'VirtualDesktop'; ui.invalidate();
         check('No other-runtime line on the Quest 3 VD route, which runs on VDXR',$('otherRuntime').hidden); ui.profile.runtime = runtime; }
       ui.state.inventory = inventory; ui.invalidate(); check('and it goes when the runtime is Pimax\'s again',$('otherRuntime').hidden === !inventory?.otherOpenXrRuntime); }
@@ -323,23 +323,23 @@ window.runWebSmoke = async function(userGuide) {
         edit('gaze','Fixed'); check('and a fixed focus can be chosen on it',ui.profile.gaze === 'Fixed' && ui.profile.questPro === true);
         check('Head angle is hidden on Quest Pro', $('setting-quadHeadFocus').hidden); }
       document.querySelector('#routeMenu [data-route="VirtualDesktop"]').click(); check('Back to the Quest 3: a fixed focus again, no eye tracking',ui.profile.questPro === false && ui.profile.gaze === 'Fixed' && ui.profile.foveaWidth === .55 && $('setting-gaze').hidden && $('input-pupilShift').disabled);
-      // The two newest routes: a mark on Virtual Desktop's and on Sboys' runtime, with one small tag in the menu and nowhere else.
-      for (const [id,name,own,mark,software] of [['MetaLink','Meta Quest (Link)','VirtualDesktop','metaLink','Quest Link'],['SteamVr','SteamVR headset','SboysSteamVr','steamVrHeadset','SteamVR']]) {
+      // The three newest routes: marks on Virtual Desktop's and on Sboys' runtime, with one small tag in the menu and nowhere else.
+      for (const [id,name,own,mark,software] of [['MetaLink','Meta Quest (Link)','VirtualDesktop','metaLink','Quest Link'],['SteamVr','SteamVR headset','SboysSteamVr','steamVrHeadset','SteamVR'],['Pico','PICO Connect','SboysSteamVr','picoConnect','PICO']]) {
         document.querySelector(`#routeMenu [data-route="${id}"]`).click(); const q = ui.profile;
         check(name+': its runtime and mark, a fixed focus of its own, nothing of Pimax or Sboys',q.runtime === own && q[mark] === true && q.questPro === false && q[mark === 'metaLink' ? 'steamVrHeadset' : 'metaLink'] === false && q.gaze === 'Fixed' && q.foveaSource === 'Profile' && q.foveaWidth === .55 && q.peripheralScale === .4 && $('setting-foveaSource').hidden && $('sboysCard').hidden && $('routeName').textContent === name && q.name.startsWith(software+' · '),q.name);
-        check(name+': the tag is in the menu only',$('routeMenu').querySelector(`[data-route="${id}"] .tag`)?.textContent === 'Experimental' && $('routeMenu').querySelectorAll('.tag').length === 2);
+        check(name+': the tag is in the menu only',$('routeMenu').querySelector(`[data-route="${id}"] .tag`)?.textContent === 'Experimental' && $('routeMenu').querySelectorAll('.tag').length === 3);
         edit('gaze','EyeTracked'); check(name+': Eye tracked can be chosen, and its options show',ui.profile.gaze === 'EyeTracked' && !$('setting-gaze').hidden && !$('setting-quadSaccadeLead').hidden && !$('input-pupilShift').disabled && $('setting-quadHeadFocus').hidden);
         edit('gaze','Fixed'); check(name+': the fixed focus can follow the head',!$('setting-quadHeadFocus').hidden); }
       // Every change of headset is one line named Headset, and its Put back gives that headset again (the marks are left out of profile.json when off).
       { const routes = ui.HEADSETS.map(h => h[0]), at = {}, wrong = [];
-        for (const id of routes) { document.querySelector(`#routeMenu [data-route="${id}"]`).click(); at[id] = JSON.parse(JSON.stringify(ui.profile)); for (const mark of ['questPro','steamVrHeadset','metaLink']) if (!at[id][mark]) delete at[id][mark]; }
+        for (const id of routes) { document.querySelector(`#routeMenu [data-route="${id}"]`).click(); at[id] = JSON.parse(JSON.stringify(ui.profile)); for (const mark of ['questPro','steamVrHeadset','picoConnect','metaLink']) if (!at[id][mark]) delete at[id][mark]; }
         const idOf = p => p.desktop ? 'Desktop' : ui.headsetOf(p);
         for (const a of routes) for (const b of routes) { if (a === b) continue;
           const lines = ui.changesBetween(at[a],at[b]), route = lines.filter(c => c.key === 'route'), back = {...at[b]}; (route[0]?.props ?? []).forEach(k => { if (at[a][k] === undefined) delete back[k]; else back[k] = at[a][k]; });
-          if (route.length !== 1 || route[0].name !== 'Headset' || lines.some(c => ['questPro','steamVrHeadset','metaLink'].includes(c.key)) || idOf(back) !== a) wrong.push(a+' to '+b); }
-        check('Every change of headset is one line named Headset, and Put back gives that headset',routes.length === 7 && !wrong.length,wrong.join(', '));
+          if (route.length !== 1 || route[0].name !== 'Headset' || lines.some(c => ['questPro','steamVrHeadset','picoConnect','metaLink'].includes(c.key)) || idOf(back) !== a) wrong.push(a+' to '+b); }
+        check('Every change of headset is one line named Headset, and Put back gives that headset',routes.length === 8 && !wrong.length,wrong.join(', '));
         document.querySelector('#routeMenu [data-route="VirtualDesktop"]').click(); }
-      document.querySelector('#routeMenu [data-route="Pimax"]').click(); check('The marks go with their route',ui.profile.metaLink === false && ui.profile.steamVrHeadset === false); check('Leaving Virtual Desktop gives back the focus, focus movement and refresh rate the profile had before it',Object.entries(preVd).every(([k,v]) => ui.profile[k] === v) && ui.profile.headsetRefreshHz === 144 && !$('setting-gaze').hidden);
+      document.querySelector('#routeMenu [data-route="Pimax"]').click(); check('The marks go with their route',ui.profile.metaLink === false && ui.profile.steamVrHeadset === false && ui.profile.picoConnect === false); check('Leaving Virtual Desktop gives back the focus, focus movement and refresh rate the profile had before it',Object.entries(preVd).every(([k,v]) => ui.profile[k] === v) && ui.profile.headsetRefreshHz === 144 && !$('setting-gaze').hidden);
       { const sboys = ui.withFeatures({...ui.profile, runtime:'VirtualDesktop', gaze:'Fixed', foveaSource:'Profile'}, {route:'SboysSteamVr', features:ui.featureState(ui.profile)});
         check('A profile that started on Virtual Desktop keeps its fixed focus on Sboys (no Pimax eye tracking forced) and follows Pimax Play',sboys.runtime === 'SboysSteamVr' && sboys.gaze === 'Fixed' && sboys.foveaSource === 'PimaxPlay'); }
       document.querySelector(`#routeMenu [data-route="${before.runtime}"]`).click(); Object.assign(ui.profile,before); ui.invalidate(); ui.showProfile(); }
@@ -495,7 +495,7 @@ window.runWebSmoke = async function(userGuide) {
     check('Each feature is one row: a switch, and its name with a short line that wraps, opening its settings',[...document.querySelectorAll('#featureList .feature')].every(row => { const id = row.id.replace('feature-',''), summary = $('featureSummary-'+id), name = summary.closest('.home-name'); return row.querySelector('input.switch').dataset.group === id && name?.dataset.openGroup === id && getComputedStyle(summary).whiteSpace === 'normal' && getComputedStyle(row.querySelector('input')).appearance === 'none' && summary.title === summary.textContent && summary.textContent && !/^(On|Off) · /.test(summary.textContent); }));
     check('Dependency notes are short and only where they apply',[...document.querySelectorAll('#featureList .feature-note span')].every(n => n.textContent.length <= 40) && $('featureNotes-framegen').textContent === '' && $('featureNotes-boost').textContent === '');
     // Compact settings: segmented choices, short help with More, fold values, folded program lists, toggle lists, density.
-    { const SEGMENTED_S1 = ['quadViews','gaze','foveaSource','frameGen','frameGenFactor','frameGenPassThrough','fpsLimit','frameGenHelmetSymbols','nvidiaFlowScale','flowPreset','boostDcsPriority','peripheryDlssPreset','foveatedDlssPeripheryPreset'];
+    { const SEGMENTED_S1 = ['quadViews','gaze','foveaSource','headsetPicture','frameGen','frameGenFactor','frameGenPassThrough','fpsLimit','frameGenHelmetSymbols','nvidiaFlowScale','flowPreset','boostDcsPriority','peripheryDlssPreset','foveatedDlssPeripheryPreset'];
       const SEGMENTED = [...SEGMENTED_S1,'neuralStyle','neuralModel','dlssEdgeRepairLight','neuralDepth','boostPrefetch','eyeDistance','depthBoostMode','farDepthPreset','colorMode','panelGamut','gVisionMode','engineShaderCompileWorkers','cockpitSpace'];
       const radios = p => [...$('seg-'+p).querySelectorAll('[role=radio]')], segDiff = listDiff(SEGMENTED,ui.fields.filter(f => f.segments).map(f => f.path));
       check('Short choices are segmented buttons over their select, one per option in the same order'+segDiff,!segDiff && SEGMENTED.every(p => { const f = ui.fields.find(x => x.path === p), g = $('seg-'+p);
@@ -650,11 +650,11 @@ window.runWebSmoke = async function(userGuide) {
           const same = pictures[0].naturalWidth > 1000 && pictures[0].naturalWidth === pictures[1].naturalWidth && pictures[0].naturalHeight === pictures[1].naturalHeight, shown = at => { range.value = at; range.dispatchEvent(new Event('input',{bubbles:true})); return $('compareStage').style.getPropertyValue('--at'); };
           check('Compare shows both pictures of '+b.dataset.compare+' with one slider',dialog.open && same && pictures.every(i => i.alt) && $('compareTitle').textContent === UI.settings[b.dataset.compare].name && $('compareNote').textContent && shown(20) === '20%' && shown(80) === '80%' && document.activeElement === range);
           $('compareClose').click(); check('Compare closes',!dialog.open); } }
-      // Low-memory frame generation: with the other memory helpers, off, for normal frame generation only, and it says why it waits.
+      // Low-memory frame generation: with the other memory helpers, on, for normal frame generation only, and it says why it waits.
       { const before = ['quadViews','frameGen','frameGenFoveated'].map(k => [k,ui.profile[k]]), f = ui.fields.find(x => x.path === 'frameGenLowMemory'), why = () => [].concat(f.why(ui.profile))[0], usable = () => !$('input-frameGenLowMemory').disabled;
-        const off = ui.profile.frameGenLowMemory !== true; edit('frameGen','Off'); const waits = !usable() && why() === 'Turn on Frame generation first.'; edit('quadViews','QuadViewsFoveated'); edit('frameGen','Nvidia'); edit('frameGenFoveated',false); const normal = usable();
+        const isOn = ui.profile.frameGenLowMemory === true; edit('frameGen','Off'); const waits = !usable() && why() === 'Turn on Frame generation first.'; edit('quadViews','QuadViewsFoveated'); edit('frameGen','Nvidia'); edit('frameGenFoveated',false); const normal = usable();
         edit('frameGenFoveated',true); const foveated = !usable() && why() === 'Foveated frame generation already saves this memory.'; before.forEach(([k,v]) => edit(k,v));
-        check('Low-memory frame generation is a memory helper, off, for normal frame generation only, and says what it waits for',$('group-helpers').contains(f.element) && off && waits && normal && foveated,[off,waits,normal,foveated].join()); }
+        check('Low-memory frame generation is a memory helper, on by default, for normal frame generation only, and says what it waits for',$('group-helpers').contains(f.element) && isOn && waits && normal && foveated,[isOn,waits,normal,foveated].join()); }
       // DLSS improvements: one switch on the DLSS card beside the presets, its five parts in its fold, greyed out while it
       // is off (saying why) and counted by it; each part runs on its own: Wing vapour trails alone, with Canopy frame and aircraft
       // trails off, stays usable and counted.
@@ -886,6 +886,9 @@ window.runWebSmoke = async function(userGuide) {
       const row = path => $('setting-'+path);
       check('Color shows only the chosen color mode\'s fine-tuning, and Night vision says what it needs',!row('colorFixSaturation').hidden && row('colorEnhancedSaturation').hidden && need('night').startsWith('Set Color mode to Enhanced first.') && $('group-night').querySelector('.group-why [data-reveal=colorMode]'));
       edit('colorMode','Enhanced'); check('With Enhanced: its own fine-tuning and no note on Night vision',row('colorFixSaturation').hidden && !row('colorEnhancedSaturation').hidden && !need('night').includes('Color mode'));
+      { const tab = $('tab-night'), before = [ui.profile.nightVision, ui.profile.glare], dot = (night,glare) => { edit('nightVision',night); edit('glare',glare); return tab.classList.contains('on'); };
+        const either = !dot(false,false) && dot(true,false) && dot(false,true); edit('colorMode','Fix'); const waits = !tab.classList.contains('on'); edit('colorMode','Enhanced');
+        check('The Night vision and glare tab is marked on with either of its two switches, only with Enhanced',either && waits); edit('nightVision',before[0]); edit('glare',before[1]); }
       edit('colorModeKey','118:6'); check('With a color mode key, still only the chosen mode\'s fine-tuning shows',row('colorFixSaturation').hidden && !row('colorEnhancedSaturation').hidden && $('colorTuneTip').hidden);
       edit('colorMode','Off'); check('With Off, no fine-tuning, and a line says how to get it',row('colorFixSaturation').hidden && row('colorEnhancedSaturation').hidden && !$('colorTuneTip').hidden);
       check('Brightness is in stops, explained in plain words',$('help-colorEnhancedExposureEv').textContent.includes('twice as bright') && !$('setting-colorEnhancedExposureEv').textContent.includes('EV'));
@@ -916,7 +919,7 @@ window.runWebSmoke = async function(userGuide) {
       sw.click(); const flipped = Boolean(ui.profile.binauralAudio) === !audioWas && $('input-binauralAudio').checked === !audioWas && sw.checked === !audioWas;
       sw.click(); check('3D headphone audio\'s switch on Home changes the same setting as its page, both ways',flipped && Boolean(ui.profile.binauralAudio) === audioWas && $('input-binauralAudio').checked === audioWas); }
     { const rail = [...$('navigation').querySelectorAll('[id^=nav-]')].map(e => e.id.replace('nav-','')).join(' ');
-      check('The rail lists the pages in their order'+' ('+rail+')',rail === 'home performance picture vision depth sound controls live flight presets setup help' && $('nav-home').textContent.startsWith('Home')); }
+      check('The rail lists the pages in their order'+' ('+rail+')',rail === 'home performance picture vision depth sound controls live flight presets programs setup help' && $('nav-home').textContent.startsWith('Home')); }
     { // Under the Image steps: what reaches the headset (round 8 review 4, 5), in known states.
       const out = () => $('homeOutput')?.textContent, saved = JSON.stringify(ui.profile), savedInventory = ui.state.inventory, savedRunning = ui.state.dcsRunning, savedApplied = ui.state.appliedDraft, savedRefresh = ui.state.headsetRefresh;
       const base = {...JSON.parse(saved), desktop:false, refreshFromHeadset:false, headsetRefreshHz:90, fpsLimit:'Custom', renderedFpsCap:45, frameGen:'Nvidia', frameGenFactor:2, frameGenAdaptiveCadence:false};
@@ -1313,9 +1316,9 @@ window.runWebSmoke = async function(userGuide) {
       const kept = await ui.saveRuntime(window.offlineFixture.neuralRuntimePath);
       check('A selected neural DLL is verified and kept as the app copy',/^310[.,][89][.,]/.test(kept.savedRuntime?.version ?? '') && /[\\/]runtimes[\\/]nvngx_dlssnr\.dll$/i.test(kept.savedRuntime.path));
       select('Pimax',{quad:true,dlss:true,framegen:true}); edit('neuralRuntimePath','');
-      check('With a saved copy DLSS 5 no longer asks for the file and shows where the copy lives',!ui.profile.neuralRuntimePath && !$('featureNotes-dlss5').textContent.includes('Select file') && !$('featureSummary-dlss5').textContent.includes('missing') && !need('dlss5') && $('savedRuntime').textContent.includes('Saved copy · version '+kept.savedRuntime.version) && $('savedRuntime').textContent.includes(kept.savedRuntime.path) && $('savedRuntime').textContent.includes(window.offlineFixture.neuralRuntimePath) && !!$('forgetRuntime') && !!$('changeRuntime'));
+      check('With a saved copy DLSS 5 no longer asks for the file and shows where the copy lives',!ui.profile.neuralRuntimePath && !$('featureNotes-dlss5').textContent.includes('Select file') && !$('featureSummary-dlss5').textContent.includes('missing') && !need('dlss5') && $('savedRuntime').textContent.includes('Saved copy · version '+kept.savedRuntime.version) && $('savedRuntime').textContent.includes(kept.savedRuntime.path) && $('savedRuntime').textContent.includes(window.offlineFixture.neuralRuntimePath) && !!$('forgetRuntime') && !!$('changeRuntime') && $('runtimeSearch').hidden);
       await ui.run('preview'); check('Preview deploys the saved copy for a profile without a runtime path',ui.plan.files.some(f => f.path.endsWith('nvngx_dlssnr.dll')));
-      await ui.forgetRuntime(); check('Forget deletes the saved copy and the file is asked for again',!ui.state.savedRuntime && $('savedRuntime').hidden && $('featureNotes-dlss5').textContent.includes('Select file') && !ui.plan);
+      await ui.forgetRuntime(); check('Forget deletes the saved copy and the file is asked for again, with its name to search for',!ui.state.savedRuntime && $('savedRuntime').hidden && !$('runtimeSearch').hidden && $('runtimeSearchText').textContent.includes('unofficial') && $('featureNotes-dlss5').textContent.includes('Select file') && !ui.plan);
     }
     for(const field of ui.fields.filter(f => f.type === 'number')) {
       edit(field.path,field.values[0]); check(field.path+' minimum accepted',!ui.invalid.has(field.path));
@@ -1401,34 +1404,54 @@ window.runWebSmoke = async function(userGuide) {
       await set({engineOptimizations:false,engineBillboardSpread:true}); const needsEngine = String(why()).includes('Turn on Engine Optimizations');
       check('Packed distant trees needs Faster distant trees and Engine Optimizations, and says which',usable && needsSpread && needsEngine);
       await set(before); }
-    // VectorXR head rotation: off by default, on the VR add-ons page, shown only with VectorXR found (or while it is on);
+    // VectorXR head rotation: off by default, on the VR add-ons page; it can be turned on, and has its row on Home, with VectorXR found;
     // kept on, its Checks lines are never a blocker (VectorXr.Checks), and Optimizations only hides the switch.
     { const f = ui.fields.find(x => x.path === 'keepVectorXrHeadRotation'), addOnsBefore = ui.state.addOns;
       ui.state.addOns = []; ui.invalidate();
-      check('Keep VectorXR head rotation is hidden without VectorXR',f.hide(ui.profile) && f.element.hidden && f.hide({...ui.profile,keepVectorXrHeadRotation:false}) && !f.hide({...ui.profile,keepVectorXrHeadRotation:true}));
+      check('Without VectorXR, head rotation says to install it and has no row on Home',!f.element.hidden && f.input.disabled && !f.condition(ui.profile) && f.condition({...ui.profile,keepVectorXrHeadRotation:true}) && $('group-rotation').querySelector('.group-why').textContent === 'Install VectorXR first.' && $('feature-rotation').hidden);
       ui.state.addOns = [{name:'XR_APILAYER_DIENERTECH_VECTORXR',title:'VectorXR',note:'Off for DCS: DCS Control does its work. Other games keep it.',state:'ok',canTurnOff:false}]; ui.invalidate();
-      check('and shown when VectorXR is found',!f.hide(ui.profile) && !f.element.hidden);
+      check('With VectorXR it can be turned on, on Home too',!f.input.disabled && !$('feature-rotation').hidden && !$('featureCheck-rotation').disabled);
       check('Keep VectorXR head rotation starts off, on the VR add-ons page',!ui.profile.keepVectorXrHeadRotation && f.page === 'addons' && Boolean($('panel-addons').querySelector('#setting-keepVectorXrHeadRotation')) && $('help-keepVectorXrHeadRotation').textContent.includes('Pivot'));
       edit('keepVectorXrHeadRotation',true); await ui.run('refresh');
       check('Kept on, VectorXR never blocks the launch',ui.profile.keepVectorXrHeadRotation === true && !ui.checkItems().some(c => c.id.startsWith('vectorxr') && c.group === 'fix'));
       check('Optimizations only hides it',f.hide({...ui.profile,desktop:true}) && !f.hide(ui.profile));
       edit('keepVectorXrHeadRotation',false); await ui.run('refresh'); check('and it turns off again',!ui.profile.keepVectorXrHeadRotation);
+      { const offered = ui.state.addOnOffers, keys = ['toolkitOff','oneCpuManager','headRotation'].map(id => 'addOnOfferClosed:'+id), closed = keys.map(k => localStorage.getItem(k)), layersOff = ui.profile.layersOffForDcs, boosted = ui.profile.cpuBoost; keys.forEach(k => localStorage.removeItem(k));
+        const shown = id => Boolean($('offer-'+id)), offer = (...ids) => { ui.state.addOnOffers = ids; ui.renderAddOnOffers(); }, press = (what,id) => $('offer-'+id).querySelector(`[data-offer-${what}]`).click();
+        offer(); const none = $('addOnOffers').hidden; offer('toolkitOff','headRotation');
+        check('Home offers what the backend found about the VR add-ons, and nothing else',none && shown('toolkitOff') && shown('headRotation'));
+        press('apply','headRotation'); check('Turn on switches head rotation on and its offer goes',ui.profile.keepVectorXrHeadRotation === true && f.input.checked && !shown('headRotation') && shown('toolkitOff'));
+        press('apply','toolkitOff'); check('Turn off for DCS names OpenXR Toolkit in the profile and its offer goes',JSON.stringify(ui.profile.layersOffForDcs) === '["XR_APILAYER_MBUCCHIA_toolkit"]' && $('addOnOffers').hidden);
+        ui.profile.cpuBoost = true; offer('oneCpuManager'); const lasso = shown('oneCpuManager'); press('apply','oneCpuManager');
+        check('With Process Lasso running, Home says to let one manage DCS and can turn CPU Boost off',lasso && ui.profile.cpuBoost === false && !shown('oneCpuManager'));
+        ui.profile.cpuBoost = boosted; ui.profile.layersOffForDcs = layersOff; edit('keepVectorXrHeadRotation',false); await ui.run('refresh');
+        offer('toolkitOff','headRotation'); press('close','headRotation'); offer('toolkitOff','headRotation');
+        check('Closed, an offer stays away, and only that one',!shown('headRotation') && shown('toolkitOff'));
+        // Foveated frame generation, only after a flight at the graphics card's limit and with an eye-tracked focus that suits it.
+        { const saved = JSON.stringify(ui.profile), flown = ui.flight, applied = ui.state.appliedDraft, seen = localStorage.getItem('addOnOfferClosed:foveatedFg'); localStorage.removeItem('addOnOfferClosed:foveatedFg');
+          const at = (cap, set = {}, framegen = {}) => { Object.assign(ui.profile,{desktop:false,frameGen:'Nvidia',quadViews:'QuadViewsFoveated',quadViewsLayerDirectory:'',gaze:'EyeTracked',foveaSource:'Profile',foveaWidth:.35,foveaHeight:.35,frameGenFoveated:false},set); ui.flight = {running:false, flight:{cap, framegen}}; offer(); return shown('foveatedFg'); };
+          const busyCard = {gpuReports:8, reports:10}, wanted = at(busyCard), not = [at({gpuReports:3, reports:10}), at({gpuReports:3, reports:3}), at(undefined), at(busyCard,{gaze:'Fixed'}), at(busyCard,{frameGen:'FidelityFx'}), at(busyCard,{quadViews:'None'}), at(busyCard,{foveaWidth:.8, foveaHeight:.8}), at(busyCard,{frameGenFoveated:true}), at(busyCard,{},null)];
+          ui.state.appliedDraft = {...ui.profile, frameGenFoveated:true}; not.push(at(busyCard)); ui.state.appliedDraft = null;
+          at(busyCard); press('apply','foveatedFg');
+          check('Home suggests Foveated frame generation only after a flight at the graphics card\'s limit, and turns it on',wanted && not.every(x => !x) && ui.profile.frameGenFoveated === true && !shown('foveatedFg'));
+          ui.flight = flown; ui.state.appliedDraft = applied; Object.assign(ui.profile,JSON.parse(saved)); ui.invalidate(); if (seen !== null) localStorage.setItem('addOnOfferClosed:foveatedFg',seen); }
+        keys.forEach((k,i) => closed[i] === null ? localStorage.removeItem(k) : localStorage.setItem(k,closed[i])); offer(...offered); }
       ui.state.addOns = addOnsBefore; ui.invalidate(); }
     // Other VR add-ons (OtherLayers.AddOns): one line per program; Off for DCS only where the backend offers it, kept in
     // layersOffForDcs by layer name, empty again when the last one is turned back on.
     { const was = ui.state.addOns, before = ui.profile.layersOffForDcs;
       ui.state.addOns = []; ui.invalidate();
-      check('VR add-ons: none found says so, with no mark in the rail',$('addOnList').textContent.includes('None found') && !$('navState-setup').classList.contains('warn'));
+      check('VR add-ons: none found says so, with no mark in the rail',$('addOnList').textContent.includes('None found') && !$('navState-programs').classList.contains('warn'));
       ui.state.addOns = [{name:'XR_APILAYER_FREDEMMOTT_OpenKneeboard',title:'OpenKneeboard',note:'Works alongside these settings.',state:'ok',canTurnOff:true},
         {name:'XR_APILAYER_MBUCCHIA_toolkit',title:'OpenXR Toolkit',note:'Does not work with Quad Views.',state:'warn',canTurnOff:true},
         {name:'XR_APILAYER_DIENERTECH_VECTORXR',title:'VectorXR',note:'Off for DCS: DCS Control does its work. Other games keep it.',state:'ok',canTurnOff:false}];
       ui.profile.layersOffForDcs = []; ui.invalidate();
       const rows = [...$('addOnList').querySelectorAll('.addon-row')], box = name => $('addOnList').querySelector(`input[data-off="${name}"]`);
       check('Other VR add-ons: a line each, a switch only where it can be turned off',rows.length === 3 && rows[1].classList.contains('warn') && Boolean(box('XR_APILAYER_MBUCCHIA_toolkit')) && !box('XR_APILAYER_DIENERTECH_VECTORXR') && !box('XR_APILAYER_MBUCCHIA_toolkit').checked);
-      check('The rail marks Setup when one needs a look',!$('navState-setup').hidden && $('navState-setup').classList.contains('warn'));
+      check('The rail marks VR add-ons when one needs a look',!$('navState-programs').hidden && $('navState-programs').classList.contains('warn'));
       const toolkit = box('XR_APILAYER_MBUCCHIA_toolkit'); toolkit.checked = true; toolkit.dispatchEvent(new Event('change',{bubbles:true}));
       check('Off for DCS goes into the profile by layer name',JSON.stringify(ui.profile.layersOffForDcs) === '["XR_APILAYER_MBUCCHIA_toolkit"]');
-      let again = box('XR_APILAYER_MBUCCHIA_toolkit'); check('and the switch shows it, with no mark left in the rail',Boolean(again?.checked) && !$('navState-setup').classList.contains('warn'));
+      let again = box('XR_APILAYER_MBUCCHIA_toolkit'); check('and the switch shows it, with no mark left in the rail',Boolean(again?.checked) && !$('navState-programs').classList.contains('warn'));
       // Through the app and back: the draft keeps the choice (the backend's list replaces the injected one).
       await ui.run('refresh'); check('The choice survives a round trip through the app',JSON.stringify(ui.profile.layersOffForDcs) === '["XR_APILAYER_MBUCCHIA_toolkit"]');
       ui.state.addOns = [{name:'XR_APILAYER_MBUCCHIA_toolkit',title:'OpenXR Toolkit',note:'Off for DCS. Other games keep it.',state:'info',canTurnOff:true}]; ui.invalidate();

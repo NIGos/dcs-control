@@ -92,14 +92,14 @@ public static class ProfileMigrations
         Func<JsonElement, bool, Dictionary<string, object?>?>? SetAll = null);
 
     /// <summary>Release times (UTC). scripts/release-gates.ps1 (Get-MigrationDateProblems) reads this statement and stops a
-    /// signed build while a time is wrong: Released076 is the time of the tag v0.7.6-preview; ReleasedAfter081 is for the
-    /// version being made after 0.8.1, and is the hour of its signed build. After that release it is renamed to
-    /// Released and its version, with its tag's time.</summary>
+    /// signed build while a time is wrong: Released076 is the time of the tag v0.7.6-preview. A change for the version being
+    /// made after 0.8.2 takes ReleasedAfter082, the hour of its signed build. After that release it is renamed to Released
+    /// and its version, with its tag's time.</summary>
     private static readonly DateTime Released071 = new(2026, 11, 27, 0, 21, 39, DateTimeKind.Utc), Released075 = new(2026, 12, 7, 13, 42, 59, DateTimeKind.Utc),
         Released076 = new(2026, 12, 12, 10, 27, 25, DateTimeKind.Utc),
-        ReleasedAfter081 = new(2026, 12, 27, 0, 40, 0, DateTimeKind.Utc);
+        Released082 = new(2026, 12, 27, 1, 7, 47, DateTimeKind.Utc);
 
-    private static readonly string[] KeysAfter081 =
+    private static readonly string[] KeysSince082 =
         ["evenLightsCity", "evenLightsStars", "evenLightsSun", "quadHeadFocus", "quadHeadYawGain", "quadHeadPitchGain", "quadHeadYawDeadzone", "quadHeadPitchDeadzone",
             "neuralModel", "frameGenLowMemory", "headTurnCompensation"];
 
@@ -126,13 +126,13 @@ public static class ProfileMigrations
             ["foveatedDlssPeripheralScale", "foveatedDlssCenterPreset", "foveatedDlssPeripheryPreset", "neuralTransportWorker", "frameGenSharpComposition"]),
         new(PimaxFineKept, "foveaSource", JsonValueKind.Undefined, null, null,
             "The focus size from Pimax Play's Fine mode is kept as the profile's own (Set here)",
-            PimaxFineKeptStatus, p => PimaxFovea.UsesPimaxPlay(p), ReleasedAfter081, SetAll: KeepPimaxFine,
-            // New after 0.8.1 and written only when changed: 0.8.1 refuses them.
-            NewKeys: KeysAfter081),
+            PimaxFineKeptStatus, p => PimaxFovea.UsesPimaxPlay(p), Released082, SetAll: KeepPimaxFine,
+            // New in 0.8.2 and written only when changed: 0.8.1 refuses them.
+            NewKeys: KeysSince082),
         new(HorizontalFromAhead, "quadHorizontalOffset", JsonValueKind.Undefined, null, null,
             "Horizontal position now counts from straight ahead: the number changes, the focus area stays in its place",
             "Horizontal position now counts from straight ahead, so its number changed and your focus area stays in its place",
-            p => p.UsesBundledQuadViews && p.Gaze == GazeMode.Fixed && !PimaxFovea.UsesPimaxPlay(p) ? p.QuadHorizontalOffset : 0d, ReleasedAfter081, FromAhead, KeysAfter081),
+            p => p.UsesBundledQuadViews && p.Gaze == GazeMode.Fixed && !PimaxFovea.UsesPimaxPlay(p) ? p.QuadHorizontalOffset : 0d, Released082, FromAhead, KeysSince082),
     ];
 
     /// <summary><see cref="FoveatedSrPeriphery"/>: the pilot's own Peripheral resolution for a stereo Foveated Super

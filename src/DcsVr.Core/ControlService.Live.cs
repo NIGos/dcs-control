@@ -101,6 +101,10 @@ public sealed partial class ControlService
                 && running.QuadSaccadeLeadMs != launchDraft.QuadSaccadeLeadMs)
                 content = IniFile.Encode(IniFile.SetValues(IniFile.Decode(content), new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
                     { ["exe:DCS.dcsvr_saccade_lead_ms"] = running.QuadSaccadeLeadMs.ToString(System.Globalization.CultureInfo.InvariantCulture) }), content);
+            // The picture's size is read when DCS starts VR: another one waits for that and holds back nothing else in the file.
+            if (name == LiveSettings.QuadFile && IniFile.Parse(IniFile.Decode(bytes)).TryGetValue(QuadPictureKey, out var runningSize)
+                && IniFile.Parse(IniFile.Decode(content)).GetValueOrDefault(QuadPictureKey) != runningSize)
+                content = IniFile.Encode(IniFile.SetValues(IniFile.Decode(content), new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { [QuadPictureKey] = runningSize }), content);
             // PupilShift.ini's Ipd is DCS's custom IPD, which the layer applies while DCS's own option is off. That option
             // (options.lua) changes only at the next launch: until then the layer keeps the eye distance in effect, so a
             // Pupil shift or Depth boost turned off in flight does not drop the pilot's custom IPD (the rest still applies).
@@ -113,6 +117,7 @@ public sealed partial class ControlService
             // keeps its installed value: OFXR takes it at the next start anyway, and it does not hold back the file.
             if (!selfWritten && name.Equals(LiveSettings.FlowFile, StringComparison.OrdinalIgnoreCase))
             {
+                content = IniFile.Encode(ConfigurationWriters.WithPictureSizeOf(IniFile.Decode(content), IniFile.Decode(bytes)), content);
                 var fineTune = ConfigurationWriters.FineTuneValues(launchDraft, FineTuneRuns());
                 var installedValues = IniFile.Parse(IniFile.Decode(bytes));
                 foreach (var (key, _, get) in ConfigurationWriters.FineTuneKeys)
@@ -300,6 +305,7 @@ public sealed partial class ControlService
         return JsonData.Deserialize<VrProfile>(a.ToJsonString());
     }
     private const string PupilIpdKey = "PupilShift.Ipd";
+    private const string QuadPictureKey = "exe:DCS.stereo_output_multiplier";
     /// <summary>Tests: Live mode plans as Launch does (every file read and verified), to compare its outcome with the
     /// light plans.</summary>
     internal bool FullLivePlans { get; set; }

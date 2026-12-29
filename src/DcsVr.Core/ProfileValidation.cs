@@ -24,6 +24,7 @@ public static class ProfileValidation
     public static IReadOnlyList<string> RouteProtectedProcesses(VrProfile profile) =>
         profile.Desktop ? []
         : profile.OnMetaLink ? ["OVRServer_x64", "OVRServiceLauncher", "OVRRedir"]
+        : profile.OnPicoConnect ? []
         : profile.Runtime == RuntimeKind.SboysSteamVr ? ["vrserver", "vrcompositor", "vrmonitor"]
         : profile.Runtime == RuntimeKind.VirtualDesktop ? ["VirtualDesktop.Streamer", "VirtualDesktop.Service"] : [];
 
@@ -41,6 +42,7 @@ public static class ProfileValidation
         // Virtual Desktop has no Pimax Play: its route always uses the profile's own focus values, and on a Quest 3 (no eye
         // tracking) a fixed focus. A Quest Pro keeps the focus movement chosen.
         if (profile.SteamVrHeadset && !profile.OnSteamVrHeadset) profile = profile with { SteamVrHeadset = false };
+        if (profile.PicoConnect && !profile.OnPicoConnect) profile = profile with { PicoConnect = false };
         if (profile.MetaLink && !profile.OnMetaLink) profile = profile with { MetaLink = false };
         if (profile.QuestPro && (profile.Runtime != RuntimeKind.VirtualDesktop || profile.MetaLink)) profile = profile with { QuestPro = false };
         if (profile.HeadsetWithoutGaze && profile.Gaze != GazeMode.Fixed) profile = profile with { Gaze = GazeMode.Fixed };
@@ -100,6 +102,8 @@ public static class ProfileValidation
         if (!VrProfile.FocusDlssPresets.Contains(profile.FoveatedDlssCenterPreset)) Error("foveated-sr-center-preset", "Select DCS's own preset or E, K, L or M for the focus preset.");
         if (!VrProfile.FoveatedDlssPeripheryPresets.Contains(profile.FoveatedDlssPeripheryPreset)) Error("foveated-sr-periphery-preset", "Select E, K, L or M for the periphery preset.");
         Range("quad-focus-scale", profile.QuadFocusScale, .5, 2);
+        Range("headset-picture-scale", profile.HeadsetPictureScale, HeadsetPicture.Least, HeadsetPicture.Most);
+        if (!Enum.IsDefined(profile.HeadsetPicture)) Error("headset-picture", "Select Recommended, Same as focus or Custom for Picture for the headset.");
         Range("quad-sharpening", profile.QuadSharpening, 0, 1);
         Range("quad-periphery-contrast", profile.QuadPeripheryContrast, 0, 1);
         Range("quad-edge-blend", profile.QuadEdgeBlend, 0, .5);
@@ -521,7 +525,9 @@ public static class ProfileValidation
             // picked elsewhere would put them in a folder DCS never reads.
             else if (!IsSavedGamesOptions(inventory.OptionsPath))
                 issues.Add(new("options-location", IssueSeverity.Warning, @"The selected options.lua is not the one DCS reads. Select options.lua in Saved Games\DCS\Config."));
-            if (profile.Runtime == RuntimeKind.SboysSteamVr && !profile.Desktop && inventory.SteamVrRuntime is null && profile.RuntimeManifestPath is null)
+            if (profile.OnPicoConnect && !profile.Desktop && inventory.PicoRuntime is null && profile.RuntimeManifestPath is null)
+                Error("pico-not-found", "PICO Connect's OpenXR runtime was not found. Install PICO Connect and connect the headset once.");
+            else if (profile.Runtime == RuntimeKind.SboysSteamVr && !profile.OnPicoConnect && !profile.Desktop && inventory.SteamVrRuntime is null && profile.RuntimeManifestPath is null)
                 Error("steamvr-not-found", "SteamVR was not found on this PC, and " + (profile.OnSteamVrHeadset ? "this headset" : "Pimax through SteamVR") + " needs it. Install SteamVR and start it once.");
             if (profile.OnMetaLink && !profile.Desktop && inventory.MetaRuntime is null && profile.RuntimeManifestPath is null)
                 Error("meta-link-not-found", "Meta's OpenXR runtime was not found. Install Meta Horizon Link and connect the headset once.");

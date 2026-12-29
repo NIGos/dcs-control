@@ -46,7 +46,7 @@ constexpr UINT kStAdapted = 0, kStValid = 4, kStDcs = 8, kStTarget = 12, kStPeri
 // After a reset: the seconds waited for DCS's value, its calm frames in a row, the seconds it was near the meter.
 constexpr UINT kStWaited = 24, kStCalm = 28, kStNear = 52;
 constexpr UINT kRsBytes = 32;  // R81: the adaptation reset log reads state bytes 0..31 (adapted .. calm frames)
-constexpr UINT kStateBytes = vrfx::kStFxBytes;  // R51: 512 -> 768 (DCS adapted luminance at 48, per-view gProj at 512)
+constexpr UINT kStateBytes = vrfx::kStFxBytes;
 // R50: per-eye glare stamp (+64), periphery size (+72), and each view's gProj copy (+256 + v * 64).
 constexpr UINT kStStamp = 64, kStPeriSize = 72, kStProj = 256;
 constexpr UINT kPsViewSlot = 12, kPsAuxSlot = 17, kPsAuxN = 5, kPsSamplerSlot = 15;

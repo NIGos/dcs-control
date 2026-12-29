@@ -26,6 +26,43 @@ static class FocusAreaTests
             Require(flow.Contains("nvidia_preset=slow") && flow.Contains("nvidia_bidirectional=1") && flow.Contains("nvidia_input_scale=100"));
             Require(JsonData.Deserialize<VrProfile>(JsonData.Serialize(p)) == p);
         });
+        Test("The headset's picture is as fine as a focus above 100 %, wherever it is composed (GitHub #94)", () =>
+        {
+            var vd = new VrProfile { Runtime = RuntimeKind.VirtualDesktop, QuadViews = QuadProvider.QuadViewsFoveated, FrameGen = FrameGeneration.Nvidia, FrameGenFoveated = true, QuadFocusScale = 1.55 };
+            Require(ConfigurationWriters.QuadViews(vd).Contains("stereo_output_multiplier=1.55\n") && ConfigurationWriters.Ofxr(vd).Contains("\nfoveated_single_layer_scale=155"), "the focus area's");
+            Require(!ConfigurationWriters.Ofxr(vd with { FrameGenFoveated = false }).Contains("foveated_single_layer_scale"), "Quad Views composes it itself");
+            foreach (var same in new[] { vd with { QuadFocusScale = 1 }, vd with { QuadFocusScale = .8 } })
+                Require(ConfigurationWriters.QuadViews(same).Contains("stereo_output_multiplier=1\n") && !ConfigurationWriters.Ofxr(same).Contains("foveated_single_layer_scale"), "never below the headset's own size");
+            foreach (var other in new[] { vd with { MetaLink = true }, vd with { Runtime = RuntimeKind.Pimax }, vd with { Runtime = RuntimeKind.SboysSteamVr }, vd with { Runtime = RuntimeKind.SboysSteamVr, SteamVrHeadset = true } })
+                Require(ConfigurationWriters.QuadViews(other).Contains("stereo_output_multiplier=1.55\n") && ConfigurationWriters.Ofxr(other).Contains("\nfoveated_single_layer_scale=155"), "every headset: " + other.Runtime);
+            Require(ConfigurationWriters.Ofxr(vd with { HeadsetPicture = HeadsetPictureSize.Custom, HeadsetPictureScale = .8 }).Contains("\nfoveated_single_layer_scale=80"), "a smaller one of the pilot's own");
+        });
+        Test("Picture for the headset: Recommended saves memory only where normal frame generation needs a lot of it", () =>
+        {
+            const long Gb = 1024L * 1024 * 1024; var normal = new VrProfile { Runtime = RuntimeKind.Pimax, QuadViews = QuadProvider.QuadViewsFoveated, FrameGen = FrameGeneration.Nvidia, FrameGenFoveated = false, FrameGenLowMemory = false, QuadFocusScale = 1.25, FoveaSource = FoveaSource.Profile };
+            var quest = normal with { Runtime = RuntimeKind.VirtualDesktop };
+            foreach (var (name, p, card, want) in new (string, VrProfile, long?, double)[]
+            {
+                ("Pimax, normal", normal, 32 * Gb, 1), ("Pimax, 24 GB, low-memory", normal with { FrameGenLowMemory = true }, 24 * Gb, 1), ("Pimax, low-memory", normal with { FrameGenLowMemory = true }, 32 * Gb, 1.25), ("Pimax, foveated", normal with { FrameGenFoveated = true }, 32 * Gb, 1.25),
+                ("Pimax, none", normal with { FrameGen = FrameGeneration.Off }, 16 * Gb, 1.25), ("Quest, normal", quest, 24 * Gb, 1.25), ("Quest, 16 GB", quest, 16 * Gb, 1), ("Quest, card unknown", quest, null, 1.25),
+                ("as the focus area", normal with { HeadsetPicture = HeadsetPictureSize.FocusArea }, 16 * Gb, 1.25), ("own", normal with { HeadsetPicture = HeadsetPictureSize.Custom, HeadsetPictureScale = 1.1 }, 32 * Gb, 1.1),
+                ("own, above the focus area", normal with { HeadsetPicture = HeadsetPictureSize.Custom, HeadsetPictureScale = 2 }, 32 * Gb, 1.25), ("own, below 100 %", normal with { HeadsetPicture = HeadsetPictureSize.Custom, HeadsetPictureScale = .7 }, 32 * Gb, .7),
+            })
+                Require(Math.Abs(HeadsetPicture.Scale(p, card) - want) < 1e-9, $"{name}: {HeadsetPicture.Scale(p, card)}");
+            Require(!JsonData.Serialize(new VrProfile()).Contains("headsetPicture", StringComparison.OrdinalIgnoreCase) && JsonData.Deserialize<VrProfile>(JsonData.Serialize(normal with { HeadsetPicture = HeadsetPictureSize.Custom, HeadsetPictureScale = .9 })) is { HeadsetPicture: HeadsetPictureSize.Custom, HeadsetPictureScale: .9 }, "saved only when changed");
+            Require(ProfileValidation.Validate(normal with { HeadsetPictureScale = .5 }).Any(i => i.Code == "headset-picture-scale") && ProfileValidation.Validate(normal with { HeadsetPicture = (HeadsetPictureSize)9 }).Any(i => i.Code == "headset-picture"), "refused");
+        });
+        Test("Picture for the headset: the estimated video memory agrees with what the flights measured", () =>
+        {
+            const long Card = 32L * 1024 * 1024 * 1024; (int, int)? pimax = (5424, 5356);
+            var normal = new VrProfile { Runtime = RuntimeKind.Pimax, QuadViews = QuadProvider.QuadViewsFoveated, FrameGen = FrameGeneration.Nvidia, FrameGenFoveated = false, FrameGenLowMemory = false, QuadFocusScale = 1.25, FoveaWidth = .3, FoveaHeight = .3, PeripheralScale = .2, FoveaSource = FoveaSource.Profile };
+            HeadsetPictureEstimate Of(VrProfile p) => HeadsetPicture.Estimate(p, pimax, Card)!;
+            var all = Of(normal with { HeadsetPicture = HeadsetPictureSize.FocusArea }); var held = Of(normal);
+            Require(all is { Width: 6780, Height: 6695 } && Math.Abs(all.Gigabytes - 10.7) < .5 && held is { Width: 5424, Scale: 1 } && all.GigabytesAt100 == held.Gigabytes, $"125%: 10.7 GB seen, {all.Gigabytes} estimated");
+            Require(Math.Abs(held.Gigabytes - Of(normal with { FrameGenLowMemory = true }).GigabytesAt100 - 4.2) < .3, "Low-memory: 4.2 GB less (round 20261224-0607)");
+            Require(Math.Abs(held.Gigabytes - Of(normal with { FrameGenFoveated = true }).GigabytesAt100 - 5.5) < .5, "foveated: 5.5 GB less (rounds 20261222-0850 and 20261224-0607)");
+            Require(HeadsetPicture.Estimate(normal, null, Card) is null && HeadsetPicture.Estimate(normal with { QuadViews = QuadProvider.None }, pimax, Card) is null && HeadsetPicture.Estimate(normal with { Desktop = true }, pimax, Card) is null, "nothing to say");
+        });
         Test("Invalid quality controls cannot be deployed", () =>
         {
             var invalid = new[] { new VrProfile { QuadFocusScale = double.NaN }, new VrProfile { QuadFocusScale = 2.01 }, new VrProfile { QuadSharpening = -1 },

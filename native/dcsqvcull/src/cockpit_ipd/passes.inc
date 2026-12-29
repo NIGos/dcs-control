@@ -412,13 +412,13 @@ bool AckEvidence(const Frame& f, const char** why) {
   g_ackIdFails = fl;
   if (f.latched || f.anyPatched)
     g_ackMissRun = 0;
-  else if ((f.ckTotal > 0 || noneIdentified) && g_ackMissRun < kAckMissFrames)
-    ++g_ackMissRun;
+  else if (f.ckTotal > 0 || noneIdentified)
+    g_ackMissRun = std::min(g_ackMissRun + 1, 1 << 20);
   if (!g_s.ctx && !g_ackAssumeDevice) {
     *why = "no D3D11 device learnt";
     return false;
   }
-  if (g_ackMissRun >= kAckMissFrames) {
+  if (g_ackMissRun >= WaitFrames(kAckMissFrames)) {
     *why = "cockpit passes drawn but none intercepted";
     return false;
   }
@@ -433,7 +433,8 @@ void AckFrame(const Frame& f) {
   const char* noEvidence = nullptr;
   const bool evidence = AckEvidence(f, &noEvidence);
   // R77: a recent frame past the shift limit was not patched: the engine does not hold the cockpit at the true eye
-  const bool tooBig = g_tooBigAt >= 0 && g_frame - static_cast<uint64_t>(g_tooBigAt) < kTooBigHoldFrames;
+  const bool tooBig =
+      g_tooBigAt >= 0 && g_frame - static_cast<uint64_t>(g_tooBigAt) < static_cast<uint64_t>(WaitFrames(kTooBigHoldFrames));
   // Refused for this DCS version: the cockpit's displays and the HUD would stay at DCS's camera while the cockpit is at
   // the true eye. (Not installed yet, DCS's modules still loading, is no refusal.)
   const bool noSymbols = PathCpu() && g_cfgOverlays.load(std::memory_order_relaxed) && ocpu::g_state.load(std::memory_order_relaxed) < 0;
@@ -451,14 +452,15 @@ void AckFrame(const Frame& f) {
   const bool cockpit = f.latched || f.ckTotal > 0;
   g_dcCockpit.store(cockpit, std::memory_order_relaxed);
   if (cockpit) g_dcCockpitFrames.fetch_add(1, std::memory_order_relaxed);
+  LARGE_INTEGER fq;
+  QueryPerformanceFrequency(&fq);
+  NoteFramePeriod(static_cast<double>(q - g_dcQpc.load(std::memory_order_relaxed)) / static_cast<double>(fq.QuadPart));
   g_dcQpc.store(q, std::memory_order_release);
   if (psh::CockpitStereo* b = g_ackView.load(std::memory_order_relaxed)) {
     const bool paused = g_userOff.load(std::memory_order_relaxed);
     // Hysteresis: a transient BoostOut gap (stale / dry for a frame or a few) keeps an active ack active for
     // up to g_ackHoldMs, so the layer does not leave dual-camera mode (and move the scale) for it. The key
     // pause and health clear it at once (StereoAckCompose / healthy below).
-    LARGE_INTEGER fq;
-    QueryPerformanceFrequency(&fq);
     const int64_t holdTicks = fq.QuadPart * std::max(0, g_ackHoldMs.load(std::memory_order_relaxed)) / 1000;
     bool held = false, bridged = false;
     const bool boostAck =

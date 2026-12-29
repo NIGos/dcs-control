@@ -546,7 +546,7 @@ std::uint32_t read_foveated_single_layer_scale(
         const auto ini_path = module_directory / L"ofxr_bridge.ini";
         const INT value = static_cast<INT>(GetPrivateProfileIntW(
             L"ofxr", L"foveated_single_layer_scale", 100, ini_path.c_str()));
-        return value < 25 || value > 100 ? 100U : static_cast<std::uint32_t>(value);
+        return value < 25 || value > 200 ? 100U : static_cast<std::uint32_t>(value);
     } catch (...) {
         return 100;
     }

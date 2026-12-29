@@ -699,6 +699,22 @@ bool composed_size_checks() {
             ok = false;
         }
     }
+    // DCS Control (0099): the recommended side scaled, within what the runtime takes.
+    struct Scaled {
+        std::uint32_t recommended;
+        double scale;
+        std::uint32_t most, expected;
+        const char* name;
+    };
+    for (const Scaled& c : {Scaled{2688, 1.0, 16384, 2688, "as recommended"}, Scaled{2688, 1.55, 16384, 4166, "larger"},
+             Scaled{5424, 1.55, 16384, 8192, "at most 8192"}, Scaled{2688, 1.55, 4096, 4096, "at most the runtime's limit"},
+             Scaled{2688, 1.55, 0, 4166, "no limit known"}, Scaled{2688, 0.5, 16384, 1344, "smaller"}}) {
+        const std::uint32_t got = xrfg::foveated_scaled_side(c.recommended, c.scale, c.most);
+        if (got != c.expected) {
+            std::printf("scaled size, %s: %u, expected %u -> FAILED\n", c.name, got, c.expected);
+            ok = false;
+        }
+    }
     // DCS Control (0287): eyes of different sizes share the larger one's, per side; equal eyes keep theirs.
     using Size = xrfg::FoveatedEyeSize;
     struct Eyes {

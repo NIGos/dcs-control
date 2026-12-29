@@ -49,6 +49,15 @@ There is no gaze with stereo profiles (unless the OpenXR eye gaze gives one), wi
 
 The same offset in world space is applied to the eye's focus view.
 
+**How the pupil moves** (`PupilFollow`, `pupil_follow.hpp`). The correction is worth fractions of a degree, so a movement of it that shows costs more than it gives. The gaze it uses is a direction in the world:
+
+- The head turns while the eyes stay on a point: that direction does not change, so the pupil turns back in the head with no lag. The head pose carries it, not the eye tracker.
+- The eyes jump to another point: the direction glides there at 5°/s plus a quarter of the head's turning speed. A panel at 0.6 m then moves by about 0.05°/s against the display while the head is still. It never jumps with the eyes: the picture shows tens of milliseconds after they have landed, outside saccadic suppression.
+- The eyes turn along with the head (a look over the shoulder): the direction is carried by the turn as far as that brings it nearer to the gaze (to 2°), so the pupil keeps its place in the head and does not fall behind to the other side.
+- The median of the last five samples ignores tracker spikes. A blink (0.3 s) keeps the direction; without a gaze for longer the pupil glides back to rest. A recentred space keeps the pupil's place in the head.
+
+Everything counts in seconds, so 30 and 90 fps behave the same. Until 0.8.2 the pupil jumped at each saccade, in a window counted in frames, and otherwise followed at 1°/s: at 45 fps the jump came about 40 ms after the landing, and after a 30° head turn with the eyes on a point it was still about 28° behind two seconds later.
+
 **DCS's custom IPD.** DCS (Visualizer.dll 2.9.30, per-frame view loop) replaces each view's sideways eye position with ±custom_IPD/2 when `VR.custom_IPD_enable` is on, which would discard the pupil's sideways shift: only the vertical and depth parts and the FOV change would reach DCS. When the profile uses Pupil shift or Depth boost (`UsesPerceptionLayer`) and DCS's custom IPD is on, the app writes `Ipd=<custom_IPD>` in `PupilShift.ini` and turns `VR.custom_IPD_enable` off in options.lua (an owned key, restored by Back to stock DCS). The layer then moves both eyes symmetrically along the line between them to that distance (focus views follow their eye) before the pupil shift, whatever the in-flight switch says, so the switch compares the pupil shift alone at the same IPD. Depth boost multiplies that distance (or the headset's own when `Ipd=0`) by its scale. `xrEndFrame` still hands the runtime its own poses back. Without DCS's custom IPD nothing changes (`Ipd=0`).
 
 **`xrEndFrame`.** Projection views that still carry the values the layer handed out get the runtime's original pose and FOV back. The match is by display time and value, within 1e-4. The compositor and every layer below see the frame exactly as if the layer were absent; only the rendered content differs.
@@ -61,6 +70,7 @@ The same offset in world space is applied to the eye's focus view.
 - `EyeRadiusMm` (default 10.5)
 - `VirtualImageM` (default 1.5)
 - `MaxGazeDeg` (default 35)
+- `SmoothMs` (default 250): the time constant the pupil settles with near the end of its glide
 - `SimulateGaze`, `SimulateGazeXDeg`, `SimulateGazeYDeg` (testing). The simulated gaze is also published in the
   `Local\DcsVrPerceptionGaze_v1` block (FIXATION_DEPTH.md), so the engine module's depth sampling can be tried live with
   nobody in the headset.
@@ -84,6 +94,7 @@ only; the pupil shift keeps the gaze sources above.
 - frames and how many were shifted;
 - the gaze range;
 - the maximum shift;
+- `pupil follow:` samples, frames without a gaze, how far the pupil was behind the eyes at most, recentred spaces;
 - how many projection views were given back to the runtime with its own poses (`restored=`);
 - the views' cant, the runtime's eye distance and the eye distance DCS renders with;
 - the runtime's own left-eye position relative to the head.

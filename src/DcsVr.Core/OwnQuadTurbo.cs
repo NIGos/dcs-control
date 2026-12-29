@@ -92,7 +92,7 @@ public static class OwnQuadTurbo
     private static string RuntimeName(VrProfile profile) =>
         profile.RuntimeManifestPath is { } manifest
             ? OpenXrRuntimeNames.Name(manifest) switch { "SteamVR" => "SteamVR/OpenXR", "Pimax" => "Pimax OpenXR", "Virtual Desktop (VDXR)" => "VirtualDesktopXR", "Meta (Oculus)" => "Oculus", { } name => name, null => "" }
-            : profile.Runtime switch { RuntimeKind.SboysSteamVr => "SteamVR/OpenXR", RuntimeKind.VirtualDesktop => profile.MetaLink ? "Oculus" : "VirtualDesktopXR", _ => "Pimax OpenXR" };
+            : profile.Runtime switch { RuntimeKind.SboysSteamVr => profile.OnPicoConnect ? "PicoStreamingXR" : "SteamVR/OpenXR", RuntimeKind.VirtualDesktop => profile.MetaLink ? "Oculus" : "VirtualDesktopXR", _ => "Pimax OpenXR" };
 
     private static string? ReadText(string path)
     {

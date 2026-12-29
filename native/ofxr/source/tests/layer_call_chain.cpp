@@ -242,15 +242,18 @@ void two_layer_press_mode() {
     }
 }
 // DCS Control (0258): XRFG_TEST_TWO_LAYER_REFUSE=1 (with XRFG_TEST_PRIME_BUSY):
-// every 60 application frames one is a prime the GPU is late for.
+// every 60 application frames one is a prime the GPU is late for; with
+// XRFG_TEST_PAIR_BUSY instead, one whose pair is refused as busy.
 bool g_two_layer_refuse = false;
+bool g_two_layer_refuse_pairs = false;
 int g_two_layer_refuse_frames = 0;
 void two_layer_press_refuse() {
     if (!g_two_layer_refuse || ++g_two_layer_refuse_frames % 60 != 0) {
         return;
     }
     if (HANDLE busy = CreateEventW(nullptr, TRUE, FALSE,
-            (L"XRFG_TEST_PRIME_BUSY_" + std::to_wstring(GetCurrentProcessId())).c_str());
+            ((g_two_layer_refuse_pairs ? L"XRFG_TEST_PAIR_BUSY_" : L"XRFG_TEST_PRIME_BUSY_") +
+                std::to_wstring(GetCurrentProcessId())).c_str());
         busy != nullptr) {
         SetEvent(busy);
         CloseHandle(busy);
@@ -1170,7 +1173,21 @@ std::atomic<std::uint32_t> g_composed_acquires{0};
 std::atomic<int> g_composed_acquired{-1};
 std::atomic<int> g_composed_released{-1};
 std::int32_t g_composed_width = 0;
+// XRFG_TEST_COMPOSED_LARGEST=<px>: the runtime recommends views of 16x16 and refuses a composed swapchain wider than this.
+std::uint32_t g_composed_largest = 0;
 std::int32_t g_composed_height = 0;
+// Only with g_composed_largest: without it this runtime names no view size, as before.
+XRAPI_ATTR XrResult XRAPI_CALL fake_enumerate_view_configuration_views(
+    XrInstance, XrSystemId, XrViewConfigurationType, std::uint32_t capacity, std::uint32_t* count, XrViewConfigurationView* views) {
+    *count = 2;
+    for (std::uint32_t view = 0; view < std::min(capacity, 2U); ++view) {
+        views[view].recommendedImageRectWidth = views[view].recommendedImageRectHeight = 16;
+        views[view].maxImageRectWidth = views[view].maxImageRectHeight = 4096;
+        views[view].recommendedSwapchainSampleCount = views[view].maxSwapchainSampleCount = 1;
+    }
+    return XR_SUCCESS;
+}
+
 std::uint32_t g_composed_array = 0;
 std::atomic<XrSwapchain> g_last_released_periphery{XR_NULL_HANDLE};
 std::atomic<std::uint32_t> g_composed_frames{0};
@@ -2435,6 +2452,9 @@ XRAPI_ATTR XrResult XRAPI_CALL fake_create_swapchain(
     if (g_two_layer_mode && g_two_layer_composed && create_info != nullptr &&
         create_info->width != 4 && create_info->width != 8 && create_info->width != 6 && // 0289
         (create_info->usageFlags & XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT) != 0) {
+        if (g_composed_largest != 0 && create_info->width > g_composed_largest) {
+            return XR_ERROR_RUNTIME_FAILURE;
+        }
         D3D12_HEAP_PROPERTIES heap{};
         heap.Type = D3D12_HEAP_TYPE_DEFAULT;
         D3D12_RESOURCE_DESC desc{};
@@ -3115,6 +3135,9 @@ XRAPI_ATTR XrResult XRAPI_CALL fake_get_instance_proc_addr(
     XRFG_FAKE_FUNCTION("xrBeginFrame", fake_begin_frame)
     XRFG_FAKE_FUNCTION("xrEndFrame", fake_end_frame)
     XRFG_FAKE_FUNCTION("xrLocateViews", fake_locate_views)
+    if (g_composed_largest != 0) {
+        XRFG_FAKE_FUNCTION("xrEnumerateViewConfigurationViews", fake_enumerate_view_configuration_views)
+    }
     XRFG_FAKE_FUNCTION("xrCreateSwapchain", fake_create_swapchain)
     XRFG_FAKE_FUNCTION("xrDestroySwapchain", fake_destroy_swapchain)
     XRFG_FAKE_FUNCTION("xrDestroySpace", fake_destroy_space)
@@ -4740,10 +4763,14 @@ int main(int argc, char** argv) {
         g_two_layer_shared = GetEnvironmentVariableA("XRFG_TEST_TWO_LAYER_SHARED", nullptr, 0) != 0; // 0277
         g_two_layer_alpha = g_two_layer_alpha && !g_two_layer_tint;
         g_two_layer_refuse = GetEnvironmentVariableA("XRFG_TEST_TWO_LAYER_REFUSE", nullptr, 0) != 0; // 0258
+        g_two_layer_refuse_pairs = GetEnvironmentVariableA("XRFG_TEST_PAIR_BUSY", nullptr, 0) != 0;
         {
             char refusals[16]{};
             if (GetEnvironmentVariableA("XRFG_TEST_FOVEATED_COMPOSE_REFUSALS", refusals, sizeof(refusals)) != 0) {
                 g_composed_refusals_expected = static_cast<std::uint32_t>(std::max(0, std::atoi(refusals))); // 0101
+            }
+            if (GetEnvironmentVariableA("XRFG_TEST_COMPOSED_LARGEST", refusals, sizeof(refusals)) != 0) {
+                g_composed_largest = static_cast<std::uint32_t>(std::max(0, std::atoi(refusals)));
             }
             if (GetEnvironmentVariableA("XRFG_TEST_SECOND_SLOT_SHORT", refusals, sizeof(refusals)) != 0) { // 0281
                 g_second_slots_short = std::max(0, std::atoi(refusals));

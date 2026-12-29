@@ -27,7 +27,8 @@ window.UI = (() => {
     {id:'live', name:'In flight', tabs:[], apart:true},
     {id:'flight', name:'Last flight', tabs:[]},
     {id:'presets', name:'Presets', tabs:[]},
-    {id:'setup', name:'Setup', tabs:['dcs','addons']},
+    {id:'programs', name:'VR add-ons', tabs:['addons']},
+    {id:'setup', name:'Setup', tabs:['dcs']},
     {id:'help', name:'Help', tabs:[]}
   ];
 
@@ -45,7 +46,7 @@ window.UI = (() => {
       main:['freeVram','freeVramApps','frameGenLowMemory','pauseTobiiDesktop','smallDcsWindow','unloadMenuHangar','lowerMonitor','flightDisplayMode'], adv:['freeVramReopen','freeVramForce'], dev:[]},
 
     quad: {name:'Quad Views', line:'Full detail in the focus area, less in the periphery.', get:'Usually the biggest gain in VR.', cost:'A softer periphery, where thin lines can shimmer.', picture:'Slightly softer', feature:'quadViews', on:'QuadViewsFoveated', vr:true,
-      main:['quadViews','gaze','quadTurbo','foveaSource','quadFocusScale','pimaxPeripheral','pimaxHorizontalFov','pimaxVerticalFov','pimaxVerticalOffset','quadHideFocusEdge','quadSharpening','quadPeripheryContrast'],
+      main:['quadViews','gaze','quadTurbo','foveaSource','quadFocusScale','headsetPicture','headsetPictureScale','pimaxPeripheral','pimaxHorizontalFov','pimaxVerticalFov','pimaxVerticalOffset','quadHideFocusEdge','quadSharpening','quadPeripheryContrast'],
       adv:['quadSaccadeLead','quadSaccadeTail','quadGazeStabilize','quadLostGazeEase','pimaxHorizontalOffset','quadGazeGlideMs','quadEdgeMatch','quadFocusFadeIn','quadKeepHistoryOnSaccade','quadBandMatch','quadBandMatchColor','quadEdgeBlend','quadRoundFocus','quadSharpenTaper',
         'quadHeadFocus','quadHeadYawGain','quadHeadPitchGain','quadHeadYawDeadzone','quadHeadPitchDeadzone'],
       dev:['quadViewsLayerDirectory'], heads:{quadSaccadeLead:'Eye tracking', quadGazeGlideMs:'Focus edge', quadHeadFocus:'Head angle'}},
@@ -94,11 +95,13 @@ window.UI = (() => {
 
     keys: {name:'In-flight keys', line:'Bind & Sound assigns a key. A key you hold lights up here.',
       main:['diagnosticOverlayKey','frameGenModeKey','engineToggleKey','colorModeKey','neuralToggleKey','farDepthToggleKey','depthBoostToggleKey','pupilShiftToggleKey','audioToggleKey'], adv:[], dev:[]},
-    panel: {name:'Headset panel', line:'FPS and active features, shown in the headset.', vr:true,
+    panel: {name:'Headset panel', line:'FPS and active features, shown in the headset. Only when DCS is started with Launch DCS.', vr:true,
       main:['headsetPanel','diagnosticOverlayAtStart','diagnosticVram','headsetPanelPosition'], adv:[], dev:[]},
 
     dcs: {name:'DCS and headset', line:'Paths, launcher and headset software.', main:['dcs','options','keepDcsLauncher'], adv:['runtimeManifestPath'], dev:[]},
-    addons: {name:'VR add-ons', line:'Other programs that add to VR, such as kneeboards.', main:['keepVectorXrHeadRotation'], adv:[], dev:[]}
+    rotation: {name:'Head rotation', line:'Turns your view further than your head, with VectorXR.', get:'Check six without turning all the way round.', cost:'With frame generation, a little blur at edges in fast turns.', picture:'Same', needs:'VectorXR, with Pivot set up for DCS.', feature:'keepVectorXrHeadRotation', vr:true,
+      main:['keepVectorXrHeadRotation'], adv:[], dev:[]},
+    addons: {name:'VR add-ons', line:'Other programs that add to VR, such as kneeboards.', main:[], adv:[], dev:[]}
   };
   const ENGINE = ['engineOptimizations'];
 
@@ -146,7 +149,7 @@ window.UI = (() => {
 
     /* ---- CPU Boost ---- */
     cpuBoost: {name:'CPU Boost', lead:'Raises the priority of DCS and moves other programs to other cores.', needs:[], words:'stutter faster background slow cores'},
-    boostDcsPriority: {name:'DCS priority', choices:[['Normal','Normal','As Windows runs it.'],['AboveNormal','Above normal','DCS goes first.','Recommended'],['High','High','Can leave too little CPU time for sound, input and headset services.']]},
+    boostDcsPriority: {name:'DCS priority', choices:[['Normal','Normal','As Windows runs it.'],['AboveNormal','Above normal','DCS goes first. Stays normal on a CPU without Hyper-Threading.','Recommended'],['High','High','Can leave too little CPU time for sound, input and headset services.']]},
     boostMoveVrRuntime: {name:'Move Pimax services', was:'Move Pimax services to other cores', lead:'Keeps them off the main DCS cores.'},
     boostMoveBackgroundApps: {name:'Move background apps', lead:'Runs the listed programs on slower cores at lower priority.', more:'Razer programs and SimHaptic also leave the main DCS cores, at their own priority, where the processor has enough other cores.', needs:['cpuBoost']},
     boostBackgroundApps: {name:'Background apps', lead:'Process names from Task Manager, one per line, without .exe.', more:'Wildcards * and ? work.'},
@@ -157,7 +160,7 @@ window.UI = (() => {
     freeVramApps: {name:'Programs to close', lead:'Process names from Task Manager, one per line, without .exe.', more:'Wildcards * and ? work. Leave out voice chat and recording tools you use in flight.'},
     freeVramReopen: {name:'Reopen after DCS exits', needs:['freeVram']},
     freeVramForce: {name:'Force close', was:'Force close unresponsive programs', lead:'Ends programs that do not close within 5 seconds.', cost:'Unsaved work in them is lost.', needs:['freeVram']},
-    frameGenLowMemory: {name:'Low-memory frame generation', lead:'Less video memory for a little more GPU time.', more:'Frame generation holds fewer copies of the picture and copies each one once more before you see it. On an RTX 5090 at 5424 × 5356 pixels per eye and 90 Hz, that is about 2 GB less for about 3% of the GPU’s time. A lower resolution saves and costs less; a slower card pays more GPU time. Turn it on when video memory is full and DCS stutters. With memory to spare, leave it off.', cost:'Same picture. Applies at the next DCS start.', words:'vram gpu fg full stutter save'},
+    frameGenLowMemory: {name:'Low-memory frame generation', lead:'Less video memory for a little more GPU time.', more:'Frame generation holds fewer copies of the picture and copies each one once more before you see it. On an RTX 5090 at 5424 × 5356 pixels per eye and 90 Hz, that is about 4 GB less for about 3% of the GPU’s time. A lower resolution saves and costs less; a slower card pays more GPU time. If you have video memory to spare and the graphics card is at its limit, turning it off can give you a frame or two.', cost:'Same picture. Applies at the next DCS start.', words:'vram gpu fg full stutter save'},
     pauseTobiiDesktop: {name:'Pause the desktop Tobii', was:'Pause the desktop Tobii eye tracker', lead:'Keeps an Eye Tracker 5 or 4C from disturbing the eye tracking of the headset.', cost:'Windows asks at launch.', words:'eye tracker 5 4c'},
     unloadMenuHangar: {name:'Unload the menu hangar', lead:'Removes the VR menu hangar while you fly.', more:'It loads again when the mission ends. No DCS file is changed.', cost:'Same picture in flight.', words:'vr hangar remove menu scene vram fps memory'},
     smallDcsWindow: {name:'Smaller mirror window', was:'Smaller VR mirror window', lead:'The DCS window on the monitor runs at 1280×720.', cost:'Same picture in the headset.', words:'mirror faster vram fps'},
@@ -171,6 +174,8 @@ window.UI = (() => {
     quadTurbo: {name:'Turbo mode', lead:'DCS starts the next frame early.', cost:'The picture lags more in head turns.', words:'fps faster cpu'},
     foveaSource: {name:'Focus area settings', was:'Focus area source', more:'Pimax Play is read at launch. In Set here, 30 means 30% of the view.', choices:[['PimaxPlay','From Pimax Play','Uses the size and position set there.','Recommended'],['Profile','Set here','Uses the values below.']]},
     quadFocusScale: {name:'Focus resolution', was:'Center resolution', lead:'Above 100% adds detail and GPU load.', words:'blurry sharp unsharp supersampling'},
+    headsetPicture: {name:'Picture for the headset', lead:'The size of the finished picture, after DCS has drawn the focus area.', more:'Frame generation works at this size. DCS does the same work with every choice. A smaller picture saves video memory and some GPU time, and loses a little sharpness.', choices:[['Recommended','Recommended','Full detail where the memory allows it. With normal frame generation it can stay at 100% to save memory and GPU time.','Default'],['FocusArea','Same as focus','Keeps all the detail DCS draws.'],['Custom','Custom','Uses the size you set below.']], words:'vram video memory size resolution output frame generation blurry virtual desktop'},
+    headsetPictureScale: {name:'Picture size', lead:'100% is the size your headset asks for.', more:'Above 100% it goes no further than Focus resolution.', words:'vram video memory resolution output'},
     pimaxPeripheral: {name:'Periphery resolution', was:'Peripheral resolution', lead:'Lower values reduce GPU load.', more:'Bundled Quad Views needs at least 16%.', words:'blurry edge shimmer fps faster'},
     pimaxHorizontalFov: {name:'Focus width', was:'Horizontal FOV', lead:'Share of the view’s width.'},
     pimaxVerticalFov: {name:'Focus height', was:'Vertical FOV', lead:'Share of the view’s height.'},
@@ -372,7 +377,7 @@ window.UI = (() => {
     options: {name:'DCS settings file', lead:'options.lua in Saved Games\\DCS\\Config.', words:'path folder'},
     keepDcsLauncher: {name:'Show the DCS launcher', lead:'You start DCS there with Play.', needs:[]},
     runtimeManifestPath: {name:'OpenXR runtime file', lead:'Empty: the runtime of the headset you chose.', words:'openxr json'},
-    keepVectorXrHeadRotation: {name:'Keep VectorXR head rotation', lead:'VectorXR’s Pivot keeps turning your view further than your head.', more:'Turn off the other modules of VectorXR for DCS: DCS Control does their work. Its Quadviews can stay on when Quad Views is off here.'}
+    keepVectorXrHeadRotation: {name:'Keep VectorXR head rotation', lead:'VectorXR’s Pivot keeps turning your view further than your head.', more:'Turn off the other modules of VectorXR for DCS: DCS Control does their work. Its Quadviews can stay on when Quad Views is off here.', words:'pivot neck check six look behind turn head vector xr'}
   };
 
   /* What else can be done, for the search and the Help page. at: the place that holds it; run: its handler in the page's scripts. */
@@ -424,7 +429,7 @@ window.UI = (() => {
   };
 
   /* The groups a tab shows, its own first. */
-  const tabGroups = tab => ({quad:['quad','stability'], framegen:['framegen','fgimage','limit']}[tab] ?? [tab]);
+  const tabGroups = tab => ({quad:['quad','stability'], framegen:['framegen','fgimage','limit'], addons:['addons','rotation']}[tab] ?? [tab]);
 
   const groupOf = {};
   for (const [id, g] of Object.entries(groups)) { g.id = id; for (const level of ['main','adv','dev']) g[level].forEach((path, i) => groupOf[path] = {group:id, level, order:i}); }

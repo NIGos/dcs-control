@@ -83,6 +83,12 @@ endif()
 if(DEFINED WAIT_TIMEOUTS)
     set(ENV{XRFG_TEST_COMPOSED_WAIT_TIMEOUTS} "${WAIT_TIMEOUTS}")
 endif()
+# LARGEST=<px>, the runtime recommends 16x16 and refuses a composed swapchain
+# wider than this (XRFG_TEST_COMPOSED_LARGEST): the larger one asked for by
+# foveated_single_layer_scale is refused once, the recommended size is made.
+if(DEFINED LARGEST)
+    set(ENV{XRFG_TEST_COMPOSED_LARGEST} "${LARGEST}")
+endif()
 # DCS Control (0286): LATE_IMAGES=<n>, n composed images are each given one wait
 # late (XRFG_TEST_COMPOSED_LATE_IMAGES).
 if(DEFINED LATE_IMAGES)
@@ -124,6 +130,13 @@ if(DEFINED REFUSE_US)
     set(ENV{XRFG_TEST_TWO_LAYER_REFUSE} "1")
     set(ENV{XRFG_TEST_PRIME_BUSY} "${REFUSE_US}")
     set(ENV{XRFG_TEST_BUSY_COLD} "1")
+endif()
+# REFUSE_PAIRS=1: every 60th application frame's pair is refused as busy. The
+# frame is still composed, as a prime (generation_prepare result=23), and never
+# passes through as the application's own two layers (result=19).
+if(DEFINED REFUSE_PAIRS)
+    set(ENV{XRFG_TEST_TWO_LAYER_REFUSE} "1")
+    set(ENV{XRFG_TEST_PAIR_BUSY} "1")
 endif()
 # DCS Control (0264): SOURCE=prime|pair (with REFUSE_US): the late work is the
 # last read of the history slot each swapchain's prime reads from, or the
@@ -179,6 +192,16 @@ if(NOT flight_log_count EQUAL 1)
     message(FATAL_ERROR "Expected one OFXR flight log, found ${flight_log_count}")
 endif()
 list(GET flight_logs 0 flight_log)
+if(DEFINED REFUSE_PAIRS)
+    file(STRINGS "${flight_log}" refused_primed REGEX " op=generation_prepare result=23 ")
+    file(STRINGS "${flight_log}" refused_passed REGEX " op=generation_prepare result=19 ")
+    list(LENGTH refused_primed refused_primed_count)
+    list(LENGTH refused_passed refused_passed_count)
+    if(refused_primed_count LESS 3 OR NOT refused_passed_count EQUAL 0)
+        message(FATAL_ERROR "refused pairs: ${refused_primed_count} composed as primes, ${refused_passed_count} "
+            "passed through as two layers (3 or more, 0 expected)")
+    endif()
+endif()
 file(STRINGS "${flight_log}" mode_lines REGEX " op=foveated_mode result=")
 set(active 0)
 set(not_applied 0)
@@ -308,6 +331,12 @@ elseif(DEFINED LATE_IMAGES)
     set(single_refused 0)
 elseif(single_waiting GREATER 0)
     message(FATAL_ERROR "foveated single layer: a late wait without WAIT_TIMEOUTS: ${mode_lines}")
+endif()
+if(DEFINED LARGEST)
+    if(NOT single_refused EQUAL 1)
+        message(FATAL_ERROR "foveated single layer: ${single_refused} refusals of the larger picture (1 expected): ${mode_lines}")
+    endif()
+    set(single_refused 0)
 endif()
 if(DEFINED COMPOSED)
     if(NOT single_made EQUAL 1 OR single_on LESS 1 OR NOT single_refused EQUAL 0)

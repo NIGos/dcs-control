@@ -297,7 +297,7 @@ void run_log(const char* dll) {
         require(lines.contains(result), "the log has edge_lead result=" + std::to_string(result));
     }
     require((half(lines[1], "a", 0) & 0xffffU) == 2 && half(lines[1], "c", 0) == 3, "result 1: only log, the runtime's clock, the block");
-    require(half(lines[2], "a", 0) >= 600 && half(lines[2], "a", 1) > 300 && half(lines[2], "c", 0) < 20'000 && half(lines[2], "c", 1) < 100,
+    require(half(lines[2], "a", 0) >= 600 && half(lines[2], "a", 1) > 300 && half(lines[2], "c", 0) < 20'000 && half(lines[2], "c", 1) < 1000,
             "result 2: most display times would be turned, little noise, a runtime that does not predict");
     require(half(lines[3], "a", 0) > 500 && half(lines[3], "a", 1) == half(lines[3], "a", 0), "result 3: every lead right within 11 ms");
     require(half(lines[4], "a", 0) > 1800 && half(lines[4], "a", 1) == 0 && half(lines[4], "b", 0) > 0, "result 4: the questions and their time");

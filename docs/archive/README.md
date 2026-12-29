@@ -3,6 +3,7 @@
 Historical records, kept as they were written. They no longer describe the app; for the current state start at the
 [documentation index](../README.md). Files here are not shipped in the release package.
 
+- [RELEASE_NOTES_0.2-0.6.md](RELEASE_NOTES_0.2-0.6.md): the release notes of 0.2.1 to 0.6.6 (October and November 2026).
 - [PLAN_DCS_VR.md](PLAN_DCS_VR.md): the feasibility and development plan of October 2026 for the 0.2-0.4 previews;
   superseded by everything built since (was `docs/history/`).
 - [APPROACHES.md](APPROACHES.md): the 2 October 2026 comparison of ways to combine DLSS, Quad Views and frame

@@ -265,6 +265,9 @@ static class HardwareTests
         test("Workstation cards (RTX 4000 Ada, RTX 5000 Ada) are not read as GeForce RTX 40 or RTX 50", () =>
         {
             Require(WithAdapters([new("NVIDIA RTX 5000 Ada Generation", "NVIDIA", "32.0")], () => !GpuInfo.OnlyRtx50 && !GpuInfo.OnlyRtx20To40 && GpuInfo.HasNvidiaRtx && GpuInfo.RuntimeNote(false) is null && GpuInfo.PatchedRuntimeNote(true) is null), "RTX 5000 Ada");
+            string? Hint(params GpuAdapter[] cards) => WithAdapters(cards, () => GpuInfo.RuntimeSearchHint);
+            Require(Hint(new GpuAdapter("NVIDIA GeForce RTX 5080", "NVIDIA", "32.0"))!.Contains("NVIDIA's original") && Hint(new GpuAdapter("NVIDIA GeForce RTX 2080 Ti", "NVIDIA", "32.0"))!.Contains("unofficial"), "The DLSS 5 file's search hint is for the card in the PC");
+            Require(Hint(new GpuAdapter("NVIDIA RTX 5000 Ada Generation", "NVIDIA", "32.0")) is { } any && !any.Contains("unofficial") && !any.Contains("original") && Hint(new GpuAdapter("AMD Radeon RX 7900 XTX", "AMD", "32.0")) is null && Hint() is null, "Unknown RTX card, no RTX card");
             Require(WithAdapters([new("NVIDIA RTX 4000 Ada Generation", "NVIDIA", "32.0")], () => !GpuInfo.OnlyRtx20To40 && !GpuInfo.OnlyRtx50 && GpuInfo.RuntimeNote(false) is null), "RTX 4000 Ada");
             Require(WithAdapters([new("NVIDIA RTX 2000 Ada Generation", "NVIDIA", "32.0")], () => !GpuInfo.OnlyRtx20To40), "RTX 2000 Ada");
             foreach (var name in new[] { "NVIDIA GeForce RTX 5050", "NVIDIA GeForce RTX 5090", "NVIDIA GeForce RTX 5070 Ti Laptop GPU" })

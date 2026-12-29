@@ -14,7 +14,8 @@
 //  - Lock (view 0's world G-buffer execution, render thread): the NGModel SceneRenderable item origins (sbPositions)
 //    nearest DCS's eye midpoint, per model instance ([item+0x18]); models whose path names "cockpit" or "helmet"
 //    are not candidates. The instance with the nearest origin within kOwnLockDist, at least kOwnLockMargin nearer
-//    than any other instance, the same for kOwnLockFrames consecutive frames, is locked (logged with its path).
+//    than any other instance, the same for kOwnLockFrames consecutive frames, is locked (logged with its path;
+//    a refusal is logged too).
 //    It stays locked until it has been absent from view 0's world vector for kOwnLostFrames frames (a long time
 //    without it in view) or the payload stops: a fixed selection, never toggled per frame. A mission or slot event
 //    (main.cpp's OnMissionEvent: simulation stop, mission load, local player slot change) unlocks it at once (0.5.9
@@ -39,8 +40,8 @@ std::atomic<int> g_cfgOwnship{0};
 void SetOwnship(int mode) { g_cfgOwnship = mode; }  // main.cpp each second; the render thread unlocks at a frame end
 constexpr double kOwnLockDist = 6.0;     // m from DCS's eye midpoint to the instance's nearest item origin
 constexpr double kOwnLockMargin = 1.5;   // m nearer than any other instance
-constexpr int kOwnLockFrames = 60;
-constexpr int kOwnLostFrames = 900;
+constexpr int kOwnLockFrames = 60;   // (WaitFrames)
+constexpr int kOwnLostFrames = 900;  // (WaitFrames)
 constexpr int kOwnRecheckFrames = 10;   // after a gap / jump scene cut: absent this many lock steps in a row: unlocked
 constexpr int kOwnRecheckWindow = 300;  // lock steps after the cut that apply it (until the instance is seen)
 constexpr int kOwnAsideHold = 90;
@@ -209,7 +210,7 @@ bool g_ownNearCutLogged = false;
 size_t g_ownNearScanFrom = 0;  // where a cut scan goes on (render thread)
 // Rigid-follow matching (ownattach::RigidTracker): fed from view 0's world vector at each lock step; at most
 // kRigidRootObs airframe items and kRigidOtherObs items of other models within its radius limit per frame.
-constexpr int kRigidRootObs = 64, kRigidOtherObs = 256;
+constexpr int kRigidRootObs = 64, kRigidOtherObs = 512;
 ownattach::RigidTracker g_rigid;
 int g_rigidLogLines = 0;
 const void* g_rigidPrev[ownattach::RigidTracker::kKeys] = {};
@@ -436,7 +437,10 @@ void OwnNearCount(uint8_t** b, uint8_t** e, const void* srVt) {
   double dt = lastQpc.QuadPart && freq.QuadPart ? double(nowQpc.QuadPart - lastQpc.QuadPart) / double(freq.QuadPart) : 0;
   lastQpc = nowQpc;
   if (!(dt > 0.002 && dt < 0.25)) dt = 0;  // a pause, a load or no previous frame: the per-frame rule alone
-  g_rigid.Frame(g_frame, rootObs, nRoot, otherObs, nOther, dt);
+  static double lastOrigin[3] = {};
+  const bool originMoved = !std::equal(lastOrigin, lastOrigin + 3, g_dcsOrigin);
+  std::copy(g_dcsOrigin, g_dcsOrigin + 3, lastOrigin);
+  g_rigid.Frame(g_frame, rootObs, nRoot, otherObs, nOther, dt, originMoved);
   const void* joined[ownattach::RigidTracker::kKeys];
   const int nj = g_rigid.Joined(joined, ownattach::RigidTracker::kKeys);
   ownattach::PublishRigid(g_own.key, joined, nj);
@@ -543,7 +547,22 @@ bool OwnCandidate(const void* key) {
     g_own.cand = key;
     g_own.candN = 0;
   }
-  return key && ++g_own.candN >= kOwnLockFrames;
+  return key && ++g_own.candN >= WaitFrames(kOwnLockFrames);
+}
+// A model near enough to be the airframe, refused because another one is nearly as near: logged about every 10 s.
+constexpr int kOwnRefusedLogGap = 450, kOwnRefusedLogMax = 40;
+uint64_t g_ownRefusedAt = 0;  // g_frame of the last line
+int g_ownRefusedLogs = 0;
+void LogOwnRefused(const OwnNear& best, const OwnNear& second) {
+  const bool wait = g_ownRefusedLogs && g_frame - g_ownRefusedAt < static_cast<uint64_t>(WaitFrames(kOwnRefusedLogGap));
+  if (wait || g_ownRefusedLogs >= kOwnRefusedLogMax) return;
+  ++g_ownRefusedLogs;
+  g_ownRefusedAt = g_frame;
+  char a[96] = "?", b[96] = "?";
+  ModelPathRaw(best.mat, a, sizeof(a));
+  ModelPathRaw(second.mat, b, sizeof(b));
+  Log("cockpit ipd: ownship: lock refused: %s at %.2f m from the eyes, %s at %.2f m (it must be %.1f m farther)", a,
+      best.d, b, second.d, kOwnLockMargin);
 }
 // Lock step (view 0's world G-buffer vector, once per frame). Pure in its inputs except the globals it updates.
 void OwnLockStepRaw(void** vec) {
@@ -577,7 +596,7 @@ void OwnLockStepRaw(void** vec) {
           g_ownRecheck = 0;
       }
     }
-    const int limit = recheck ? kOwnRecheckFrames : kOwnLostFrames;
+    const int limit = recheck ? kOwnRecheckFrames : WaitFrames(kOwnLostFrames);
     if (g_own.absent >= limit) {
       Log("cockpit ipd: ownship: instance %p (%s) absent for %d frames%s; unlocked", g_own.key, g_own.path, limit,
           recheck ? " after a scene cut" : "");
@@ -598,7 +617,8 @@ void OwnLockStepRaw(void** vec) {
     g_ownRecheck = 0;
   } else {
     OwnFindNear(b, e, srVt, mid, best, second);
-    const bool ok = best.key && best.d <= kOwnLockDist && second.d >= best.d + kOwnLockMargin;
+    const bool inReach = best.key && best.d <= kOwnLockDist, ok = inReach && second.d >= best.d + kOwnLockMargin;
+    if (inReach && !ok) LogOwnRefused(best, second);
     if (!OwnCandidate(ok ? best.key : nullptr)) return;
   }
   RigidReset();  // a new airframe: its stores are learned again

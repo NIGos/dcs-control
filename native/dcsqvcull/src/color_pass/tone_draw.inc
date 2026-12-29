@@ -301,5 +301,5 @@ inline void ToneDrawPost(ID3D11DeviceContext* c, int v, int act) {
       o->q[r.qCur].issued = true;
     }
   }
-  if (o && v == 3 && r.rbPending < 0 && g_rbWant.load(std::memory_order_relaxed)) ReadbackStep(c, o);
+  if (o && v > 0 && r.rbPending < 0 && g_rbWant.load(std::memory_order_relaxed)) ReadbackStep(c, o);
 }

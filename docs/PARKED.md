@@ -1,17 +1,24 @@
 # Parked work
 
-Work that exists only outside the integration branch: local branches with commits that `feat/view-angles` does not hold,
-the tooling that lives on them, and features that were planned but never built. State: `feat/view-angles` e64b0773,
-2026-12-24; the unmerged table was regenerated from git against it that day. The merged table below is the record of
-the archived `r12/integ`.
+Work that exists only outside the integration branch: local branches with commits that `integ/refactor-1225` does not hold,
+the tooling that lives on them, and features that were planned but never built. State: `integ/refactor-1225` b5230e3a (0.8.3 and
+the notice published after it), 2026-12-27; the unmerged table was regenerated from git against it that day. The merged tables
+below are the record of the earlier rounds.
 
-How it was checked: `git rev-list feat/view-angles..<branch>` plus `git cherry feat/view-angles <branch>` (a
-patch-equivalent or rebased copy counts as merged), then a search of the tree and log for each lever's keys. `main`
-and the tags up to `v0.8.1-preview` (f99a905f) are ancestors of `feat/view-angles`: nothing shipped is missing from it.
+How it was checked: `git rev-list integ/refactor-1225..<branch>` plus `git cherry integ/refactor-1225 <branch>` (a
+patch-equivalent or rebased copy counts as merged). `main` and the tags up to `v0.8.3-preview` (d2526f19) are ancestors of
+`integ/refactor-1225`: nothing shipped is missing from it.
 
 The verdicts behind each row are in [MEASUREMENTS.md](MEASUREMENTS.md) (what is still owed: its
 [Retest queue](MEASUREMENTS.md#retest-queue)); the keys in [LEVERS.md](LEVERS.md). Paths under `artifacts/` are in the
 developer's local evidence folder, which git ignores.
+
+## Merged into integ/refactor-1225
+
+`integ/refactor-1225` starts at `feat/view-angles` and became 0.8.2 (d84236b2) and 0.8.3 (d2526f19). It holds the code clean-up of 2026-12-25 (rejected
+experiments out of the engine, the engine tests in parts, the three patched layers as plain sources), Fast head-turn
+compensation ([EDGE_LEAD](EDGE_LEAD.md)) and the fixes of the review rounds. Its topic branches (`cons/*`, `fix/*`,
+`feat/clear-edges*`) are all merged by commits that name them: `git log --merges f99a905f..d84236b2`.
 
 ## Merged into feat/view-angles
 
@@ -88,35 +95,20 @@ there.
 
 ## Branches with unmerged work
 
-"Unique" counts the commits `git cherry` reports as not in `feat/view-angles`.
+"Unique" counts the commits `git cherry` reports as not in `integ/refactor-1225`.
 
 | Branch | Head | Unique | What | Last verdict | What it needs | Recommendation |
 |---|---|---|---|---|---|---|
-| `research/night-1223` | c8c97595 | 6 | The rig line of the 12-23 night: the 12-22 branches merged and flown as a package of their own (6d4494b5 flies `fgfence2`). Off by default | by lead: [round](MEASUREMENTS.md#research-round-2026-12-22) | [fgfence2](MEASUREMENTS.md#q-new-r1223-fgfence2) | Keep until `fgfence2` has flown; merge a lead only with its GO |
-| `research/r1222-B` | 5811ecc7 | 1 | Worker placement: a thread's ideal processor put back between modes. Off by default | [NO-GO](MEASUREMENTS.md#r1222-b1) 12-23 | Nothing | Archive tag, then delete |
-| `research/r1222-C` | 41f05a37 | 2 | Merged shadow cascades: card bench and flight counters. Off by default | C2 [NO-GO](MEASUREMENTS.md#r1222-c2), C1 [OPEN](MEASUREMENTS.md#r1222-c1) | [Q85](MEASUREMENTS.md#q85) | Keep for C1 |
-| `research/r1222-D` | 0e3c5f6e | 1 | Simplified index lists for models: counter and shadow lever. Off by default | [NO-GO](MEASUREMENTS.md#r1222-d1) 12-23, all cases | Nothing | Archive tag, then delete |
-| `research/r1222-E` | f7b42256 | 2 | Video memory census on 2.9.34; which top mips the picture needs. Off by default | E4 dropped, E1 / E2 / E7 [OPEN](MEASUREMENTS.md#r1222-e1) | [memcount](MEASUREMENTS.md#q-new-r1223-memcount) | Merge a lead only with its GO |
-| `research/r1222-F` | b4eca572 | 4 | Far world once for both eyes: counter, capture, offline prototype. Off by default | [NO-GO](MEASUREMENTS.md#r1222-f1) 12-23, F1b too | Nothing | Archive tag, then delete, once `research/r1223-F1` is settled |
 | `codex/building-packets` | 8092cb41 | 1 | Codex's experiment in its own worktree (outside this repository folder), branched from 93e9b705 | In work | Its owner decides | **Not to touch** (see "In work elsewhere") |
 | `research/fable-2026-12-13` | c98d5dec | 1 | Another agent's research of 2026-12-12 / 13 (shadow order / retry, building, terrain and tree probes, water / SSAO, passive budgets; docs/DCS_*_2026-12-1*.md, scripts, patches against 686262a7) and the 2026-12-11 code review | No GO in any item | Nothing to merge | Keep as research; read there |
-| `dev/empty-skip-measure` | e734932d | 193 | Research line: measures what leaving out the proven empty terrain items saves (`[RtMeasure]`); on top of `integ/research-2026-12-20` | Measure only | Its record is kept | Keep as the record of the renderer / census work; tag before any deletion |
-| `dev/terrain-d3d12` | 7a8e906d | 176 | Research line: own terrain renderer through D3D12 (Q64), on top of `integ/research-2026-12-20` | Parked 12-21 (net 1.49 / 1.39 ms, needed 1.5) | Reopen only with merged calls (`artifacts/research-2026-12-22/C`, C1), after a card bench. After the skip DCS still makes 3,370 G-buffer items (3.26 ms) and 1,555 cascade items (1.36 ms). | Keep as the record; tag before any deletion |
-| `dev/tree-cull-res5` | 64373644 | 201 | Research line: tree cull, fifth research round, on top of `integ/research-2026-12-20` | Research | The lever itself is `dev/tree-cull-078` | Keep as the record; tag before any deletion |
-| `integ/research-2026-12-20` | 5d44ffd7 | 254 | Research line of 12-20 (own renderer, censuses, tree cull, empty items, Q72 `PayloadLean=2`) | Research | Its finished parts are ported one by one | Keep as the record; tag before any deletion |
-| `research/dlss-cost` | 2b3424af | 2 | Research 12-21: why DLSS went from 0.8 to 2.3-2.7 ms per focus view (DLSS 5 on, its own cost, not a regression); the Cheeky interop study found no exact win of 0.2 ms or more | Closed 12-21: explained | Nothing | Keep as the record; tag before any deletion |
-| `dev/focus-corners` | 448ce400 | 1 | `[D3D] FocusCorners`: DCS does not shade the corners that Quad Views cuts from a round focus view | Built, WARP/CPU tests pass, unflown. About 0.1-0.25 ms GPU estimated with a round focus shape, nothing with the rounded rectangle; near-exact (SSAO, reflections, bloom and DLSS reach past the margin); steps aside under Far depth, frame generation's cockpit exports, the colour mode's focus meter and DLSS 5 | One flight with a round focus shape, a GPU limit and those features off | keep parked |
-| `dev/ofxr-stutters` | 04e184ab | 1 | The app writes `cold_busy_wait_us=10000` with frame generation | Superseded by `feat/levers-080`, which writes it together with `prime_busy_wait_us` ([GO](MEASUREMENTS.md#ofxr-0256-cold-wait)) | nothing | archive |
-| `research/r1223-F1` | d811ab58 | 14 | Far share and cascade merge counters take the depth from the view's terrain draws. Diagnostics, off by default | F1 [NO-GO](MEASUREMENTS.md#r1222-f1), F1b [NO-GO](MEASUREMENTS.md#r1223-f1b) | Nothing | Its counters are in `research/r1223-n`; archive with it |
-| `research/r1223-m` | 6594ab1a | 7 | `HookLean` and `ComputeCullFocus`. Off by default | OPEN: [hooks](MEASUREMENTS.md#r1222-h1), [focus](MEASUREMENTS.md#r1222-i5) | [hooks](MEASUREMENTS.md#q-new-r1223-hooks), [focus](MEASUREMENTS.md#q-new-r1223-focus) | Merge a lead only with its GO |
-| `research/r1223-n` | 3e653ab5 | 14 | Memory: tile and picture counters, OFXR 0277 / 0278, Quad Views 0046. Holds `research/night-1223`, `r1222-H`, `r1223-F1` and `r1223-m`; the package of eleven of the twelve [prepared flights](MEASUREMENTS.md#q-new-r1223-fgfence2). Off by default | K4 [GO](MEASUREMENTS.md#r1222-k4) on the bench, the rest OPEN | [memcount](MEASUREMENTS.md#q-new-r1223-memcount), [j7k4](MEASUREMENTS.md#q-new-r1223-j7k4), [j3](MEASUREMENTS.md#q-new-r1223-j3) | Merge a lead only with its GO; K4 can go in by itself |
-| `feat/manual-in-app` | 9248824b | 1 | The user manual opens inside the app, at the section of the page it is asked from | Built, not merged | nothing | Merge with the 0.8.1 round's review (`fix/rev-app-ui`) |
-| `feat/sharp-mirror` | 0ea07ca4 | 5 | Sharp window for recordings, under Flight helpers (Quad Views 0050, `dcsvr_sharp_window`) | Built, not merged | the pilot's look at a recording | Merge after it |
-| `fix/empty-items-turn` | 88de9c4c | 4 | `EmptyItemSkipFlight` rests in a lasting turn; takes the arc (e408b92a) out | The arc is NO-GO; the rest is not flown | [turn rest](MEASUREMENTS.md#q-new-turn-rest) | Merge with its GO; before a release without it, take e408b92a out |
-| `fix/periphery-stability-fade` | 3ad89449 | 3 | Periphery stability: the far fade can be held at a lower frame rate (Quad Views 0049, `dcsvr_temporal_fade_hz`) | Built, not merged | the pilot's look | Merge after it |
-| `fix/rev-app-ui` | 950e3228 | 1 | Review of the app's interface before the release; holds `feat/manual-in-app` | In work | nothing | Merge with the review |
-| `integ/0.8` | 67b47c14 | 1 | One README sentence (the engine module changes DCS's functions in memory), now in the [user guide](USER_GUIDE.md) | Superseded | nothing | archive |
-| `trial/look-1224` | e610a8f2 | 8 | `feat/sharp-mirror` and `fix/periphery-stability-fade` merged for a trial | Trial only | as those two | archive when they are merged |
+| `feat/far-depth-direct-read` | 95785e4a | 2 | Far depth reads DCS's own HDR picture instead of a second copy. Off by default | Built, not flown | A flight with the gain and the picture compared | Keep; not in a release before the flight |
+| `feat/one-walk` | 3fec34bb | 7 | `[D3D] TerrainOneWalk`: a terrain item's parameters from a flat list. Off by default | Built and reviewed, not flown; a small gain estimated | The flight its documents describe | Keep; not in a release before the flight |
+| `feat/pixel-count` | 54d565ba | 6 | How many pixels DCS renders, beside the Quad Views settings | Built, not merged | The pilot's look | Merge in the next version |
+| `feat/preset-update` | 57341bc2 | 3 | Presets: Update puts the current settings into a preset you have (GitHub #89) | Built and reviewed, not merged | The pilot's look | Merge in the next version |
+| `fix/crew-menu-ghost` | bbab185c | 3 | Tests and a log line for crew menus beside the IHADSS under frame generation | Built, not merged | A flight log from a user who sees the ghost | Merge its tests in the next version |
+| `fix/foveated-busy-one-layer` | d46b383e | 1 | A frame refused as busy is composed into one layer too, instead of going out as two (GitHub #100) | Compiled only | Build and its four new tests; then a look with Foveated frame generation | Merge in the next version |
+| `fix/hunt-native` | bf2ae422 | 1 | FidelityFX frame generation: the hidden Motion resolution no longer applies | Not merged | A look at whether the value can still reach the layer | Merge or drop in the next version |
+| `fix/late-frame` | f18b8eaa | 1 | The two-layer colour test names the captures, slot and queue waits of a wrong image and keeps its folder | Diagnostic for a rare test failure | nothing | Merge in the next version |
 
 ## Archive tags (closed work)
 
@@ -192,6 +184,35 @@ annotated tag `archive/2026-12-21/<branch with - for />` at its tip before `git 
   afternoon); `feat/video-ui` (merged; its worktree serves the presentation film work); `r12/cand-r12p` (`tools/live`
   points at its worktree `r12-integ`); `codex/building-packets`, `hermes/workspace`, `research/fable-2026-12-13`.
 
+### Cleanup 2026-12-27
+
+After 0.8.2, with the pilot's OK: 74 merged worktrees and their branches removed with `scripts/prune-worktrees.ps1 -Integ
+integ/refactor-1225 -Apply`; heads before it: `artifacts/worktree-reports/branches-before-2026-12-27.txt`. In the flight runs'
+`state-backup` folders each file that an earlier run holds byte for byte is kept once; what went and where the copy is:
+`artifacts/motion-study/fg-diag/state-backup-dedup-2026-12-27.tsv`.
+
+Branches, the same day: every unmerged branch was read against `integ/refactor-1225`. 23 that nothing waits for are now
+tags `archive/2026-12-27/<branch with - for />`, and their worktrees are gone. One open idea was in none of the
+tables, the held frame start; it is now under [Planned, not built](#planned-not-built). The rest:
+
+- Already in the integration branch: K4, J3, J7, `HookLean`, `ComputeCullFocus` and `TerrainTilesWatch`, which came from
+  `research/night-1223`, `research/r1222-B`, `-C`, `-F`, `research/r1223-F1` and `-m`, all inside `research/r1223-n`. Only
+  on that tag: the merged-cascade bench and counters ([C1](MEASUREMENTS.md#r1222-c1)), the far-world prototype
+  ([F1](MEASUREMENTS.md#r1222-f1), NO-GO) and the tile bench.
+- NO-GO or closed: `research/r1222-D` (model LODs), `research/dlss-cost`, `dev/ofxr-stutters` (superseded).
+- Records of the 12-20 research line: `integ/research-2026-12-20`, which holds `dev/empty-skip-measure`,
+  `dev/terrain-d3d12` and `dev/tree-cull-res5`. Its finished parts were ported long ago.
+- `research/r1222-E`: the video memory census, never flown.
+- Built, and put aside by the pilot: `feat/sharp-mirror` (sharp window for recordings) and
+  `fix/periphery-stability-fade`; `trial/look-1224` holds both and one more fix for the first.
+- `dev/focus-corners`: 0.1-0.25 ms of GPU estimated, only with a round focus shape and without Far depth, frame
+  generation or DLSS 5. Reopen with one flight of that setup.
+- Old forms: `cons/rf-cheeky`, `cons/rf-engine-tests`, `trial/setup-082`, `integ/0.8`.
+
+Three merged branches got a tag of the same kind: `feat/late-helmet-symbols`, `integ/levers-079`, `research/r1226-FG-2`.
+What only their worktrees held (signed releases, helmet evidence, two small changes, a bench script) is in
+`artifacts/worktree-reports/cleanup-2026-12-27`.
+
 ## Removed from the module on 2026-12-25
 
 Closed levers, counters and benches of DcsQvCull whose verdict is in: the code went, the old state is tag `archive/2026-12-25/before-cleanup` (58dc5e5c).
@@ -219,6 +240,7 @@ step; measurement ideas that need only a flight are in MEASUREMENTS ([Never meas
 | Visual / Realism GUI group | Switches for the colour, night, glare, depth-of-field and G-vision options | dev notes, Visual / Realism group (10-16, 10-20) | Built: Color mode, Fine-tune, Night vision, Light glare, Eye-focus blur and G-force vision are app options (LEVERS, Colour and visual realism). Not built: a control for `[Night] NightTone` (research R37, dev-only) | None unless the pilot wants Night tone in the app |
 | Options review leftovers | Seven EXPERIMENTAL labels and options without a measured value | dev notes, option review (12-02); `artifacts/options-review-2026-12-02/TODO.md` | Parked by the pilot until after 0.7.4; part applied in 0.7.5 | Offer the list again before the release ([Q39](MEASUREMENTS.md#q39)) |
 | Drain batching for the submit thread | Batches the 1,244 drains per frame under FG | `artifacts/audit-2026-12-10/cum-0810/FINDINGS.md` | Not built; the thread itself went on 2026-12-25 (tag `archive/2026-12-25/before-cleanup` (58dc5e5c)). With FG on it was never validly measured | None planned; a new try starts from the tag ([Q19](MEASUREMENTS.md#q19)) |
+| Frame start held at a steady 2X | `[ofxr] start_hold_us` (OFXR 0238 and 0239, files 0248 and 0249): xrWaitFrame returns up to 12 ms later, so DCS reads the head and the controls later and the image is younger; alone, and with `busy_wait_us` | tag `archive/2026-12-27/integ-research-2026-12-20`: patches, LEVERS row, queue row `q-new-fg-start-hold` | Built and tested offline 2026-12-16, never flown; missing here until 2026-12-27. DCS spins about 15 ms after its own 7.4 ms of work (measured) | Port to `native/ofxr/source` with its tests, then one start of 15 min: `fly-r12-starthold.ps1`, `readout_starthold.py` |
 | Small ideas never measured | Shader candidates, FG at 1X input copies, Cheeky prewarm, load-to-3D cuts and others | MEASUREMENTS, [Small ideas, never measured](MEASUREMENTS.md#small-ideas-never-measured) | Not built | Pick one, build, measure |
 | Helmet symbols pre-compensated for the compositor (GitHub #64) | Under FG every image of a pair carries the real frame's pose; the compositor's head correction then drags head-fixed symbols (IHADSS, JHMCS) with the world for N-1 refreshes (sawtooth at the sim rate; inferred from OFXR code, not measured). Option A: re-add the helmet symbols in every shown image shifted by submitted-to-display rotation; B (fallback): own VIEW-space layer; plus Quad Views sharpening on the symbol window for the jagged edges | issue #64 analysis 2026-12-11 (0.7.5 package 12-09: helmet path engaged, 720/720 views, 0 fallbacks; window cut on ~10 % of view-frames) | Diagnostic built: OFXR 0224 `[diagnostics] pose_drift` (parser `tools\rig\pose_drift.py`), not flown. Option A built 2026-12-13 on `fix/hmd-reticle-headlocked` and merged into r12/integ (71d44e45): OFXR 0230, `[ofxr] hud_helmet_head_lock` (default 1). The package's presenter log confirms the timing half of the hypothesis (synthetics shown 13.4-13.9 ms, in one stretch 8.3 ms, before their real frame's render time); offline tests and bench pass. Flown 2026-12-17 in the published 0.7.7: FAIL by the pilot's eye (2X, 45 fps, 90 Hz: the symbols still double in head turns, a copy stays behind; not compared with the key at 0). B not built | Find why option A is not enough, then [Q53](MEASUREMENTS.md#q53) again with the key at 1 and 0 (with `pose_drift=1` it also answers Q42) |
 | FG mode in flight and Auto thresholds (GitHub #68) | A "native below refresh" policy with user thresholds (needs OFXR work). The live switch Auto / 2X / 3X and the summary's CPU p90 against its limit are merged into r12/integ and flown 2026-12-12: PASS ([FG mode live switch](MEASUREMENTS.md#fg-mode-live-switch)); the Native pin at 1X and the frame generation key (OFXR 0227, 0228) are merged too (flight: Q50) | issue #68 analysis 2026-12-11 (Auto stayed 2X: CPU p90 15-16 ms vs 13.2 ms limit; no-FG run 68 fps median, GPU-bound) | Live switch and summary merged and flown (PASS 2026-12-12); Native pin and key built and merged (`feat/fg-inflight-hotkeys`, [Q50](MEASUREMENTS.md#q50), not flown); thresholds not built | the "native below refresh" thresholds (medium): a cadence-controller policy with user thresholds |

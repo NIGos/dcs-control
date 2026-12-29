@@ -1,6 +1,11 @@
 #Requires -Version 7
 # validation-08 start-of-round record (read only, except the copies it writes under -RunRoot):
-#   <RunRoot>\state-backup\DcsControl\  a full copy of %LOCALAPPDATA%\DcsControl (draft, live, settings, presets, originals)
+#   <RunRoot>\state-backup\DcsControl\  a copy of %LOCALAPPDATA%\DcsControl (draft, live, settings, presets, originals) without
+#     the browser cache (webview), the logs and menu captures of earlier flights, downloaded setups and the DLSS DLL (0.7 GB
+#     a round and more: 174 GB in 576 rounds by 2026-12-27).
+#     left-out.tsv lists what was left out; the DLL is kept once per version in validation-08\state-store\<sha256>.dll.
+#     Full restore by hand: the robocopy line below with source and target swapped and the SAME /XD and /XF (without them
+#     /MIR would delete the logs), then the DLL from the store.
 #   <RunRoot>\rig-state\                the five user state files the runner flies from (the BACKUP draft is the profile)
 #   <RunRoot>\state-backup\localappdata-hashes-before.txt, state-before-hashes.txt (ATMOSX, options.lua, Export.lua,
 #   installed app), state-before.txt (app status, managed profiles, Saved Games Config + Scripts tree, Pimax)
@@ -12,7 +17,26 @@ $ErrorActionPreference = 'Stop'
 function N($s) { $l = "{0:HH:mm:ss} {1}" -f (Get-Date), $s; Add-Content (Join-Path $RunRoot 'steps-agent.log') $l; $l }
 $src = Join-Path $env:LOCALAPPDATA 'DcsControl'
 New-Item -ItemType Directory -Force (Join-Path $RunRoot 'state-backup'), (Join-Path $RunRoot 'rig-state\presets') | Out-Null
-robocopy $src (Join-Path $RunRoot 'state-backup\DcsControl') /MIR /COPY:DAT /DCOPY:T /R:1 /W:1 /NFL /NDL /NJH /NJS /NP | Out-Null; N "state backup robocopy exit $LASTEXITCODE"
+# state copy: begin
+$store = Join-Path (Split-Path -Parent $PSScriptRoot) 'state-store'; $skip = 'nvngx_dlssnr.dll', 'ofxr-bridge-flight-*.log', 'cursor-capture-*.bmp', 'DcsControl-*-Setup.exe'
+robocopy $src (Join-Path $RunRoot 'state-backup\DcsControl') /MIR /COPY:DAT /DCOPY:T /XD (Join-Path $src 'webview') (Join-Path $RunRoot 'state-backup\DcsControl\webview') /XF @skip /R:1 /W:1 /NFL /NDL /NJH /NJS /NP | Out-Null
+$rc = $LASTEXITCODE; if ($rc -ge 8) { throw "state backup failed (robocopy exit $rc)" }
+$left = foreach ($f in Get-ChildItem -LiteralPath $src -Recurse -File -Force -Include $skip) {
+  $rel = $f.FullName.Substring($src.Length + 1); if ($rel -like 'webview\*') { continue }
+  $sha = ''
+  if ($f.Name -eq 'nvngx_dlssnr.dll') {
+    $sha = (Get-FileHash -LiteralPath $f.FullName -Algorithm SHA256).Hash; $kept = Join-Path $store "$sha.dll"
+    if (-not (Test-Path -LiteralPath $kept) -or (Get-FileHash -LiteralPath $kept -Algorithm SHA256).Hash -ne $sha) {
+      New-Item -ItemType Directory -Force $store | Out-Null; Copy-Item -LiteralPath $f.FullName -Destination "$kept.new" -Force
+      if ((Get-FileHash -LiteralPath "$kept.new" -Algorithm SHA256).Hash -ne $sha) { throw 'the copy of the DLSS DLL in state-store is not equal' }
+      Move-Item -LiteralPath "$kept.new" -Destination $kept -Force
+    }
+  }
+  "$rel`t$($f.Length)`t$($f.LastWriteTimeUtc.ToString('o'))`t$sha"
+}
+Set-Content -LiteralPath (Join-Path $RunRoot 'state-backup\left-out.tsv') -Value @($left)
+N "state backup robocopy exit $rc; left out: webview, $(@($left).Count) logs, captures, setups and DLLs (left-out.tsv)"
+# state copy: end
 function Get-TreeHash($root) { Get-ChildItem -LiteralPath $root -Recurse -File -Force | Where-Object { $_.Name -ne 'app.log' -and $_.FullName -notlike '*\webview\*' } | Sort-Object FullName | ForEach-Object { "$($_.FullName.Substring($root.Length + 1))`t$($_.Length)`t$((Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash)" } }
 Get-TreeHash $src | Set-Content (Join-Path $RunRoot 'state-backup\localappdata-hashes-before.txt')
 foreach ($f in 'draft.json', 'live.json', 'settings.json') { Copy-Item (Join-Path $src $f) (Join-Path $RunRoot 'rig-state') -Force }

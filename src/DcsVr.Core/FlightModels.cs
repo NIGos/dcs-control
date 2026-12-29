@@ -114,7 +114,8 @@ public sealed record PrefetchResult(double AverageCallsPerSecond, double PeakCal
 /// <param name="Divider">Refresh rate / held rate (2 for 72 Hz / 2); 1 is DCS at the full refresh rate, not a hold.</param>
 /// <param name="CappedReports">Reports the module judged capped.</param>
 /// <param name="Reports">All reports of the session.</param>
-public sealed record FrameCap(double? Fps, double? RefreshHz, int CappedReports, int Reports, int? Divider = null)
+/// <param name="GpuReports">Reports in which the graphics card was the limit.</param>
+public sealed record FrameCap(double? Fps, double? RefreshHz, int CappedReports, int Reports, int? Divider = null, int GpuReports = 0)
 {
     public double Share => Reports == 0 ? 0 : (double)CappedReports / Reports;
     /// <summary>The same hold judged against the headset's known rate: the module names the most common one that fits (60 as

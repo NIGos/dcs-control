@@ -557,11 +557,28 @@ void ControllerChecks() {
     using namespace dcsvr;
     DisparitySettings s;
     s.enabled = true;
-    // M7: gated gain with the pupil shift layer's events.
+    // M7: the gain follows the clock alone, at every frame rate: no frame moves it by more than its share of the drift
+    // (a step at a saccade or a blink would show), and the whole way takes 4 s.
+    for (int fps : {30, 45, 90}) {
+        DisparityController c;
+        DisparityFrameInput in;
+        in.enabled = in.depthValid = true;
+        float last = 0.f, worst = 0.f;
+        int full = 0;
+        for (int i = 0; i <= 5 * fps; ++i) {
+            in.displayTime = 1'000'000'000 + i * 1'000'000'000ll / fps;
+            const float gain = c.BeginFrame(in, s).gain;
+            worst = std::max(worst, gain - last);
+            if (gain >= 1.f && !full) full = i;
+            last = gain;
+        }
+        Check(Near(worst, s.driftPerS / fps, 1e-5f) && std::abs(full - 4 * fps) <= 1,
+              Fmt("M7 %d FPS: at most %.5f of gain per frame, the whole way in %.2f s", fps, worst, full / (double)fps));
+    }
     {
         DisparityController c;
         DisparityFrameInput in;
-        in.enabled = in.depthValid = in.tracker = in.gazeValid = in.externalEvents = true;
+        in.enabled = in.depthValid = true;
         int64_t t = 1'000'000'000;
         auto frame = [&]() {
             in.displayTime = (t += 22 * Ms);
@@ -569,17 +586,14 @@ void ControllerChecks() {
         };
         DisparityDecision d = frame();
         Check(d.gain == 0.f && !d.warp && d.skip == DisparitySkip::Gain, "M7 starts at gain 0 (nothing to warp yet)");
-        for (int i = 0; i < 45; ++i) d = frame();  // about 1 s of drift
-        Check(Near(d.gain, 0.05f * 45 * 0.022f, 1e-4f) && d.warp, Fmt("M7 drift only: %.3f after 0.99 s (0.05/s)", d.gain));
-        const float before = d.gain;
-        in.saccadeEvents += 1;
         d = frame();
-        Check(Near(d.gain - before, 0.25f + 0.05f * 0.022f, 1e-4f), "M7 one saccade onset: +0.25");
+        const float once = d.gain;
+        Check(Near(once, s.driftPerS * 0.022f, 1e-5f) && d.warp, "M7 one frame of drift");
         const float repeated = c.BeginFrame(in, s).gain;
-        Check(repeated == d.gain, "M7 a second layer of the same display time repeats the decision (no second step)");
-        in.blinkEvents += 1;
+        Check(repeated == once, "M7 a second layer of the same display time repeats the decision (no second step)");
+        in.sceneCuts += 1;
         d = frame();
-        Check(d.gain == 1.f && c.Stats().blinkSteps == 1, "M7 a blink: the full way");
+        Check(d.gain == 1.f && c.Stats().cutSteps == 1, "M7 a scene cut: the full way");
         // A skipped push: the held fields bridge it (reprojected), at the same gain: nothing pops.
         in.depthValid = false;
         in.fieldReusable = true;
@@ -597,17 +611,16 @@ void ControllerChecks() {
               "M7 panel status without depth: not warped, depth not valid, skip reason depth");
         in.depthValid = true;
         d = frame();
-        Check(Near(d.gain, 0.05f * 0.022f, 1e-5f) && !d.reuse, "M7 depth back after a long gap: the gain climbs from 0 under the gated rules (drift)");
-        in.blinkEvents += 1;
-        d = frame();
-        Check(d.gain == 1.f, "M7 ... and a blink takes it the whole way");
+        Check(Near(d.gain, s.driftPerS * 0.022f, 1e-5f) && !d.reuse, "M7 depth back after a long gap: the gain climbs from 0 by drift");
+        in.sceneCuts += 1;
+        frame();
         // A gap that cannot be bridged (no reprojection, or a scene cut) is not.
         in.depthValid = false;
         in.fieldReusable = false;
         d = frame();
         Check(!d.warp && d.gain == 0.f, "M7 a gap whose held fields cannot be reprojected: unwarped, gain 0");
         in.depthValid = true;
-        in.blinkEvents += 1;
+        in.sceneCuts += 1;
         frame();
         in.depthValid = false;
         in.fieldReusable = true;
@@ -635,7 +648,7 @@ void ControllerChecks() {
         frame();
         in.enabled = true;
         d = frame();
-        Check(Near(d.gain, 0.05f * 0.022f, 1e-5f), "M7 enabled again (after a cut while disabled): from 0, gated");
+        Check(Near(d.gain, s.driftPerS * 0.022f, 1e-5f), "M7 enabled again (after a cut while disabled): from 0, gated");
         // The A/B key: off is in.enabled false (gain 0 at once); on adds one to the scene cuts on the frame it is enabled
         // again, so the full effect is back at once even with the gate.
         in.enabled = false;
@@ -657,49 +670,6 @@ void ControllerChecks() {
         const uint64_t off = PackDisparityStatus2(w, 1);
         Check((off & 1ull) == 0 && (off & 0x10ull) && ((off >> 32) & 0xFF) == 255 && ((off >> 16) & 0xFFFF) == 0xFFFF,
               "M7 extended panel status: off by the key, saturated fields");
-    }
-    // Without an eye tracker: drift only (20 s for the whole way), saccade events ignored.
-    {
-        DisparityController c;
-        DisparityFrameInput in;
-        in.enabled = in.depthValid = in.externalEvents = true;
-        in.tracker = false;
-        int64_t t = 1'000'000'000;
-        DisparityDecision d;
-        for (int i = 0; i < 451; ++i) {  // the first frame has no interval
-            in.displayTime = (t += 22 * Ms);
-            if (i == 100) in.saccadeEvents += 3, in.blinkEvents += 1;
-            d = c.BeginFrame(in, s);
-        }
-        Check(Near(d.gain, 0.05f * 450 * 0.022f, 1e-3f), Fmt("M7 no tracker: drift only, %.3f after 9.9 s, events ignored", d.gain));
-    }
-    // Quad Views' own detector (no pupil shift events): the saccade's rising edge, a blink from an 80-300 ms gap.
-    {
-        DisparityController c;
-        DisparityFrameInput in;
-        in.enabled = in.depthValid = in.tracker = in.gazeValid = true;
-        int64_t t = 1'000'000'000;
-        auto frame = [&]() {
-            in.displayTime = (t += 22 * Ms);
-            return c.BeginFrame(in, s);
-        };
-        frame();
-        in.inSaccade = true;
-        float g = frame().gain;
-        const float g2 = frame().gain;  // still in the same saccade: no second step
-        Check(Near(g, 0.25f + 0.05f * 0.022f, 1e-4f) && Near(g2 - g, 0.05f * 0.022f, 1e-5f), "M7 Quad Views' saccade flag: one step per rising edge");
-        in.inSaccade = false;
-        in.gazeValid = false;
-        for (int i = 0; i < 2; ++i) frame();  // 44 ms: too short for a blink
-        in.gazeValid = true;
-        g = frame().gain;
-        in.gazeValid = false;
-        for (int i = 0; i < 7; ++i) frame();  // 154 ms
-        in.gazeValid = true;
-        const float blink = frame().gain;
-        in.gazeValid = false;
-        for (int i = 0; i < 25; ++i) frame();  // 550 ms: tracking lost, not a blink
-        Check(g < 0.5f && blink == 1.f, "M7 a 154 ms gaze gap is a blink (full step), a 44 ms one is not");
     }
     {
         DisparitySettings imm = s;

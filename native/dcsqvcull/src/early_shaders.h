@@ -25,6 +25,9 @@
 //    rules\ssao.txt, WARP and GPU; negative controls detected). At each SSAOPassData draw whose pixel shader is an
 //    identified SSAO kernel, our variant is bound for that draw and DCS's put back right after it. A draw hook that
 //    d3d11 has toggled away just lets DCS's stock shader draw (same picture, no gain).
+//    Only while the draw's views are the ones our builds declare (issue 101, a ghost image with MSAA). DCS has MSAA builds of SSAO.fx too, which read Texture2DMS. The
+//    synthetic cases are single-sample, so such a build can pass for the plain kernel, and our variant would then read
+//    multisampled textures through the wrong declaration.
 //
 // 3. Census ([Suite] EarlyShaderCensus=N, measure only; each new non-zero N runs one census of one frame). Every
 //    draw / dispatch DCS issues on its immediate context inside a top-level render pass of that frame is classed by
@@ -826,7 +829,7 @@ struct SsaoState {
   std::unordered_map<void*, int> retries;  // worker: fingerprint attempts that failed to run or read back, per object
 };
 SsaoState g_ssao;
-std::atomic<uint64_t> g_swaps{0}, g_ssaoDraws{0}, g_ssaoPasses{0};
+std::atomic<uint64_t> g_swaps{0}, g_ssaoDraws{0}, g_ssaoPasses{0}, g_ssaoOutside{0};
 
 // Worker: records the job (deferred context of DCS's device).
 bool FpRecord(FpJob& j, ID3D11Device* d) {
@@ -1142,8 +1145,9 @@ bool g_swapPass = false;  // render thread: this top-level pass is an SSAO pass 
 // pass_timing.h's second intercept) only when every HotAirPass of that frame so far was watched completely (draw
 // entries armed for the whole pass and still ours at its end; ExecuteCommandList on the context goes through
 // split_filter.h's hook, which counts it; with [D3D] SplitFilter off its context table guard holds that hook) and drew nothing, and at least as many HotAirPasses as compose passes were
-// seen. Anything else (a heat draw in any view, a command list executed inside the pass, an arm refused or lost, an
-// unknown order) runs DCS's passes: stock picture, no gain.
+// seen. Only in the setup this was recorded in: Quad Views, and a scene without MSAA (HeatScene). Anything else (a heat
+// draw in any view, a command list executed inside the pass, an arm refused or lost, an unknown order) runs DCS's passes:
+// stock picture, no gain.
 bool g_heatPass = false;              // render thread: the current top-level pass is a watched HotAirPass
 uint64_t g_heatDraws = 0;             // render thread: draws seen in the current HotAirPass
 uint64_t g_heatEcl0 = 0;              // render thread: split filter's ExecuteCommandList count at its begin
@@ -1151,7 +1155,7 @@ bool g_heatEclWatched = false;        // render thread: that count covers the co
 uint64_t g_heatFrame = ~0ull;         // render thread: frame of the counters below
 int g_heatSeen = 0, g_composeSeen = 0;
 bool g_heatAllIdle = true;            // every HotAirPass of g_heatFrame watched and empty
-std::atomic<uint64_t> g_heatSkipped{0}, g_heatRun{0}, g_heatBusy{0}, g_heatUnwatched{0}, g_heatOrder{0};
+std::atomic<uint64_t> g_heatSkipped{0}, g_heatRun{0}, g_heatBusy{0}, g_heatUnwatched{0}, g_heatOrder{0}, g_heatOutside{0};
 std::unordered_map<void*, int> g_heatKind;  // render thread: pass -> 0 other, 1 HotAirPass, 2 copy, 3 compose
 // Pass label (RTTI name, ":" inline name) -> 0 other, 1 heat particles, 2 copy, 3 compose.
 inline int HeatKindOf(const std::string& label) {
@@ -1168,6 +1172,39 @@ inline bool HeatSkipOk(int kind, int heatSeen, int composeSeen, bool allIdle) {
   if (kind != 2 && kind != 3) return false;
   return heatSeen > 0 && allIdle && heatSeen >= composeSeen + (kind == 2 ? 1 : 0);
 }
+// What a pass's own name says of it. The kinds are cached per object at its first sight; an object made later at a freed
+// one's address (passes rebuilt on a mission load) is told by this at every pass: a missed HotAirPass would leave heat
+// uncounted, another pass taken for the copy or compose would not run.
+inline int HeatNameKind(void* pass) {
+  return fixdepth::PassIs(pass, "HotAirPass") ? 1 : fixdepth::PassIs(pass, "HotAirCopySourcePass") ? 2 : fixdepth::PassIs(pass, "HotAirComposePass") ? 3 : 0;
+}
+std::atomic<bool> g_msaa{false};  // a multisampled scene: both skips leave DCS's passes alone (issue 101)
+// The scene target's sample count, read at the draw of a compose pass that runs: no skip before it is known, and it is
+// read again every kSceneFrames frames and after a mission event (one frame drawn as DCS has it).
+constexpr uint32_t kSceneFrames = 512;
+struct HeatScene {
+  UINT samples = 0;  // 0: not known
+  uint32_t age = 0;
+  bool watch = false, skip = false;  // this frame: compose passes are read / passes may be skipped
+};
+HeatScene g_heatScene;       // render thread
+bool g_composePass = false;  // render thread: the current top-level pass is a compose pass being read
+void NoteScene(Ctx* c) {
+  ID3D11RenderTargetView* rtv = nullptr;
+  c->OMGetRenderTargets(1, &rtv, nullptr);
+  if (!rtv) return;
+  ID3D11Resource* res = nullptr;
+  ID3D11Texture2D* tex = nullptr;
+  rtv->GetResource(&res);
+  if (res && SUCCEEDED(res->QueryInterface(&tex))) {
+    D3D11_TEXTURE2D_DESC d{};
+    tex->GetDesc(&d);
+    g_heatScene.samples = (std::max)(g_heatScene.samples, d.SampleDesc.Count);
+    tex->Release();
+  }
+  if (res) res->Release();
+  rtv->Release();
+}
 // A mission event (main/exports.inc): the pass objects are rebuilt and new ones may reuse old addresses, so every
 // per-pass cache (labels, SSAO flag, hot-air kind) is dropped by the render thread at its next top-level pass.
 std::atomic<bool> g_cacheReset{false};
@@ -1183,6 +1220,7 @@ inline void TakeCacheReset() {
   g_rec.clear();  // small exact 2: the records with them
   RecCacheClear();  // kSrPassRec: the cache with them
   g_memoPass = nullptr, g_memoRec = nullptr;
+  g_heatScene = HeatScene{};
 }
 int HeatKind(void* pass, const std::string& label) {
   auto it = g_heatKind.find(pass);
@@ -1196,13 +1234,16 @@ void HeatFrame(uint64_t f) {
   g_heatFrame = f;
   g_heatSeen = g_composeSeen = 0;
   g_heatAllIdle = true;
+  HeatScene& s = g_heatScene;
+  if (++s.age >= kSceneFrames) s.age = 0, s.samples = 0;
+  const bool quad = g_quadFrame.load(std::memory_order_relaxed) != 0;
+  s.skip = quad && s.samples == 1;
+  s.watch = quad && !s.samples;
+  if (quad && s.samples) g_msaa.store(s.samples > 1, std::memory_order_relaxed);
 }
-// The billboard levers' frames by pass structure (VbFrame), and the hot air's: fed once per top-level pass, by VbFrame.
+// The billboard levers' frames by pass structure (VbFrame): fed once per top-level pass, by VbFrame.
 mkit::FrameTrack g_vbTrack;  // render thread
-inline uint64_t HeatFrameId() {
-  const uint64_t f = ptiming::g_execFrame.load(std::memory_order_relaxed);
-  return g_quadFrame.load(std::memory_order_relaxed) ? f : f + g_vbTrack.serial;
-}
+inline uint64_t HeatFrameId() { return ptiming::g_execFrame.load(std::memory_order_relaxed); }  // a frame each with Quad Views
 void __fastcall HeatNoExecute(void*, uint64_t) {}
 const std::string& LabelOf(void* pass);
 // pass_timing.h second intercept (render thread, top-level passes, before any boundary callback).
@@ -1214,10 +1255,7 @@ ptiming::ExecFn HeatIntercept(void* pass, uint64_t) {
     const bool rec = g_recOn.load(std::memory_order_relaxed);
     PassRec* pr = rec ? &RecOf(pass) : nullptr;
     int k = rec ? pr->heat : HeatKind(pass, LabelOf(pass));
-    // The kind is cached per pass object at its first sight. An object freed and another one made at its address
-    // (passes rebuilt on a mission load) would keep a copy / compose kind and not be executed: those two kinds are
-    // checked by name again, and a mismatch classes the pass afresh (a mission event also drops every cache).
-    if ((k == 2 || k == 3) && !fixdepth::PassIs(pass, k == 2 ? "HotAirCopySourcePass" : "HotAirComposePass")) {
+    if (HeatNameKind(pass) != k) {  // another pass at this address: classed afresh
       g_heatKind.erase(pass);
       g_passLabel.erase(pass);
       g_passSsao.erase(pass);
@@ -1234,17 +1272,37 @@ ptiming::ExecFn HeatIntercept(void* pass, uint64_t) {
     if (k == 2 || k == 3) {
       HeatFrame(HeatFrameId());
       if (k == 3) ++g_composeSeen;
-      if (HeatSkipOk(k, g_heatSeen, g_composeSeen, g_heatAllIdle)) {
+      if (g_heatScene.skip && HeatSkipOk(k, g_heatSeen, g_composeSeen, g_heatAllIdle)) {
         r = &HeatNoExecute;
         g_heatSkipped.fetch_add(1, std::memory_order_relaxed);
       } else {
         g_heatRun.fetch_add(1, std::memory_order_relaxed);
-        if (g_heatAllIdle && g_heatSeen > 0) g_heatOrder.fetch_add(1, std::memory_order_relaxed);
+        if (!g_heatScene.skip) g_heatOutside.fetch_add(1, std::memory_order_relaxed);
+        else if (g_heatAllIdle && g_heatSeen > 0) g_heatOrder.fetch_add(1, std::memory_order_relaxed);
       }
     }
   } __except (EXCEPTION_EXECUTE_HANDLER) {
     g_fault = true;
     r = nullptr;
+  }
+  return r;
+}
+// The views bound for DCS's SSAO draw against what our builds (no MSAA) declare. An empty slot reads zero in both.
+struct SsaoViews {
+  bool fit = true, ms = false;
+};
+SsaoViews SsaoViewsOf(Ctx* c) {
+  constexpr D3D11_SRV_DIMENSION kWant[3] = {D3D11_SRV_DIMENSION_TEXTURE2DARRAY, D3D11_SRV_DIMENSION_TEXTURE2D, D3D11_SRV_DIMENSION_TEXTURE2D};
+  ID3D11ShaderResourceView* v[3] = {};
+  c->PSGetShaderResources(0, 3, v);
+  SsaoViews r;
+  for (int i = 0; i < 3; ++i) {
+    if (!v[i]) continue;
+    D3D11_SHADER_RESOURCE_VIEW_DESC d{};
+    v[i]->GetDesc(&d);
+    v[i]->Release();
+    r.fit = r.fit && d.ViewDimension == kWant[i];
+    r.ms = r.ms || d.ViewDimension == D3D11_SRV_DIMENSION_TEXTURE2DMS || d.ViewDimension == D3D11_SRV_DIMENSION_TEXTURE2DMSARRAY;
   }
   return r;
 }
@@ -1258,6 +1316,13 @@ ID3D11PixelShader* SsaoPre(Ctx* c) {
   int kindIdx = -1;
   for (int i = 0; i < n; ++i)
     if (g_ssao.ident[i] == ps) kindIdx = g_ssao.identKind[i];
+  const SsaoViews views = SsaoViewsOf(c);
+  if (views.ms || kindIdx >= 0) g_msaa.store(views.ms, std::memory_order_relaxed);
+  if (views.ms || (kindIdx >= 0 && !views.fit)) {  // not the setup of the proof; an MSAA build is not even tried
+    g_ssaoOutside.fetch_add(1, std::memory_order_relaxed);
+    ps->Release();
+    return nullptr;
+  }
   if (kindIdx >= 0 && vfix::ShadeHere(g_ssao.lift[kindIdx] != nullptr)) {
     c->PSSetShader(g_ssao.lift[kindIdx], nullptr, 0);
     return ps;
@@ -1281,6 +1346,7 @@ ID3D11PixelShader* SsaoPre(Ctx* c) {
 ID3D11PixelShader* PreBody(Ctx* c, int kind, UINT count, UINT inst) {
   if (g_cState.load(std::memory_order_relaxed) == 2) Record(c, kind, count, inst);
   if (g_heatPass && kind < kDDisp) ++g_heatDraws;
+  if (g_composePass && kind < kDDisp) NoteScene(c);
   if (vfix::g_glare.inPass && kind < kDDisp) vfix::GlareDraw(c, g_dev);  // view_fix.h: the sun's glare
   if (kind == kDIdxInd && vbsp::g_rt.inPass) vbsp::DrawPre(c, g_dev);  // billboard VB spread (vb_spread.h)
   return g_swapPass && kind < kDDisp ? SsaoPre(c) : nullptr;
@@ -1794,12 +1860,12 @@ void CensusFrameStep(Ctx* c, uint64_t frame) {
   g_cState.store(4, std::memory_order_release);
 }
 
-// A top-level pass's begin (render thread, after TakeCacheReset): its label, SSAO flag and whether it is a heat pass
-// under `mask` (bit 1). Stock: LabelOf, g_passSsao, HeatKind (asked only with bit 1). Small exact 2 ([D3D]
+// A top-level pass's begin (render thread, after TakeCacheReset): its label, SSAO flag and whether it is a heat or a
+// compose pass under `mask` (bit 1). Stock: LabelOf, g_passSsao, HeatKind (asked only with bit 1). Small exact 2 ([D3D]
 // PassInfoCache): the pass's record, the one this execute's intercept found when it ran (no lookup), else one lookup.
 struct BeginView {
   const std::string* label;
-  bool ssao, heat;
+  bool ssao, heat, compose;
 };
 inline BeginView BeginViewOf(void* pass, uint32_t mask) {
   PassRec* pr = nullptr;
@@ -1813,10 +1879,11 @@ inline BeginView BeginViewOf(void* pass, uint32_t mask) {
     RecVerify(pass, *pr);
   }
   g_memoPass = nullptr, g_memoRec = nullptr;
-  if (pr) return {&pr->label, pr->ssao, (mask & 2u) && pr->heat == 1};
+  const auto view = [mask](const std::string& l, bool ssao, int k) { return BeginView{&l, ssao, (mask & 2u) && k == 1, (mask & 2u) && k == 3}; };
+  if (pr) return view(pr->label, pr->ssao, pr->heat);
   const std::string& label = LabelOf(pass);
   const bool ssao = g_passSsao[pass];
-  return {&label, ssao, (mask & 2u) && HeatKind(pass, label) == 1};
+  return view(label, ssao, (mask & 2u) ? HeatKind(pass, label) : 0);
 }
 
 // R1: the billboard spread / packing frame id. ptiming::g_execFrame counts Quad Views collects (g_quadFrame); without
@@ -1863,7 +1930,7 @@ void OnBoundaryBody(void* pass, bool begin, int depth) {
       }
       g_swapPass = false;
       if (ssao) g_ssaoPasses.fetch_add(1, std::memory_order_relaxed);
-      const bool heat = bv.heat;
+      const bool heat = bv.heat, compose = bv.compose && g_heatScene.watch;
       if (heat) {
         HeatFrame(HeatFrameId());
         ++g_heatSeen;
@@ -1873,7 +1940,7 @@ void OnBoundaryBody(void* pass, bool begin, int depth) {
         g_heatEclWatched = eclSlot >= 0 && vt[eclSlot] == reinterpret_cast<void*>(&sfilt::H_ExecuteCommandList);
         g_heatEcl0 = sfilt::g_eclCount.load(std::memory_order_relaxed);
       }
-      if (census || ssao || heat || vfix::g_glare.inPass) {
+      if (census || ssao || heat || compose || vfix::g_glare.inPass) {
         const bool armed = Arm(0, census ? kDkCount : kDDisp);
         if (census && !armed) ++g_cRefusedPasses;
         g_swapPass = ssao && armed;
@@ -1882,6 +1949,7 @@ void OnBoundaryBody(void* pass, bool begin, int depth) {
         // not be counted, and the frame would read idle while heat is drawn.
         const bool allDraws = armed && ArmedAll(0, kDDisp);
         g_heatPass = heat && allDraws;
+        g_composePass = compose && armed;
         if (heat && !allDraws) {
           g_heatAllIdle = false;
           g_heatUnwatched.fetch_add(1, std::memory_order_relaxed);
@@ -1912,7 +1980,7 @@ void OnBoundaryBody(void* pass, bool begin, int depth) {
     g_armDepth = -1;
     g_swapPass = false;
     const bool wasHeat = g_heatPass;
-    g_heatPass = false;
+    g_heatPass = g_composePass = false;
     DisarmRearmPoints();
     const bool kept = Disarm();
     if (wasHeat) {
@@ -1934,7 +2002,7 @@ void OnBoundaryGuarded(void* pass, bool begin, int depth) {
     // would otherwise stay in DCS's table for the session and every other feature's per-pass arm be refused).
     if (!begin && depth == g_armDepth) {
       g_armDepth = -1;
-      g_swapPass = g_heatPass = false;
+      g_swapPass = g_heatPass = g_composePass = false;
       __try {
         DisarmRearmPoints();
         Disarm();
@@ -2190,9 +2258,10 @@ void Status(const char* text) { g_status.Set(text); }
 // The status for the key's two bits (1 SSAO water skip, 2 hot-air idle skip): the SSAO part's state (build < 0: our
 // SSAO recipe is not available; identified kernels; rejected candidates) and the hot-air part (on whenever asked).
 // Empty: nothing to say yet (the SSAO kernels still being looked for).
-std::string StatusText(uint32_t mask, int build, int identified, int rejected, const std::string& why) {
+std::string StatusText(uint32_t mask, int build, int identified, int rejected, const std::string& why, bool msaa = false) {
   mask &= 3u;
   if (!mask) return "disabled";
+  if (msaa) return "partial (works without MSAA only: DCS draws SSAO and hot air as always)";
   std::string ssaoOff;
   bool ssaoKnown = true;
   if (mask & 1u) {
@@ -2376,7 +2445,7 @@ void Tick(uint32_t mask, int censusKey, const std::wstring& logDir) {
   // Status: the SSAO water skip is on once one of DCS's SSAO kernels is identified; off when our builds of DCS's
   // SSAO.fx are not the proven code (another DCS version) or every SSAO-pass shader tried so far was another one.
   // Review L8: with both bits the hot-air skip runs whatever the SSAO part found, so an SSAO failure is "partial".
-  const std::string status = StatusText(mask, g_ssao.build.load(), g_ssao.nIdent.load(), g_ssao.rejected, g_ssao.blobs.why);
+  const std::string status = StatusText(mask, g_ssao.build.load(), g_ssao.nIdent.load(), g_ssao.rejected, g_ssao.blobs.why, g_msaa.load(std::memory_order_relaxed));
   if (!status.empty()) Status(status.c_str());
   // census: a finished one is written (and its buffers released) before a new key arms the next
   if (g_cState.load() == 4) {
@@ -2399,22 +2468,22 @@ void Tick(uint32_t mask, int censusKey, const std::wstring& logDir) {
   if ((mask & 2u) && now - lastHeat >= 60000) {
     lastHeat = now;
     Log("early shaders: hot air: copy / compose passes skipped %llu, run %llu (heat drawn %llu, pass not watched %llu, "
-        "pass order %llu)",
+        "pass order %llu; no Quad Views, MSAA or scene not read yet %llu)",
         static_cast<unsigned long long>(g_heatSkipped.load()), static_cast<unsigned long long>(g_heatRun.load()),
         static_cast<unsigned long long>(g_heatBusy.load()), static_cast<unsigned long long>(g_heatUnwatched.load()),
-        static_cast<unsigned long long>(g_heatOrder.load()));
+        static_cast<unsigned long long>(g_heatOrder.load()), static_cast<unsigned long long>(g_heatOutside.load()));
   }
   static ULONGLONG lastLine = 0;
   if ((mask & 1u) && now - lastLine >= 60000) {
     lastLine = now;
     Log("early shaders: SSAO passes %llu, draws seen %llu, variant draws %llu; identified %d, rejected %d; arms refused "
         "%llu, lost to a d3d11 toggle %llu; armed over another module's hook %llu, own hook taken back %llu; table "
-        "re-validated at an arm (all arms so far) %llu",
+        "re-validated at an arm (all arms so far) %llu; draws left to DCS (MSAA) %llu",
         static_cast<unsigned long long>(g_ssaoPasses.load()), static_cast<unsigned long long>(g_ssaoDraws.load()),
         static_cast<unsigned long long>(g_swaps.load()), g_ssao.accepted, g_ssao.rejected,
         static_cast<unsigned long long>(g_armRefused.load()), static_cast<unsigned long long>(g_armLost.load()),
         static_cast<unsigned long long>(g_armForeign.load()), static_cast<unsigned long long>(g_armStaleOwn.load()),
-        static_cast<unsigned long long>(fixdepth::g_tblRevalidated.load()));
+        static_cast<unsigned long long>(fixdepth::g_tblRevalidated.load()), static_cast<unsigned long long>(g_ssaoOutside.load()));
   }
 }
 

@@ -305,7 +305,7 @@ public sealed partial class ControlService
     /// <summary>
     /// Pimax Play's Quad View values changed since Apply: rewrites only the bundled Quad Views settings.cfg and
     /// pimax-fovea.json of the applied profile, through <see cref="OriginalsStore.UpdateInstalled"/>. Returns false when a full apply is needed instead: the profile was applied without pimax-fovea.json, other
-    /// installed files depend on the values (Cheeky's INI), the installed settings are not exactly what Apply wrote, or
+    /// installed files depend on the values (Cheeky's INI, OFXR's), the installed settings are not exactly what Apply wrote, or
     /// a file changed. <paramref name="message"/> says what changed, also for the full apply that then writes it; null when nothing did.
     /// </summary>
     private bool TryUpdatePimaxFovea(AppliedProfile applied, out string? message)
@@ -324,6 +324,7 @@ public sealed partial class ControlService
         var before = profile with { FoveaWidth = written.FoveaWidth, FoveaHeight = written.FoveaHeight, QuadFocusScale = written.QuadFocusScale, PeripheralScale = written.PeripheralScale, QuadEdgeBlend = written.QuadEdgeBlend, QuadVerticalOffset = written.QuadVerticalOffset, QuadHorizontalOffset = written.QuadHorizontalOffset,
             QuadGazeSideOffset = written.QuadGazeSideOffset, QuadRightSideOffset = written.QuadRightSideOffset };
         if (profile.UsesCheeky && ConfigurationWriters.Cheeky(before) != ConfigurationWriters.Cheeky(now)) return false;
+        if (ConfigurationWriters.Ofxr(before) != ConfigurationWriters.Ofxr(now)) return false;
         if (ProfileValidation.Validate(ResolveNeuralRuntime(now)).Any(i => i.Severity == IssueSeverity.Error)) return false;
         var source = Path.Combine(DistributionRoot, "components/quadviews/settings.cfg");
         if (!File.Exists(source) || !File.Exists(source + ".sha256") || Hashing.FileSha256(source) != File.ReadAllText(source + ".sha256").Trim()) return false;

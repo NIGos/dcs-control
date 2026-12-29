@@ -56,6 +56,11 @@ inline void ReadbackStep(ID3D11DeviceContext* c, Objects* o) {
         g_rbProj[v][0] = q[0], g_rbProj[v][1] = q[5];
         g_rbProj[v][2] = q[14] != 0 ? q[2] / q[14] : 0.0f, g_rbProj[v][3] = q[14] != 0 ? q[6] / q[14] : 0.0f;
       }
+      if (g_rt.rbEyes) {
+        float eyes[2][16];
+        memcpy(eyes, f + vrfx::kStFxEyes / 4, sizeof(eyes));
+        vrfx::HeadForward(eyes, g_headForward);
+      }
       c->Unmap(o->stStage[g_rt.rbPending], 0);
       g_rbFresh = true;
       g_rt.rbPending = -1;
@@ -68,6 +73,7 @@ inline void ReadbackStep(ID3D11DeviceContext* c, Objects* o) {
     c->CopyResource(o->stStage[g_rt.rbSlot], o->state);
     g_rt.rbPending = g_rt.rbSlot;
     g_rt.rbAge = 0;
+    g_rt.rbEyes = !g_eyesSplit;
   }
 }
 
@@ -262,6 +268,7 @@ struct FxViewIn {
 };
 struct FxFrameIn {
   bool gazeValid = false, saccade = false;
+  int64_t displayTime = 0;  // GazeOut's, ns
   float gaze[4][2] = {};
   bool depthValid = false;
   double medianM = 0, conf = 0;
@@ -276,6 +283,7 @@ struct FxRt {
   vrfx::GState g;
   vrfx::GClock gClock;
   vrfx::Shape shape;
+  vrfx::GazeCentre centre;
   bool dofOn = false, gvOn = false;
   int gvMode = 1;
   double pupil = 4.0;
@@ -325,9 +333,11 @@ inline void FxFrame(bool sunValid, float sunY) {
     f.gSeq = vrfx::g_gSeq.load(std::memory_order_acquire);
     dt = 0;
   }
+  vrfx::StepGazeCentre(f.centre, g_fxIn.gazeValid, g_fxIn.gaze, g_headForward, dt);
   if (f.dofOn) {
     vrfx::DofIn in;
     in.dt = dt;
+    in.displayTime = g_fxIn.displayTime;
     in.gazeValid = g_fxIn.gazeValid;
     in.saccade = g_fxIn.saccade;
     in.gazeX = g_fxIn.gaze[2][0], in.gazeY = g_fxIn.gaze[2][1];
@@ -373,6 +383,7 @@ inline void FxIdle() {
   f.g = vrfx::GState{};
   f.dof = vrfx::DofState{};
   f.shape = vrfx::Shape{};
+  f.centre = vrfx::GazeCentre{};
   f.dofOn = f.gvOn = false;
   f.gSeq = vrfx::g_gSeq.load(std::memory_order_acquire);
   f.last = LARGE_INTEGER{};  // the first frame back steps with dt 0
@@ -399,7 +410,7 @@ inline vrfx::FxCb FxBuild(int v, UINT w, UINT h, bool depthOk) {
   if (v < 0 || v > 3) return cb;
   cb.projOff = static_cast<float>(vrfx::kStFxProj + 64 * v);
   const bool proj = g_fxProjSeen[v];
-  if (g_fxIn.gazeValid) cb.gazeX = g_fxIn.gaze[v][0], cb.gazeY = g_fxIn.gaze[v][1];
+  cb.gazeX = f.centre.gaze[v][0], cb.gazeY = f.centre.gaze[v][1];  // while the gaze is lost, the last one
   if (f.dofOn && proj && depthOk && f.dof.gain > 0) {
     cb.dofOn = 1;
     cb.depthOk = 1;
@@ -408,7 +419,7 @@ inline vrfx::FxCb FxBuild(int v, UINT w, UINT h, bool depthOk) {
     cb.tolD = static_cast<float>(f.p.dofToleranceD);
     cb.pupilMm = static_cast<float>(f.pupil);
     cb.maxArcmin = static_cast<float>(f.p.dofMaxArcmin);
-    cb.guardDeg = g_fxIn.gazeValid ? static_cast<float>(f.p.dofGuardDeg) : 0.0f;
+    cb.guardDeg = static_cast<float>(f.p.dofGuardDeg);
     const FxViewIn& vi = g_fxView[v];
     cb.dvX = vi.dv[0], cb.dvY = vi.dv[1], cb.dvW = vi.dv[2], cb.dvH = vi.dv[3];
   }
@@ -417,7 +428,8 @@ inline vrfx::FxCb FxBuild(int v, UINT w, UINT h, bool depthOk) {
     cb.gvOn = 1;
     cb.tunnel = s.tunnel, cb.edge = s.edge, cb.outside = s.outside, cb.global = s.global;
     cb.desatC = s.desatC, cb.colorEdge = s.colorEdge, cb.desatP = s.desatP, cb.red = s.red;
-    if (f.p.gvUseGaze && g_fxIn.gazeValid) cb.gvX = cb.gazeX, cb.gvY = cb.gazeY;
+    const float* centre = f.p.gvUseGaze ? f.centre.at[v] : g_headForward[v & 1];
+    cb.gvX = centre[0], cb.gvY = centre[1];
   }
   return cb;
 }
@@ -498,7 +510,8 @@ inline void FxViewPost(ID3D11DeviceContext* c) {
   f.bound = false;
 }
 // At an HMD view's G-buffer run close (render thread, glue): DCS's cPerView gProj (byte 256 of the view's b7, at its
-// first-constant offset) into our state, copied on the GPU (DCS's buffer; no CPU read, no stall).
+// first-constant offset) and, of the two eyes' first views, gViewInv (byte 192) into our state, copied on the GPU
+// (DCS's buffer; no CPU read, no stall).
 inline void FxNoteProj(ID3D11DeviceContext* c, int v, ID3D11Buffer* perView, UINT firstConst) {
   Objects* o = g_obj.load(std::memory_order_acquire);
   if (!o || !c || !perView || v < 0 || v > 3) return;
@@ -508,5 +521,10 @@ inline void FxNoteProj(ID3D11DeviceContext* c, int v, ID3D11Buffer* perView, UIN
   if (d.ByteWidth < off + 64) return;
   const D3D11_BOX box{off, 0, 0, off + 64, 1, 1};
   c->CopySubresourceRegion(o->state, 0, vrfx::kStFxProj + 64 * v, 0, 0, perView, 0, &box);
+  if (v < 2) {
+    const D3D11_BOX pose{off - 64, 0, 0, off, 1, 1};
+    c->CopySubresourceRegion(o->state, 0, vrfx::kStFxEyes + 64 * v, 0, 0, perView, 0, &pose);
+    g_eyesSplit = v == 0;
+  }
   g_fxProjSeen[v] = true;
 }

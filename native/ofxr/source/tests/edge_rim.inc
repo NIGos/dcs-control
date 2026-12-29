@@ -17,8 +17,14 @@ bool rim_size_checks() {
         wide[2] == 1.2648f && wide[3] == -1.2648f &&
         // Where the picture's first and last pixel stand, in pixels.
         std::abs(wide[0] + two.left * wide_pitch + 1.5293) < 0.01 * pitch && std::abs(wide[0] + (two.left + 5424) * wide_pitch - 1.0324) < 0.01 * pitch;
+    // Beside a rim of 419 pixels at 5424: as wide as it is, narrower to fit, never below what the runtime recommends.
+    using xrfg::edge_rim::width_within;
+    const std::uint32_t narrowed = width_within(8000, 618, 8192, 5424);
+    const bool fits = width_within(5424, 419, 8192, 5424) == 5424 && width_within(5424, 419, 5424, 5424) == 5424 && width_within(8000, 0, 8192, 5424) == 8000 &&
+        narrowed > 7600 && narrowed + xrfg::edge_rim::pixels(kRimEyes[0], narrowed, 2.0).both() <= 8192 && width_within(6000, 464, 5500, 5424) == 5424;
+    std::printf("rim, within the runtime's limit: %u -> %s\n", narrowed, fits ? "ok" : "FAILED");
     std::printf("rim, its size: %u and %u pixels for 2 degrees -> %s\n", two.left, two.right, ok ? "ok" : "FAILED");
-    return ok;
+    return ok && fits;
 }
 
 struct RimPicture {

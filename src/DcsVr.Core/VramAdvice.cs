@@ -13,6 +13,9 @@ public static class VramAdvice
     public const long LowLimitBytes = 16L * 1024 * 1024 * 1024 + 512L * 1024 * 1024;
 
     public static bool IsLow(long? bytes) => bytes is > 0 and <= LowLimitBytes;
+    /// <summary>Normal frame generation leaves too little room: 16 GB or less, and 24 GB or less at a Pimax's resolution,
+    /// where DCS with it used 22.5 GB (round 20261224-0607). An unknown card is not short.</summary>
+    public static bool IsShortForFrameGen(VrProfile profile, long? bytes) => IsLow(bytes) || (profile.OnPimaxHeadset && bytes is > 0 && Gb(bytes.Value) <= 24);
     /// <summary>Whole gigabytes, as the card is sold: 12884901888 bytes is "12".</summary>
     public static int Gb(long bytes) => (int)Math.Round(bytes / (1024.0 * 1024 * 1024));
 
@@ -44,7 +47,7 @@ public static class VramAdvice
         if (profile.FrameGen != FrameGeneration.Off)
             steps.Add(profile.UsesFoveatedFrameGen ? "turn off frame generation"
                 : CanUseFoveatedFrameGen(profile) ? "turn on Foveated frame generation, or turn frame generation off"
-                : !profile.FrameGenLowMemory ? "turn on Low-memory frame generation (up to 2 GB), then turn off frame generation (4-7 GB)"
+                : !profile.UsesLowMemoryFrameGen ? "turn on Low-memory frame generation (up to 2 GB), then turn off frame generation (4-7 GB)"
                 : "turn off frame generation (4-7 GB)");
         return string.Join(", then ", steps) + ".";
     }

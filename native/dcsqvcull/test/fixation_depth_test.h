@@ -239,43 +239,47 @@ double SceneRange(double tx, double ty) {
   if (ty < -0.2) return 0.8;
   return 200.0;
 }
-float SceneDepth(const float P[16], double tx, double ty) {
-  const double r = SceneRange(tx, ty);
+using Scene = double (*)(double tx, double ty);
+float SceneDepth(const float P[16], double tx, double ty, Scene scene = SceneRange) {
+  const double r = scene(tx, ty);
   if (std::isinf(r)) return 0.0f;  // reverse-Z sky
   const double w = r / std::sqrt(1 + tx * tx + ty * ty);
   return static_cast<float>(ProjDepth(P, tx, ty, w));
 }
 
-void TestSummary() {
+// The summary of the scene around a gaze, in a view of 1024 x 1024 texels over 1.2 x 1.2 tangents.
+Summary SummaryAt(double gx, double gy, Scene scene) {
   float P[16];
   MakeProj(P, -0.6, 0.6, 0.6, -0.6, 0.05, 0, true);
   const Proj p = ParseProj(P);
   Viewport vp{0, 0, 1024, 1024, 0, 1};
-  auto run = [&](double gx, double gy) {
-    const Plan pl = PlanWindow(1024 / 1.2, 1024 / 1.2, gx, gy);
-    double px, py;
-    TanToPixel(p, vp, gx, gy, px, py);
-    Window w;
-    memcpy(w.P, P, sizeof(P));
-    w.cx = static_cast<int>(std::floor(px));
-    w.cy = static_cast<int>(std::floor(py));
-    w.G = pl.G;
-    w.half = pl.half;
-    w.stride = pl.stride;
-    w.vp = vp;
-    w.gx = gx;
-    w.gy = gy;
-    std::vector<float> s(static_cast<size_t>(pl.G) * pl.G);
-    for (int j = 0; j < pl.G; ++j)
-      for (int i = 0; i < pl.G; ++i) {
-        const int ix = w.cx + (i - pl.half) * pl.stride, iy = w.cy + (j - pl.half) * pl.stride;
-        double tx, ty;
-        TexelToTan(p, vp, ix, iy, tx, ty);
-        s[j * pl.G + i] = (ix < 0 || iy < 0 || ix >= 1024 || iy >= 1024) ? -1.0f : SceneDepth(P, tx, ty);
-      }
-    w.samples = s.data();
-    return Summarize(w);
-  };
+  const Plan pl = PlanWindow(1024 / 1.2, 1024 / 1.2, gx, gy);
+  double px, py;
+  TanToPixel(p, vp, gx, gy, px, py);
+  Window w;
+  memcpy(w.P, P, sizeof(P));
+  w.cx = static_cast<int>(std::floor(px));
+  w.cy = static_cast<int>(std::floor(py));
+  w.G = pl.G;
+  w.half = pl.half;
+  w.stride = pl.stride;
+  w.vp = vp;
+  w.gx = gx;
+  w.gy = gy;
+  std::vector<float> s(static_cast<size_t>(pl.G) * pl.G);
+  for (int j = 0; j < pl.G; ++j)
+    for (int i = 0; i < pl.G; ++i) {
+      const int ix = w.cx + (i - pl.half) * pl.stride, iy = w.cy + (j - pl.half) * pl.stride;
+      double tx, ty;
+      TexelToTan(p, vp, ix, iy, tx, ty);
+      s[j * pl.G + i] = (ix < 0 || iy < 0 || ix >= 1024 || iy >= 1024) ? -1.0f : SceneDepth(P, tx, ty, scene);
+    }
+  w.samples = s.data();
+  return Summarize(w);
+}
+
+void TestSummary() {
+  auto run = [](double gx, double gy) { return SummaryAt(gx, gy, SceneRange); };
   Summary s = run(0.0, -0.45);
   Check(s.valid && s.nearShare == 1 && s.farShare == 0 && Near(s.medianM, 0.8, 0.005) && Near(s.nearestM, 0.8, 0.005) &&
             s.edgeNearShare == 1 && s.reverse && s.infinite,
@@ -301,6 +305,30 @@ void TestSummary() {
   Check(s.valid && s.cone > 0 && s.nearShare == 1, "fixdepth: samples outside the viewport are skipped");
   Window bad;
   Check(!Summarize(bad).valid, "fixdepth: no samples -> not valid");
+}
+
+// farMedianM (far_object.h): the distance of the object in the cone, not of what is behind most of it.
+void TestFarObject() {
+  // An F-16 from behind, 120 m away, in front of the sky; HUD symbols at 0.7 m in the same view.
+  const Scene fighter = [](double tx, double ty) {
+    const double x = std::fabs(tx) * 120, y = ty * 120;
+    const bool hit = x * x + y * y / 0.9 < 1 || (x < 4.7 && std::fabs(y - 0.1) < 0.1) || (x < 0.12 && y > 0 && y < 3.2);
+    return hit ? 120.0 : INFINITY;
+  };
+  const Scene symbols = [](double tx, double ty) { return std::fabs(tx) < 0.002 || std::fabs(ty) < 0.002 ? 0.7 : INFINITY; };
+  // One texel in 25 at 90 m, as a noisy depth or a far mast leaves them.
+  const Scene stray = [](double tx, double ty) {
+    const int ix = static_cast<int>(std::floor((tx + 0.6) / 1.2 * 1024)), iy = static_cast<int>(std::floor((0.6 - ty) / 1.2 * 1024));
+    return ix % 5 == 0 && iy % 5 == 0 ? 90.0 : INFINITY;
+  };
+  Summary s = SummaryAt(0, 0, fighter);
+  Check(s.valid && s.medianM == 20000 && Near(s.farMedianM, 120, 1.0), "fixdepth: a fighter covering less than half of the cone gives its distance, not the sky's");
+  s = SummaryAt(0, -0.026, fighter);  // 1.5 degrees below its middle
+  Check(s.valid && s.farMedianM == 20000, "fixdepth: the sky just below the fighter is the sky");
+  s = SummaryAt(0, 0, symbols);
+  Check(s.valid && s.nearShare > 0 && s.farMedianM == 20000, "fixdepth: HUD symbols do not pull the far distance in");
+  s = SummaryAt(0, 0, stray);
+  Check(s.valid && s.nearestM < 91 && s.farMedianM == 20000, "fixdepth: stray near texels do not either");
 }
 
 void TestFallbackMath() {
@@ -1241,6 +1269,7 @@ void Run() {
   TestSummary();
   TestMatch();
   TestLocatedIdentity();
+  TestFarObject();
   TestFallbackMath();
   TestTestWriter();
   TestPipeline();

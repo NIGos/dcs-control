@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <cstring>
 #include <fstream>
+#include <functional>
 #include <iterator>
 #include <atomic>
 #include <map>
@@ -19,9 +20,11 @@
 
 #include "perception_shm.h"
 #include "predictive_depth.hpp"
+#include "pupil_follow.hpp"
 #include "pupil_math.hpp"
 #include "pvr_gaze.hpp"
 #include "settings_io.hpp"
+#include "../dcsqvcull/src/fixation_depth/far_object.h"
 #include "../../tests/quadviews-locate/view_layouts.h"
 
 using namespace pupil_shift;
@@ -443,11 +446,14 @@ static void fixation_depth_tests() {
           far_scale(100, 3, 50, 1.0f) == 1.0f, "enhanced curve, NaN and cap 1");
 
     // The matcher: absent before any summary; fresh on arrival for at most 3 frames; the gaze it was taken for must be
-    // valid, not in a saccade, at most 8 frames old and within 2 degrees of the current gaze; a time the layer never
+    // valid, not in a saccade, at most 8 frames old and within 2 degrees of the current gaze, in the world or in the head; a time the layer never
     // wrote is accepted on arrival; an invalid summary or a failed read never refreshes.
     {
         DepthMatcher m;
-        const Vec3 ahead{0, 0, -1};
+        const auto side = [](float world_deg, float head_deg) {
+            return DepthMatcher::Line{{std::tan(world_deg / 57.29578f), 0, -1}, {std::tan(head_deg / 57.29578f), 0, -1}};
+        };
+        const DepthMatcher::Line ahead;
         DepthMatcher::Read r;
         check(m.evaluate(r, 1, ahead, true) == DepthMatcher::State::absent, "matcher: absent");
         for (std::uint64_t f = 1; f <= 10; ++f) m.note_gaze(static_cast<std::int64_t>(f) * 100, f, f != 4, ahead, f == 5);
@@ -462,10 +468,12 @@ static void fixation_depth_tests() {
         r.seq = 8; r.display_time = 300;
         check(m.evaluate(r, 14, ahead, true) == DepthMatcher::State::stale && m.reason() == DepthMatcher::Reason::old, "matcher: its gaze 11 frames old");
         r.seq = 10; r.display_time = 1000;
-        check(m.evaluate(r, 12, normalized({std::tan(2.5f / 57.29578f), 0, -1}), true) == DepthMatcher::State::stale && m.reason() == DepthMatcher::Reason::moved,
+        check(m.evaluate(r, 12, side(2.5f, 2.5f), true) == DepthMatcher::State::stale && m.reason() == DepthMatcher::Reason::moved,
             "matcher: the gaze moved 2.5 degrees since");
         r.seq = 12;
-        check(m.evaluate(r, 12, normalized({std::tan(1.5f / 57.29578f), 0, -1}), true) == DepthMatcher::State::fresh, "matcher: 1.5 degrees is the same fixation");
+        check(m.evaluate(r, 12, side(1.5f, 1.5f), true) == DepthMatcher::State::fresh, "matcher: 1.5 degrees is the same fixation");
+        check(m.evaluate(r, 12, side(0, 6), true) == DepthMatcher::State::fresh, "matcher: the head turned under a gaze that stays on its object");
+        check(m.evaluate(r, 12, side(6, 0), true) == DepthMatcher::State::fresh, "matcher: the head follows a moving object with the gaze");
         r.seq = 14; r.display_time = 123456;
         check(m.evaluate(r, 12, ahead, true) == DepthMatcher::State::fresh && !m.matched(), "matcher: an unknown time is accepted on arrival");
         r.seq = 16; r.valid = false;
@@ -616,9 +624,9 @@ static void fixation_depth_tests() {
         const float at250 = t.d.target();
         t.depth(summary(0, 1, 0, 0, 255)); t.frames(30);
         check(t.d.target() == at250 && at250 > 1.0f && at250 < 1.25f, "deadband: 250 m -> 255 m does not move the target", t.d.target(), at250);
-        // Depth gone, vergence far: the target is held for 2 s, then Realistic returns to 1.
+        // Depth gone, vergence far: the target is held for 5 s, then Realistic returns to 1.
         t.in.depth_fresh = false; t.in.vergence_ok = true; t.in.vergence = Fixation::far_; t.in.vergence_w = 0;
-        t.frames(170);
+        t.frames(440);
         check(t.d.target() == at250, "depth memory: target held", t.d.target(), at250);
         t.frames(20);
         check(t.d.target() == 1.0f && t.d.state() == Fixation::far_, "realistic on vergence alone: 1", t.d.target(), 1);
@@ -1561,6 +1569,8 @@ static void settings_io_tests() {
     }
 }
 
+#include "frame_rate_tests.inc"
+
 int main() {
     // GazeOut: written for Depth boost, SimulateGaze or PublishGaze (Visual realism without Depth boost), never otherwise.
     check(!gaze_out_wanted(false, false, false), "no GazeOut with all three off");
@@ -1608,147 +1618,7 @@ int main() {
         check(std::fabs(o.x - r * s) < 1e-7f, "offset x", o.x, r * s);
         check(std::fabs(o.z - r * (1 - c)) < 1e-7f, "offset z", o.z, r * (1 - c));
     }
-    // The pupil's gaze filter at 45 FPS (median of 5, noise-adaptive One Euro): checks independent of how it works.
-    {
-        const float dt = 1.0f / 45.0f, r = 0.0105f;
-        const Vec3 rest{0, 0, -1};
-        const auto dir = [](float x, float y) { return normalized({tan_deg(x), tan_deg(y), -1}); };
-        const auto deg = [](Vec3 a, Vec3 b) { return std::acos(std::clamp(dot(normalized(a), normalized(b)), -1.0f, 1.0f)) * 57.3f; };
-        const auto step = [&](PupilGazeFilter& f, Vec3 g, Vec3 out[2]) { const Vec3 in[2] = {g, g}; return f.update(in, dt, 0.25f, out); };
-        // Fixation with 3 degrees of noise per axis: the pupil moves under 0.3 mm from frame to frame (unfiltered: over 2 mm).
-        {
-            Random rng;
-            PupilGazeFilter f;
-            Vec3 out[2], last{};
-            float worst = 0, raw_worst = 0;
-            Vec3 last_raw = dir(-5, -15);
-            for (int i = 0; i < 450; ++i) {
-                const Vec3 g = dir(-5 + rng.gauss() * 3, -15 + rng.gauss() * 3);
-                step(f, g, out);
-                if (i > 45) {
-                    worst = std::max(worst, length(pupil_offset(out[0], rest, r) - pupil_offset(last, rest, r)));
-                    raw_worst = std::max(raw_worst, length(pupil_offset(g, rest, r) - pupil_offset(last_raw, rest, r)));
-                }
-                last = out[0]; last_raw = g;
-            }
-            check(worst < 0.0003f && raw_worst > 0.002f, "pupil filter: 3 deg noise moves the pupil under 0.3 mm per frame", worst * 1000, raw_worst * 1000);
-            check(f.take_stats().noise_deg > 2.0f, "pupil filter: the tracker's noise is measured", 0, 0);
-        }
-        // Two bad samples in a row (35 degrees off) during a clean fixation: never followed.
-        {
-            Random rng;
-            PupilGazeFilter f;
-            Vec3 out[2];
-            float worst = 0;
-            for (int i = 0; i < 200; ++i) {
-                const Vec3 g = (i == 100 || i == 101) ? dir(0, -35) : dir(rng.gauss() * 0.5f, rng.gauss() * 0.5f);
-                step(f, g, out);
-                if (i >= 100) worst = std::max(worst, deg(out[0], dir(0, 0)));
-            }
-            check(worst < 1.5f, "pupil filter: a pair of bad samples is not followed", worst, 1.5);
-        }
-        // Smooth pursuit at 50 deg/s: no steps (under 0.4 mm per frame), lag under 8 degrees.
-        {
-            PupilGazeFilter f;
-            Vec3 out[2], last{};
-            float worst_step = 0, worst_lag = 0;
-            for (int i = 0; i < 50; ++i) {
-                const float x = -25 + 50.0f * i * dt;
-                step(f, dir(x, 0), out);
-                if (i > 10) { worst_step = std::max(worst_step, length(pupil_offset(out[0], rest, r) - pupil_offset(last, rest, r))); worst_lag = std::max(worst_lag, deg(out[0], dir(x, 0))); }
-                last = out[0];
-            }
-            check(worst_step < 0.0004f && worst_lag < 8.0f, "pupil filter: smooth pursuit is followed without steps", worst_step * 1000, worst_lag);
-        }
-        // An 18-degree saccade with 1 degree of noise: within 3 degrees of the landing in 10 frames or less.
-        {
-            Random rng;
-            PupilGazeFilter f;
-            Vec3 out[2];
-            int frames = 999;
-            for (int i = 0; i < 160; ++i) {
-                const bool after = i >= 100;
-                step(f, after ? dir(15 + rng.gauss(), -10 + rng.gauss()) : dir(rng.gauss(), rng.gauss()), out);
-                if (after && frames == 999 && deg(out[0], dir(15, -10)) < 3.0f) frames = i - 100 + 1;
-            }
-            check(frames <= 10, "pupil filter: a saccade is followed within 10 frames", frames, 10);
-        }
-        // When the pupil moves (PupilLock): a clean fixation keeps it still; a saccade moves it within the two frames after
-        // the landing (post-saccadic suppression); a tracker noisier than 1.5 degrees takes it slowly back to rest.
-        {
-            PupilGazeFilter f;
-            PupilLock lock;
-            Vec3 filtered[2], out[2];
-            const Vec3 rests[2] = {rest, rest};
-            const auto frame = [&](Vec3 g) {
-                const Vec3 in[2] = {g, g};
-                const bool v = f.update(in, dt, 0.25f, filtered);
-                return lock.update(in, v, filtered, rests, f.noise_deg(), dt, out);
-            };
-            for (int i = 0; i < 90; ++i) frame(dir(0, -20));
-            const Vec3 before = out[0];
-            float worst = 0;
-            for (int i = 0; i < 45; ++i) { frame(dir(0, -20)); worst = std::max(worst, length(pupil_offset(out[0], rest, r) - pupil_offset(before, rest, r))); }
-            check(worst < 0.0001f, "pupil lock: a clean fixation keeps the pupil still", worst * 1000, 0.1);
-            // An 18-degree saccade over 3 frames, then the fixation: on the landing within 3 frames of it (33 ms at 90 Hz,
-            // inside post-saccadic suppression; the median of 5 that ignores tracker spikes needs 3 landed samples).
-            frame(dir(5, -17)); frame(dir(12, -13));
-            int frames = 99;
-            for (int i = 0; i < 6; ++i) { frame(dir(15, -10)); if (frames == 99 && deg(out[0], dir(15, -10)) < 0.5f) frames = i + 1; }
-            check(frames <= 3, "pupil lock: a saccade moves the pupil onto the landing within 3 frames", frames, 3);
-            const Vec3 landed = out[0];
-            for (int i = 0; i < 45; ++i) frame(dir(15, -10));
-            check(deg(out[0], landed) < 0.5f, "pupil lock: it stays after the landing", deg(out[0], landed), 0.5);
-            check(lock.take_stats().saccades >= 1, "pupil lock: the saccade counted", 0, 0);
-        }
-        // Tracker spikes during a clean fixation: a single bad frame 8 degrees off, then a pair of bad frames, each
-        // well inside the plausibility limits. Each one looks like a saccade (a frame-to-frame jump above 3 degrees);
-        // the pupil must not jump to it and back (that shows as the cockpit juddering by about a millimetre).
-        {
-            PupilGazeFilter f;
-            PupilLock lock;
-            Vec3 filtered[2], out[2];
-            const Vec3 rests[2] = {rest, rest};
-            const auto frame = [&](Vec3 g) {
-                const Vec3 in[2] = {g, g};
-                const bool v = f.update(in, dt, 0.25f, filtered);
-                return lock.update(in, v, filtered, rests, f.noise_deg(), dt, out);
-            };
-            for (int i = 0; i < 90; ++i) frame(dir(0, -20));
-            const Vec3 before = out[0];
-            float worst = 0;
-            for (int i = 0; i < 60; ++i) {
-                frame((i == 10 || i == 40 || i == 41) ? dir(8, -20) : dir(0, -20));
-                worst = std::max(worst, length(pupil_offset(out[0], rest, r) - pupil_offset(before, rest, r)));
-            }
-            check(worst < 0.0001f, "pupil lock: single and paired tracker spikes never move the pupil", worst * 1000, 0.1);
-            check(lock.take_stats().ignored >= 2, "pupil lock: the spikes are counted as ignored", 0, 0);
-        }
-        {
-            Random rng;
-            PupilGazeFilter f;
-            PupilLock lock;
-            Vec3 filtered[2], out[2];
-            const Vec3 rests[2] = {rest, rest};
-            for (int i = 0; i < 1500; ++i) {  // 33 s: back to rest at 1 deg/s from 22 degrees away
-                const Vec3 g = dir(10 + rng.gauss() * 4, -20 + rng.gauss() * 4);
-                const Vec3 in[2] = {g, g};
-                const bool v = f.update(in, dt, 0.25f, filtered);
-                lock.update(in, v, filtered, rests, f.noise_deg(), dt, out);
-            }
-            check(lock.take_stats().noisy && deg(out[0], rest) < 1.0f, "pupil lock: a tracker with 4 deg noise takes the pupil back to rest", deg(out[0], rest), 1.0);
-        }
-        // A blink: the last gaze is held for 0.3 s, then nothing (the pupil goes to rest).
-        {
-            PupilGazeFilter f;
-            Vec3 out[2];
-            for (int i = 0; i < 30; ++i) step(f, dir(10, -10), out);
-            bool held = true;
-            for (int i = 0; i < 12; ++i) held = held && f.update(nullptr, dt, 0.25f, out) && deg(out[0], dir(10, -10)) < 1.0f;  // 0.27 s
-            for (int i = 0; i < 3; ++i) f.update(nullptr, dt, 0.25f, out);
-            check(held && !f.update(nullptr, dt, 0.25f, out), "pupil filter: a blink holds the gaze 0.3 s, then the pupil rests", 0, 0);
-        }
-    }
+    pupil_follow_tests();
     // A gaze no eye can hold is no gaze: the (5.9, 34.7) degree placeholder, or 55 degrees off; 25 degrees down is kept.
     {
         EyeGazes g; g.source = GazeSource::qv;
@@ -1869,6 +1739,9 @@ int main() {
     depth_boost_tests();
     agl_gate_tests();
     stereo_ack_tests();
+    frame_rate_tests();
+    dual_camera_tests();
+    far_object_tests();
     settings_io_tests();
     settings_io_torn_parse_tests();
     settings_io_held_file_tests();

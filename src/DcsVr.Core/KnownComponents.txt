@@ -304,3 +304,5 @@ e93f59d87b0d4bf2628b369b18cf1a7c3ea134d3fe4166960b98292cce6c48e7 cheeky-focus/Ch
 93320f352e7e56b3dbf52fdefb9dc7f9d7e24bfe9c88667e8c4f757bb809f517 dcsqvcull/DcsQvCullPayload.dll (0.8.2-preview)
 9f9a604f686a0c6efea4d5b62118645286eabaa9b8961a1344584ed513a820df dcsqvcull/DcsQvCull.lua (0.8.2-preview)
 b4c5ccbbf210750eb8072452734f490a400348f5543a2d89ab4ad7b7cb85927c dcsqvcull/DcsQvCullPayload.dll (0.8.2-preview)
+4685e999422093c866f29aa01fcb48590cc5e9bcd7dd084fb94ae407d4fbddc0 dcsqvcull/dcs_cpu_opt.dll (dev b79e011b)
+8a9cab1a9e5dfeef394d1c9ee062a1425b2aa64c36436ac277a553d954737495 dcsqvcull/DcsQvCullPayload.dll (dev b79e011b)

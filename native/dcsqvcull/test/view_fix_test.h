@@ -337,6 +337,7 @@ void ShadeTests() {
   w.d->CreatePixelShader(b.stock[1].data(), b.stock[1].size(), nullptr, &dcs);
   eshd::g_ssao.ident[0] = dcs, eshd::g_ssao.identKind[0] = 1, eshd::g_ssao.nIdent = 1;
   const uint32_t mask0 = eshd::g_mask.load();
+  const uint64_t quad0 = g_quadFrame.exchange(1);
   std::string got;
   const auto draws = [&](uint32_t keys, uint32_t mask, int views) {
     Reset(keys), eshd::g_mask = mask, got.clear();
@@ -357,6 +358,7 @@ void ShadeTests() {
   eshd::g_ssao.lift[1] = nullptr;
   Check(swaps && draws(kShade, 0, 4) == "dddd", "view fixes: shade: the periphery's draws get our build, the focus's DCS's own, plain stereo and a missing build stay stock");
   eshd::g_ssao.lift[1] = kept;
+  g_quadFrame = quad0;
   eshd::g_mask = mask0, eshd::g_ssao.nIdent = 0, eshd::g_ssao.ident[0] = nullptr;
   Reset(0);
   eshd::ReleaseSsaoObjects();

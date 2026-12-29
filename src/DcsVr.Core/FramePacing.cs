@@ -116,6 +116,7 @@ public static class FramePacing
                     "According to Pimax's settings file, Smart Smoothing is on in Pimax Play. Turn it off with frame generation" + why),
                 null => new("runtime-reprojection", CheckState.Manual, "Runtime motion smoothing / Smart Smoothing",
                     "With frame generation, " + (profile.OnMetaLink ? "turn off Asynchronous Spacewarp (ASW): in Meta's Oculus Debug Tool, set Asynchronous Spacewarp to Disabled"
+                        : profile.OnPicoConnect ? "turn off frame interpolation in PICO Connect, if your version has it"
                         : profile.OnSteamVrHeadset ? "turn off Motion Smoothing in SteamVR's video settings"
                         : profile.Runtime == RuntimeKind.VirtualDesktop
                         ? "turn off Synchronous Spacewarp (SSW) in the Virtual Desktop app"
@@ -168,7 +169,7 @@ public static class FramePacing
     }
 
     private static string RefreshSoftware(VrProfile profile) =>
-        profile.OnMetaLink ? "in Meta Horizon Link" : profile.OnSteamVrHeadset ? "in SteamVR" : profile.Runtime == RuntimeKind.VirtualDesktop ? "in the Virtual Desktop app" : "in Pimax Play or SteamVR";
+        profile.OnMetaLink ? "in Meta Horizon Link" : profile.OnPicoConnect ? "in PICO Connect" : profile.OnSteamVrHeadset ? "in SteamVR" : profile.Runtime == RuntimeKind.VirtualDesktop ? "in the Virtual Desktop app" : "in Pimax Play or SteamVR";
 
     /// <summary>autoexec.cfg turns on HUD_MFD_after_DLSS: its last assignment outside comments says true.</summary>
     public static bool HudAfterDlss(string text) =>

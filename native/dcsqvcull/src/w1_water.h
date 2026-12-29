@@ -60,9 +60,15 @@
 // submitted. A probe that sees a sample turns the gate to stock (every view drawn) when its queries are read back
 // (1-3 frames later); the start guard and the 90-dry-frame return work as in mode 1. Worst case after water enters
 // the view: the view stays undrawn until a probe of any view sees it and is read back: N - 1 + read-back latency
-// frames (N = 4, latency 2: up to 5 frames, ~55 ms at 90 Hz). Without the spatial guard the strip that entered during
+// frames (N = 4, latency 2: up to 5 frames, ~55 ms at 90 Hz). N and the proofs' age are capped in time (ProbeInterval,
+// ProofAge): 2 frames at 45 fps and every frame at 30 fps, so that this stays under 70 ms at an even frame rate (uneven frames: up to twice that). Without the spatial guard the strip that entered during
 // that time (head turn rate x that time, e.g. 100 deg/s x 55 ms = 5.5 deg) was missing for those frames; with it a
 // view whose camera moved is drawn, so this bound applies only to water appearing in a still camera's view.
+// Which view a mask pass draws: DCS's pass object does not say. The four headset views come in w1cam's order, so the
+// n-th mask pass is view n, but only in a frame with no other view (a sensor picture or a mirror comes before them and
+// would shift every number). The culling hook counts the frame's views before its first pass (perfgov::g_views): a frame
+// with more than four is DCS's own as a whole, and neither tests, proves nor counts as dry. A view culled in a call of
+// its own shows in the number of mask passes: any other than four, and the next 90 frames are DCS's own too.
 // What the skipped passes write that later passes read: on the GPU nothing, the same as a predicated view without
 // water in mode 1 (M's and R's targets keep older contents, no stencil WATER); their constant-buffer uploads are not
 // made, so DCS's effect framework and the GPU buffers agree (both hold the last upload that did run).
@@ -92,6 +98,7 @@ using ExecFn = ptiming::ExecFn;
 constexpr int kStartFrames = 3;  // frames run unpredicated after the key goes on, a camera cut or a pause
 constexpr int kDryFrames = 90;   // frames without water in any view before tested views come back
 int g_gapMs = 500;               // no W1 frame for this long: the start guard again (tests raise it)
+double g_probeFrameMs = 12.5;    // [Water] NoSubmitProbe counts frames of at most this long (tests raise it)
 
 // The per-session state of one mode (1 or 2): start guard and the water-seen switch. Render thread.
 struct Gate {
@@ -138,6 +145,12 @@ inline int SanitizeMode(int m) { return m >= 1 && m <= 4 ? m : 0; }
 inline bool IsVerify(int m) { return m == 2 || m == 4; }
 inline bool NoSubmit(int m) { return m == 3 || m == 4; }
 inline int SanitizeProbe(int n) { return n < 1 ? 1 : n > 16 ? 16 : n; }
+// The probe interval at a frame time: `every` frames down to 80 fps, fewer below, so that it stays the same time.
+inline int ProbeInterval(int every, double frameMs) {
+  return frameMs > 0 ? static_cast<int>((std::max)(1.0, (std::min)(every * g_probeFrameMs / frameMs, static_cast<double>(every)))) : every;
+}
+// Can the frame's mask passes be told apart by their order? views: what the culling hook counted (-1: nothing yet).
+inline bool ViewsKnown(int views, int oddLeft) { return views <= 4 && oddLeft == 0; }
 // Modes 3 / 4: a view the gate would test is probed one frame in `every` (staggered by view), else not submitted.
 inline ViewPlan PlanFor(const Gate& g, int mode, uint64_t frame, int view, int every) {
   const ViewPlan p = PlanView(g);
@@ -177,7 +190,12 @@ inline bool NoSubmitWrong(ViewPlan p, uint64_t realSamples) {
 constexpr double kSlackDeg = 0.01;
 constexpr int kMaxPieces = 64;
 constexpr int kMaxProofs = 8;  // per view
-inline int ProofAge(int probeEvery) { return probeEvery + 4; }  // frames; the newest probe is at most N - 1 + 3 old
+// How old a proof may be, in frames: the newest probe is at most N - 1 + 3 old. At a low frame rate no more than about
+// 100 ms (8 frames of g_probeFrameMs), but always what the newest probe needs.
+inline int ProofAge(int probeEvery, double frameMs = 0) {
+  if (frameMs <= 0) return probeEvery + 4;
+  return static_cast<int>((std::max)(probeEvery + 2.0, (std::min)(8 * g_probeFrameMs / frameMs, probeEvery + 4.0)));
+}
 
 struct V2 {
   double x, y;
@@ -898,7 +916,13 @@ void LoadMTargets() {  // before a verify test
 // Per view, per frame (render thread)
 // ---------------------------------------------------------------------------
 uint64_t g_frame = ~0ull;
-int g_view = -1;
+int g_view = -1;          // the frame's mask passes so far, less one
+bool g_viewsKnown = false;  // modes 3 / 4: g_view tells this frame's views (ViewsKnown); else the frame is DCS's own
+bool g_countMasks = false;  // this frame's mask passes were counted from its start, and four are expected
+int g_oddLeft = 0;          // frames left as DCS's own after one with another number of mask passes
+int g_every = 1;            // the probe interval in force (ProbeInterval), in frames whose views are known
+uint64_t g_knownFrames = 0, g_lastKnown = 0;  // such frames so far (the probes take turns by it); the last one's id
+double g_frameMs = 0;       // the frame time, smoothed
 enum St : uint8_t { kIdle, kWantRefr, kWantRivers, kWantSea, kStockRefr, kStockRivers, kStockSea };
 St g_st = kIdle;
 void* g_pM = nullptr;
@@ -925,7 +949,8 @@ BadRuns g_bad;  // render thread
 // not covered, the frames without cameras from the collect hook, and (mode 4) the uncovered view-frames with real
 // water that the time-only plan would have left out: the errors the guard prevented.
 Proofs g_proofs[kViews];
-std::atomic<uint64_t> g_cUncov[kViews], g_cRescued[kViews], g_cNoCam{0}, g_cProofs{0};
+std::atomic<uint64_t> g_cUncov[kViews], g_cRescued[kViews], g_cNoCam{0}, g_cProofs{0}, g_cOtherView{0};
+std::atomic<int> g_everyNow{1}, g_ageNow{0};  // the line's: the probe interval and the proofs' age in force
 bool g_noCamLogged = false;
 void ClearProofs() {
   for (Proofs& p : g_proofs) p.Clear();
@@ -1186,9 +1211,21 @@ void Poll() {
   }
 }
 
+// Modes 3 / 4, a new frame: were the last one's mask passes the four expected, and is this one's order known?
+void KnowViews() {
+  const int masks = g_view + 1;
+  if (g_oddLeft) --g_oddLeft;
+  if (g_countMasks && masks && masks != kViews) g_oddLeft = kDryFrames, ClearProofs();
+  const int views = perfgov::g_views.load(std::memory_order_relaxed);
+  g_countMasks = NoSubmit(g_rMode) && views <= kViews;
+  g_viewsKnown = !NoSubmit(g_rMode) || ViewsKnown(views, g_oddLeft);
+  if (!g_viewsKnown) g_cOtherView.fetch_add(1, std::memory_order_relaxed);
+}
+
 void NewFrame(uint64_t frame) {
   if (g_st != kIdle) Flush(kRsPassOrder);
   g_frame = frame;
+  KnowViews();
   g_view = -1;
   // Start guard again after a camera cut or a pause without frames.
   // A stepping-camera jump (scene_cut.h: not a cut since feature-health item 2) still moves the camera up to kStepMaxM:
@@ -1206,12 +1243,16 @@ void NewFrame(uint64_t frame) {
   }
   g_lastCuts = cuts;
   g_lastRearms = rearms;
+  if (g_lastFrameQpc && !gap) {
+    const double ms = (q.QuadPart - g_lastFrameQpc) * g_qpcToUs / 1000.0;
+    g_frameMs += (ms - g_frameMs) / (g_frameMs > 0 ? 8 : 1);
+  }
   g_lastFrameQpc = q.QuadPart;
   Poll();
   g_gate.BeginFrame();
   g_cur = (g_cur + 1) % kRing;
   FrameRec& f = g_ring[g_cur];
-  f.used = true, f.noProof = false, f.frame = frame;
+  f.used = g_viewsKnown, f.noProof = false, f.frame = frame;  // not known: nothing of it is read back
   memset(f.state, 0, sizeof(f.state)), memset(f.reason, 0, sizeof(f.reason)), memset(f.plan, 0, sizeof(f.plan));
   memset(f.testOn, 0, sizeof(f.testOn)), memset(f.gtOn, 0, sizeof(f.gtOn));
   // Modes 3 / 4: this frame's cameras (the collect hook ran just before the frame's first pass) and the proofs young
@@ -1228,7 +1269,13 @@ void NewFrame(uint64_t frame) {
             static_cast<unsigned long long>(frame));
       }
     }
-    const int age = ProofAge(g_probeEvery.load(std::memory_order_relaxed));
+    if (g_viewsKnown) {  // beside a sensor picture on every other frame the known ones are twice as far apart
+      const uint64_t step = (std::min)(frame - g_lastKnown, uint64_t{16});
+      g_every = ProbeInterval(g_probeEvery.load(std::memory_order_relaxed), g_frameMs * static_cast<double>(step));
+      g_lastKnown = frame, ++g_knownFrames;
+    }
+    const int age = ProofAge(g_every, g_frameMs);
+    g_everyNow.store(g_every, std::memory_order_relaxed), g_ageNow.store(age, std::memory_order_relaxed);
     for (Proofs& p : g_proofs) p.Prune(frame, age);
   }
 }
@@ -1247,6 +1294,7 @@ ExecFn Intercept(void* pass, uint64_t frame) {
   if (want != g_rMode) {
     if (g_st != kIdle) Flush(kRsPassOrder);
     g_rMode = want;
+    g_countMasks = false;  // maybe in the middle of a frame
     g_gate.Start();
     g_bad.cur = 0;
     ClearProofs();
@@ -1281,10 +1329,10 @@ ExecFn Intercept(void* pass, uint64_t frame) {
   if (!expected && g_st != kIdle) Flush(kRsPassOrder);
   switch (k) {
     case kMask: {
-      if (++g_view >= kViews) return nullptr;
+      if (++g_view >= kViews || !g_viewsKnown) return nullptr;
       g_execArg = frame;
       g_skipView = false;
-      g_plan = PlanFor(g_gate, g_rMode, g_frame, g_view, g_probeEvery.load(std::memory_order_relaxed));
+      g_plan = PlanFor(g_gate, g_rMode, g_knownFrames, g_view, g_every);
       if (NoSubmit(g_rMode) && (g_plan == kPlanTest || g_plan == kPlanSkip)) {
         // The spatial guard: left out only inside directions this view was proven dry in.
         const w1cam::Cam& cam = Cur().cam[g_view];
@@ -1422,9 +1470,10 @@ void LogCounters() {
         u(g_cBadEpisodes), u(g_cBadLongest));
   if (NoSubmit(g_mode.load()))
     Log("water skip: spatial guard (slack %.3f deg, proofs up to %d frames old): view-frames drawn because the camera "
-        "left the directions proven dry %llu/%llu/%llu/%llu; proofs %llu; frames without cameras %llu",
-        kSlackDeg, ProofAge(g_probeEvery.load()), u(g_cUncov[0]), u(g_cUncov[1]), u(g_cUncov[2]), u(g_cUncov[3]),
-        u(g_cProofs), u(g_cNoCam));
+        "left the directions proven dry %llu/%llu/%llu/%llu; proofs %llu; frames without cameras %llu; probe every %d "
+        "frames at this frame rate; frames left to DCS because of another view %llu",
+        kSlackDeg, g_ageNow.load(), u(g_cUncov[0]), u(g_cUncov[1]), u(g_cUncov[2]), u(g_cUncov[3]),
+        u(g_cProofs), u(g_cNoCam), g_everyNow.load(), u(g_cOtherView));
   if (g_mode.load() == 4)
     Log("water skip: spatial guard verify: of those, with real water the time-only rule would have left out "
         "%llu/%llu/%llu/%llu",
