@@ -1384,6 +1384,15 @@ window.runWebSmoke = async function(userGuide) {
           at(busyCard); press('apply','foveatedFg');
           check('Home suggests Foveated frame generation only after a flight at the graphics card\'s limit, and turns it on',wanted && not.every(x => !x) && ui.profile.frameGenFoveated === true && !shown('foveatedFg'));
           ui.flight = flown; ui.state.appliedDraft = applied; Object.assign(ui.profile,JSON.parse(saved)); ui.invalidate(); if (seen !== null) localStorage.setItem('addOnOfferClosed:foveatedFg',seen); }
+        // The headset's tips: without Quad Views where nothing follows the eyes, with it on a Quest Pro at the graphics card's limit.
+        { const saved = JSON.stringify(ui.profile), flown = ui.flight, ids = ['quadFixed','quadTracked'].map(id => 'addOnOfferClosed:'+id), seen = ids.map(k => localStorage.getItem(k)); ids.forEach(k => localStorage.removeItem(k));
+          const quest = {desktop:false,runtime:'VirtualDesktop',questPro:false,metaLink:false,steamVrHeadset:false,picoConnect:false,quadViews:'QuadViewsFoveated',quadViewsLayerDirectory:'',gaze:'Fixed',neuralRendering:false,foveatedDlss:false,frameGenFoveated:false,farDepth:false,quadHeadFocus:false};
+          const at = (id, set = {}, cap = null) => { Object.assign(ui.profile,quest,set); ui.flight = cap && {running:false, flight:{cap}}; offer(); return shown(id); }, busyCard = {gpuReports:8, reports:10}, pro = {questPro:true,gaze:'EyeTracked',quadViews:'None'};
+          const not = [at('quadFixed',{quadViews:'None'}), at('quadFixed',{questPro:true,gaze:'EyeTracked'}), at('quadFixed',{runtime:'Pimax'}), at('quadFixed',{neuralRendering:true}), at('quadFixed',{farDepth:true}), at('quadFixed',{quadHeadFocus:true}), at('quadTracked',pro), at('quadTracked',pro,{gpuReports:3, reports:10}), at('quadTracked',{quadViews:'None'},busyCard)];
+          const others = [at('quadFixed',{metaLink:true}), at('quadFixed',{runtime:'SboysSteamVr',steamVrHeadset:true})], fixed = at('quadFixed'); press('apply','quadFixed'); const off = ui.profile.quadViews === 'None' && !shown('quadFixed');
+          const tracked = at('quadTracked',pro,busyCard); press('apply','quadTracked');
+          check('Home suggests no Quad Views without eye tracking, and Quad Views on a Quest Pro at the graphics card\'s limit',fixed && off && others.every(Boolean) && tracked && ui.profile.quadViews !== 'None' && !shown('quadTracked') && not.every(x => !x));
+          ui.flight = flown; Object.assign(ui.profile,JSON.parse(saved)); ui.invalidate(); ids.forEach((k,i) => { if (seen[i] !== null) localStorage.setItem(k,seen[i]); }); }
         keys.forEach((k,i) => closed[i] === null ? localStorage.removeItem(k) : localStorage.setItem(k,closed[i])); offer(...offered); }
       ui.state.addOns = addOnsBefore; ui.invalidate(); }
     // Other VR add-ons (OtherLayers.AddOns): one line per program; Off for DCS only where the backend offers it, kept in

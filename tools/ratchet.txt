@@ -83,7 +83,7 @@ size	native/pupil_shift/pupil_shift_harness.cpp	3385
 size	native/pupil_shift/pupil_shift_layer.cpp	2706
 size	native/pupil_shift/pupil_shift_tests.cpp	1821
 size	native/quadviews/source/openxr-api-layer/layer.cpp	6566	the smaller picture after a refused one is part of upstream's own swapchain creation
-size	src/DcsVr.App/ui/smoke.js	1554
+size	src/DcsVr.App/ui/smoke.js	1663	the interface smoke is one run in page order; the headset tips are tested beside Home's other offers
 size	tests/depthwarp/depthwarp_test.cpp	3472
 size	tools/check_levers_doc.py	1507
 unbuilt	native/dcsqvcull/src/helmet_colour.h	1

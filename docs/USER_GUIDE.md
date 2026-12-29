@@ -346,6 +346,15 @@ Changes at launch, undone when DCS exits. All off by default except **Low-memory
 
 Full detail in the focus area, less in the periphery. How much it saves depends on how few pixels DCS has to draw.
 
+| Your headset | Where to start |
+| --- | --- |
+| **Pimax** with eye tracking, **Meta Quest Pro** | Quad Views on, **Eye tracked**. The focus area can be small, so it saves the most. |
+| **Pimax** without eye tracking | Quad Views on, **Fixed**. The picture is large, so there is still much to save. Compare it with Quad Views off. |
+| **Meta Quest 3** and other headsets without eye tracking | Quad Views off. The focus area has to be large, so it saves less and can even lower the frame rate. Try it on when you run a high resolution and the graphics card is the slower one. |
+| **SteamVR headset**, **PICO Connect** or **Meta Quest (Link)** with working eye tracking | Quad Views on, **Eye tracked**. |
+
+Home shows a tip when your settings differ from this and a change is worth trying. Nothing changes until you press its button; × hides it for good.
+
 - **Quad Views**: **Bundled** works with every feature. **Pimax native** is Pimax Play's own and does not work with DLSS 5. **Off** gives one resolution everywhere.
 - **Keep Quad Views on in Pimax Play**, with eye tracking. The bundled one takes over from it for DCS and uses the values you set there.
 - **Focus movement**: **Eye tracked** follows your eyes and needs working eye tracking. **Fixed** does not: the focus area stays in the center, or where Pimax Play puts it. With Pimax's own Quad Views, Pimax Play decides how the focus area moves.
@@ -782,6 +791,7 @@ With frame generation at 2×, DCS renders every second frame and the other one i
 Quad Views saves graphics card work and adds processor work, because DCS then draws four views instead of two. It costs more than it saves when:
 
 - **the processor sets your frame rate**, as in busy missions. Turn on Engine Optimizations first;
+- **the focus area does not follow your eyes**, as on a Meta Quest 3: it has to be large, so it saves less;
 - **the focus area is large or very sharp.** **Coverage preview** says how many pixels DCS renders compared with normal stereo: the closer to 100%, the less you gain. Lower **Focus width**, **Focus height** or **Focus resolution**.
 
 To compare, turn frame generation off, fly the same mission from the same spot once with Quad Views on and once with it off, and start both with Launch DCS. If off is faster, leave it off.
