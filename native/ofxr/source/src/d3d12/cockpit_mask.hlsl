@@ -274,7 +274,7 @@ float solve_cell(float2 tangent, float3 offset, bool previous_frame) {
 // 4 x 4 around it is such geometry (its inside: the depth texel holds the
 // nearest depth of its block, so a border texel is only partly covered). Both
 // are negative, so the 6DoF reprojection leaves the cells alone; only the
-// head-mesh pass (frame_synthesis.hlsl, HeadMeshPS) reads them. Without such
+// head-mesh pass (head_mesh.hlsl) reads them. Without such
 // depth every texel is what it was.
 bool head_depth(float depth) {
     return depth > 0.0 && depth < asfloat(HeadLimitBits);

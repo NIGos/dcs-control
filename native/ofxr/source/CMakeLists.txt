@@ -322,7 +322,7 @@ if(WIN32 AND XRFG_BUILD_LAYER)
             /D XRFG_COCKPIT_MASK=1 /D XRFG_COCKPIT_DEPTH=1
             /O3 /WX /Ges /Qstrip_debug /Qstrip_reflect
             /Fh "${XRFG_HEAD_MESH_HEADER}" /Vn g_xrfg_head_mesh_pixel_shader
-            "${CMAKE_CURRENT_SOURCE_DIR}/src/d3d12/frame_synthesis.hlsl")
+            "${CMAKE_CURRENT_SOURCE_DIR}/src/d3d12/head_mesh.hlsl")
     foreach(XRFG_INDEX RANGE 0 ${XRFG_COCKPIT_MASK_VARIANT_LAST} 2)
         math(EXPR XRFG_NAME_INDEX "${XRFG_INDEX} + 1")
         list(GET XRFG_COCKPIT_MASK_VARIANTS ${XRFG_INDEX} XRFG_ENTRY)
@@ -344,6 +344,7 @@ if(WIN32 AND XRFG_BUILD_LAYER)
         DEPENDS
             "${CMAKE_CURRENT_SOURCE_DIR}/src/d3d12/frame_synthesis.hlsl"
             "${CMAKE_CURRENT_SOURCE_DIR}/src/d3d12/cockpit_mask.hlsl"
+            "${CMAKE_CURRENT_SOURCE_DIR}/src/d3d12/head_mesh.hlsl"
         VERBATIM)
     # DCS Control (0036): the NVIDIA compositions with DCS's motion vectors
     # compiled in as well (XRFG_DCS_MOTION=1, always with the mask: masked or

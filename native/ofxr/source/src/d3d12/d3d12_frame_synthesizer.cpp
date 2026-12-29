@@ -7900,7 +7900,7 @@ struct D3D12FrameSynthesizer::Impl {
             {target.x, target.y, target.z, target.w}, pair_hud_display.relative ? &r : nullptr);
     }
 
-    // DCS Control (0282): the head-mesh pass (frame_synthesis.hlsl, HeadMeshPS)
+    // DCS Control (0282): the head-mesh pass (head_mesh.hlsl, HeadMeshPS)
     // over every synthetic, after its composition and before the symbology
     // goes back in: geometry that moves with the head from the current frame
     // alone, where the symbology stands. `parameters`: the composition's;
