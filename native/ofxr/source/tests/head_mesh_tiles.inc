@@ -378,6 +378,39 @@ void test_head_mesh_tiles_random(Gpu& gpu) {
     std::cout << "head tiles: " << kScenes << " random scenes the same to the byte; " << scenes_kept << " with kept pixels, " << kept
               << " of them; " << shaded << " pixels shaded, " << shaded_whole << " over the whole views\n";
     require(scenes_kept > kScenes / 2U && kept > 200000U, "head tiles: the random scenes hardly keep a pixel: this test shows nothing");
+    // One projection turned while the other is identity, so each projection's bend slack is tested on its own.
+    struct OneBend {
+        const char* name;
+        UINT code, x, y, width, height, mark_x, mark_y;
+        std::array<float, 4> tangents;
+        xrfg::Quaternion display, target_to_source;
+    };
+    const float h65 = head_rad(-65.0F) * 0.5F;
+    for (const OneBend& c : {
+             OneBend{"previous bend alone", 0, 0, 0, kWidth, kHeight, 76, 46, {-1.4F, 1.4F, 1.2F, -1.2F},
+                 {0.0F, 0.0F, 0.0F, 1.0F}, {0.4171F, 0.4153F, 0.2582F, 0.7660F}},
+             OneBend{"drawn bend alone", 1, 0, 0, 413, kHeight, 31, 11, {-1.5F, 1.5F, 1.3F, -1.3F},
+                 {std::sin(h65), 0.0F, std::cos(h65), 0.0F}, {0.0F, 0.0F, 0.0F, 1.0F}}}) {
+        const UINT cell = 4U << c.code, columns = (kWidth + cell - 1U) / cell, rows = (kHeight + cell - 1U) / cell;
+        std::vector<float> state(static_cast<std::size_t>(columns) * rows * 2U, kHeadTileNone);
+        state[static_cast<std::size_t>(c.mark_y) * columns + c.mark_x] = kHeadTileInside;
+        pass.set_mask(state, columns, rows);
+        HeadTileConstants view{};
+        view.width = kWidth;
+        view.height = kHeight;
+        view.array_size = 2;
+        view.synthesis_flags = 16U | (c.code << 6U) | (32768U << 8U);
+        view.display = c.display;
+        view.views[0].target_to_source = c.target_to_source;
+        view.views[0].target_rect = {static_cast<float>(c.x), static_cast<float>(c.y), static_cast<float>(c.width), static_cast<float>(c.height)};
+        view.views[0].source_rect = {0.0F, 0.0F, static_cast<float>(kWidth), static_cast<float>(kHeight)};
+        view.views[0].target_tangents = c.tangents;
+        view.views[0].source_tangents = {-1.0F, 1.0F, 0.8F, -0.8F};
+        const std::array<HeadTileConstants, 1> single{view};
+        const auto expected = pass.draw(single, false), drawn = pass.draw(single, true);
+        require(expected.bytes == drawn.bytes, std::string("head tiles: ") + c.name + " differs from the whole view");
+        require(HeadTiles::kept(expected) > 0U, std::string("head tiles: ") + c.name + " kept no pixel");
+    }
 }
 
 // As in a flight, at the size of a foveated periphery: what is shaded.

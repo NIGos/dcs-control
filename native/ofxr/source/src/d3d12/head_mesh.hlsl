@@ -321,11 +321,19 @@ bool head_tile_needed(float2 first, float2 last) {
         int4 cells = head_cells(low - tile.slack, high + tile.slack);
         [branch] if (!head_cells_many(cells)) {
             needed = head_cells_hold(cells);
-        } else { // a fast turn: the places are far apart, each by itself
-            [loop] for (uint part = 0; part < 7 && !needed; ++part) {
-                float way = float(part) / 6.0, beyond = min(way, 5.0 / 6.0);
-                needed = head_tile_holds(tile, float3(way, 1.0 - way, 0.0)) || head_tile_holds(tile, float3(0.0, 1.0 - way, way)) ||
-                    head_tile_holds(tile, float3(1.0 + beyond, 0.0, -beyond)) || head_tile_holds(tile, float3(-beyond, 0.0, 1.0 + beyond));
+        } else { // a fast turn: the places are far apart, each by itself (not with `||`, which reads all four)
+            [loop] for (uint part = 0; part < 6 && !needed; ++part) {
+                float way = float(part) / 6.0;
+                needed = head_tile_holds(tile, float3(way, 1.0 - way, 0.0));
+                [branch] if (!needed && part != 0u) {
+                    needed = head_tile_holds(tile, float3(0.0, 1.0 - way, way));
+                }
+                [branch] if (!needed) {
+                    needed = head_tile_holds(tile, float3(1.0 + way, 0.0, -way));
+                }
+                [branch] if (!needed) {
+                    needed = head_tile_holds(tile, float3(-way, 0.0, 1.0 + way));
+                }
             }
         }
     }
