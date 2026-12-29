@@ -106,10 +106,10 @@ apart at 75 deg/s. Where the frames disagree, each cell follows the optical flow
 
 **What 0282 does.** The resample marks cockpit cells nearer than 0.12 m in both real frames at the same tangent of the
 eye. The AH-64D's helmet model reaches 156 mm ahead of its origin, 81 mm behind the eyes: none of it is further than about
-75 mm, and no part of a cockpit is that near. A pass after the composition draws that geometry from the current frame
+75 mm, and no part of its cockpit is that near. A pass after the composition draws that geometry from the current frame
 alone at the place its symbols take (the same turn, 0230/0242/0274), and behind it whichever real frame shows the scene
 there. The pass starts a frame or two after such geometry is first counted and is not drawn at all without it. It is drawn
-in tiles, and not in those where it could keep no pixel: the rim is a few percent of the view. Other aircraft can have
+in tiles, without those where it is sure to keep no pixel: the rim is a few percent of the view. Other aircraft can have
 geometry that near as well (one pilot's flight logs count some nearly always in the F-16C and the F/A-18C), so it runs for
 them too.
 
