@@ -92,8 +92,10 @@ void verify_dcs_deferred(CheekyRuntimeCommandFn command, CheekyRuntimeSnapshotFn
     require(log_count("Direct detour installed export=NVSDK_NGX_D3D11_EvaluateFeature_C") >= 2U,
         "DCS quad focus installs the core DX11 evaluate detours");
     require(ngx_succeeded(proc<Init>(ngx, "NVSDK_NGX_D3D11_Init")(42, L".", device, nullptr, 1)), "Record DX11 initialization");
-    require(command(attachment, "1\n40\nset\nEnabled=false\nNrEnabled=true\nNrFoveated=false\nPeripheralDlaa=false\n"
-        "NrProcessingOrder=1\nD3D11D3D12Transport=true\nAutoStereoAlignment=false"), "Select NR before upscaling on the transport");
+    // Scenario 2 starts with DLSS 5 off, as DCS Control installs it when it is off but loaded.
+    require(command(attachment, (std::string{"1\n40\nset\nEnabled=false\nNrFoveated=false\nPeripheralDlaa=false\n"
+        "NrProcessingOrder=1\nD3D11D3D12Transport=true\nAutoStereoAlignment=false\nNrEnabled="} +
+        (scenario == 2 ? "false" : "true")).c_str()), "Select NR before upscaling on the transport");
     const auto counter = [&](HMODULE module, const char* name) { return proc<unsigned(*)()>(module, name)(); };
     const auto create = proc<Create>(core, "NVSDK_NGX_D3D11_CreateFeature");
     const auto evaluate = proc<Evaluate>(core, "NVSDK_NGX_D3D11_EvaluateFeature");
@@ -594,11 +596,35 @@ void verify_dcs_deferred(CheekyRuntimeCommandFn command, CheekyRuntimeSnapshotFn
             require(counter(core, "CheekyFakeStatusCalls") == status_calls0 + 1U,
                 "Cheeky's own core ReleaseFeature call passes its own status pointer and null r8 and r9");
         } else {
-            // DLSS 5 toggled off in flight on a proven focus view, then on again.
+            // DLSS 5 off since the start, turned on by DCS Control's write to the INI, then off and on with its key.
             publish_frame(true);
             NgxHandle* focus{};
             require(ngx_succeeded(create(context, 1, &parameters, &focus)) && focus, "Deferred focus create");
             diverge_bag();
+            const auto nr_evaluates_start = nr_evaluates();
+            dcs_clear(device, context, output, sentinel);
+            for (unsigned i = 0; i < 8; ++i) frame(focus, true);
+            require(output_written() && nr_evaluates() == nr_evaluates_start && log_count("reason=dlss5-off") >= 1U &&
+                counter(core, "CheekyFakeCreates") == creates0, "Started off: the private SR alone, no DLSS 5 work");
+            {
+                const auto ini_path = log_path.parent_path() / "CheekyFoveatedDLSS.ini";
+                const auto read = [&] {
+                    std::ifstream ini(ini_path, std::ios::binary);
+                    return std::string{std::istreambuf_iterator<char>(ini), {}};
+                };
+                std::error_code error;
+                const auto stamp = std::filesystem::last_write_time(ini_path, error);
+                require(command(attachment, "1\n46\nsave"), "Save the settings DLSS 5 is off in");
+                for (unsigned i = 0; i < 300 && std::filesystem::last_write_time(ini_path, error) == stamp; ++i) Sleep(10);
+                Sleep(100);
+                auto text = read();
+                const auto line = text.find("\nNrEnabled=");
+                require(line != text.npos && text.compare(line + 11, 1, "0") == 0, "The INI has DLSS 5 off");
+                text.replace(line + 11, 1, "1");
+                std::ofstream(ini_path, std::ios::binary) << text;
+                for (unsigned i = 0; i < 300 && log_count("DCS Control turned DLSS 5 on") == 0U; ++i) { frame(focus, true); Sleep(10); }
+                require(log_count("DCS Control turned DLSS 5 on") == 1U, "DCS Control turns DLSS 5 on in flight");
+            }
             bool active{};
             for (unsigned i = 0; i < 100 && !active; ++i) {
                 frame(focus, true);

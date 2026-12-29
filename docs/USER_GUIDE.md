@@ -476,6 +476,8 @@ The presets need the bundled Quad Views. Another letter chosen in flight applies
 
 NVIDIA's neural rendering of light and materials. With Quad Views it works on the focus area; DCS's own DLSS keeps running as usual.
 
+**On and off in flight.** Use the switch here or the DLSS 5 key (**Ctrl+Shift+F12**). It also works when DCS started with DLSS 5 off, once you have chosen the DLSS 5 file and DCS uses DLSS. While DLSS 5 is off it does no work, and until you turn it on for the first time it takes no video memory of its own. The first time can give a short hitch.
+
 **The DLSS 5 file: bring your own.** You need NVIDIA's `nvngx_dlssnr.dll`, version **310.8** or **310.9**. It is not included, NVIDIA does not offer it for download on its own, and DCS Control cannot provide it or point you to one. It is not `nvngx_dlss.dll`, the DLSS file games ship. While it is missing, the page shows its name with **Copy**, to search the web for it. Choose it once with **Browse**, or let **Read settings from this PC** find it: the app checks it and keeps a copy for all presets. A file that does not fit is refused with the reason.
 
 **RTX 20, 30 and 40 cards.** NVIDIA's file runs on RTX 50 cards only. Community patches make it run on older RTX cards, and DCS Control accepts such a file when you choose it with **Browse**. It is not NVIDIA's release and DCS Control cannot check that it is safe: use only a source you trust, at your own risk. You need a `.dll` file, never an installer. On an RTX 50 card use NVIDIA's original file.
@@ -689,7 +691,7 @@ Good to know:
 - **A dedicated server on the same PC** does not count as DCS running. If Launch DCS has to change files in DCS's `bin` folder, it asks you to close the server first.
 - **Steam edition: keep Steam running.**
 - **Don't run DCS or the app as administrator.** The VR features cannot start then, and the app refuses to launch.
-- Only DLSS 5 and Foveated Super Resolution put files in DCS's `bin` folder.
+- Only DLSS 5 and Foveated Super Resolution put files in DCS's `bin` folder. With a DLSS 5 file chosen, that can be so with DLSS 5 off too.
 
 ### Live changes while DCS runs
 
@@ -702,7 +704,7 @@ While DCS runs, settings marked **Live** change within about a second. **Change 
 | Frame generation, NVIDIA | Generated frames, Motion resolution | everything else |
 | Fast head-turn compensation | on or off, when DCS started with frame generation or the headset panel | the soft edge, when DCS started without it |
 | DLSS | DLSS improvements | another preset letter and auto exposure: the next mission. A preset on or off: the next launch |
-| DLSS 5 | Model, Intensity, Style and the corrections | the area, the working scale |
+| DLSS 5 | on or off, Model, Intensity, Style and the corrections | the area, the working scale; on or off, when DCS started without DLSS 5 loaded |
 | Color and vision | everything | turning on what follows your eyes, when DCS started without eye tracking for it |
 | Depth | Pupil shift, Depth boost, the strength of Far depth, Eye distance while Pupil shift or Depth boost runs | turning Far depth on or off, Eye distance without them |
 | Sound | everything else | turning it on or off when DCS's speaker setting changes with it, Head tracking between frames, an ear profile imported after the launch |

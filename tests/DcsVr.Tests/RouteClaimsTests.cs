@@ -195,6 +195,8 @@ static partial class SettingsMatrixTests
     static void RoutesOffer(Action<bool, string> require, Action<string> skip, string workspace, string root)
     {
         var pc = MakePc(workspace, Path.Combine(root, "route-offers"), "pc", live: true);
+        // DCS uses DLSS, as the page is told in Claims: DLSS 5 is then loaded while it is off, and its key does something.
+        pc = pc with { Inventory = pc.Inventory with { DcsSettings = new Dictionary<string, string>(pc.Inventory.DcsSettings) { ["graphics.Upscaling"] = "DLSS" } } };
         if (Claims(workspace, root, pc.NeuralDll, "route-offers") is not { } claims) { skip("node is not on PATH"); return; }
         // DLSS 5 runs DCS Control's build of Cheeky with Quad Views and without: its key and Match brightness are in both.
         var dlss5 = claims.Where(c => c.P.NeuralRendering).ToArray();

@@ -338,6 +338,11 @@ public sealed record VrProfile
     [WrittenWhenChanged] public int FoveatedDlssPeripheryPreset { get; init; } = 5;
     public static IReadOnlyList<int> FoveatedDlssPeripheryPresets { get; } = [5, 11, 12, 13];
     public bool NeuralRendering { get; init; }
+    /// <summary>DLSS 5 is off but loaded with DCS, so its key and the page's switch turn it on in flight. Never saved: a plan
+    /// decides it (ControlService.WithNeuralReady), and an applied profile has it when DLSS 5's file was installed.</summary>
+    [JsonIgnore] public bool NeuralStandby { get; init; }
+    /// <summary>DLSS 5 is loaded with DCS, on or off.</summary>
+    [JsonIgnore] public bool LoadsNeural => NeuralRendering || NeuralStandby;
     public bool QuadFocusAdapter { get; init; }
     // Used when the focus area source is this profile (or Pimax Play's settings cannot be read). The defaults are
     // Pimax Play's Fine values on a Crystal Super (0.66 / 0.20 per side shares left out, gaze scale 0.25, periphery
@@ -528,7 +533,7 @@ public sealed record VrProfile
     /// only (no control); off writes 0 (the module default). Written to the profile only when changed (0.7.4 rejects
     /// unknown keys).</summary>
     [WrittenWhenChanged] public bool NeuralTransportWorker { get; init; } = true;
-    [JsonIgnore] public bool UsesTransportWorker => NeuralTransportWorker && NeuralRendering && UsesQuadFocus;
+    [JsonIgnore] public bool UsesTransportWorker => NeuralTransportWorker && LoadsNeural && UsesQuadFocus;
     public NeuralDepthMode NeuralDepth { get; init; }
     public NeuralStyle NeuralStyle { get; init; }
     /// <summary>Cheeky NrPreset (NVIDIA's DLSSNR.Hint.Render.Preset): Original writes 1, Faster writes no key, so the file
@@ -637,7 +642,7 @@ public sealed record VrProfile
     /// earlier versions (<see cref="NeuralHotkeys.All"/>).</summary>
     public string NeuralToggleKey { get; init; } = NeuralHotkeys.Default;
     /// <summary>The DLSS 5 key switches DLSS 5 in flight: it is DCS Control's addition to Cheeky.</summary>
-    [JsonIgnore] public bool UsesNeuralToggleKey => NeuralRendering;
+    [JsonIgnore] public bool UsesNeuralToggleKey => LoadsNeural;
     /// <summary>Shows or hides the in-headset diagnostic panel (FPS, DLSS 5, framegen); drawn by OFXR, so framegen profiles only.</summary>
     public string DiagnosticOverlayKey { get; init; } = NeuralHotkeys.DiagnosticDefault;
     public bool DiagnosticOverlayAtStart { get; init; }
@@ -1253,11 +1258,11 @@ public sealed record VrProfile
     public bool UsesFoveatedDlss => FoveatedDlss && QuadViews == QuadProvider.None;
     /// <summary>Cheeky is installed, always in DCS Control's own build (components/cheeky-focus). Up to 0.8.1 Foveated Super
     /// Resolution alone had the release's host and runtime.</summary>
-    public bool UsesCheeky => UsesFoveatedDlss || NeuralRendering;
-    public bool UsesQuadFocus => UsesCheeky && QuadViews == QuadProvider.QuadViewsFoveated && QuadFocusAdapter;
-    /// <summary>Central DLSS 5 area actually written to Cheeky: only with the focus adapter and DLSS 5 on.</summary>
-    public bool UsesCentralNeuralArea => UsesQuadFocus && NeuralRendering && NeuralFocusArea < 100;
-    public bool UsesNeuralEdgeFade => UsesQuadFocus && NeuralRendering && NeuralFocusArea >= 100 && QuadNeuralEdgeFade && QuadEdgeBlend > 0;
+    public bool UsesCheeky => UsesFoveatedDlss || LoadsNeural;
+    public bool UsesQuadFocus => UsesCheeky && QuadViews == QuadProvider.QuadViewsFoveated && (QuadFocusAdapter || NeuralStandby);
+    /// <summary>Central DLSS 5 area actually written to Cheeky: only with the focus adapter and DLSS 5 loaded.</summary>
+    public bool UsesCentralNeuralArea => UsesQuadFocus && LoadsNeural && NeuralFocusArea < 100;
+    public bool UsesNeuralEdgeFade => UsesQuadFocus && LoadsNeural && NeuralFocusArea >= 100 && QuadNeuralEdgeFade && QuadEdgeBlend > 0;
     /// <summary>Cheeky NrTransitionWidth for <see cref="UsesNeuralEdgeFade"/>: the Quad Views fade band (2 x the edge
     /// blending, in focus radii), at most Cheeky's 0.45 (wide enough for Quad Views' own band).</summary>
     public double NeuralEdgeFeather => Math.Min(0.45, 2 * QuadEdgeBlend);
@@ -1269,7 +1274,7 @@ public sealed record VrProfile
     public VrProfile ForLaunch()
     {
         var launch = Desktop
-            ? this with { QuadViews = QuadProvider.None, NeuralRendering = false, FoveatedDlss = false, FrameGen = FrameGeneration.Off, QuadFocusAdapter = false, PauseTobiiDesktop = false }
+            ? this with { QuadViews = QuadProvider.None, NeuralRendering = false, NeuralStandby = false, FoveatedDlss = false, FrameGen = FrameGeneration.Off, QuadFocusAdapter = false, PauseTobiiDesktop = false }
             : this;
         return launch.EngineOptimizations && !launch.EnginePartsOn ? launch with { EngineOptimizations = false } : launch;
     }

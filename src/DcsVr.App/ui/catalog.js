@@ -363,7 +363,7 @@ window.UI = (() => {
     frameGenModeKey: {name:'Frame generation key', was:'Frame generation', lead:'Native, Auto, 2×. Keyboard or joystick.', more:'Only the modes the flight allows. A flight that cannot change its multiplier has Native and its fixed one. Of two identical sticks the first one works. A new key applies at the next DCS start; Match refresh then sets the frame limit to the full refresh rate, so Native is not held at half.', words:'hotkey shortcut fps'},
     engineToggleKey: {name:'Engine Optimizations key', was:'Engine Optimizations', lead:'One beep for off, two for on.', words:'hotkey shortcut'},
     colorModeKey: {name:'Color mode key', was:'Color mode', lead:'Off, Fix, Enhanced. One, two or three beeps.', words:'hotkey shortcut colour'},
-    neuralToggleKey: {name:'DLSS 5 key', was:'DLSS 5', words:'hotkey shortcut'},
+    neuralToggleKey: {name:'DLSS 5 key', was:'DLSS 5', lead:'Turns DLSS 5 on and off in flight.', words:'hotkey shortcut'},
     farDepthToggleKey: {name:'Far depth key', was:'Far depth', lead:'One low beep for off, two high for on.', words:'hotkey shortcut'},
     depthBoostToggleKey: {name:'Depth boost key', was:'Depth boost', lead:'A low beep for off, a high one for on.', words:'hotkey shortcut'},
     pupilShiftToggleKey: {name:'Pupil shift key', was:'Pupil shift', lead:'A low beep for off, a high one for on.', words:'hotkey shortcut'},

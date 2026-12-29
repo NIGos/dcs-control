@@ -230,7 +230,7 @@ public sealed class DeploymentPlanner(ComponentLocations components)
             AddText(PathPolicy.UnderRoot(layersRoot, "cheeky.json"), ConfigurationWriters.LayerManifest("XR_APILAYER_CHEEKY_foveated_dlss", deployedDll, 1, "DCS Control · Cheeky gaze"), "Profile Cheeky manifest");
             layerNames.Add("XR_APILAYER_CHEEKY_foveated_dlss");
             environment["CHEEKY_OPENXR_LAYER_DISABLE"] = "1";
-            if (profile.NeuralRendering)
+            if (profile.LoadsNeural)
             {
                 var neural = Path.GetFullPath(profile.NeuralRuntimePath!);
                 if (!Path.GetFileName(neural).Equals("nvngx_dlssnr.dll", StringComparison.OrdinalIgnoreCase)) throw new InvalidDataException("The DLSS 5 runtime must be named nvngx_dlssnr.dll.");

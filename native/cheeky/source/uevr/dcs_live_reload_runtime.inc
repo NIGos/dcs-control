@@ -78,6 +78,9 @@ void dcs_live_reload_check(State& s) {
         // As a persistent "set": a session-only override of these keys ends.
         dcs_session_overrides().persistent(before, serialize_settings(live), plan.live);
         update_settings(live);
+        // DCS Control looks for this text to know that a runtime takes the switch live (LiveSettings.NeuralSwitches).
+        if (std::ranges::find(plan.live, "NrEnabled") != plan.live.end())
+            trace_event("DCS Control turned DLSS 5 %s", live.nr_enabled ? "on" : "off");
         const bool saved = s.saved_revision == s.revision; // The file already holds these values.
         ++s.revision;
         if (saved) s.saved_revision = s.revision;

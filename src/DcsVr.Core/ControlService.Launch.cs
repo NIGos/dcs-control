@@ -286,10 +286,10 @@ public sealed partial class ControlService
             : change + " after the last launch. Launch DCS applies the profile again with it.";
     }
 
-    /// <summary>The draft uses the app's saved DLSS 5 runtime copy and that copy is no longer the installed one.</summary>
+    /// <summary>The draft uses the app's saved DLSS 5 runtime copy (or has it loaded, off) and that copy is no longer the installed one.</summary>
     private bool SavedRuntimeReplaced(VrProfile draft, TransactionJournal journal)
     {
-        if (!UsesSavedRuntime(draft) || SavedRuntime.Current() is not { } saved) return false;
+        if (!NamesNoRuntime(draft) || SavedRuntime.Current() is not { } saved) return false;
         var installed = journal.Entries.FirstOrDefault(e => Path.GetFileName(e.Path).Equals(NeuralRuntimeStore.FileName, StringComparison.OrdinalIgnoreCase));
         return installed is not null && installed.InstalledSha256 != saved.Sha256;
     }

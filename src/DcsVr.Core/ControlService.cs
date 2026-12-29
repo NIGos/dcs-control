@@ -113,8 +113,8 @@ public sealed partial class ControlService(string distributionRoot, string state
     private IReadOnlySet<string>? componentHashes;
 
     /// <summary>True when DLSS 5 is on and the profile names no runtime file that exists, so the saved copy is used.</summary>
-    public static bool UsesSavedRuntime(VrProfile profile) =>
-        profile.NeuralRendering && (string.IsNullOrWhiteSpace(profile.NeuralRuntimePath) || !File.Exists(profile.NeuralRuntimePath));
+    public static bool UsesSavedRuntime(VrProfile profile) => profile.NeuralRendering && NamesNoRuntime(profile);
+    private static bool NamesNoRuntime(VrProfile profile) => string.IsNullOrWhiteSpace(profile.NeuralRuntimePath) || !File.Exists(profile.NeuralRuntimePath);
 
     /// <summary>The profile with the saved runtime copy filled in when it has no runtime path of its own (or one that no
     /// longer exists). Profiles keep a null path, meaning "use the saved copy"; only checks and deployment see it filled.</summary>
@@ -235,6 +235,8 @@ public sealed partial class ControlService(string distributionRoot, string state
         // Checked and deployed with the saved runtime copy when the draft has no runtime file of its own; profile.json
         // keeps the draft's own (empty) path.
         profile = ResolveNeuralRuntime(profile, out var savedNeuralSha);
+        // Off, DLSS 5 is loaded with DCS all the same where that changes nothing else, so it can be turned on in flight.
+        if (!profile.NeuralRendering) profile = WithNeuralReady(profile, inventory, live, out savedNeuralSha);
         // Live mode plans the saved copy with its recorded length and hash (SavedRuntime.Read checked the length).
         var savedNeuralLength = live && savedNeuralSha is not null ? SavedRuntime.Read()?.Bytes : null;
         // 3D audio needs a set to render with (the generic one in this build's engine module, or the pilot's own): without
@@ -266,7 +268,7 @@ public sealed partial class ControlService(string distributionRoot, string state
             if (profile.UsesCheeky)
             {
                 cheeky = Path.Combine(DistributionRoot, "components/cheeky-focus");
-                foreach (var filename in new[] { "dxgi.dll", "CheekyFoveatedDLSS/CheekyFoveatedDLSSHost.dll", "CheekyFoveatedDLSS/CheekyFoveatedDLSSRuntime.dll" })
+                foreach (var filename in CheekyFiles)
                 {
                     var path = PathPolicy.UnderRoot(cheeky, filename);
                     if (!File.Exists(path) || !Matches(path))
@@ -438,6 +440,7 @@ public sealed partial class ControlService(string distributionRoot, string state
             if (Entry("launch.json") is { } launch && File.Exists(launch.Path))
                 executable = JsonData.Deserialize<LaunchConfiguration>(File.ReadAllText(launch.Path)).Executable;
             var options = live.FirstOrDefault(e => e.LuaChanges is not null && Path.GetFileName(e.Path).Equals("options.lua", StringComparison.OrdinalIgnoreCase))?.Path;
+            if (!profile.NeuralRendering && Entry(NeuralRuntimeStore.FileName) is not null) profile = profile with { NeuralStandby = true };
             return new(journal, profile, saved.Path, string.IsNullOrWhiteSpace(executable) ? null : executable, options, PimaxFovea.ReadApplied(saved.Path));
         }
         catch (Exception e) when (e is IOException or System.Text.Json.JsonException or UnauthorizedAccessException or InvalidDataException) { return null; }
@@ -445,7 +448,7 @@ public sealed partial class ControlService(string distributionRoot, string state
 
     /// <summary>Same settings as the applied draft: id and name only follow the features, as in the interface.</summary>
     public static bool SameDraft(VrProfile draft, VrProfile applied) =>
-        JsonData.Serialize(draft with { Id = "", Name = "" }) == JsonData.Serialize(applied with { Id = "", Name = "" });
+        JsonData.Serialize(draft with { Id = "", Name = "", NeuralStandby = false }) == JsonData.Serialize(applied with { Id = "", Name = "", NeuralStandby = false });
 
     /// <summary>The profile properties (camelCase) in which <paramref name="draft"/> differs from <paramref name="applied"/>;
     /// id, name and the values derived from others are left out, as in <see cref="SameDraft"/> and the interface.</summary>
@@ -453,7 +456,7 @@ public sealed partial class ControlService(string distributionRoot, string state
     {
         var a = JsonData.ProfileNode(draft);
         var b = JsonData.ProfileNode(applied);
-        string[] derived = ["id", "name", "quadSaccadeLeadMs", "quadSaccadeHoldMs", "quadSaccadeMaxExtend", "depthBoostActiveMax", "neuralEdgeFeather", "boostHelperElevated"];
+        string[] derived = ["id", "name", "quadSaccadeLeadMs", "quadSaccadeHoldMs", "quadSaccadeMaxExtend", "depthBoostActiveMax", "neuralEdgeFeather", "boostHelperElevated", "quadFocusAdapter"];
         return [.. a.Select(p => p.Key).Union(b.Select(p => p.Key))
             .Where(k => !derived.Contains(k) && !(k.StartsWith("uses", StringComparison.Ordinal) && k.Length > 4 && char.IsUpper(k[4])))
             .Where(k => !System.Text.Json.Nodes.JsonNode.DeepEquals(a[k], b[k]))];

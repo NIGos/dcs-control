@@ -27,12 +27,16 @@ namespace cheeky::dcsvr {
 //   NrSkinStructureStrength, NrStyle, NrPreset (the model), NrAutomaticMask, NrUiCorrection. A change creates one new NGX DLSS-NR feature
 //   of the same size; the replaced one stays as the single cached alternate (retired_feature_capacity) and is released
 //   when its GPU work is done. The F8 overlay applies these the same way.
+// - NrEnabled: read per evaluation, as the DLSS 5 key sets it; off, the views keep the private SR without NR. The NR
+//   feature is created at the first evaluation with it on.
+// - CenterPreset: put on the parameters per evaluation and part of the private SR's FeatureKey: a change creates one
+//   new SR feature.
 // - DcsTransportWorker (A1): read per evaluation; turning it off drains the worker before the next frame.
 inline constexpr std::string_view dcs_live_keys[]{
     "NrIntensity", "NrLocalToneStrength", "NrLocalStructureStrength", "NrSkinStructureStrength", "NrStyle", "NrPreset",
     "NrAutomaticMask", "NrUiCorrection", "NrColorStrength", "NrHdrTransferStrength", "NrPaperWhiteScale",
     "NrDepthConvention", "NrMotionScaleXMultiplier", "NrMotionScaleYMultiplier", "NrTransitionWidth", "NrRoundness",
-    "NrBrightnessMatch", "NrGameExposure", "DcsTransportWorker",
+    "NrBrightnessMatch", "NrGameExposure", "DcsTransportWorker", "NrEnabled", "CenterPreset",
 };
 
 inline bool dcs_live_key(std::string_view key) noexcept {

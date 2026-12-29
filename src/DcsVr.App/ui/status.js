@@ -303,7 +303,7 @@ function renderCadence() {
 // "Applied" means the draft has the applied profile.json's content; id and name only follow the features.
 /** Values the backend computes from the other fields (VrProfile's read-only properties): the page never updates them, so
  *  they stay out of the comparison, like ControlService.SameDraft. */
-const derivedField = k => /^uses[A-Z]/.test(k) || ['quadSaccadeLeadMs','quadSaccadeHoldMs','quadSaccadeMaxExtend','depthBoostActiveMax','neuralEdgeFeather','boostHelperElevated'].includes(k);
+const derivedField = k => /^uses[A-Z]/.test(k) || ['quadSaccadeLeadMs','quadSaccadeHoldMs','quadSaccadeMaxExtend','depthBoostActiveMax','neuralEdgeFeather','boostHelperElevated','quadFocusAdapter'].includes(k);
 /** Settings profile.json holds only when set ([JsonIgnore(WhenWritingDefault)] in Models.cs), each with the default a
  *  missing key means: the default written out compares equal to the key left out. */
 const SAVED_WHEN_SET = {developerOptions:false,questPro:false,steamVrHeadset:false,picoConnect:false,metaLink:false,frameGenSkyOcclusion:false,frameGenCover:false,frameGenHudGuard:false,frameGenEdgeChoice:false,frameGenMaskBand:false};

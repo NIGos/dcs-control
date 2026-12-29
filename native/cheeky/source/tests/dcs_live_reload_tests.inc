@@ -12,10 +12,10 @@ void dcs_live_reload_tests() {
     }
     for (const auto key : {"NrIntensity", "NrLocalToneStrength", "NrLocalStructureStrength", "NrColorStrength",
             "NrHdrTransferStrength", "NrPaperWhiteScale", "NrMotionScaleXMultiplier", "NrMotionScaleYMultiplier",
-            "NrTransitionWidth", "NrRoundness", "NrStyle", "NrPreset"})
+            "NrTransitionWidth", "NrRoundness", "NrStyle", "NrPreset", "NrEnabled", "CenterPreset"})
         require(dcs_live_key(key), "DLSS 5 tuning keys are live");
-    for (const auto key : {"Enabled", "D3D11D3D12Transport", "D3D12LowerHook", "NrEnabled", "NrWidth", "NrHeight",
-            "NrFoveated", "NrUseSrFoveation", "NrWorkingScale", "NrProcessingOrder", "CenterPreset", "PeripheralDlaa",
+    for (const auto key : {"Enabled", "D3D11D3D12Transport", "D3D12LowerHook", "NrWidth", "NrHeight",
+            "NrFoveated", "NrUseSrFoveation", "NrWorkingScale", "NrProcessingOrder", "PeripheralDlaa",
             "PeripheralDlaaScale", "Width", "Height", "CenterMode", "AutoStereoAlignment", "EyeCalibrationLearnedMethod"})
         require(!dcs_live_key(key), "Keys that re-initialise stay start-only");
     require(all_keys.front() == "Enabled" && all_keys.size() > 40, "INI key listing skips the section and the schema");

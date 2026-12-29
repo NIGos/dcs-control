@@ -354,9 +354,9 @@ public static partial class Diagnostics
                 panelLayer == false, panelLayer switch { true => "Loaded", false => "Not loaded", _ => noLog });
 
         // DLSS 5 / Foveated SR (Cheeky).
-        var cheekyWanted = p is null ? noProfile : p.NeuralRendering ? "DLSS 5" + (p.UsesQuadFocus ? " on the focus area" : "") : p.UsesFoveatedDlss ? "Foveated SR" : "off";
+        var cheekyWanted = p is null ? noProfile : p.NeuralRendering ? "DLSS 5" + (p.UsesQuadFocus ? " on the focus area" : "") : p.UsesFoveatedDlss ? "Foveated SR" : p.NeuralStandby ? "DLSS 5 off, loaded to turn on in flight" : "off";
         var cheekyRan = flight?.Dlss5 is { } n ? n.State + (n.Version is { } v ? " " + v : "") + (n.Error is { } err ? ": " + err : "") + (n.Rejected > 0 ? ", some frames skipped" : "") + (n.OnAtExit is { } on ? on ? ", on at exit" : ", off at exit" : "") : "no Cheeky log for this session";
-        AddVr("DLSS 5 / Foveated SR (Cheeky)", cheekyWanted, cheekyRan, p?.UsesCheeky == true && flight is not null && flight.Dlss5?.State != "ran",
+        AddVr("DLSS 5 / Foveated SR (Cheeky)", cheekyWanted, cheekyRan, p?.UsesCheeky == true && flight is not null && (p.NeuralStandby ? flight.Dlss5?.State == "failed" : flight.Dlss5?.State != "ran"),
             flight?.Dlss5 is null ? noLog : cheekyRan.Replace("not-started", "not started", StringComparison.Ordinal),
             p?.NeuralRendering == true ? "DLSS 5" : p?.UsesFoveatedDlss == true ? "Foveated Super Resolution" : "DLSS 5 and Foveated Super Resolution",
             p?.NeuralRendering != true && p?.UsesFoveatedDlss == true ? "on" : p?.NeuralRendering == true ? p.UsesQuadFocus ? "on, focus area" : "on" : null);
