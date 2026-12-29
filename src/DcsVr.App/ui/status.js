@@ -306,7 +306,7 @@ function renderCadence() {
 const derivedField = k => /^uses[A-Z]/.test(k) || ['quadSaccadeLeadMs','quadSaccadeHoldMs','quadSaccadeMaxExtend','depthBoostActiveMax','neuralEdgeFeather','boostHelperElevated'].includes(k);
 /** Settings profile.json holds only when set ([JsonIgnore(WhenWritingDefault)] in Models.cs), each with the default a
  *  missing key means: the default written out compares equal to the key left out. */
-const SAVED_WHEN_SET = {developerOptions:false,questPro:false,steamVrHeadset:false,picoConnect:false,metaLink:false,frameGenSkyOcclusion:false,frameGenCover:false,frameGenHudGuard:false,frameGenEdgeChoice:false,frameGenMaskBand:false};
+const SAVED_WHEN_SET = {developerOptions:false,questPro:false,steamVrHeadset:false,picoConnect:false,metaLink:false,frameGenSkyOcclusion:false,frameGenCover:false,frameGenHudGuard:false,frameGenEdgeChoice:false,frameGenMaskBand:false,frameGenHudFix:false};
 const canonical = value => Array.isArray(value) ? value.map(canonical) : value && typeof value === 'object'
   ? Object.fromEntries(Object.keys(value).filter(k => k !== 'id' && k !== 'name' && !derivedField(k) && !(k in SAVED_WHEN_SET && value[k] === SAVED_WHEN_SET[k])).sort().map(k => [k, canonical(value[k])])) : value;
 /** The same file, as ControlService.SamePaths compares them: an empty side (detected automatically, or a profile that

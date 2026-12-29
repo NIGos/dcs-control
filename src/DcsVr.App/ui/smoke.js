@@ -71,7 +71,7 @@ window.runWebSmoke = async function(userGuide) {
     'focusDlssPreset','peripheryDlssPreset','dlssImprovements','dlssEdgeRepair','dlssLightMotion','dlssEdgeRepairEffects','dlssEdgeRepairGlass','dlssAutoExposure','dlssEdgeRepairLight','foveatedDlss','foveatedDlssCenterPreset','foveatedDlssPeripheryPreset','foveatedDlssPeripheralScale','foveaWidth','foveaHeight','neuralLocalTone','neuralLocalStructure','neuralSkinStructure','neuralAutomaticMask','neuralUiCorrection','neuralColorStrength',
     'neuralTransferStrength','neuralPaperWhiteScale','neuralBrightnessMatch','neuralDepth','neuralMotionScaleX','neuralMotionScaleY',
     'frameGen','frameGenFactor','frameGenAdaptiveCadence','frameGenFoveated','frameGenPassThrough','frameGenDeepPipeline','frameGenTripleDepthKeep','frameGenParallelEyes','fpsLimit','renderedFpsCap','refreshFromHeadset','headsetRefreshHz','disableDcsVSync',
-    'headTurnCompensation','frameGenHelmetSymbols','frameGenHudSymbology','smoothCursor','frameGenSkyOcclusion','frameGenCover','frameGenHudGuard','frameGenEdgeChoice','frameGenMaskBand','nvidiaFlowScale','flowPreset','bidirectionalFlow','showOverlay','diagnosticRecorder','diagnosticFrameRecords','frameGenAsyncArm',
+    'headTurnCompensation','frameGenHelmetSymbols','frameGenHudSymbology','frameGenHudFix','smoothCursor','frameGenSkyOcclusion','frameGenCover','frameGenHudGuard','frameGenEdgeChoice','frameGenMaskBand','nvidiaFlowScale','flowPreset','bidirectionalFlow','showOverlay','diagnosticRecorder','diagnosticFrameRecords','frameGenAsyncArm',
     'cpuBoost','boostDcsPriority','boostMoveVrRuntime','boostMoveBackgroundApps','boostBackgroundApps','boostElevated','freeVram','freeVramApps','freeVramReopen',
     'freeVramForce','frameGenLowMemory','pauseTobiiDesktop','smallDcsWindow','unloadMenuHangar','lowerMonitor','flightDisplayMode',
     'engineOptimizations','engineRecordersEmulatedLists','engineGBufferRecorder','engineModelAllocator','engineShaderTimeCache','engineTaskQueueClock','boostPrefetch','engineShadowRecorder',
@@ -541,6 +541,13 @@ window.runWebSmoke = async function(userGuide) {
         }
         { const paragraph = userGuide.replaceAll('**','').split(/\r?\n\s*\r?\n|\r?\n- /).find(p => p.includes('The Helmet symbols setting reduces double images'));
           check('The packaged user guide agrees with Helmet symbols',paragraph?.includes('Sharp HUD on or off') && paragraph.includes('Best (default)') && paragraph.includes('saves video memory') && !paragraph.includes('not covered')); }
+        { // HUD fix: beside Sharp HUD and Foveated frame generation, changing neither, and with NVIDIA alone.
+          const saved = ['frameGen','frameGenFoveated','frameGenHudFix','frameGenHudSymbology'].map(p => [p,ui.profile[p]]), helmet = ui.profile[path], both = () => [ui.profile.frameGenHudSymbology,ui.profile.frameGenHudFix].map(Number).join('');
+          edit('frameGen','Nvidia'); edit('frameGenFoveated',true); edit('frameGenHudFix',false); edit('frameGenHudSymbology',true); const sharp = both();
+          edit('frameGenHudFix',true); const two = both(); edit('frameGenHudSymbology',false); const fix = both(), offers = !$('input-frameGenHudFix').disabled;
+          edit('frameGen','FidelityFx'); const nvidiaOnly = $('input-frameGenHudFix').disabled && $('why-frameGenHudFix').textContent.includes('NVIDIA');
+          check('HUD fix works beside Sharp HUD and needs NVIDIA frame generation'+` (${[sharp,two,fix]})`,sharp === '10' && two === '11' && fix === '01' && offers && nvidiaOnly && ui.profile[path] === helmet);
+          saved.forEach(([p,v]) => edit(p,v ?? false)); }
         for (const sharp of [true,false]) {
           const before = ui.profile[path]; edit('frameGenHudSymbology',sharp);
           check('Sharp HUD '+(sharp?'on':'off')+' keeps Helmet symbols available and unchanged',buttons.every(b => !b.disabled) && ui.profile[path] === before);

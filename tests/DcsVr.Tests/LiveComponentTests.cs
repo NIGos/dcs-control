@@ -111,8 +111,8 @@ static class LiveComponentTests
             string[] fgQualityKeys = ["ofxr.dcs_motion_hud_guard", "ofxr.dcs_motion_mask_band", "ofxr.dcs_motion_sky_occlusion", "ofxr.nvidia_edge_choice"];
             // OFXR 0140/0157 (GitHub #68): the generated-frame mode's two keys, with fgMode.
             Require(ofxr.Keys.Where(k => LiveSettings.IsLiveKey(LiveSettings.FlowFile, k, "1", null)).Order().SequenceEqual(new[] { "ofxr.adaptive_frame_gen", "ofxr.dcs_motion_hud_guard", "ofxr.dcs_motion_mask_band", "ofxr.dcs_motion_sky_occlusion",
-                "ofxr.diag_vram", "ofxr.native_frame_gen", "ofxr.nvidia_bidirectional", "ofxr.nvidia_edge_choice", "ofxr.nvidia_input_scale", "ofxr.nvidia_occlusion_aware", "ofxr.triple_frame_gen", "overlay.panel_position", "overlay.position" }));
-            Require(ofxr.Keys.Where(k => LiveSettings.IsLiveKey(LiveSettings.FlowFile, k, "1", null, current07: false, fgQuality: false, fgMode: false)).Order().SequenceEqual(new[] { "ofxr.nvidia_bidirectional", "ofxr.nvidia_input_scale", "ofxr.nvidia_occlusion_aware" }));
+                "ofxr.diag_vram", "ofxr.hud_fix", "ofxr.native_frame_gen", "ofxr.nvidia_bidirectional", "ofxr.nvidia_edge_choice", "ofxr.nvidia_input_scale", "ofxr.nvidia_occlusion_aware", "ofxr.triple_frame_gen", "overlay.panel_position", "overlay.position" }));
+            Require(ofxr.Keys.Where(k => LiveSettings.IsLiveKey(LiveSettings.FlowFile, k, "1", null, current07: false, fgQuality: false, fgMode: false, hudFix: false)).Order().SequenceEqual(new[] { "ofxr.nvidia_bidirectional", "ofxr.nvidia_input_scale", "ofxr.nvidia_occlusion_aware" }));
             Require(fgQualityKeys.All(ofxr.ContainsKey) && fgQualityKeys.All(k => !LiveSettings.IsLiveKey(LiveSettings.FlowFile, k, "1", null, fgQuality: false) && !LiveSettings.IsLiveKey(LiveSettings.FlowFile, k, "1", null, nvidiaFlow: false)), "an older OFXR or no NVIDIA flow: they wait");
             Require(ofxr.Keys.Where(k => LiveSettings.IsLiveKey(LiveSettings.FlowFile, k, "1", null, nvidiaFlow: false)).Order().SequenceEqual(new[] { "ofxr.diag_vram", "overlay.panel_position", "overlay.position" }));
             Require(!LiveSettings.IsLiveKey(LiveSettings.FlowFile, "ofxr.smooth_cursor", "1", null) && !LiveSettings.IsLiveKey(LiveSettings.FlowFile, "ofxr.cursor_follow_mouse", "1", null), "the smooth cursor waits");
@@ -151,6 +151,12 @@ static class LiveComponentTests
             Require(LiveSettings.FgQualityInstalled(WithLayer(newLayer)) && !LiveSettings.FgQualityInstalled(WithLayer(oldLayer)) && LiveSettings.FgQualityFields.All(withNew.Contains)
                 && !LiveSettings.FgQualityFields.Any(LiveSettings.AvailableFields(nvidia, WithLayer(oldLayer)).Contains) && !LiveSettings.FgQualityFields.Any(LiveSettings.AvailableFields(nvidia with { FrameGen = FrameGeneration.FidelityFx }, WithLayer(newLayer)).Contains),
                 "tagged live with this OFXR and NVIDIA frame generation only");
+            // HUD fix: a marker of its own, and never where it cannot work.
+            Require(LiveSettings.Find("frameGenHudFix") is { Kind: LiveSettings.Kind.Flow } && !withNew.Contains("frameGenHudFix"), "an OFXR without it");
+            var hudLayer = Path.Combine(root, "fgq-hud", LiveSettings.OfxrLayerFile); Directory.CreateDirectory(Path.GetDirectoryName(hudLayer)!);
+            File.WriteAllBytes(hudLayer, [.. "MZ"u8, .. "x DCSC-OFXR-LIVE-FG/2\0 DCSC-OFXR-HUD-FIX/1\0"u8]);
+            Require(new[] { nvidia, nvidia with { FrameGenFoveated = true }, nvidia with { FrameGenHudSymbology = true } }.All(p => LiveSettings.AvailableFields(p, WithLayer(hudLayer)).Contains("frameGenHudFix"))
+                && !LiveSettings.AvailableFields(nvidia with { FrameGen = FrameGeneration.FidelityFx }, WithLayer(hudLayer)).Contains("frameGenHudFix"), "live with an OFXR that has it");
             // 0.7: the eye-tracking refinements, Far depth's strength and key, the headset panel (whenever OFXR runs, FidelityFX
             // too); none of them for an install by an older app, whose Quad Views and OFXR read them at start.
             string[] live07 = ["quadSaccadeLead", "quadSaccadeTail", "quadGazeStabilize", "quadLostGazeEase", "farDepthPreset", "farDepthToggleKey", "showOverlay", "headsetPanelPosition", "diagnosticVram",
@@ -328,6 +334,20 @@ static class LiveComponentTests
             Require(both.Written.Count == 0 && both.Applied.Count == 0 && both.Waiting.SequenceEqual(["bidirectionalFlow"]), both.Message);
             var scale = WhileDcsRuns(h, () => h.Service.ApplyLive(foveated with { NvidiaFlowScale = 75 }, E2eInventory(h)));
             Require(scale.Written.Count == 1 && scale.Applied.SequenceEqual(["nvidiaFlowScale"]) && scale.Waiting.Count == 0, scale.Message);
+        });
+        Test("Live: HUD fix is written live with an OFXR that has it, on and back off, and waits without it", () =>
+        {
+            var f = E2e("live-ofxr-hud-fix"); var draft = LiveCheekyDraft(); var inventory = E2eInventory(f);
+            Require(f.Service.SyncApplied(draft, inventory).Kind == LaunchSyncKind.Applied);
+            var applied = f.Service.ReadAppliedProfile()!; var ofxr = LiveEntry(f, LiveSettings.FlowFile).Path;
+            var layer = applied.Journal.Entries.Single(e => Path.GetFileName(e.Path).Equals(LiveSettings.OfxrLayerFile, StringComparison.OrdinalIgnoreCase)).Path;
+            var waits = WhileDcsRuns(f, () => f.Service.ApplyLive(draft with { FrameGenHudFix = true }, inventory));
+            Require(waits.Written.Count == 0 && waits.Waiting.SequenceEqual(["frameGenHudFix"]), waits.Message);
+            File.WriteAllBytes(layer, [.. "MZ"u8, .. "DCSC-OFXR-LIVE-FG/2\0DCSC-OFXR-HUD-FIX/1\0"u8]);
+            var on = WhileDcsRuns(f, () => f.Service.ApplyLive(draft with { FrameGenHudFix = true }, inventory));
+            Require(on.Written.SequenceEqual([ofxr]) && on.Applied.SequenceEqual(["frameGenHudFix"]) && on.Waiting.Count == 0 && IniFile.Parse(IniFile.Decode(File.ReadAllBytes(ofxr)))["ofxr.hud_fix"] == "1", on.Message);
+            var off = WhileDcsRuns(f, () => f.Service.ApplyLive(draft, inventory));
+            Require(off.Written.SequenceEqual([ofxr]) && off.Applied.SequenceEqual(["frameGenHudFix"]) && off.Waiting.Count == 0 && IniFile.Parse(IniFile.Decode(File.ReadAllBytes(ofxr)))["ofxr.hud_fix"] == "0", off.Message);
         });
         Test("Live: the generated-frame quality options are written live with this OFXR, on and back off", () =>
         {

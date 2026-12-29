@@ -6,6 +6,7 @@
 #include <iterator>
 #include "xrfg/d3d12_frame_synthesizer.hpp"
 #include "xrfg/edge_lead.hpp"
+#include "xrfg/hud_fix_report.hpp" // HUD fix
 #include "xrfg/smooth_cursor_templates.hpp"
 
 #include <windows.h>
@@ -4675,6 +4676,7 @@ void test_nvidia_serialized_eye_context_stress(
 #define XRFG_BENCH_FG_EXTRAS 1 // DCS Control (0123): this tree has the quality keys
 #include "fg_triple_bench.inc" // DCS Control (0123)
 #include "fg_extras_async.inc" // DCS Control (0125)
+#include "hud_fix.inc" // HUD fix
 
 }  // namespace
 
@@ -7442,6 +7444,18 @@ int main() {
             run_fg_extras_async(async_fixture);
             async_fixture.require_no_debug_errors();
             std::cout << "D3D12 FG extras async tests passed\n";
+            return 0;
+        }
+        // HUD fix: [ofxr] hud_fix against the true middle frame (tests/hud_fix.inc).
+        if (GetEnvironmentVariableA("XRFG_TEST_HUD_FIX", nullptr, 0)) {
+            if (!nvidia_hardware_present()) {
+                std::cout << "skipped: no NVIDIA hardware\n";
+                return 77;
+            }
+            D3D12WarpFixture hud_fixture(true);
+            run_hud_fix(hud_fixture);
+            hud_fixture.require_no_debug_errors();
+            std::cout << "D3D12 HUD fix tests passed\n";
             return 0;
         }
         // DCS Control (0123): the composition with DCS's mask and MVs in 2X and 3X (tests/fg_triple_bench.inc).

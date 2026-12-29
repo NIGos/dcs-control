@@ -66,6 +66,7 @@
 #include "xrfg/pose_drift.hpp" // DCS Control (0224)
 #include "xrfg/stall_note.hpp" // DCS Control (0284)
 #include "xrfg/helmet_head_lock.hpp" // DCS Control (0230)
+#include "xrfg/hud_fix_report.hpp" // HUD fix
 
 namespace xrfg {
 void set_optiscaler_embedded_delegation(bool active) noexcept;
@@ -9231,6 +9232,9 @@ XrResult layer_create_session_impl(
         if (initial_control.desired.enabled) {
             state->fps_overlay->set_fg_mode_key_handler(
                 [keyed_session](void) { return fg_mode_key_pressed(*keyed_session); });
+            // HUD fix: what this session is, for its records in the log.
+            xrfg::hud_fix_report().told(state->optical_flow_backend == xrfg::D3D12OpticalFlowBackend::nvidia,
+                state->foveated_layers, state->nvidia_options.hud_symbology);
             if (state->hud_helmet_head_lock && state->fps_overlay->set_helmet_key_handler(
                 [keyed_session, changed = ULONGLONG{}](bool press, unsigned requested) mutable {
                     if (!press) {

@@ -673,6 +673,8 @@ public static partial class ConfigurationWriters
         nvidia_edge_choice={FineTune(p, p.FrameGenEdgeChoice)}
         dcs_motion_mask_band={FineTune(p, p.FrameGenMaskBand)}
         dcs_motion_hud_guard={FineTune(p, p.FrameGenHudGuard)}
+        ; A still HUD in front of a moving world stays still in the generated frames (NVIDIA path only).
+        hud_fix={(p.UsesHudFix ? 1 : 0)}
         ; The focus view's own motion vectors in the focus area (patch 0128, NVIDIA path only; off until flown).
         dcs_motion_focus={NvidiaOption(p, p.FrameGenFocusMotion)}
         ; A distant aircraft's motion spread over its edge (patch 0130, NVIDIA path only; off until flown).

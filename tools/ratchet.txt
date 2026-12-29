@@ -67,8 +67,8 @@ size	native/dcsqvcull/tools/vb_pin_bench/bench.cpp	1979
 size	native/ofxr/source/include/xrfg/latency_control.hpp	3074	whole upstream file with our changes, or its tests: kept in one piece so that a new upstream version merges (docs/DEVELOPING.md, the three patched layers)
 size	native/ofxr/source/src/core/latency_control.cpp	1591	whole upstream file with our changes, or its tests: kept in one piece so that a new upstream version merges (docs/DEVELOPING.md, the three patched layers)
 size	native/ofxr/source/src/d3d12/cockpit_mask.cpp	2885	whole upstream file with our changes, or its tests: kept in one piece so that a new upstream version merges (docs/DEVELOPING.md, the three patched layers)
-size	native/ofxr/source/src/d3d12/d3d12_frame_synthesizer.cpp	13536	the monocle pass takes each frame's turned views: its constants are filled where the pass is recorded
-size	native/ofxr/source/src/d3d12/frame_synthesis.hlsl	3253	whole upstream file with our changes, or its tests: kept in one piece so that a new upstream version merges (docs/DEVELOPING.md, the three patched layers)
+size	native/ofxr/source/src/d3d12/d3d12_frame_synthesizer.cpp	14011	HUD fix: whole upstream file with our changes, kept in one piece so that a new upstream version merges
+size	native/ofxr/source/src/d3d12/frame_synthesis.hlsl	5028	HUD fix: the still mask as djules75's nightly has it, in the file where it is there
 size	native/ofxr/source/src/d3d12/smooth_cursor.hlsl	2263	whole upstream file with our changes, or its tests: kept in one piece so that a new upstream version merges (docs/DEVELOPING.md, the three patched layers)
 size	native/ofxr/source/src/layer/openxr_layer.cpp	26264	whole upstream file with our changes; the hooks of Fast head-turn compensation (xrLocateViews, xrLocateSpace, hand-over) stand in it, the rest in edge_lead_layer.cpp
 size	native/ofxr/source/tests/cockpit_mask_tests.cpp	3130	whole upstream file with our changes, or its tests: kept in one piece so that a new upstream version merges (docs/DEVELOPING.md, the three patched layers)
@@ -83,7 +83,7 @@ size	native/pupil_shift/pupil_shift_harness.cpp	3385
 size	native/pupil_shift/pupil_shift_layer.cpp	2706
 size	native/pupil_shift/pupil_shift_tests.cpp	1821
 size	native/quadviews/source/openxr-api-layer/layer.cpp	6566	the smaller picture after a refused one is part of upstream's own swapchain creation
-size	src/DcsVr.App/ui/smoke.js	1554
+size	src/DcsVr.App/ui/smoke.js	1661	the interface check of HUD fix
 size	tests/depthwarp/depthwarp_test.cpp	3472
 size	tools/check_levers_doc.py	1507
 unbuilt	native/dcsqvcull/src/helmet_colour.h	1

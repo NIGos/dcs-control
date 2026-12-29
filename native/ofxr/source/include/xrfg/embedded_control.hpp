@@ -38,6 +38,11 @@ struct Snapshot {
     bool native{};
 };
 Snapshot snapshot();
+
+// HUD fix: `[ofxr] hud_fix` as the sessions have it: 1 on, 0 off, -1 while
+// nothing has read the ini. No lock. What it does is told in the frame
+// generation log (live_settings 1278 and 1280 to 1283), by the live watcher's thread.
+int hud_fix_state() noexcept;
 bool request(Settings settings); // persists only owned keys; false means INI write failed
 std::uint64_t attach();
 void detach(std::uint64_t id);
@@ -77,7 +82,7 @@ struct LiveAdoption {
 LiveAdoption adopt_live(const LiveFlow& flow, bool first = false);
 // The live_settings record's a and b: preset (Settings::preset) in bits 0-7,
 // the input scale in percent (100, 75, 50) in bits 8-15, bidirectional in bit
-// 16, occlusion_aware in bits 24-31; DCS Control (0104): the quality keys' bits in 32-39.
+// 16, occlusion_aware in bits 24-31; DCS Control (0104): the quality keys' bits in 32-47.
 [[nodiscard]] std::uint64_t live_flow_code(const LiveFlow& flow) noexcept;
 
 // DCS Control (0095): `[ofxr] diag_vram` as the live watcher last read it (0

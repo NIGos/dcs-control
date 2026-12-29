@@ -205,6 +205,14 @@ public sealed record VrProfile
     /// they stop smearing. 0.7: no longer needs Depth boost; without its dual camera the engine module hooks the overlay
     /// render point on its own, passing DCS's records through. "Sharp HUD" on the Framegen page, off by default.</summary>
     public bool FrameGenHudSymbology { get; init; }
+    /// <summary>OFXR hud_fix (the still mask of djules75's nightly builds): where a HUD, or any other still thing, stands in front of a
+    /// moving world, the generated frames take it as still instead of moving it with what is behind. "HUD fix" under Generated picture, off by default;
+    /// NVIDIA only, with or without Sharp HUD (which takes DCS's own HUD out of the image: the rest that is still stays for
+    /// this) and Foveated frame generation. Saved only when on.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] public bool FrameGenHudFix { get; init; }
+    /// <summary>HUD fix can work in this flight: NVIDIA frame generation in the headset.</summary>
+    [JsonIgnore] public bool HudFixCan => FrameGen == FrameGeneration.Nvidia && !Desktop;
+    [JsonIgnore] public bool UsesHudFix => FrameGenHudFix && HudFixCan;
     /// <summary>Best covers the full sharp area. Faster keeps the smaller window. Independent of Sharp HUD.</summary>
     [WrittenWhenChanged] public HelmetSymbols FrameGenHelmetSymbols { get; init; } = HelmetSymbols.Best;
     public bool UsesHudSymbology => FrameGenHudSymbology && FrameGen != FrameGeneration.Off && !Desktop;

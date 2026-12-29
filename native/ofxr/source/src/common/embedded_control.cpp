@@ -1,5 +1,6 @@
 #include "xrfg/embedded_control.hpp"
 #include "xrfg/bridge_flight_logger.hpp"
+#include "xrfg/hud_fix_report.hpp" // HUD fix
 #include "xrfg/implicit_layer.hpp"
 #include <windows.h>
 #include <map>
@@ -125,6 +126,14 @@ bool adopt_live_fg_mode(bool native, bool changed_mode) {
     return revised;
 }
 
+// HUD fix: see hud_fix_state.
+namespace {
+constexpr std::uint32_t kHudFixBit = implicit_layer::kFgQualityKeys.back().bit;
+static_assert(kHudFixBit == 512U);
+std::atomic<int> g_hud_fix_state{-1}; // of the quality keys in force; -1: nothing has read the ini
+}
+int hud_fix_state() noexcept { return g_hud_fix_state.load(std::memory_order_acquire); }
+
 std::uint64_t attach() { auto& c = control(); std::scoped_lock lock(c.mutex); auto id = c.next_id++; c.sessions.emplace(id, Receipt{}); return id; }
 void detach(std::uint64_t id) { auto& c = control(); std::scoped_lock lock(c.mutex); c.sessions.erase(id); }
 void applied(std::uint64_t id, std::uint64_t revision, bool enabled, long error) {
@@ -160,6 +169,7 @@ LiveAdoption adopt_live(const LiveFlow& flow, bool first) {
     if (result.before.fg_quality != flow.fg_quality) result.keys |= kLiveFgQuality; // DCS Control (0104)
     c.occlusion_aware = static_cast<std::int32_t>(flow.occlusion_aware);
     c.fg_quality = static_cast<std::int64_t>(flow.fg_quality);
+    g_hud_fix_state.store((flow.fg_quality & kHudFixBit) != 0 ? 1 : 0, std::memory_order_release); // HUD fix
     if (result.keys != 0) {
         c.settings.preset = flow.preset;
         c.settings.scale = flow.scale;
@@ -328,6 +338,7 @@ struct LiveIniWatcher::Impl {
     bool overlay_published{}; // DCS Control (0149)
     bool multiplier_published{}; // DCS Control (0157)
     int fg_mode_bits{-1}; // DCS Control (0228): the three mode keys at the last read
+    HudFixTeller hud_fix_teller; // HUD fix: what the frame generation log has been told
 
     // DCS Control (0149): one more watcher alive; the last one gone drops the
     // overlay's reading.
@@ -388,8 +399,18 @@ struct LiveIniWatcher::Impl {
         }
     }
 
+    // HUD fix: its records in the frame generation log, as the other settings'
+    // and only with that log on (HudFixTeller, hud_fix_report.hpp).
+    void log_hud_fix() noexcept {
+        if (!bridge_flight_logger().enabled()) return;
+        hud_fix_teller.tell(hud_fix_report(), hud_fix_state(), GetTickCount64(), [](std::int64_t result, std::uint64_t first, std::uint64_t second, std::uint64_t third) {
+                bridge_flight_logger().event(BridgeFlightOperation::live_settings, result, first, second, third);
+            });
+    }
+
     void poll(bool first) noexcept {
         publish_submission_trace(); // DCS Control (0216)
+        log_hud_fix(); // HUD fix
         try {
             WIN32_FILE_ATTRIBUTE_DATA data{};
             if (!GetFileAttributesExW(ini.c_str(), GetFileExInfoStandard, &data)) {
@@ -715,6 +736,19 @@ extern "C" __declspec(dllexport) int OFXR_LiveFrameMultiplierV1() noexcept {
 // keys set live on each synthesizer, no swapchain armed by the change. A later
 // change of that contract raises the number; the text before it stays.
 extern "C" __declspec(dllexport) const char OFXR_LiveFgContract[] = "DCSC-OFXR-LIVE-FG/2";
+
+// HUD fix: this layer has `[ofxr] hud_fix`, live. DCS Control looks for the
+// text in the DLL's bytes (LiveSettings.HudFixInstalled).
+extern "C" __declspec(dllexport) const char OFXR_HudFixContract[] = "DCSC-OFXR-HUD-FIX/1";
+
+// HUD fix: private, for the live-ini test: what the sessions run with: 1
+// on, 0 off, -1 not read yet.
+extern "C" __declspec(dllexport) int OFXR_HudFixV1() noexcept {
+    try {
+        const auto quality = xrfg::embedded::snapshot().fg_quality;
+        return quality < 0 ? -1 : (quality & 512) != 0 ? 1 : 0;
+    } catch (...) { return -1; }
+}
 
 // Private, versioned POD ABI for the combined-module host regression harness.
 extern "C" __declspec(dllexport) int OFXR_EmbeddedRequestV1(int enabled, int backend, int preset, int scale, int backward) noexcept {

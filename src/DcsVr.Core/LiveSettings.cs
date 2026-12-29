@@ -118,6 +118,8 @@ public static class LiveSettings
         // OFXR 0104 and 0123: the generated-frame quality options (set on each frame generator without a rebuild, no
         // hitch), taken by the same watcher; only where the installed OFXR has that live contract (FgQualityInstalled).
         F("frameGenSkyOcclusion"), F("frameGenHudGuard"), F("frameGenEdgeChoice"), F("frameGenMaskBand"),
+        // HUD fix: the same watcher, with an OFXR that has it.
+        F("frameGenHudFix"),
         // GitHub #68 (OFXR 0140, 0157): Generated frames between Auto, 2X and 3X. OFXR's quarter-second poll takes
         // triple_frame_gen and adaptive_frame_gen from the live watcher and switches (a manual switch, or adaptive control
         // turned on or off). Frame generation on or off, Only when needed and Stop generating are read at start.
@@ -310,6 +312,11 @@ public static class LiveSettings
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, (long Length, DateTime Written, bool Has)> EdgeLeadCache = new(StringComparer.OrdinalIgnoreCase);
     /// <summary>The installed OFXR layer has Fast head-turn compensation: the name of its key is in it (docs/EDGE_LEAD.md).</summary>
     public static bool EdgeLeadInstalled(TransactionJournal? journal) => LayerHas(journal, OfxrLayerFile, System.Runtime.InteropServices.MemoryMarshal.AsBytes("edge_lead".AsSpan()), EdgeLeadCache);
+    /// <summary>The export by which an OFXR layer says that it takes `[ofxr] hud_fix` live.</summary>
+    public const string HudFixMarker = "DCSC-OFXR-HUD-FIX/1";
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, (long Length, DateTime Written, bool Has)> HudFixCache = new(StringComparer.OrdinalIgnoreCase);
+    /// <summary>The installed OFXR layer turns HUD fix on and off live (<see cref="HudFixMarker"/>).</summary>
+    public static bool HudFixInstalled(TransactionJournal? journal) => LayerHas(journal, OfxrLayerFile, "DCSC-OFXR-HUD-FIX/1"u8, HudFixCache);
     private static bool LayerHas(TransactionJournal? journal, string file, ReadOnlySpan<byte> marker, System.Collections.Concurrent.ConcurrentDictionary<string, (long Length, DateTime Written, bool Has)> cache)
     {
         if (journal?.Entries.FirstOrDefault(e => Path.GetFileName(e.Path).Equals(file, StringComparison.OrdinalIgnoreCase)) is not { } layer) return false;
@@ -457,7 +464,8 @@ public static class LiveSettings
             // With foveated frame generation, bidirectional flow also picks how the strip a fast eye move uncovers is
             // filled (foveated_uncovered_fill), which OFXR reads at start: the whole file waits.
             // The quality options only with an OFXR that reads them.
-            Kind.Flow => launch.FrameGen == FrameGeneration.Nvidia && (f.Name != "bidirectionalFlow" || !launch.UsesFoveatedFrameGen) && (fgQuality || !FgQualityFields.Contains(f.Name)),
+            Kind.Flow => launch.FrameGen == FrameGeneration.Nvidia && (f.Name != "bidirectionalFlow" || !launch.UsesFoveatedFrameGen) && (fgQuality || !FgQualityFields.Contains(f.Name))
+                && (f.Name != "frameGenHudFix" || launch.HudFixCan && HudFixInstalled(journal)),
             Kind.Panel => launch.UsesHeadsetPanel,
             // Generated frames: only where OFXR switches live (FgModeSwitchable, FgModeInstalled). Whether a change goes
             // live also depends on DCS's frame limit, read at start (ControlService.ApplyLive): a tag, not a promise.
@@ -615,6 +623,8 @@ public static class LiveSettings
     {
         "ofxr.dcs_motion_sky_occlusion", "ofxr.dcs_motion_hud_guard", "ofxr.nvidia_edge_choice", "ofxr.dcs_motion_mask_band",
     };
+    // HUD fix, a quality key too, with a marker of its own (HudFixInstalled).
+    private const string HudFixKey = "ofxr.hud_fix";
     // ofxr_bridge.ini keys of the generated-frame mode (OFXR 0140, 0157: apply_live_frame_multiplier's quarter-second
     // poll, fed by the live watcher). adaptive_frame_gen turns adaptive control on (its controller started at the current
     // multiplier; adaptive cadence again if the session started with it) or off (a manual switch to triple_frame_gen's
@@ -653,11 +663,12 @@ public static class LiveSettings
     /// <paramref name="hrtfSets"/>: the personal HRTF sets installed next to the module (<see cref="InstalledHrtfSets"/>);
     /// [Audio] Hrtf naming another one waits, since its file comes only with the next launch. Null: not checked.
     /// <paramref name="fgQuality"/>: the installed OFXR reads the quality keys (<see cref="FgQualityInstalled"/>).
+    /// <paramref name="hudFix"/>: the installed OFXR has HUD fix (<see cref="HudFixInstalled"/>).
     /// <paramref name="fgMode"/>: the installed OFXR switches the generated-frame mode live and the session can switch
     /// (<see cref="FgModeInstalled"/>, <see cref="FgModeSwitchable"/>).
     /// [Audio] CockpitSpace* are written live to any audio payload: one without cockpit space ignores them, and its
     /// settings are then not available live (<see cref="AvailableFields"/>), so the page says they wait for the next launch.
-    public static bool IsLiveKey(string file, string key, string? value, string? atStart, bool current = true, bool current07 = true, bool nvidiaFlow = true, bool audio = true, IReadOnlySet<string>? hrtfSets = null, bool audioOnLive = true, bool fgQuality = true, bool fgMode = true)
+    public static bool IsLiveKey(string file, string key, string? value, string? atStart, bool current = true, bool current07 = true, bool nvidiaFlow = true, bool audio = true, IReadOnlySet<string>? hrtfSets = null, bool audioOnLive = true, bool fgQuality = true, bool fgMode = true, bool hudFix = true)
     {
         if (file.Equals(EngineFile, StringComparison.OrdinalIgnoreCase) && IsAudioKey(key))
             return audio && !(key.Equals("Audio.Hrtf", StringComparison.OrdinalIgnoreCase) && hrtfSets is not null && value is not null
@@ -670,7 +681,7 @@ public static class LiveSettings
             var name = key.Contains('.') ? key[(key.LastIndexOf('.') + 1)..] : key;
             return current && (QuadKeys.Contains(name) || current07 && Quad07Keys.Contains(name));
         }
-        if (file.Equals(FlowFile, StringComparison.OrdinalIgnoreCase)) return current && (nvidiaFlow && (FlowKeys.Contains(key) || fgQuality && FgQualityKeys.Contains(key) || fgMode && FgModeKeys.Contains(key)) || current07 && PanelKeys.Contains(key));
+        if (file.Equals(FlowFile, StringComparison.OrdinalIgnoreCase)) return current && (nvidiaFlow && (FlowKeys.Contains(key) || fgQuality && FgQualityKeys.Contains(key) || hudFix && key.Equals(HudFixKey, StringComparison.OrdinalIgnoreCase) || fgMode && FgModeKeys.Contains(key)) || current07 && PanelKeys.Contains(key));
         if (file.Equals(NeuralFile, StringComparison.OrdinalIgnoreCase)) return current && NeuralKeys.Contains(key);
         var engine = file.Equals(EngineFile, StringComparison.OrdinalIgnoreCase);
         var keys = engine ? EngineKeys : file.Equals(PupilFile, StringComparison.OrdinalIgnoreCase) ? PupilKeys : null;
