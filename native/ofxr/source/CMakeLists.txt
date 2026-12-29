@@ -3029,6 +3029,10 @@ if(WIN32 AND XRFG_BUILD_LAYER)
         add_test(NAME xrfg_d3d12_bench_head_mesh COMMAND xrfg_cockpit_mask_tests)
         set_tests_properties(xrfg_d3d12_bench_head_mesh PROPERTIES
             ENVIRONMENT "XRFG_TEST_HEAD_MESH_BENCH=1" LABELS bench TIMEOUT 600 SKIP_RETURN_CODE 77)
+        # And its time in a fast turn, where the choice of the tiles could cost far more than it saves: run alone.
+        add_test(NAME xrfg_d3d12_head_mesh_fast_turn COMMAND xrfg_cockpit_mask_tests)
+        set_tests_properties(xrfg_d3d12_head_mesh_fast_turn PROPERTIES
+            ENVIRONMENT "XRFG_TEST_HEAD_MESH_FAST_TURN=1" TIMEOUT 300 SKIP_RETURN_CODE 77)
         # DCS Control (0049): with the HUD symbology's tests
         # (tests/hud_symbology_tests.inc), which also run the synthesizer's
         # cockpit mask resample (a generated shader header).
@@ -3336,7 +3340,8 @@ set(XRFG_DCS_ALONE_ONLY_TESTS
         xrfg_layer_stall_note
         xrfg_pair_busy_tests
         xrfg_gpu_stats_sampler_tests
-        xrfg_cockpit_mask_tests)
+        xrfg_cockpit_mask_tests
+        xrfg_d3d12_head_mesh_fast_turn)
 if(TEST xrfg_layer_adaptive_cadence)
     foreach(XRFG_DCS_TEST IN LISTS XRFG_DCS_PACING_TESTS XRFG_DCS_ALONE_ONLY_TESTS)
         if(NOT TEST ${XRFG_DCS_TEST})

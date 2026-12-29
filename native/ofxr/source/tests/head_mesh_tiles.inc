@@ -1,4 +1,4 @@
-// DCS Control (0282): the head-mesh pass is drawn in tiles, and not in those where HeadMeshPS could keep no pixel
+// DCS Control (0282): the head-mesh pass is drawn in tiles, without those where HeadMeshPS is sure to keep no pixel
 // (head_mesh.hlsl). Held against the same pixel shader over the whole view: the same bytes, whatever the view, the turn
 // and the geometry fixed to the head, and few pixels shaded. With XRFG_TEST_HEAD_MESH_BENCH=1: both ways' time.
 
@@ -280,6 +280,40 @@ float head_tile_mask(HeadTiles& pass, const HeadTileSize& size, HeadTileShape sh
     return static_cast<float>(marked) / static_cast<float>(state.size());
 }
 
+// The pass's GPU time in microseconds, over the whole view and in tiles, each sorted. Both ways in turn in one command
+// list, the first of them by turns too; a list before the `lists` that count warms up.
+std::array<std::vector<double>, 2> head_tile_times(
+    Gpu& gpu, const HeadTiles& pass, std::span<const HeadTileConstants> views, UINT pairs, UINT lists) {
+    UINT64 frequency = 0;
+    require_hresult(gpu.queue->GetTimestampFrequency(&frequency), "head tiles: frequency");
+    const D3D12_QUERY_HEAP_DESC description{D3D12_QUERY_HEAP_TYPE_TIMESTAMP, pairs * 4U, 0};
+    ComPtr<ID3D12QueryHeap> stamps;
+    require_hresult(gpu.device->CreateQueryHeap(&description, IID_PPV_ARGS(stamps.GetAddressOf())), "head tiles: stamps");
+    const auto read = pass.readback_buffer(description.Count * sizeof(std::uint64_t));
+    const auto way = [](UINT run) { return (run + run / 2U) % 2U; }; // 0 1, 1 0, 0 1
+    std::array<std::vector<double>, 2> us;
+    for (UINT turn = 0; turn <= lists; ++turn) {
+        hud_run(gpu, [&](ID3D12GraphicsCommandList* list) {
+            for (UINT run = 0; run < pairs * 2U; ++run) {
+                pass.drain(list);
+                list->EndQuery(stamps.Get(), D3D12_QUERY_TYPE_TIMESTAMP, run * 2U);
+                for (const HeadTileConstants& view : views) pass.record(list, view, way(run) != 0U);
+                pass.drain(list);
+                list->EndQuery(stamps.Get(), D3D12_QUERY_TYPE_TIMESTAMP, run * 2U + 1U);
+            }
+            list->ResolveQueryData(stamps.Get(), D3D12_QUERY_TYPE_TIMESTAMP, 0, description.Count, read.Get(), 0);
+        });
+        std::uint64_t* at = nullptr;
+        require_hresult(read->Map(0, nullptr, reinterpret_cast<void**>(&at)), "head tiles: times");
+        for (UINT run = 0; turn != 0U && run < pairs * 2U; ++run) {
+            us[way(run)].push_back(static_cast<double>(at[run * 2U + 1U] - at[run * 2U]) * 1e6 / static_cast<double>(frequency));
+        }
+        read->Unmap(0, nullptr);
+    }
+    for (auto& times : us) std::sort(times.begin(), times.end());
+    return us;
+}
+
 // Views, turns and geometry at random: single cells, so that each of the places HeadMeshPS looks at counts by itself.
 // The start is one with which every place and margin of head_tile_needed shows when it is left out, the bend in one scene.
 void test_head_mesh_tiles_random(Gpu& gpu) {
@@ -373,50 +407,34 @@ void test_head_mesh_tiles(Gpu& gpu) {
     test_head_mesh_tiles_shaded(gpu);
 }
 
+// XRFG_TEST_HEAD_MESH_FAST_TURN=1: a stutter in a fast look, where the places of one tile lie all over the mask. Such a
+// tile is drawn at once: to read the whole mask for each first takes about 100 times as long as the whole view. Only the
+// time shows it, the image is the same, and only a real card's: on WARP the two hardly differ.
+void test_head_mesh_fast_turn(Gpu& gpu) {
+    const HeadTileSize size{"periphery", 1660, 1336, 2, 0, 1.25F, 1.05F};
+    HeadTiles pass(gpu, size.width, size.height, size.slices);
+    head_tile_mask(pass, size, HeadTileShape::none);
+    const auto us = head_tile_times(gpu, pass, head_tile_views(size, 45.0F), 2, 2);
+    std::cout << "head tiles: 45 degrees a frame, " << us[1].front() << " us in tiles, " << us[0].front() << " us over the whole view\n";
+    require(us[1].front() < us[0].front() * 8.0, "head tiles: in a fast turn the tiles take far longer than the whole view");
+}
+
 // XRFG_TEST_HEAD_MESH_BENCH=1 (label bench): the pass's GPU time over the whole view and in tiles, at the sizes of a
-// Pimax Dream Air: one eye of normal frame generation, both eyes of the foveated focus and periphery. Both ways in turn
-// in one command list, the first of them by turns too. Times printed, the image's bytes required.
+// Pimax Dream Air: one eye of normal frame generation, both eyes of the foveated focus and periphery. Times printed, the
+// image's bytes required.
 void bench_head_mesh(Gpu& gpu) {
-    constexpr UINT kPairs = 12, kLists = 4; // the first list warms up
-    UINT64 frequency = 0;
-    require_hresult(gpu.queue->GetTimestampFrequency(&frequency), "head mesh bench: frequency");
-    D3D12_QUERY_HEAP_DESC description{D3D12_QUERY_HEAP_TYPE_TIMESTAMP, kPairs * 4U, 0};
-    ComPtr<ID3D12QueryHeap> stamps;
-    require_hresult(gpu.device->CreateQueryHeap(&description, IID_PPV_ARGS(stamps.GetAddressOf())), "head mesh bench: stamps");
     for (const HeadTileSize& size : {HeadTileSize{"one eye 5190x4168", 5190, 4168, 1, 2, 1.25F, 1.05F},
              HeadTileSize{"focus 2 x 2736x1872", 2736, 1872, 2, 1, 0.46F, 0.32F},
              HeadTileSize{"periphery 2 x 1660x1336", 1660, 1336, 2, 0, 1.25F, 1.05F}}) {
         HeadTiles pass(gpu, size.width, size.height, size.slices);
-        const auto read = pass.readback_buffer(description.Count * sizeof(std::uint64_t));
         for (const HeadTileShape shape : {HeadTileShape::none, HeadTileShape::edge, HeadTileShape::ring}) {
             const float marked = head_tile_mask(pass, size, shape);
             for (const float degrees : {0.0F, 0.6F, 4.0F}) {
                 const auto views = head_tile_views(size, degrees);
-                std::array<std::vector<double>, 2> us; // the whole view, tiles
-                for (UINT turn = 0; turn < kLists; ++turn) {
-                    hud_run(gpu, [&](ID3D12GraphicsCommandList* list) {
-                        for (UINT run = 0; run < kPairs * 2U; ++run) {
-                            const UINT way = (run + run / 2U) % 2U; // 0 1, 1 0, 0 1
-                            pass.drain(list);
-                            list->EndQuery(stamps.Get(), D3D12_QUERY_TYPE_TIMESTAMP, run * 2U);
-                            for (const HeadTileConstants& view : views) pass.record(list, view, way != 0U);
-                            pass.drain(list);
-                            list->EndQuery(stamps.Get(), D3D12_QUERY_TYPE_TIMESTAMP, run * 2U + 1U);
-                        }
-                        list->ResolveQueryData(stamps.Get(), D3D12_QUERY_TYPE_TIMESTAMP, 0, description.Count, read.Get(), 0);
-                    });
-                    std::uint64_t* at = nullptr;
-                    require_hresult(read->Map(0, nullptr, reinterpret_cast<void**>(&at)), "head mesh bench: map");
-                    for (UINT run = 0; turn != 0U && run < kPairs * 2U; ++run) {
-                        us[(run + run / 2U) % 2U].push_back(
-                            static_cast<double>(at[run * 2U + 1U] - at[run * 2U]) * 1e6 / static_cast<double>(frequency));
-                    }
-                    read->Unmap(0, nullptr);
-                }
+                const auto us = head_tile_times(gpu, pass, views, 12, 3);
                 const auto expected = pass.draw(views, false), drawn = pass.draw(views, true);
                 std::cout << "head mesh bench, " << size.name << ", " << marked * 100.0F << " % of the cells, " << degrees << " degrees a frame:";
                 for (std::size_t way = 0; way < 2; ++way) {
-                    std::sort(us[way].begin(), us[way].end());
                     const auto part = [&](std::size_t tenth) { return std::lround(us[way][us[way].size() * tenth / 10U]); };
                     std::cout << (way == 0 ? " whole view " : ", tiles ") << part(5) << " us (" << part(1) << " to " << part(9) << ")";
                 }

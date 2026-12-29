@@ -3083,9 +3083,13 @@ int main() {
                 return run_hud_helmet_bench();
             }
         }
-        // DCS Control (0282): the head-mesh pass's bench, and its tests alone: 1 on the NVIDIA card and its flow, 0 on WARP.
+        // DCS Control (0282): the head-mesh pass's bench, its time in a fast turn, and its tests alone: 1 on the NVIDIA card
+        // and its flow, 0 on WARP.
         if (char one[8]{}; getenv_s(&bench_length, one, "XRFG_TEST_HEAD_MESH_BENCH") == 0 && one[0] == '1') {
             return head_mesh_on_nvidia(bench_head_mesh);
+        }
+        if (char one[8]{}; getenv_s(&bench_length, one, "XRFG_TEST_HEAD_MESH_FAST_TURN") == 0 && one[0] == '1') {
+            return head_mesh_on_nvidia(test_head_mesh_fast_turn);
         }
         if (char one[8]{}; getenv_s(&bench_length, one, "XRFG_TEST_HEAD_MESH_NVIDIA") == 0 && bench_length != 0) {
             if (one[0] == '1') {

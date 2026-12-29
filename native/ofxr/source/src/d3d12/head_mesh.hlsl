@@ -251,9 +251,15 @@ bool head_cells_hold(int4 cells) {
     return held;
 }
 
+// A box of too many cells counts as one that holds some. Not with `||`, which reads it all the same: in a fast turn the
+// whole mask, for each corner of a tile.
 bool head_box_holds(float2 low, float2 high) {
     int4 cells = head_cells(low, high);
-    return head_cells_many(cells) || head_cells_hold(cells);
+    bool held = head_cells_many(cells);
+    [branch] if (!held) {
+        held = head_cells_hold(cells);
+    }
+    return held;
 }
 
 // A tile by its four corner pixels: they, and HeadMeshPS's `drawn` and `previous` of each. Every place HeadMeshPS looks at
