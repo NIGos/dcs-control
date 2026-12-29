@@ -3,6 +3,7 @@
 #include "xrfg/copy_gpu_timer.hpp" // DCS Control (0156)
 #include "xrfg/hud_symbology.hpp" // DCS Control (0049)
 #include "xrfg/adapter_vendor.hpp"
+#include "xrfg/head_mesh_pass.hpp" // DCS Control (0282)
 #include "xrfg/helmet_head_lock.hpp" // DCS Control (0230)
 #include "xrfg/implicit_layer.hpp" // DCS Control (0104): kFgQualityKeys
 
@@ -63,7 +64,6 @@
 // DCS Control (0035): the cockpit depth's resample and the compositions with
 // the depth compiled in (XRFG_COCKPIT_DEPTH=1).
 #include "cockpit_mask_resample_depth_shader.hpp"
-#include "head_mesh_pixel_shader.hpp" // DCS Control (0282)
 #include "synthesize_midpoint_pixel_shader_masked_depth.hpp"
 #include "nvidia_synthesize_midpoint_pixel_shader_masked_depth.hpp"
 #include "nvidia_bidirectional_synthesize_midpoint_pixel_shader_masked_depth.hpp"
@@ -3483,13 +3483,7 @@ struct D3D12FrameSynthesizer::Impl {
         // compositions stay as they are).
         head_mesh_pipeline.Reset();
         if (nvidia_options.cockpit_mask && nvidia_options.cockpit_depth) {
-            const D3D12_SHADER_BYTECODE plain = graphics_description.PS;
-            graphics_description.PS = {g_xrfg_head_mesh_pixel_shader, sizeof(g_xrfg_head_mesh_pixel_shader)};
-            if (FAILED(device->CreateGraphicsPipelineState(
-                    &graphics_description, IID_PPV_ARGS(head_mesh_pipeline.GetAddressOf())))) {
-                head_mesh_pipeline.Reset();
-            }
-            graphics_description.PS = plain;
+            head_mesh_pipeline = create_head_mesh_pipeline(device.Get(), graphics_description);
         }
 
         graphics_description.PS = {
@@ -6063,7 +6057,7 @@ struct D3D12FrameSynthesizer::Impl {
         UINT after_count = 0;
         after[after_count++] = transition_barrier(
             target, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
-            D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+            kShaderReadState); // DCS Control (0282): the head-mesh pass's vertex shader too
         if (any_depth) {
             after[after_count++] = transition_barrier(cockpit_depth_counters.Get(),
                 D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
@@ -6149,7 +6143,7 @@ struct D3D12FrameSynthesizer::Impl {
             return;
         }
         const D3D12_RESOURCE_BARRIER barrier = transition_barrier(
-            bound_cockpit_mask_target(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, // 0035
+            bound_cockpit_mask_target(), kShaderReadState, // 0035, 0282
             D3D12_RESOURCE_STATE_COMMON);
         list->ResourceBarrier(1, &barrier);
     }
@@ -7900,7 +7894,7 @@ struct D3D12FrameSynthesizer::Impl {
             {target.x, target.y, target.z, target.w}, pair_hud_display.relative ? &r : nullptr);
     }
 
-    // DCS Control (0282): the head-mesh pass (frame_synthesis.hlsl, HeadMeshPS)
+    // DCS Control (0282): the head-mesh pass (head_mesh.hlsl, HeadMeshPS)
     // over every synthetic, after its composition and before the symbology
     // goes back in: geometry that moves with the head from the current frame
     // alone, where the symbology stands. `parameters`: the composition's;
@@ -7919,7 +7913,6 @@ struct D3D12FrameSynthesizer::Impl {
         list->SetDescriptorHeaps(1, heaps);
         list->SetGraphicsRootSignature(root_signature.Get());
         list->SetPipelineState(head_mesh_pipeline.Get());
-        list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
         parameters.use_game_motion = srgb_view_format(view_format) ? kQualityLinearInputBit : 0U;
         for (UINT output = 0; output < synthetic_output_count(); ++output) {
             if (output_is_current(output)) {
@@ -7956,7 +7949,7 @@ struct D3D12FrameSynthesizer::Impl {
                 list->OMSetRenderTargets(1, &rtv, FALSE, nullptr);
                 set_viewport_and_scissor(list, target_views[index].image_rect,
                     static_cast<UINT>(image_description.Width), image_description.Height);
-                list->DrawInstanced(3, 1, 0, 0);
+                draw_head_mesh(list, parameters.previous_mappings[index].target_rect, parameters.synthesis_flags);
                 if (pair_mask_current != nullptr && pair_mask_current->counters) {
                     pair_mask_current->counters->head_views.fetch_add(1U, std::memory_order_relaxed);
                 }
