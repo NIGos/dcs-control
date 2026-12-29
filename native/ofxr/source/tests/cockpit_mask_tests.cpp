@@ -129,7 +129,9 @@ public:
     Gpu(const Gpu&) = delete;
     Gpu& operator=(const Gpu&) = delete;
 
-    void wait(ID3D12Fence* which, std::uint64_t value, DWORD milliseconds = 10000) {
+    // Only against a hang: WARP beside a full processor took more than 10 s for one draw. A wait that gives up releases what
+    // WARP still reads, and the test ends in a crash without a word.
+    void wait(ID3D12Fence* which, std::uint64_t value, DWORD milliseconds = 60'000) {
         if (which->GetCompletedValue() >= value) {
             return;
         }
