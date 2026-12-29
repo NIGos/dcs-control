@@ -790,6 +790,17 @@ static class LiveComponentTests
             // Whatever loading it would change for a pilot who has DLSS 5 off keeps it out.
             void NotLoaded(string why, VrProfile? draft = null) { f.Service.SyncApplied(draft ?? off, Inventory()); Require(!Loaded(), why); }
             Upscaling("OFF"); NotLoaded("DCS without DLSS");
+            // The pilot's DLAA is DCS's DLSS at full size: DLSS 5 loads and runs on it, and leaves both options alone (GitHub #114).
+            string? Dcs(string key) => new LuaOptions(File.ReadAllText(f.Options)).Get("graphics", key)?.Trim('"');
+            void Aa(string value) => File.WriteAllText(f.Options, LuaOptions.Patch(File.ReadAllText(f.Options), new Dictionary<string, object> { ["graphics.AA"] = value }));
+            var antiAliasing = Dcs("AA"); Aa("DLAA");
+            f.Service.SyncApplied(off, Inventory()); Require(Loaded() && Dcs("Upscaling") == "OFF", "loaded, off, on DLAA");
+            Require(Live(on) is { Waiting.Count: 0 } && Value("NrEnabled") == "1", "on in flight on DLAA");
+            f.Service.SyncApplied(on, Inventory()); Require(Loaded() && Dcs("Upscaling") == "OFF" && Dcs("AA") == "DLAA", "DLSS 5 on keeps DLAA");
+            Require(ProfileValidation.Validate(on, Inventory()).Single(i => i.Code == "dlaa-cost").Severity == IssueSeverity.Info && ProfileValidation.Validate(off, Inventory()).All(i => i.Code != "dlaa-cost"), "DLAA's cost is said with DLSS 5 on");
+            f.Service.RestoreOriginals(); Aa("TAA");
+            f.Service.SyncApplied(on, Inventory()); Require(Dcs("Upscaling") == "DLSS" && Dcs("AA") == "TAA", "without DLAA it still sets DLSS");
+            f.Service.RestoreOriginals(); Aa(antiAliasing ?? "OFF"); NotLoaded("DCS without DLSS again");
             f.Service.SyncApplied(on, Inventory()); Require(Loaded() && new LuaOptions(File.ReadAllText(f.Options)).Get("graphics", "Upscaling")!.Contains("DLSS"), "DLSS 5 on sets DLSS");
             NotLoaded("DLSS set for DLSS 5 goes back with it"); Require(new LuaOptions(File.ReadAllText(f.Options)).Get("graphics", "Upscaling")!.Contains("OFF"), "the pilot's own upscaling is back");
             f.Service.RestoreOriginals(); Upscaling("DLSS");

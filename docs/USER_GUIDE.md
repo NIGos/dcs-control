@@ -476,7 +476,9 @@ The presets need the bundled Quad Views. Another letter chosen in flight applies
 
 NVIDIA's neural rendering of light and materials. With Quad Views it works on the focus area; DCS's own DLSS keeps running as usual.
 
-**On and off in flight.** Use the switch here or the DLSS 5 key (**Ctrl+Shift+F12**). It also works when DCS started with DLSS 5 off, once you have chosen the DLSS 5 file and DCS uses DLSS. While DLSS 5 is off it does no work, and until you turn it on for the first time it takes no video memory of its own. The first time can give a short hitch.
+**On and off in flight.** Use the switch here or the DLSS 5 key (**Ctrl+Shift+F12**). It also works when DCS started with DLSS 5 off, once you have chosen the DLSS 5 file and DCS uses DLSS or DLAA. While DLSS 5 is off it does no work, and until you turn it on for the first time it takes no video memory of its own. The first time can give a short hitch.
+
+**DLSS or DLAA.** DLSS 5 works with either. With **Anti-aliasing** set to **DLAA** in DCS, DCS draws the full resolution: a cleaner picture, at a higher cost for the graphics card. With neither, Launch DCS sets **Upscaling** to **DLSS** and puts your setting back when you turn DLSS 5 off.
 
 **The DLSS 5 file: bring your own.** You need NVIDIA's `nvngx_dlssnr.dll`, version **310.8** or **310.9**. It is not included, NVIDIA does not offer it for download on its own, and DCS Control cannot provide it or point you to one. It is not `nvngx_dlss.dll`, the DLSS file games ship. While it is missing, the page shows its name with **Copy**, to search the web for it. Choose it once with **Browse**, or let **Read settings from this PC** find it: the app checks it and keeps a copy for all presets. A file that does not fit is refused with the reason.
 

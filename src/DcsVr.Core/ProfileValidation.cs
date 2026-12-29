@@ -542,6 +542,10 @@ public static class ProfileValidation
                 issues.Add(new("periphery-preset-dlss", IssueSeverity.Warning, (profile.UsesPeripheryDlssPreset ? "Periphery" : "Focus") + " DLSS preset does nothing now: " + dlssOff));
             if (profile.UsesAnyDlssImprovement && dlss == false)
                 issues.Add(new("dlss-improvements-dlss", IssueSeverity.Warning, "DLSS improvements do nothing now: " + dlssOff));
+            // Both leave the pilot's DLAA on (DeploymentPlanner): DCS then draws every pixel, where DLSS draws about half of them.
+            if ((profile.NeuralRendering || profile.UsesFoveatedDlss) && inventory.DcsSettings.TryGetValue("graphics.Upscaling", out var dcsUpscaling)
+                && !RunsDlss(dcsUpscaling, null) && RunsDlss(dcsUpscaling, inventory.DcsSettings.GetValueOrDefault("graphics.AA")))
+                issues.Add(new("dlaa-cost", IssueSeverity.Info, (profile.NeuralRendering ? "DLSS 5" : "Foveated Super Resolution") + " runs on DCS's DLAA, which draws the full resolution. For more fps, set Upscaling to DLSS in DCS."));
             // Frame generation builds its in-between frames from DCS's DLSS image: without DLSS improvements the trails DLSS
             // leaves behind canopy frames and aircraft are stretched into smearing (GitHub #79).
             if (Diagnostics.FrameGenSmearRisk(profile, dlss))
@@ -562,15 +566,22 @@ public static class ProfileValidation
         return issues;
     }
 
-    /// <summary>DCS runs DLSS: options.lua's graphics.Upscaling = "DLSS", or graphics.AA = "DLAA" (the same DLSS at full
-    /// size, so the presets and the improvements work on it too), or DLSS 5 / Foveated SR (Launch DCS sets it for them);
-    /// null when options.lua does not say. The page's dlssOffInDcs (ui/panels.js) follows the same rule.</summary>
+    /// <summary>DCS runs DLSS with these two options: graphics.Upscaling = "DLSS", or graphics.AA = "DLAA" with no upscaling,
+    /// the same DLSS at full size. DCS writes DLAA into graphics.AA with Upscaling DLSS as well, and TAA with FSR and NIS.
+    /// The page's dcsRunsDlss (ui/panels.js) follows the same rule.</summary>
+    public static bool RunsDlss(string? upscaling, string? antiAliasing)
+    {
+        static bool Is(string? raw, string value) => raw?.Trim().Trim('"', '\'').Trim().Equals(value, StringComparison.OrdinalIgnoreCase) == true;
+        return Is(upscaling, "DLSS") || (upscaling is null || Is(upscaling, "OFF")) && Is(antiAliasing, "DLAA");
+    }
+
+    /// <summary>DCS runs DLSS (<see cref="RunsDlss"/>), or will for DLSS 5 / Foveated SR, which Launch DCS turns it on for;
+    /// null when options.lua does not say.</summary>
     public static bool? DcsUsesDlss(VrProfile profile, InventorySnapshot inventory)
     {
-        bool? Is(string key, string value) => inventory.DcsSettings.TryGetValue(key, out var raw) ? raw.Trim().Trim('"', '\'').Trim().Equals(value, StringComparison.OrdinalIgnoreCase) : null;
-        if (profile.UsesCheeky) return true;
-        var upscaling = Is("graphics.Upscaling", "DLSS");
-        return upscaling == true || Is("graphics.AA", "DLAA") == true ? true : upscaling;
+        var upscaling = inventory.DcsSettings.GetValueOrDefault("graphics.Upscaling");
+        if (profile.UsesCheeky || RunsDlss(upscaling, inventory.DcsSettings.GetValueOrDefault("graphics.AA"))) return true;
+        return upscaling is null ? null : false;
     }
 
     /// <summary>DCS renders with MSAA: options.lua's graphics.AA = "MSAA" with graphics.MSAA above 0, or, in the older

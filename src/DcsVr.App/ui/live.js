@@ -206,7 +206,7 @@ const CHECK_INFO = {
 
   'focus-preset':['Focus DLSS preset',{reveal:'focusDlssPreset',label:'Open'}],
   'periphery-preset':['Periphery DLSS preset',{reveal:'peripheryDlssPreset',label:'Open'}], 'periphery-preset-needs':['Periphery DLSS preset',{reveal:'peripheryDlssPreset',label:'Open'}],
-  'periphery-preset-dlss':['DLSS preset',{reveal:'peripheryDlssPreset',label:'Open'}], 'dlss-improvements-dlss':['DLSS improvements',{reveal:'dlssImprovements',label:'Open'}], 'fg-dlss-improvements-off':['DLSS improvements',{reveal:'dlssImprovements',label:'Open'}], 'nvidia-dlss-preset':['NVIDIA DLSS preset',{reveal:'peripheryDlssPreset',label:'Open'}],
+  'dlaa-cost':['DLAA'], 'periphery-preset-dlss':['DLSS preset',{reveal:'peripheryDlssPreset',label:'Open'}], 'dlss-improvements-dlss':['DLSS improvements',{reveal:'dlssImprovements',label:'Open'}], 'fg-dlss-improvements-off':['DLSS improvements',{reveal:'dlssImprovements',label:'Open'}], 'nvidia-dlss-preset':['NVIDIA DLSS preset',{reveal:'peripheryDlssPreset',label:'Open'}],
   'neural-area':['DLSS 5 area',{reveal:'neuralFocusArea',label:'Open'}], 'neural-depth':['Depth direction',{reveal:'neuralDepth',label:'Open'}],
   'fovea-width':['Focus width in stereo',{reveal:'foveaWidth',label:'Open'}], 'fovea-height':['Focus height in stereo',{reveal:'foveaHeight',label:'Open'}], 'peripheral-scale':['Periphery resolution',{reveal:'pimaxPeripheral',label:'Open'}],
   'foveated-sr-periphery':['Super Resolution periphery',{reveal:'foveatedDlssPeripheralScale',label:'Open'}], 'foveated-sr-center-preset':['Focus preset',{reveal:'foveatedDlssCenterPreset',label:'Open'}],

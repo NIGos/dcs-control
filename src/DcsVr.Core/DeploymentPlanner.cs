@@ -146,8 +146,8 @@ public sealed class DeploymentPlanner(ComponentLocations components)
         if (profile.QuadViews != QuadProvider.None || VectorXr.RunsQuadViews(profile, inventory)) Require("VR.openxr_quadView", true);
         else if ((profile.UsesCheeky || OwnQuadViewsOff(profile, inventory, perceptionPresent))
                  && current.Get("VR", "openxr_quadView") is not null) Require("VR.openxr_quadView", false);
-        // Cheeky and DLSS 5 work on DCS's DLSS Super Resolution.
-        if (profile.UsesCheeky) Require("graphics.Upscaling", "DLSS");
+        // Cheeky and DLSS 5 work on DCS's DLSS, at any size: the pilot's DLAA stays (GitHub #114).
+        if (profile.UsesCheeky && !ProfileValidation.RunsDlss(current.Get("graphics", "Upscaling"), current.Get("graphics", "AA"))) Require("graphics.Upscaling", "DLSS");
         // Frame pacing is set for the headset; on a monitor DCS keeps the user's own frame cap and vertical sync.
         if (!profile.Desktop && FramePacing.RequestedCap(profile) is { } fpsCap) optionChanges["graphics.maxFPS"] = fpsCap;
         if (!profile.Desktop && profile.DisableDcsVSync) optionChanges["graphics.sync"] = false;

@@ -45,7 +45,7 @@ public sealed partial class ControlService
     {
         var owned = inventory.OptionsPath is { } options ? Originals.OwnedSettings(options) : null;
         string? Own(string key) => (owned is not null && owned.TryGetValue(key, out var original) ? original : inventory.DcsSettings.GetValueOrDefault(key))?.Trim().Trim('"', '\'');
-        return "DLSS".Equals(Own("graphics.Upscaling"), StringComparison.OrdinalIgnoreCase)
+        return ProfileValidation.RunsDlss(Own("graphics.Upscaling"), Own("graphics.AA"))
             && (off.QuadViews != QuadProvider.None || Own("VR.openxr_quadView") != "true" && !VectorXr.RunsQuadViews(off, inventory))
             && GazeBridge.Required(on) == GazeBridge.Required(off);
     }

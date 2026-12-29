@@ -160,7 +160,7 @@ void verify_dcs_deferred(CheekyRuntimeCommandFn command, CheekyRuntimeSnapshotFn
         for (unsigned v = 0; v < 4U; ++v) {
             auto& view = views[v];
             view.width = layout.width[v]; view.height = layout.height[v];
-            const unsigned in_width = view.width * 2U / 3U, in_height = view.height * 2U / 3U;
+            const unsigned in_width = dcs_dlaa ? view.width : view.width * 2U / 3U, in_height = dcs_dlaa ? view.height : view.height * 2U / 3U;
             view.parameters = parameters;
             view.parameters.Set("Width", in_width); view.parameters.Set("Height", in_height);
             view.parameters.Set("OutWidth", view.width); view.parameters.Set("OutHeight", view.height);
@@ -226,7 +226,8 @@ void verify_dcs_deferred(CheekyRuntimeCommandFn command, CheekyRuntimeSnapshotFn
         for (unsigned i = 0; i < 4U; ++i) run_frame(handles, left_first);
         require(log_count("mapped focus accepted") >= 2U && log_count("route=size-bijection") >= 1U,
             "Both focus views proven by size");
-        require(log_count("region=1306x1258@0,0") >= 1U && log_count("region=1216x1258@0,0") >= 1U,
+        require(log_count(dcs_dlaa ? "region=1960x1888@0,0" : "region=1306x1258@0,0") >= 1U &&
+            log_count(dcs_dlaa ? "region=1824x1888@0,0" : "region=1216x1258@0,0") >= 1U,
             "DLSS 5 over each eye's own render size (before upscaling)");
         // Steady: nothing is made again while the two sizes alternate, in either eye order.
         const auto steady = allocations();
@@ -272,7 +273,7 @@ void verify_dcs_deferred(CheekyRuntimeCommandFn command, CheekyRuntimeSnapshotFn
         const auto own_region = [&](const char* left, const char* right) {
             return log_count(left) >= 1U && log_count(right) >= 1U;
         };
-        require(own_region("input=920x888", "input=856x888"),
+        require(dcs_dlaa ? own_region("input=1376x1328", "input=1280x1328") : own_region("input=920x888", "input=856x888"),
             "DLSS 5 area 70 %, before upscaling: each eye's own region");
         for (const auto v : {2U, 3U}) {
             const auto& view = views[v];

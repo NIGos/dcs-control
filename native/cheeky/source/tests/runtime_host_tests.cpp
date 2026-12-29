@@ -659,6 +659,7 @@ void verify_transport(CheekyRuntimeCommandFn command, CheekyRuntimeSnapshotFn ge
 }
 }
 
+bool dcs_dlaa{}; // DCS Control: DCS renders at the output's size, as with its DLAA
 bool dcs_deferred_mode{};
 int dcs_deferred_scenario{};
 #include "dcs_deferred_tests.inc"
@@ -707,6 +708,7 @@ int main(int argc, char** argv) {
             else if (arg == "--transport-dcs-deferred-uneven") { transport = dx11 = dcs_deferred_mode = true; dcs_deferred_scenario = 8; }
             else if (arg == "--transport-dcs-exposure-focus") transport = dx11 = dcs_exposure_mode = dcs_exposure_focus = true;
             else if (arg == "--dcs-stereo-parity") dcs_stereo_parity = true; // DCS Control: dcs_stereo_tests.inc
+            else if (arg == "--dcs-dlaa") dcs_dlaa = true;
             else if (arg == "--transport-dcs-stereo-record") transport = dx11 = dcs_stereo_record = true;
             else if (arg.starts_with("--transport-dcs-layer-")) { // DCS Control: dcs_layer_fix_tests.inc
                 transport = dx11 = dcs_deferred_mode = true;

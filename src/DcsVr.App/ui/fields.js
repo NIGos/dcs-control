@@ -169,7 +169,7 @@ const neuralModels = p => Boolean(p.neuralRuntimePath) || savedModels();
 /** The faster model is known to run: chosen, in a saved file of version 310.9. A file the profile names itself may be 310.8. */
 const usesFasterModel = p => !p.neuralRuntimePath && savedModels() && p.neuralModel !== 'Original';
 /** DLSS 5 is on, or its file is here and DCS uses DLSS: DCS then starts with it loaded, off, and the key turns it on (NeuralStandby). */
-const neuralLoads = p => Boolean(p.neuralRendering || !p.desktop && p.quadViews !== 'PimaxNative' && !(p.foveatedDlss && p.quadViews === 'None') && typeof state === 'object' && (p.neuralRuntimePath || state?.savedRuntime) && dcsSetting('graphics.Upscaling') === 'dlss');
+const neuralLoads = p => Boolean(p.neuralRendering || !p.desktop && p.quadViews !== 'PimaxNative' && !(p.foveatedDlss && p.quadViews === 'None') && typeof state === 'object' && (p.neuralRuntimePath || state?.savedRuntime) && dcsRunsDlss());
 const nr = p => p.neuralRendering, flow = p => p.frameGen === 'Nvidia', quad = p => p.quadViews === 'QuadViewsFoveated' && !String(p.quadViewsLayerDirectory ?? '').trim();
 // Mirrors VrProfile.UsesSymbologyLayer. The file-only override affects only the helmet-only export.
 const helmetSymbolsAvailable = p => !p.desktop && p.frameGen !== 'Off' && (p.frameGenHudSymbology || !p.frameGenHelmetSymbologyOff);
