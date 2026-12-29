@@ -761,6 +761,24 @@ static class LiveComponentTests
                 var turnedOff = Live(off); Require(turnedOff.Applied.Contains("neuralRendering") && turnedOff.Waiting.Count == 0 && Value("NrEnabled") == "0", "off in flight: " + turnedOff.Message);
             }
             var preset = Live(off with { FocusDlssPreset = 12 }); Require(preset.Applied.Contains("focusDlssPreset") && Value("CenterPreset") == "12", "the focus preset stays live: " + preset.Message);
+            // Loaded off, everything but the switch itself is as with DLSS 5 on, so turning it on in flight is the whole change.
+            Dictionary<string, string> Installed(VrProfile p) => f.Service.Preview(p, Inventory()).Files.Where(x => x.LuaChanges is null && !x.Path.EndsWith("profile.json", StringComparison.OrdinalIgnoreCase))
+                .ToDictionary(x => x.Path, x => x.IniValues is { } ini ? string.Join("\n", ini.Where(v => v.Key != LiveSettings.NeuralSwitchKey).OrderBy(v => v.Key, StringComparer.Ordinal).Select(v => v.Key + "=" + v.Value)) : x.Source.Sha256 ?? "", StringComparer.OrdinalIgnoreCase);
+            var asOff = Installed(off); var asOn = Installed(on);
+            Require(asOff.Count == asOn.Count && asOff.All(x => asOn.TryGetValue(x.Key, out var same) && same == x.Value), "off and on install the same: " + string.Join(", ", asOff.Keys.Union(asOn.Keys).Where(k => asOff.GetValueOrDefault(k) != asOn.GetValueOrDefault(k))));
+            // The file forgotten in flight: the rest still goes live, with DLSS 5 started on or off.
+            foreach (var start in new[] { on, off })
+            {
+                f.Service.SyncApplied(start, Inventory()); Require(Loaded(), "loaded before the file is forgotten");
+                f.Service.ForgetNeuralRuntime();
+                var forgotten = Live(off with { QuadSharpening = .31 }); Require(forgotten.Applied.Contains("quadSharpening"), "the file forgotten, started " + (start.NeuralRendering ? "on" : "off") + ": " + forgotten.Message);
+                f.Service.RememberNeuralRuntime(real);
+                // Its key given to another feature while it is off: the same.
+                var key = Live(off with { QuadSharpening = .32, NeuralToggleKey = "120:6", EngineToggleKey = "120:6" }); Require(key.Applied.Contains("quadSharpening") && Value("NrEnabled") == "0", "its key taken, started " + (start.NeuralRendering ? "on" : "off") + ": " + key.Message);
+            }
+            // DLSS turned off in DCS since: the pilot's choice stays, and DLSS 5 is no longer loaded.
+            f.Service.SyncApplied(off, Inventory()); Upscaling("OFF"); f.Service.SyncApplied(off, Inventory());
+            Require(!Loaded() && new LuaOptions(File.ReadAllText(f.Options)).Get("graphics", "Upscaling")!.Contains("OFF"), "DLSS turned off in DCS stays off"); Upscaling("DLSS");
             // Started with DLSS 5 on: the same, and turned off for the next launch it stays loaded.
             f.Service.SyncApplied(on, Inventory()); Require(Value("NrEnabled") == "1", "launched on");
             Require(Live(off) is { Waiting.Count: 0 } && Value("NrEnabled") == "0" && Live(on) is { Waiting.Count: 0 } && Value("NrEnabled") == "1", "off and on again");
@@ -778,6 +796,16 @@ static class LiveComponentTests
             NotLoaded("Foveated Super Resolution", ProfileValidation.ResolveFeatures(off with { QuadViews = QuadProvider.None, FoveatedDlss = true }));
             NotLoaded("Optimizations only", off with { Desktop = true });
             NotLoaded("its key is another feature's", off with { NeuralToggleKey = "120:6", EngineToggleKey = "120:6" });
+            f.Service.RestoreOriginals(); var helpers = DcsProcess.HelperProvider;
+            try
+            {
+                DcsProcess.HelperProvider = () => [new(5000, "DCS_server", Path.Combine(Path.GetDirectoryName(f.Exe)!, "DCS_server.exe"), "DCS_server_fixture")];
+                NotLoaded("a DCS server runs: the launch goes ahead without it");
+                DcsProcess.HelperProvider = () => []; f.Service.SyncApplied(off, Inventory()); Require(Loaded(), "loaded once the server is closed");
+                DcsProcess.HelperProvider = () => [new(5000, "DCS_server", Path.Combine(Path.GetDirectoryName(f.Exe)!, "DCS_server.exe"), "DCS_server_fixture")];
+                Require(f.Service.SyncApplied(off, Inventory()).Kind == LaunchSyncKind.Unchanged && Loaded(), "a server started since: it stays");
+            }
+            finally { DcsProcess.HelperProvider = helpers; }
             f.Service.RestoreOriginals(); var dxgi = Path.Combine(Path.GetDirectoryName(f.Exe)!, "dxgi.dll"); File.WriteAllText(dxgi, "MZ another program's");
             NotLoaded("another program's dxgi.dll"); Require(File.ReadAllText(dxgi) == "MZ another program's", "which stays"); File.Delete(dxgi);
             Require(f.Service.RestoreOriginals().Complete && f.Service.Originals.Status() is { Count: 0, State: "clean" }, "clean");

@@ -20,12 +20,24 @@ public sealed partial class ControlService
             var on = ProfileValidation.ResolveFeatures(ResolveNeuralRuntime(off with { NeuralRendering = true }, out var saved));
             if (string.IsNullOrWhiteSpace(on.NeuralRuntimePath) || ProfileValidation.IsRemotePath(on.NeuralRuntimePath.Trim()) || on.QuadViews != off.QuadViews
                 || !LeavesDcsAsItIs(off, on, inventory) || BringsWarnings(off, on, inventory) || OtherDxgi(on, inventory)
-                || !CheekyComplete(live) || !live && !Verified(on.NeuralRuntimePath, saved)) return off;
+                || !live && ServerHoldsBin() || !CheekyComplete(live) || !live && !Verified(on.NeuralRuntimePath, saved)) return off;
             savedSha256 = saved;
             return off with { NeuralStandby = true, NeuralRuntimePath = on.NeuralRuntimePath };
         }
         catch (Exception e) when (e is IOException or InvalidDataException or UnauthorizedAccessException or ArgumentException or NotSupportedException) { return off; }
     }
+
+    /// <summary><paramref name="draft"/> as Live mode plans it while DCS runs with DLSS 5 loaded: on or off as it started. What
+    /// the pilot changed since because DLSS 5 is off (its file forgotten, its key given to another feature) stops no other
+    /// live change: the file is then the installed one, and a key it does not use now counts for nothing.</summary>
+    private VrProfile AsLoaded(VrProfile draft, VrProfile applied, TransactionJournal journal) => ProfileValidation.ResolveFeatures(draft with
+    {
+        NeuralRendering = applied.NeuralRendering,
+        NeuralToggleKey = draft.NeuralRendering ? draft.NeuralToggleKey : "Off",
+        NeuralRuntimePath = NamesNoRuntime(draft) && SavedRuntime.Current() is null
+            ? journal.Entries.FirstOrDefault(e => Path.GetFileName(e.Path).Equals(NeuralRuntimeStore.FileName, StringComparison.OrdinalIgnoreCase))?.Path ?? draft.NeuralRuntimePath
+            : draft.NeuralRuntimePath
+    });
 
     /// <summary>The pilot's own DCS options already are what DLSS 5 needs (one DCS Control set for the applied profile counts
     /// as the pilot's recorded value, so it still goes back), and no other layer is loaded or left out for it.</summary>
@@ -49,6 +61,11 @@ public sealed partial class ControlService
     /// <summary>Another program's dxgi.dll is in DCS's bin folder, or was set aside for DLSS 5 and goes back.</summary>
     private bool OtherDxgi(VrProfile on, InventorySnapshot inventory) => ForeignDxgi(on, inventory) is not null
         || Originals.Read().Files.Any(f => f.Foreign && Path.GetFileName(f.Path).Equals("dxgi.dll", StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>A DCS server is running and DLSS 5 is not installed yet: writing it into DCS's bin folder would stop the launch
+    /// until the server is closed. It is loaded at a launch without the server.</summary>
+    private bool ServerHoldsBin() => DcsProcess.RunningHelpers().Count > 0
+        && Originals.ReadCurrent()?.Entries.Any(e => Path.GetFileName(e.Path).Equals(NeuralRuntimeStore.FileName, StringComparison.OrdinalIgnoreCase)) != true;
 
     /// <summary>This distribution has DLSS 5's components. Live mode writes none of them and does not hash them.</summary>
     private bool CheekyComplete(bool live) => CheekyFiles.Select(f => PathPolicy.UnderRoot(Path.Combine(DistributionRoot, "components/cheeky-focus"), f))

@@ -59,7 +59,7 @@ public sealed partial class ControlService
         var liveDraft = draft with { QuadHeadFocus = applied.Profile.QuadHeadFocus, HeadTurnCompensation = applied.Profile.HeadTurnCompensation };
         // DLSS 5 loaded with this DCS: planned on or off as it started, and only its own switch changes in Cheeky's file below.
         var neuralSwitch = LiveSettings.NeuralSwitches(applied.Profile, journal);
-        if (neuralSwitch) liveDraft = ProfileValidation.ResolveFeatures(liveDraft with { NeuralRendering = applied.Profile.NeuralRendering });
+        if (neuralSwitch) liveDraft = AsLoaded(liveDraft, applied.Profile, journal);
         var plan = Preview(liveDraft, live, live: !FullLivePlans);
         var atStart = IniFile.Parse(ConfigurationWriters.DcsQvCull(applied.Profile.ForLaunch(), ShaderCacheDirectoryFor(inventory.OptionsPath),
             EngineOptimizations.EmulatedListsMatter(inventory.OptionsPath is null ? null : EngineOptimizations.ModuleDirectory(inventory.OptionsPath))));
