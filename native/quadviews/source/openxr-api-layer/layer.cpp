@@ -929,6 +929,7 @@ namespace openxr_api_layer {
                     m_dcsvrFarControl = dcsvr::DisparityController{};
                     m_dcsvrFarDecision = {};
                     m_dcsvrFarStepWidth = 0.f;
+                    m_dcsvrComposedRefused = false;
                     m_dcsvrFarTime = 0;
                     m_dcsvrFarFrameWarp = m_dcsvrFarWarp = false;
                     m_dcsvrFieldCS.Reset();
@@ -4415,16 +4416,24 @@ namespace openxr_api_layer {
         bool dcsvrComposedReady(XrSession session, const XrCompositionLayerProjection* proj) {
             if (m_dcsvrComposedRefused) return false;
             std::unique_lock lock(m_swapchainsMutex);
+            XrSwapchain* madeHere[xr::StereoView::Count]{};
             for (uint32_t eye = 0; eye < xr::StereoView::Count; eye++) {
                 const auto it = m_swapchains.find(proj->views[eye].subImage.swapchain);
                 if (it == m_swapchains.end()) return true;  // the frame fails on this handle, either way
                 if (it->second.fullFovSwapchain[eye] != XR_NULL_HANDLE) continue;
                 if (const XrResult made = dcsvrComposedCreate(session, it->second, eye); XR_FAILED(made)) {
                     it->second.fullFovSwapchain[eye] = XR_NULL_HANDLE;
+                    for (XrSwapchain* other : madeHere) {  // no use alone, and memory is short
+                        if (!other) continue;
+                        OpenXrApi::xrDestroySwapchain(*other);
+                        dcsvrForgetSwapchain(*other);
+                        *other = XR_NULL_HANDLE;
+                    }
                     m_dcsvrComposedRefused = true;
                     Log(fmt::format("DCSVR two layers: no composed picture while frame generation is paused ({})\n", xr::ToCString(made)));
                     return false;
                 }
+                madeHere[eye] = &it->second.fullFovSwapchain[eye];
             }
             return true;
         }

@@ -1450,7 +1450,11 @@ inline void GpuTests() {
     ID3D11ShaderResourceView* lutSrv = nullptr;
     r.dev->CreateTexture3D(&d3, nullptr, &lut);
     if (lut) r.dev->CreateShaderResourceView(lut, nullptr, &lutSrv);
+    cpass::TonePassBegin(3);
+    cpass::TonePassArmed(true);
     const int a3 = DrawView(r, 3, DXGI_FORMAT_UNKNOWN, lutSrv);
+    Check(cpass::ToneOfView(cpass::g_tp), "colour pass: with DCS's colour grading the view's own tone map is still known");
+    cpass::TonePassEnd();
     if (lutSrv) lutSrv->Release();
     if (lut) lut->Release();
     printf("     (rejects: a %d %d %d magenta %d, counts %llu %llu %llu)\n", a1, a2, a3, magenta ? 1 : 0,
