@@ -314,7 +314,7 @@ const ADDON_OFFERS = {
   quadFixed:{title:'Tip: try without Quad Views', text:'Without eye tracking it saves less, and it needs more from the processor. With eye tracking, choose Eye tracked instead.', action:'Turn off Quad Views', done:'Quad Views is off from the next launch.', open:['foveation'],
     path:'quadViews', isDone:p => !quadFixedTip(p), apply:() => setFeature(profile, 'quad', false)},
   quadTracked:{title:'Tip: try Quad Views', text:'The graphics card was at its limit in your last flight. Your headset has eye tracking: Quad Views draws full detail only where you look.', action:'Turn on Quad Views', done:'Quad Views is on from the next launch.', open:['foveation'],
-    path:'quadViews', isDone:p => !quadTrackedTip(p), apply:() => setFeature(profile, 'quad', true)}
+    path:'quadViews', isDone:p => !quadTrackedTip(p), apply:() => { setFeature(profile, 'quad', true); profile.gaze = 'EyeTracked'; showProfile(['gaze']); }}
 };
 const offerClosedKey = id => 'addOnOfferClosed:'+id;
 const offerClosed = id => { try { return localStorage.getItem(offerClosedKey(id)) === '1'; } catch { return false; } };

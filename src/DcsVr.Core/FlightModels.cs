@@ -164,7 +164,7 @@ public sealed record DlssRepairFlight(IReadOnlyList<string> Worked, IReadOnlyLis
     long Toned, long ToneMissed, long FaultCount, string? Faults, int Summaries, int Created = 0, int CreatedWithAutoExposure = 0);
 
 /// <param name="WrappedBy">The program that wrapped DCS's D3D11 device ("ReShade", else its DLL's name), with a
-/// recorder that never ran; null otherwise.</param>
+/// recorder that never ran because of it; null otherwise.</param>
 public sealed record EngineFlight(int On, int Configured, IReadOnlyList<string> TurnedOff, IReadOnlyList<string> NotStarted, bool RecordersUnavailable,
     int OffSeconds, int Seconds, bool OffAtExit, int Toggles, int? WarmupSeconds, bool WarmupUnfinished, bool RecordersEmulated = false, string? WrappedBy = null)
 {

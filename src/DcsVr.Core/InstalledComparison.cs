@@ -215,9 +215,12 @@ internal static class InstalledComparison
 
     /// <summary>The variables that turn off the registered Quad-Views-Foveated installs, as their manifests name them.</summary>
     internal static string[] OwnQuadViewsVariables(InventorySnapshot inventory) => [.. inventory.Layers.Select(DeploymentPlanner.OwnQuadViewsDisable).OfType<string>()];
-    /// <summary>The value a plan or a record writes into DCS's quad views option; null when it leaves the option alone.</summary>
-    internal static string? QuadViewOption(IEnumerable<IReadOnlyList<LuaValueChange>?> changes) =>
-        changes.SelectMany(c => c ?? []).LastOrDefault(c => c.Path == "VR.openxr_quadView")?.InstalledRaw.Trim();
+    /// <summary>The plan and the record differ in what they write into one of DCS's options (null: they leave it alone).</summary>
+    internal static bool OptionDiffers(string option, ApplyPlan plan, TransactionJournal journal)
+    {
+        string? Written(IEnumerable<IReadOnlyList<LuaValueChange>?> changes) => changes.SelectMany(c => c ?? []).LastOrDefault(c => c.Path == option)?.InstalledRaw.Trim();
+        return Written(plan.Files.Select(f => f.LuaChanges)) != Written(journal.Entries.Select(e => e.LuaChanges));
+    }
 
     /// <summary>"Ultraleap hand tracking was turned on in Windows" for the registered layers among <paramref name="on"/> and
     /// <paramref name="off"/> (<see cref="DeploymentPlanner.RegisteredLayerTitle"/>); null when none is one.</summary>

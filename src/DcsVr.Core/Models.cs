@@ -693,7 +693,7 @@ public sealed record VrProfile
     public bool KeepDcsLauncher { get; init; }
     /// <summary>DCS's Color Grading is off in the flights started from DCS Control; the pilot's preset comes back when DCS
     /// closes.</summary>
-    public bool ColorGradingOff { get; init; }
+    [WrittenWhenChanged] public bool ColorGradingOff { get; init; }
     /// <summary>VectorXR's head rotation (its Pivot module) stays on in DCS started with this VR profile: its registration
     /// stays off (<see cref="VectorXr.DisableVariable"/>) and the launch loads it explicitly below Quad Views
     /// (<see cref="VectorXr.InsertAt"/>), since on top of the chain it takes DCS's quad views away. Its other modules (frame generation, Quadviews, Depth, Turbo) must

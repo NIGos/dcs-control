@@ -136,14 +136,14 @@ public static partial class LastFlight
     {
         var everOn = new HashSet<string>(StringComparer.Ordinal); var latched = new HashSet<string>(StringComparer.Ordinal);
         var configured = new HashSet<string>(StringComparer.Ordinal); var order = new List<string>();
-        int conf = -1, toggles = 0, warm = 0; bool warming = false, warmed = false, noLists = false, emulated = false, off = false, suite = false; string? wrapper = null;
+        int conf = -1, toggles = 0, warm = 0; bool warming = false, warmed = false, noLists = false, emulated = false, refused = false, off = false, suite = false; string? wrapper = null;
         double offSeconds = 0; TimeSpan? first = null, last = null, offSince = null, previous = null; var day = TimeSpan.Zero;
         foreach (var line in lines)
         {
             if (line.Contains("loader started", StringComparison.Ordinal))
             {
                 everOn.Clear(); latched.Clear(); configured.Clear(); order.Clear();
-                conf = -1; toggles = warm = 0; warming = warmed = noLists = emulated = off = suite = false; wrapper = null; offSeconds = 0; first = last = offSince = previous = null; day = TimeSpan.Zero;
+                conf = -1; toggles = warm = 0; warming = warmed = noLists = emulated = refused = off = suite = false; wrapper = null; offSeconds = 0; first = last = offSince = previous = null; day = TimeSpan.Zero;
                 continue;
             }
             var m = ModuleStampRegex().Match(line);
@@ -195,6 +195,8 @@ public static partial class LastFlight
                 wrapper = x.Groups[2].Value.Contains("ReShade", StringComparison.Ordinal) ? GraphicsAddons.ReShade : Path.GetFileName(x.Groups[1].Value);
                 continue;
             }
+            // What the module says when it does not take a wrapped device (shadow_inst CheckDevice, gb_rec Init).
+            if (WrapperRefusedRegex().IsMatch(text)) refused = true;
             // The GPU line with RecordersEmulatedLists on (automatic on AMD-only graphics): the device has no driver lists, but the recorders
             // run on the ones Windows emulates. A recorder's own "lacks what the recorder needs" line still means they could not.
             if (text.Contains("DriverCommandLists=0 (recorders on emulated lists)", StringComparison.Ordinal)) emulated = true;
@@ -211,13 +213,14 @@ public static partial class LastFlight
         var on = Math.Min(conf, everOn.Count(n => !latched.Contains(n) && Counted(n)));
         return new(on, conf, turnedOff, notStarted, unavailable, (int)Math.Round(offSeconds), (int)Math.Round((to - from).TotalSeconds), off, toggles,
             warmed ? warm : null, warming, emulated && !unavailable && configured.Any(Recorders.Contains),
-            Recorders.Any(n => configured.Contains(n) && !everOn.Contains(n)) ? wrapper : null);
+            refused && Recorders.Any(n => configured.Contains(n) && !everOn.Contains(n)) ? wrapper : null);
     }
     [GeneratedRegex(@"^(\d\d:\d\d:\d\d\.\d{3}) (.*)$")] private static partial Regex ModuleStampRegex();
     [GeneratedRegex(@"^features: (\d+) of (\d+) configured on;(.*)$")] private static partial Regex FeaturesRegex();
     [GeneratedRegex(@"(\w+)=(on|off|latched|idle)(?:\(([^)]*)\))?")] private static partial Regex FeatureStateRegex();
     [GeneratedRegex(@"^hotkey: engine optimizations (?:back )?(ON|OFF)\b")] private static partial Regex EngineHotkeyRegex();
     [GeneratedRegex(@"^d3d proxy: DCS's D3D11 \S+ \S+ is wrapped by (.+?\.dll)( \([^)]*\))?, found by ", RegexOptions.IgnoreCase)] private static partial Regex WrapperRegex();
+    [GeneratedRegex(@"^(?:shadow inst: device rejected|gbuffer recorder: .*\b(?:wrapper|ReShade)\b)")] private static partial Regex WrapperRefusedRegex();
     [GeneratedRegex(@"^warmup: done after (\d+(?:\.\d+)?) s\b")] private static partial Regex WarmupDoneRegex();
 
     // ---- DLSS improvements in the flight ---------------------------------------------------------------------------

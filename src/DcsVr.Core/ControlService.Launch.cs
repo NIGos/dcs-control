@@ -103,8 +103,11 @@ public sealed partial class ControlService
             else if (preview is not null && InstalledComparison.LayerChange(InstalledComparison.InstalledEnvironment(applied.Journal), preview.LaunchEnvironment, [.. InstalledComparison.OwnQuadViewsVariables(inventory), .. OtherLayers.AllDisableVariables(inventory)]) is { } layers) { planned = preview; reason = layers; }
             // Who gives DCS its quad views changed outside the app (VectorXR's Quadviews module turned on or off, GitHub
             // #82): the layers can stay the same, and only DCS's own option differs.
-            else if (preview is not null && InstalledComparison.QuadViewOption(preview.Files.Select(f => f.LuaChanges)) != InstalledComparison.QuadViewOption(applied.Journal.Entries.Select(e => e.LuaChanges)))
+            else if (preview is not null && InstalledComparison.OptionDiffers("VR.openxr_quadView", preview, applied.Journal))
             { planned = preview; reason = "DCS's quad views option follows your Quad Views layers"; }
+            // DLSS turned off or on in DCS, or DLAA chosen there, since the last launch: DLSS 5 and Foveated SR need one of them.
+            else if (preview is not null && InstalledComparison.OptionDiffers("graphics.Upscaling", preview, applied.Journal))
+            { planned = preview; reason = "DCS's upscaling was changed in DCS"; }
             else if (InstalledComparison.FrameCapOutOfDate(draft, applied.Journal, inventory) is { } cap) reason = cap;
             else
             {
@@ -127,7 +130,7 @@ public sealed partial class ControlService
                             InstalledComparison.VerifyInstalled(journal);
                             var keys = realigned.Select(r => r[(r.IndexOf(": ", StringComparison.Ordinal) + 2)..]).ToArray();
                             var changed = keys.Where(k => !FlightOnlySettings.Contains(k)).ToArray();
-                            var settings = changed.Length == 0 ? "DCS's Color Grading is off for this flight."
+                            var settings = changed.Length == 0 ? "DCS's Color Grading is off for VR flights."
                                 : afterMonitor && changed.All(MonitorSettings.Contains)
                                 ? "The profile's window and frame settings are back in options.lua (Launch in 2D had set yours for the monitor)."
                                 : $"DCS had changed the profile's settings in options.lua ({string.Join(", ", changed)}); they were set back.";

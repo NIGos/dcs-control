@@ -153,7 +153,7 @@ public static class SetupDetection
         {
             // A running Pimax or SteamVR route is what this PC flies with: it replaces Optimizations only, whose VR settings
             // were kept in the profile and come back with it.
-            var same = route == profile.Runtime && active.MetaLink == profile.OnMetaLink;
+            var same = route == profile.Runtime && active.MetaLink == profile.OnMetaLink && active.PicoConnect == profile.OnPicoConnect;
             profile = profile with { Desktop = false, Runtime = route, SteamVrHeadset = active.SteamVrHeadset, PicoConnect = active.PicoConnect || current.OnPicoConnect && active.SteamVrHeadset, MetaLink = active.MetaLink,
                 QuestPro = profile.QuestPro && route == RuntimeKind.VirtualDesktop && !active.MetaLink, RuntimeManifestPath = same ? profile.RuntimeManifestPath : null };
             // PICO's own file, say, set by hand for its streaming software: kept (that may still be the one in use), but named.

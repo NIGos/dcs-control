@@ -367,8 +367,10 @@ public sealed partial class ControlService(string distributionRoot, string state
             originals.AppendLog(LayerFolder.Note!);
         }
         KeepMonitorChanges();
-        KeepFlightOnlyChanges(plan.Files.Any(f => f.LuaChanges?.Any(c => FlightOnlySettings.Contains(c.Path)) == true));
+        var flightOnly = plan.Files.Any(f => f.LuaChanges?.Any(c => FlightOnlySettings.Contains(c.Path)) == true);
+        KeepFlightOnlyChanges(flightOnly);
         var applied = originals.Apply(plan);
+        if (!flightOnly) TryDelete(FlightOnlyFlagPath);
         // The engine module's shader cache moved to the state folder: entries an earlier version left in the module's
         // folder follow it, so this update does not start with an empty cache (DCS is closed here).
         // The folder is the one the ini names (this Saved Games variant's own). Not while the module's latest start

@@ -804,6 +804,10 @@ static class LiveComponentTests
             f.Service.SyncApplied(on, Inventory()); Require(Loaded() && new LuaOptions(File.ReadAllText(f.Options)).Get("graphics", "Upscaling")!.Contains("DLSS"), "DLSS 5 on sets DLSS");
             NotLoaded("DLSS set for DLSS 5 goes back with it"); Require(new LuaOptions(File.ReadAllText(f.Options)).Get("graphics", "Upscaling")!.Contains("OFF"), "the pilot's own upscaling is back");
             f.Service.RestoreOriginals(); Upscaling("DLSS");
+            // DLSS already on at the first launch, turned off in DCS afterwards: DLSS 5 on sets it at the next one.
+            f.Service.SyncApplied(on, Inventory()); Require(f.Service.SyncApplied(on, Inventory()).Kind == LaunchSyncKind.Unchanged, "DLSS on: nothing to write");
+            Upscaling("OFF"); var set = f.Service.SyncApplied(on, Inventory()); Require(set.Kind == LaunchSyncKind.Applied && Dcs("Upscaling") == "DLSS", "DLSS turned off in DCS, DLSS 5 on: " + set.Message);
+            f.Service.RestoreOriginals(); Require(Dcs("Upscaling") == "OFF", "the pilot's own is back"); Upscaling("DLSS");
             NotLoaded("Foveated Super Resolution", ProfileValidation.ResolveFeatures(off with { QuadViews = QuadProvider.None, FoveatedDlss = true }));
             NotLoaded("Optimizations only", off with { Desktop = true });
             NotLoaded("its key is another feature's", off with { NeuralToggleKey = "120:6", EngineToggleKey = "120:6" });

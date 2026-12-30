@@ -530,7 +530,7 @@ static class LaunchTests
             Require(get(key) == "3" && get("graphics.width") == "1280", "the preset is back, the rest of the profile stays: " + File.ReadAllText(options));
             Closed(); Require(get(key) == "3", "once");
             var again = service.SyncApplied(profile, inventory);
-            Require(again.Kind == LaunchSyncKind.SettingsRealigned && again.Message == "DCS's Color Grading is off for this flight." && get(key) == "0", again.Kind + ": " + again.Message);
+            Require(again.Kind == LaunchSyncKind.SettingsRealigned && again.Message == "DCS's Color Grading is off for VR flights." && get(key) == "0", again.Kind + ": " + again.Message);
             // Another preset chosen in that flight, then one in a DCS started without DCS Control: both are the pilot's.
             set(key, "5"); Closed(); Require(get(key) == "5", "chosen in the flight");
             set(key, "7"); service.SyncApplied(profile, inventory); Require(get(key) == "0"); Closed(); Require(get(key) == "7", "chosen between two flights");
@@ -544,7 +544,12 @@ static class LaunchTests
             // Turned off by the pilot in DCS between two flights: it stays off.
             service.SyncApplied(profile, inventory); Closed(); set(key, "0"); service.SyncApplied(profile, inventory); Closed();
             Require(get(key) == "0", "the pilot's own off");
+            // Off already when the profile is applied, a preset picked afterwards: off again at the next launch.
+            set(key, "6"); service.SyncApplied(profile, inventory); Require(get(key) == "0", "a preset picked after an apply with none"); Closed(); Require(get(key) == "6", "and back");
+            set(key, "0"); service.SyncApplied(profile, inventory); Closed();
             Require(service.RestoreOriginals().Complete && get(key) == "0" && get("graphics.width") == "2560", "stock: " + File.ReadAllText(options));
+            service.SyncApplied(profile, inventory); Closed(); set(key, "4"); service.SyncApplied(profile, inventory);
+            Require(get(key) == "0", "first applied with no preset"); Closed(); Require(get(key) == "4" && service.RestoreOriginals().Complete && get(key) == "4", "the later preset is the pilot's");
         });
         Test("Launch applies a draft when nothing is applied, then changes nothing while the draft is unchanged", () =>
         {

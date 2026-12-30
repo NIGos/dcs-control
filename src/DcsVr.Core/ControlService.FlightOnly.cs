@@ -18,7 +18,8 @@ public sealed partial class ControlService
 
     /// <summary>Before options.lua is written, with DCS closed: what the pilot changed in DCS becomes the recorded original
     /// (<see cref="OriginalsStore.KeepPilotsChanges"/>). <paramref name="profileUsesThem"/>: the profile's values are in
-    /// place afterwards, to be put back after the flight. An options.lua that cannot be parsed leaves the flag as it is.</summary>
+    /// place afterwards, to be put back after the flight; else <see cref="Apply"/> ends the flag once it has written.
+    /// An options.lua that cannot be parsed leaves the flag as it is.</summary>
     private void KeepFlightOnlyChanges(bool profileUsesThem)
     {
         if (File.Exists(FlightOnlyFlagPath))
@@ -26,7 +27,6 @@ public sealed partial class ControlService
             string[] own = [];
             AtomicFile.Retry(() => own = File.ReadAllLines(FlightOnlyFlagPath));
             if (!Originals.KeepPilotsChanges(FlightOnlySettings, own, "since the last flight")) return;
-            if (!profileUsesThem) AtomicFile.Retry(() => File.Delete(FlightOnlyFlagPath));
         }
         if (profileUsesThem) AtomicFile.WriteText(FlightOnlyFlagPath, "");
     }
