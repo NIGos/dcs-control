@@ -1,7 +1,22 @@
 {
-  "issued": "2026-12-30T14:14:08Z",
+  "issued": "2026-12-30T14:28:49Z",
   "schema": 1,
   "notices": [
+    {
+      "id": "reshade-084",
+      "severity": "info",
+      "title": "Do you use ReShade in DCS? Update to 0.8.4",
+      "body": "Up to 0.8.3, ReShade keeps the largest Engine Optimizations off. With 0.8.4 they run with ReShade alone. With VREM, Multi-threaded G-buffer still stays off; with other ReShade add-ons, Multi-threaded shadows does too. After the update, Home tells you which case is yours.",
+      "link": "https://github.com/NIGos/dcs-control/releases/tag/v0.8.4-preview",
+      "filters": {
+        "app": {
+          "max": "0.8.3"
+        },
+        "features": [
+          "engine"
+        ]
+      }
+    },
     {
       "id": "holidays-head-turn-082",
       "severity": "info",
