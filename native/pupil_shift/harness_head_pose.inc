@@ -183,12 +183,15 @@ void head_pose_scenarios(const fs::path& dll, const fs::path& out) {
         HpView v;
         double worst = 0;
         unsigned reads = 0;
+        std::int64_t last_locate = 0;
         for (int i = 0; i < 40; ++i) {
             hp_locate(r, xrtime_of(hp_qpc()) + ahead, views, n);
             Sleep(frame_ms);
             hp::Entry e{};
             if ((!v.block && !v.open(r.suffix)) || !hp::ReadLatest(v.block, e) || !(e.flags & hp::entry_flags::angular_velocity_valid)) continue;
-            if (i == 0) continue;  // nothing before it: the runtime's velocity, half the head's here
+            // The first picture, and one after a pause (a busy PC): nothing before it, so the runtime's velocity, half the head's here.
+            const std::int64_t before = std::exchange(last_locate, e.qpcLocate);
+            if (before == 0 || e.qpcLocate - before > static_cast<std::int64_t>(head_pose::kDeriveMaxS * static_cast<double>(fake.qpc_frequency))) continue;
             for (const int ms : {10, 25, 40}) {
                 const std::int64_t target = e.qpcLocate + fake.qpc_frequency * ms / 1000;
                 hp::PredictedPose p;

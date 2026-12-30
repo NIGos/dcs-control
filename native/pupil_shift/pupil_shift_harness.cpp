@@ -63,11 +63,13 @@
 #include <sstream>
 #include <string>
 #include <type_traits>
+#include <utility>
 #include <deque>
 #include <vector>
 
 #include "perception_shm.h"
 #include "dcsvr_pupil_fov.h"
+#include "head_pose_publisher.hpp"  // kDeriveMaxS
 #include "head_pose_reader.h"  // the audio module's reader of Local\DcsVrHeadPose_v1 (native/binaural/include)
 #include "pupil_follow.hpp"
 #include "pupil_math.hpp"  // vector helpers only; the expectations below are computed independently of the layer
