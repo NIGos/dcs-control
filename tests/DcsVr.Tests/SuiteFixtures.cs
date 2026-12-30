@@ -162,10 +162,7 @@ static partial class Suite
     // The inventory the app captures: the selected DCS files and the DCS settings it reads from options.lua.
     internal static InventorySnapshot E2eInventory(E2eFixture f)
     {
-        var lua = new LuaOptions(File.ReadAllText(f.Options)); var settings = new Dictionary<string, string>();
-        foreach (var key in new[] { "VR.openxr_quadView", "VR.openxr_eyeGaze", "graphics.Upscaling", "graphics.maxFPS", "graphics.sync", "VR.custom_IPD_enable", "VR.custom_IPD" })
-            if (lua.Get(key.Split('.')) is { } raw) settings[key] = raw;
-        return new() { DcsExecutable = f.Exe, OptionsPath = f.Options, PimaxRuntime = f.Pimax, SteamVrRuntime = f.SteamVr, DcsSettings = settings };
+        return new() { DcsExecutable = f.Exe, OptionsPath = f.Options, PimaxRuntime = f.Pimax, SteamVrRuntime = f.SteamVr, DcsSettings = WindowsInventory.ReadDcsSettings(f.Options) };
     }
     // Every file (with its hash) and folder below the given folders of the fixture.
     internal static SortedDictionary<string, string> E2eTree(E2eFixture f, params string[] folders)

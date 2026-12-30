@@ -32,6 +32,11 @@
 
 using Microsoft::WRL::ComPtr;
 
+// What stands in for frame generation's layer (LoadFrameGeneration).
+static int g_fgMode = 0;
+extern "C" __declspec(dllexport) int OFXR_FgModeV1() { return g_fgMode; }
+extern "C" __declspec(dllexport) void SetFgMode(int mode) { g_fgMode = mode; }
+
 namespace {
     struct Size {
         uint32_t w, h;
@@ -66,6 +71,8 @@ namespace {
         const char* runtime = "Test runtime";
         enum Kind { Pictures, Failures, Band, Errors, Probe } kind = Pictures;
         bool keys = false;  // Far depth's key is pressed (PressKeys)
+        const char* layersSent = nullptr;  // frame generation is there and paused in the frames that go out as one layer (1),
+                                           // or with the runtime refusing the one picture's images (0: two layers stay)
     };
     constexpr const char* Pimax = "Pimax OpenXR";
     constexpr Case Special(const wchar_t* name, const char* settings, Case::Kind kind) {
@@ -126,6 +133,10 @@ namespace {
         Special(L"errors", COMMON, Case::Errors), Special(L"probe", COMMON, Case::Probe),
         Special(L"band", BAND, Case::Band), Special(L"band-stats", BAND "dcsvr_band_stats=1\n", Case::Band),
         {L"a+far-key", FAR_DEPTH "dcsvr_far_depth_toggle=119:6\n", {}, {}, false, 0, "", true, true, Back::Own, "DCS", Lenses::Still, "Test runtime", Case::Pictures, true},
+#define PAUSED(name, settings, sent) {name, settings, {}, {}, false, 0, "", true, true, Back::Own, "DCS", Lenses::Still, "Test runtime", Case::Pictures, false, sent}
+        PAUSED(L"a+layers-paused", LAYERS, "222111122"), PAUSED(L"f+layers-paused-start", LAYERS, "111122211"),
+        PAUSED(L"a+layers-generating", LAYERS, "222222222"),
+        PAUSED(L"a+layers-refused", LAYERS, "220002200"),
     };
     constexpr int Frames = 9;
     const Case* g_test = nullptr;
@@ -238,9 +249,10 @@ namespace {
     // the runtime's own images do not fail there.
     bool g_twoLayers = false;
     bool g_refuseChains = false;
+    int g_allowed = 0;  // while they are refused: this many are still made
 
     XrResult XRAPI_CALL MakeChain(XrSession, const XrSwapchainCreateInfo* info, XrSwapchain* chain) {
-        if (g_refuseChains) return XR_ERROR_LIMIT_REACHED;
+        if (g_refuseChains && g_allowed-- <= 0) return XR_ERROR_LIMIT_REACHED;
         g_making = g_twoLayers;
         const auto done = MakeAtEnd([] { g_making = false; });
         auto made = std::make_unique<Chain>();
@@ -373,7 +385,9 @@ namespace {
             }
     }
 
+    std::string g_layersSent;  // how many layers each frame had
     XrResult XRAPI_CALL Submit(XrSession, const XrFrameEndInfo* frame) {
+        g_layersSent += static_cast<char>('0' + frame->layerCount);
         const bool ending = std::exchange(g_ending, false);
         const auto done = MakeAtEnd([&] { g_ending = ending; });
         g_submitted++;
@@ -458,6 +472,21 @@ namespace {
         if (f == 6) fake_keys::Hold({});
     }
 
+    // Frame generation's layer: this program again, under that layer's name. Loaded so, it runs nothing but the export,
+    // which needs nothing of its own.
+    using SetMode = void (*)(int);
+    SetMode LoadFrameGeneration(const std::wstring& folder) {
+        wchar_t self[MAX_PATH]{};
+        GetModuleFileNameW(nullptr, self, MAX_PATH);
+        const std::wstring copy = folder + L"\\XR_APILAYER_XRFrameBridge_diagnostic.dll";
+        Need(CopyFileW(self, copy.c_str(), FALSE), "frame generation's layer is copied");
+        const HMODULE module = LoadLibraryW(copy.c_str());
+        Need(module, "frame generation's layer is loaded");
+        const auto set = reinterpret_cast<SetMode>(GetProcAddress(module, "SetFgMode"));
+        Need(set && GetProcAddress(module, "OFXR_FgModeV1"), "frame generation's exports");
+        return set;
+    }
+
     int One(wchar_t** argv) {
         const Case* test = nullptr;
         for (const Case& c : Cases)
@@ -497,6 +526,7 @@ namespace {
             std::ofstream(argv[4], std::ios::binary) << text << ", " << g_instances << " left";
             return *text == 'a' && text[1] == ' ' && g_instances == 1 ? 0 : 1;
         }
+        const SetMode setMode = test->layersSent ? LoadFrameGeneration(argv[2]) : nullptr;
         const Layer layer = StartLayer(argv[1]);
         std::string keyStates;
         if (test->keys) Need(fake_keys::Install(GetModuleHandleW(argv[1])), "the layer's keyboard is the test's");
@@ -648,6 +678,7 @@ namespace {
             const XrCompositionLayerBaseHeader* layers[] = {reinterpret_cast<const XrCompositionLayerBaseHeader*>(&projection)};
             XrFrameEndInfo end{XR_TYPE_FRAME_END_INFO, nullptr, timeOf(f) + (test->back == Back::Unknown ? 3'000'000 : 0), XR_ENVIRONMENT_BLEND_MODE_OPAQUE, 1, layers};
             if (test->keys) PressKeys(f);
+            if (setMode) setMode(test->layersSent[f] != '2' ? 0x101 : 0x200);  // the key's override beside the pause bit
             // No depth while the key holds it off: the engine stops its copies then.
             if (farDepth && (keyStates.empty() || keyStates.back() == '1')) PushDepth(argv[1], located, sizes, uint64_t(f) + 1);
             if (failures) {
@@ -669,7 +700,11 @@ namespace {
                 continue;
             }
             g_ending = band;
+            g_refuseChains = test->layersSent && test->layersSent[f] == '0';
+            g_allowed = g_refuseChains;  // one eye's
+            const size_t chainsBefore = g_chains.size();
             Need(xrEndFrame(session, &end) == XR_SUCCESS, "the frame is submitted");
+            Need(!g_refuseChains || g_chains.size() == chainsBefore, "one eye's images alone are not kept");
             g_ending = false;
             if (farDepth) warped += (reinterpret_cast<uint32_t (*)()>(GetProcAddress(GetModuleHandleW(argv[1]), "DcsVr_QuadViewsDisparityStatus"))() & 2) != 0;
             if (test->keys) keyStates += reinterpret_cast<uint64_t (*)()>(GetProcAddress(GetModuleHandleW(argv[1]), "DcsVr_QuadViewsDisparityStatus2"))() & 1 ? '1' : '0';
@@ -716,13 +751,17 @@ namespace {
             }
             if (farDepth) file << warped << " of " << Frames << " frames with the Far depth warp, focus " << sizes[2].w << "x" << sizes[2].h << " and " << sizes[3].w << "x" << sizes[3].h << "; ";
             file << (g_small ? "an eye's picture is smaller than its view asks for" : "each eye has the pixels its view asks for");
+            std::string layersWanted = test->layersSent ? test->layersSent : "";
+            std::replace(layersWanted.begin(), layersWanted.end(), '0', '2');
+            if (test->layersSent) file << "; layers sent " << g_layersSent << ", wanted " << layersWanted;
             if (g_other) file << "; a view was submitted that is not the eye's";
             if (g_focusFormat) file << "; the focus in format " << g_focusFormat;
             // Pimax blends the focus right only in UNORM (tools/runtime-probe).
             const bool format = !g_focusFormat || (g_focusFormat == DXGI_FORMAT_R8G8B8A8_UNORM) == (test->runtime == Pimax);
             if (test->keys) file << "; Far depth by its key " << keyStates << ", wanted " << KeyStates;
+            const bool sent = !test->layersSent || g_layersSent == layersWanted;
             const bool warps = test->keys ? keyStates == KeyStates && warped == std::count(keyStates.begin(), keyStates.end(), '1') : !farDepth || warped == Frames;
-            return file.good() && format && !g_small && !g_other && g_texels[0] && g_texels[1] && !g_far[0] && !g_far[1] && warps ? 0 : 1;
+            return file.good() && format && sent && !g_small && !g_other && g_texels[0] && g_texels[1] && !g_far[0] && !g_far[1] && warps ? 0 : 1;
         }
         file.write(reinterpret_cast<const char*>(&live), sizeof(live));
         file.write(reinterpret_cast<const char*>(&left), sizeof(left));

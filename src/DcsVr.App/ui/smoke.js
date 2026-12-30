@@ -80,7 +80,7 @@ window.runWebSmoke = async function(userGuide) {
     'dcs','options','keepDcsLauncher',
     'eyeDistance','eyeDistanceMm','pupilShift','pupilShiftEyeRadiusMm','pupilShiftVirtualImageM','peripheryStability','peripheryStabilityStrength','farDepth','farDepthPreset',
     'depthBoost','ownAircraftTrueDepth','depthBoostMode','depthBoostRealisticMax','depthBoostFarStartM','depthBoostFarFullM','depthBoostMax','depthBoostNearM','depthBoostMinAglM',
-    'colorMode','panelGamut','colorFixExposureEv','colorFixNightEv','colorFixSaturation','colorFixWarmth','colorFixAdaptBright','colorFixAdaptDark','colorEnhancedExposureEv',
+    'colorMode','colorGradingOff','panelGamut','colorFixExposureEv','colorFixNightEv','colorFixSaturation','colorFixWarmth','colorFixAdaptBright','colorFixAdaptDark','colorEnhancedExposureEv',
     'colorEnhancedNightEv','colorEnhancedSaturation','colorEnhancedWarmth','colorEnhancedAdaptBright','colorEnhancedAdaptDark','nightVision','nightVisionStrength',
     'glare','glareStrength','nightVisionBlue','nightVisionBlur','nightVisionScotopic','nightVisionPhotopic','glareThresholdEv','glareRadius','glareStreak',
     'gazeDof','gazeDofStrength','gazeDofMaxArcmin','gazeDofSaccadeRelease','gazeDofSettleMs','gazeDofFadeInMs','gazeDofToleranceD','gazeDofFoveaGuardDeg','gazeDofPupilMm',
@@ -391,6 +391,11 @@ window.runWebSmoke = async function(userGuide) {
         check('Last flight shows smoothness, frame rate with the frame generation it mostly used, frame time and length, and its details, with 3D audio'+' ('+cells.join('; ')+')',/^of the time at 90 Hz=\d+%$/.test(cells[0]) && /^FPS in the headset, mostly 2×=\d+$/.test(cells[1]) && /^typical DCS frame time=[\d.]+ ms$/.test(cells[2]) && /^length=\d+ min$/.test(cells[3])
           && !$('flightDetails').hidden && $('flightBody').querySelectorAll('.flight-item').length === 8 && body.includes('32 sounds · 0.21 ms p99') && body.includes('18 of 18 parts running') && body.includes('warm-up 2 min') && !$('flightTitle').textContent.includes('min') && body.includes('3×') && /DLSS 5\s*Ran/.test(body) && !$('flightShare').hidden);
         check('Home shows the last flight in one line that opens its page'+' ('+line.join('; ')+')',!$('homeFlight').hidden && line.length === 3 && /^\d+ min$/.test(line[0]) && /^Smooth \d+% of the time$/.test(line[1]) && /^\d+ FPS in the headset$/.test(line[2]) && $('homeFlight').querySelector('[data-open-page=flight]')); }
+      { const seen = ui.flight, provider = ui.profile.runtime, strip = () => [...$('flightStrip').children].map(c => c.querySelector('span').textContent+'='+c.querySelector('b').textContent).join('; ');
+        ui.flight = {...seen,flight:{...seen.flight,headset:null,framegen:null,frameTime:null,dcsRate:{fps:89.9,slowFps:85.1,reports:236}}}; ui.profile.runtime = 'VirtualDesktop'; ui.renderFlight();
+        const body = $('flightBody').textContent;
+        check('Last flight without Pimax software: the frame rate of DCS, and why the headset has none ('+strip()+')',strip().startsWith('typical DCS FPS=90; length=') && body.includes('under 85 FPS in the slowest 10%') && body.includes('Only Pimax software logs'));
+        ui.flight = seen; ui.profile.runtime = provider; ui.renderFlight(); }
       check('Home opens with the launch status and the checks in one line, without a separate list of problems',!$('overviewNotes') && $('pageTitle').textContent && $('dashStatus').querySelector('.dash-main .sub').textContent && Boolean($('dashStatus').querySelector('.dash-side [data-open-page=checks]')) === ui.checkItems().some(c => c.group !== 'ok') && $('featureList').querySelectorAll('.feature').length >= 5 && $('featureList').closest('#page-home')); }
     { await until(() => $('homeCard-news')?.textContent.includes('Fixture notes') && $('homeSide').querySelector('.home-video img')); const side = $('homeSide'), ids = () => [...side.querySelectorAll('.home-card:not([hidden]), .home-tip')].map(c => c.id.replace('homeCard-','')).join();
       const before = ids(), prompted = ui.supportPrompt; ui.supportPrompt = false; const without = $('supportBanner').hidden; ui.supportPrompt = true; const banner = !$('supportBanner').hidden && $('supportBanner').textContent.includes('Ko-fi') && $('supportBanner').textContent.includes("Don't show again");
@@ -1416,7 +1421,7 @@ window.runWebSmoke = async function(userGuide) {
       check('Kept on, VectorXR never blocks the launch',ui.profile.keepVectorXrHeadRotation === true && !ui.checkItems().some(c => c.id.startsWith('vectorxr') && c.group === 'fix'));
       check('Optimizations only hides it',f.hide({...ui.profile,desktop:true}) && !f.hide(ui.profile));
       edit('keepVectorXrHeadRotation',false); await ui.run('refresh'); check('and it turns off again',!ui.profile.keepVectorXrHeadRotation);
-      { const offered = ui.state.addOnOffers, keys = ['toolkitOff','oneCpuManager','headRotation'].map(id => 'addOnOfferClosed:'+id), closed = keys.map(k => localStorage.getItem(k)), layersOff = ui.profile.layersOffForDcs, boosted = ui.profile.cpuBoost; keys.forEach(k => localStorage.removeItem(k));
+      { const offered = ui.state.addOnOffers, keys = ['toolkitOff','oneCpuManager','headRotation','reShadeVrem'].map(id => 'addOnOfferClosed:'+id), closed = keys.map(k => localStorage.getItem(k)), layersOff = ui.profile.layersOffForDcs, boosted = ui.profile.cpuBoost; keys.forEach(k => localStorage.removeItem(k));
         const shown = id => Boolean($('offer-'+id)), offer = (...ids) => { ui.state.addOnOffers = ids; ui.renderAddOnOffers(); }, press = (what,id) => $('offer-'+id).querySelector(`[data-offer-${what}]`).click();
         offer(); const none = $('addOnOffers').hidden; offer('toolkitOff','headRotation');
         check('Home offers what the backend found about the VR add-ons, and nothing else',none && shown('toolkitOff') && shown('headRotation'));
@@ -1424,6 +1429,8 @@ window.runWebSmoke = async function(userGuide) {
         press('apply','toolkitOff'); check('Turn off for DCS names OpenXR Toolkit in the profile and its offer goes',JSON.stringify(ui.profile.layersOffForDcs) === '["XR_APILAYER_MBUCCHIA_toolkit"]' && $('addOnOffers').hidden);
         ui.profile.cpuBoost = true; offer('oneCpuManager'); const lasso = shown('oneCpuManager'); press('apply','oneCpuManager');
         check('With Process Lasso running, Home says to let one manage DCS and can turn CPU Boost off',lasso && ui.profile.cpuBoost === false && !shown('oneCpuManager'));
+        { const engine = ui.profile.engineOptimizations; ui.profile.engineOptimizations = true; offer('reShadeVrem'); const told = shown('reShadeVrem') && !$('offer-reShadeVrem').querySelector('[data-offer-apply]');
+          ui.profile.engineOptimizations = false; offer('reShadeVrem'); check('With ReShade in DCS, Home says what stays off, while Engine Optimizations is on',told && !shown('reShadeVrem')); ui.profile.engineOptimizations = engine; }
         ui.profile.cpuBoost = boosted; ui.profile.layersOffForDcs = layersOff; edit('keepVectorXrHeadRotation',false); await ui.run('refresh');
         offer('toolkitOff','headRotation'); press('close','headRotation'); offer('toolkitOff','headRotation');
         check('Closed, an offer stays away, and only that one',!shown('headRotation') && shown('toolkitOff'));
@@ -1435,6 +1442,15 @@ window.runWebSmoke = async function(userGuide) {
           at(busyCard); press('apply','foveatedFg');
           check('Home suggests Foveated frame generation only after a flight at the graphics card\'s limit, and turns it on',wanted && not.every(x => !x) && ui.profile.frameGenFoveated === true && !shown('foveatedFg'));
           ui.flight = flown; ui.state.appliedDraft = applied; Object.assign(ui.profile,JSON.parse(saved)); ui.invalidate(); if (seen !== null) localStorage.setItem('addOnOfferClosed:foveatedFg',seen); }
+        // The headset's tips: without Quad Views where nothing follows the eyes, with it on a Quest Pro at the graphics card's limit.
+        { const saved = JSON.stringify(ui.profile), flown = ui.flight, ids = ['quadFixed','quadTracked'].map(id => 'addOnOfferClosed:'+id), seen = ids.map(k => localStorage.getItem(k)); ids.forEach(k => localStorage.removeItem(k));
+          const quest = {desktop:false,runtime:'VirtualDesktop',questPro:false,metaLink:false,steamVrHeadset:false,picoConnect:false,quadViews:'QuadViewsFoveated',quadViewsLayerDirectory:'',gaze:'Fixed',neuralRendering:false,foveatedDlss:false,frameGenFoveated:false,farDepth:false,quadHeadFocus:false};
+          const at = (id, set = {}, cap = null) => { Object.assign(ui.profile,quest,set); ui.flight = cap && {running:false, flight:{cap}}; offer(); return shown(id); }, busyCard = {gpuReports:8, reports:10}, pro = {questPro:true,gaze:'EyeTracked',quadViews:'None'};
+          const not = [at('quadFixed',{quadViews:'None'}), at('quadFixed',{questPro:true,gaze:'EyeTracked'}), at('quadFixed',{runtime:'Pimax'}), at('quadFixed',{neuralRendering:true}), at('quadFixed',{farDepth:true}), at('quadFixed',{quadHeadFocus:true}), at('quadTracked',pro), at('quadTracked',pro,{gpuReports:3, reports:10}), at('quadTracked',{quadViews:'None'},busyCard)];
+          const others = [at('quadFixed',{metaLink:true}), at('quadFixed',{runtime:'SboysSteamVr',steamVrHeadset:true})], fixed = at('quadFixed'); press('apply','quadFixed'); const off = ui.profile.quadViews === 'None' && !shown('quadFixed');
+          const tracked = at('quadTracked',pro,busyCard); press('apply','quadTracked');
+          check('Home suggests no Quad Views without eye tracking, and Quad Views on a Quest Pro at the graphics card\'s limit',fixed && off && others.every(Boolean) && tracked && ui.profile.quadViews !== 'None' && !shown('quadTracked') && not.every(x => !x));
+          ui.flight = flown; Object.assign(ui.profile,JSON.parse(saved)); ui.invalidate(); ids.forEach((k,i) => { if (seen[i] !== null) localStorage.setItem(k,seen[i]); }); }
         keys.forEach((k,i) => closed[i] === null ? localStorage.removeItem(k) : localStorage.setItem(k,closed[i])); offer(...offered); }
       ui.state.addOns = addOnsBefore; ui.invalidate(); }
     // Other VR add-ons (OtherLayers.AddOns): one line per program; Off for DCS only where the backend offers it, kept in

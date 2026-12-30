@@ -57,6 +57,9 @@ public sealed partial class ControlService
         // Keep the Lua hook as deployed. Switching head focus live changes only the Quad Views settings. Fast head-turn compensation is
         // planned as DCS started too: OFXR, loaded for it alone, stays until DCS closes (EdgeLead.InFlight writes the switch).
         var liveDraft = draft with { QuadHeadFocus = applied.Profile.QuadHeadFocus, HeadTurnCompensation = applied.Profile.HeadTurnCompensation };
+        // DLSS 5 loaded with this DCS: planned on or off as it started, and only its own switch changes in Cheeky's file below.
+        var neuralSwitch = LiveSettings.NeuralSwitches(applied.Profile, journal);
+        if (neuralSwitch) liveDraft = AsLoaded(liveDraft, applied.Profile, journal);
         var plan = Preview(liveDraft, live, live: !FullLivePlans);
         var atStart = IniFile.Parse(ConfigurationWriters.DcsQvCull(applied.Profile.ForLaunch(), ShaderCacheDirectoryFor(inventory.OptionsPath),
             EngineOptimizations.EmulatedListsMatter(inventory.OptionsPath is null ? null : EngineOptimizations.ModuleDirectory(inventory.OptionsPath))));
@@ -162,6 +165,7 @@ public sealed partial class ControlService
                 if (!IniFile.Matches(IniFile.Decode(bytes), entry.IniValues!)) { blocked.Add(name); continue; }
                 before = new(entry.IniValues!, StringComparer.OrdinalIgnoreCase); after = new(wanted.IniValues!, StringComparer.OrdinalIgnoreCase);
                 LiveSettings.KeepNeuralModel(after, before);
+                if (neuralSwitch) after[LiveSettings.NeuralSwitchKey] = launchDraft.NeuralRendering ? "1" : "0";
                 // Round focus area: Quad Views reads it at start, so DLSS 5's edge fade keeps the running shape until then too.
                 if (draft.QuadRoundFocus != applied.Profile.QuadRoundFocus && before.TryGetValue("CheekyFoveatedDLSS.NrRoundness", out var shape)) after["CheekyFoveatedDLSS.NrRoundness"] = shape;
             }
@@ -177,6 +181,8 @@ public sealed partial class ControlService
             if (changed.Length == 0) continue;
             // An installed Cheeky from before the model setting reads that key only at start.
             if (selfWritten && changed.Contains(LiveSettings.NeuralModelKey, StringComparer.OrdinalIgnoreCase) && !available.Contains("neuralModel")) { blocked.Add(name); continue; }
+            // Likewise the switch and the focus preset. Foveated Super Resolution's own focus preset waits for the launch.
+            if (selfWritten && !neuralSwitch && (changed.Contains(LiveSettings.NeuralSwitchKey, StringComparer.OrdinalIgnoreCase) || changed.Contains(LiveSettings.CenterPresetKey, StringComparer.OrdinalIgnoreCase))) { blocked.Add(name); continue; }
             if (!LiveSettings.Reloads(name, applied.Profile, journal)
                 || changed.Any(k => !LiveSettings.IsLiveKey(name, k, after.GetValueOrDefault(k), name == LiveSettings.EngineFile ? atStart.GetValueOrDefault(k) : null, current, current07, nvidiaFlow, audio, hrtfSets, audioOnLive, fgQuality, fgMode))) { blocked.Add(name); continue; }
             if (!selfWritten) { updates.Add(new(entry.Path, content, entry.InstalledSha256)); continue; }
@@ -224,6 +230,8 @@ public sealed partial class ControlService
         {
             var draftNode = JsonData.ProfileNode(draft);
             foreach (var name in fresh) effective[name] = draftNode[name]?.DeepClone();
+            // The focus adapter follows DLSS 5 (ProfileValidation.ResolveFeatures).
+            if (fresh.Contains("neuralRendering")) effective["quadFocusAdapter"] = draftNode["quadFocusAdapter"]?.DeepClone();
             LiveRecords.Save(applied.Profile, Originals.ReadCurrent() ?? journal, effective);
         }
         var written = updates.Select(u => u.Path).ToArray();

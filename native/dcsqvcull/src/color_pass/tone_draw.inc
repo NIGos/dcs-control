@@ -38,6 +38,8 @@ inline int ToneDrawPre(ID3D11DeviceContext* c, int v) {
   // since the pass began) is DCS's own tone map by design, not a miss.
   const bool fxDue = vrfx::Wanted() && FxActive();
   if (g_tp.open) g_tp.modeOn = mode != 0 || fxDue, g_tp.mode = mode;
+  // The view's own tone map, also where DCS's colour grading keeps ours out of it.
+  if (g_tp.open && (why == kRjCount || why == kRjLut)) g_tp.image = true;
   if (why != kRjCount) {
     static bool lutHint = false;
     if (why == kRjLut && !lutHint && g_log) {

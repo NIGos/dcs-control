@@ -264,6 +264,7 @@ struct Pipe {
   int vpCut = 0;
   bool hudOn = true, helmetOn = true, mfdOn = true, nvgPass = false;
   int nvgView = 2;          // the view nvgPass is put in
+  bool goggles = false;     // night vision goggles: a second ToneMappingPass in each view (the stand-in DCS shader draws plain magenta)
   bool hasHelmet = true;
   bool lateHelmet = false;  // the helmet drawn in OverlayLDRPass, after the tone map (A-10C II, OH-58D)
   bool preDlss = false;     // HUD_MFD_after_DLSS = false: OverlayHDRPassDLSS instead of OverlayHDRPass
@@ -472,21 +473,23 @@ FrameOut Frame(Pipe& p, int64_t displayTime) {
       OnBoundary(&p.nvg, false, 0);
     }
     // ToneMappingPass: DCS's draw (through our arm: the swap, the second evaluation)
-    OnBoundary(&p.tone, true, 0);
-    c->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
-    c->IASetInputLayout(nullptr);
-    c->VSSetShader(r.tmVs, nullptr, 0);
-    c->PSSetShader(r.tmPs, nullptr, 0);
-    ID3D11ShaderResourceView* s3[3] = {r.hdrSrv[v], r.lumSrv, r.bloomSrv};
-    c->PSSetShaderResources(0, 3, s3);
-    c->PSSetConstantBuffers(0, 1, &r.b0);
-    Bind(r, r.ldrRtv[v], kOW[v], kOH[v]);
-    c->RSSetState(r.rs);
-    c->Draw(4, 0);
-    ID3D11ShaderResourceView* n3[3] = {};
-    c->PSSetShaderResources(0, 3, n3);
-    BindDefault(r);
-    OnBoundary(&p.tone, false, 0);
+    for (int pass = 0; pass < (p.goggles ? 2 : 1); ++pass) {
+      OnBoundary(&p.tone, true, 0);
+      c->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+      c->IASetInputLayout(nullptr);
+      c->VSSetShader(r.tmVs, nullptr, 0);
+      c->PSSetShader(r.tmPs, nullptr, 0);
+      ID3D11ShaderResourceView* s3[3] = {r.hdrSrv[v], r.lumSrv, r.bloomSrv};
+      c->PSSetShaderResources(0, 3, s3);
+      c->PSSetConstantBuffers(0, 1, &r.b0);
+      Bind(r, r.ldrRtv[v], kOW[v], kOH[v]);
+      c->RSSetState(r.rs);
+      c->Draw(4, 0);
+      ID3D11ShaderResourceView* n3[3] = {};
+      c->PSSetShaderResources(0, 3, n3);
+      BindDefault(r);
+      OnBoundary(&p.tone, false, 0);
+    }
     if (p.lateHelmet || p.crewMenu) {  // OverlayLDRPass: a COMMON panel, then the helmet over a part of it in two runs
       if (p.lateScene) {
         std::vector<uint8_t> img(size_t(kOW[v]) * kOH[v] * 4, 255);

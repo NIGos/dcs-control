@@ -103,7 +103,10 @@ bool Install() {
   if (const char* why = gbbatch::VerifyBuild(ng, dx, md)) return fail(why);
   if (gbbatch::RendererGettersWhy(dx, shadowbatch::g_rendererVtbl))
     return fail("DX11Renderer frame-buffer/viewport getters do not match this build");
-  ID3D11Device* dev = shadowinst::g_device;
+  ID3D11Device* dev = shadowinst::RecorderDevice();
+  if (!dev) return fail("DCS's device is a wrapper with no d3d11 device known under it");
+  if (dev != shadowinst::g_device && d3dproxy::LoadedAddons() != d3dproxy::kNoAddon)
+    return fail("the VREM add-on of ReShade follows the cockpit's G-buffer draws");
   if (shadowinst::g_deviceSingleThreaded) return fail("the D3D11 device is single-threaded");
   const defrec::Caps caps = defrec::QueryCaps(dev);
   // Driver command lists: offset windows; else, with [Model] RecordersEmulatedLists=1, plain buffers by UpdateSubresource.
@@ -111,7 +114,7 @@ bool Install() {
   if (cbMode == defrec::CbMode::kAuto || !caps.device1 || (cbMode == defrec::CbMode::kOffsets && !caps.cbOffsetting))
     return fail(defrec::DescribeCapsFailure(dev, caps));
   if (!gbverify::Install()) return fail("the G-buffer verifier could not start");
-  if (!gbbatch::g_ctx) dev->GetImmediateContext(&gbbatch::g_ctx);  // the verifier's context (released by gb_batch)
+  if (!gbbatch::g_ctx) shadowinst::g_device->GetImmediateContext(&gbbatch::g_ctx);  // the verifier's context (released by gb_batch)
   if (!AllocTables(g_tab) || !AllocTex(g_tex, 1u << 14)) return fail("no memory for the tables");
   ResetProbeLean();  // the probe memo and back-offs start empty
   if (!EnsureSlots()) return fail("no memory for the jobs");

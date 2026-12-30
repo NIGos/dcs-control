@@ -18,7 +18,7 @@
     const running = ui().state?.activeRoute?.route, own = ui().headsetOf(source);
     // The same features as the checklist on Home, starting from the current draft.
     // Meta's Link service always runs once installed: it decides only while no profile is in use yet.
-    const route = source.desktop ? 'Desktop' : source.questPro && (!running || running === 'VirtualDesktop') ? 'QuestPro' : !running || running === 'MetaLink' && activeProfile() || running === 'SteamVr' && own === 'Pico' ? own : running;
+    const route = source.desktop ? 'Desktop' : source.questPro && (!running || running === 'VirtualDesktop') ? 'QuestPro' : !running || running === 'MetaLink' && activeProfile() || ['SteamVr','Pico'].includes(running) && ['SteamVr','Pico'].includes(own) ? own : running;
     choices = {route,features:ui().featureState(source),gaze:route !== own && ['SteamVr','Pico','MetaLink'].includes(route) ? 'Fixed' : ui().gazeBefore(source,route) ?? source.gaze};
     message(''); render(); el('setupDialog').showModal();
   }

@@ -82,7 +82,8 @@ void record_dcs_stereo(CheekyRuntimeCommandFn command, CheekyRuntimeSnapshotFn g
         require(command(attachment, ("1\n" + std::to_string(++sequence) + "\nset\n" + body).c_str()), body.c_str());
     };
     // DCS's textures, their real formats: one set of inputs, an output per eye.
-    constexpr unsigned render_width = 256U, render_height = 240U, out_width = 512U, out_height = 480U;
+    constexpr unsigned out_width = 512U, out_height = 480U;
+    const unsigned render_width = dcs_dlaa ? out_width : 256U, render_height = dcs_dlaa ? out_height : 240U;
     const auto texture = [&](unsigned width, unsigned height, DXGI_FORMAT format) {
         D3D11_TEXTURE2D_DESC desc{};
         desc.Width = width; desc.Height = height; desc.MipLevels = desc.ArraySize = desc.SampleDesc.Count = 1U;
@@ -161,7 +162,7 @@ void record_dcs_stereo(CheekyRuntimeCommandFn command, CheekyRuntimeSnapshotFn g
     MockNgxParameters parameters;
     parameters.Set("Width", render_width); parameters.Set("Height", render_height);
     parameters.Set("OutWidth", out_width); parameters.Set("OutHeight", out_height);
-    parameters.Set("PerfQualityValue", 2U); parameters.Set("Reset", 0);
+    parameters.Set("PerfQualityValue", dcs_dlaa ? 5U : 2U); parameters.Set("Reset", 0);
     parameters.Set("MV.Scale.X", static_cast<float>(render_width)); parameters.Set("MV.Scale.Y", static_cast<float>(render_height));
     parameters.Set("DLSS.Pre.Exposure", 1.0F); parameters.Set("DLSS.Exposure.Scale", 1.0F);
     parameters.Set("Color", static_cast<ID3D11Resource*>(color.Get()));
@@ -330,7 +331,7 @@ void record_dcs_stereo(CheekyRuntimeCommandFn command, CheekyRuntimeSnapshotFn g
 int run_dcs_stereo_parity(const std::filesystem::path& bin) {
     std::array<wchar_t, 32768> self{};
     require(GetModuleFileNameW(nullptr, self.data(), static_cast<DWORD>(self.size())) != 0U, "Test executable path");
-    const auto directory = bin / "runtime-host-test-data" / (std::to_wstring(GetCurrentProcessId()) + L"-stereo");
+    const auto directory = bin / "runtime-host-test-data" / (std::to_wstring(GetCurrentProcessId()) + (dcs_dlaa ? L"-stereo-dlaa" : L"-stereo"));
     std::filesystem::create_directories(directory);
     std::array<std::vector<std::string>, 2> records;
     const std::array runtimes{bin / "CheekyFoveatedDLSS/CheekyFoveatedDLSSRuntime.dll", bin / "stereo/CheekyFoveatedDLSSRuntime.dll"};
@@ -340,7 +341,7 @@ int run_dcs_stereo_parity(const std::filesystem::path& bin) {
         const auto file = directory / (i == 0U ? L"dcs-control.txt" : L"release.txt");
         SetEnvironmentVariableW(L"DCSC_TEST_RUNTIME", runtimes[i].c_str());
         SetEnvironmentVariableW(L"DCSC_TEST_RECORD", file.c_str());
-        std::wstring line = L"\"" + std::wstring(self.data()) + L"\" --transport-dcs-stereo-record";
+        std::wstring line = L"\"" + std::wstring(self.data()) + L"\" --transport-dcs-stereo-record" + (dcs_dlaa ? L" --dcs-dlaa" : L"");
         STARTUPINFOW startup{};
         startup.cb = sizeof(startup);
         startup.dwFlags = STARTF_USESTDHANDLES; // the recording's own failure text belongs in this test's output
@@ -377,8 +378,8 @@ int run_dcs_stereo_parity(const std::filesystem::path& bin) {
     printf("%u frames, %zu lines compared, %u different, periphery kept at %u resets of the focus\n", frames, records[1].size(), different, periphery_kept);
     require(different == 0U, "Without Quad Views DCS Control's runtime gives DLSS, DLSS 5 and the picture exactly what the release's gave");
     // The three foveated profiles on the transport, with and without auto exposure, both eyes: at the new session, and with eye
-    // tracking at the jump.
-    require(periphery_kept == 36U, "A focus that jumps leaves the periphery's history alone");
+    // tracking at the jump. At DLAA's size the same moves of the eye are twice the pixels, and two more of them are jumps.
+    require(periphery_kept == (dcs_dlaa ? 60U : 36U), "A focus that jumps leaves the periphery's history alone");
     puts("PASS: DCS stereo parity: DCS Control's runtime and the release's, the same pictures and the same DLSS calls");
     return 0;
 }

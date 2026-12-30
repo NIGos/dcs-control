@@ -392,7 +392,7 @@ void CheckPending(ID3D11Device* dev, int max) {
       b[i]->GetDevice(&own);
       if (own) own->Release();
       if (own != dev) {
-        c_foreign.fetch_add(1, std::memory_order_relaxed);  // DCS's renderer does not draw it
+        c_foreign.fetch_add(1, std::memory_order_relaxed);  // not DCS's renderer's (all of them behind ReShade's wrapper: the pin idles)
       } else {
         const int c = ClassOf(dev, b[i]);
         (c == kFast ? c_fast : c == kSlow ? c_slow : c_failed).fetch_add(1, std::memory_order_relaxed);

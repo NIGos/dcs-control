@@ -29,6 +29,9 @@ public static class OtherLayers
         ("HandTrackedCockpitClicking", "Hand Tracked Cockpit Clicking"),
         // Registered by Virtual Desktop Streamer itself: part of the headset's software, not an add-on of the pilot's.
         ("VIRTUALDESKTOP_oculus_compatibility", "Virtual Desktop"),
+        // With the prefix: other programs also have "DesktopXR" in their name (Virtual Desktop's VirtualDesktopXR).
+        ("XR_APILAYER_DESKTOPXR", "DesktopXR"),
+        ("NOVA314_vr_overlay", "NOVA VR Overlay"),
     ];
 
     /// <summary>OpenXR Toolkit's layer name (its manifest XR_APILAYER_MBUCCHIA_toolkit.json).</summary>

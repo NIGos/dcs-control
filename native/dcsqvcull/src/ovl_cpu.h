@@ -1966,7 +1966,7 @@ void ObserveUpload(ID3D11Resource* r, const uint8_t* s, UINT len) {
 void PassBoundary(void* pass, bool begin, int hmdOrd) {
   char n[48];
   PassName(pass, n, sizeof(n));
-  const bool hdr = strcmp(n, "OverlayHDRPass") == 0, ldr = strcmp(n, "OverlayLDRPass") == 0,
+  const bool hdr = IsHdrOverlayName(n), ldr = strcmp(n, "OverlayLDRPass") == 0,
              gui = strcmp(n, "GUIPass") == 0;
   if (!hdr && !ldr && !gui) return;
   if (begin) {

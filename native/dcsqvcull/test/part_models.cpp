@@ -12,6 +12,7 @@ namespace {
 #include "shadow_plan_test.h"
 #include "gb_batch_test.h"
 #include "deferred_rec_test.h"
+#include "reshade_test.h"  // the recorders under the real ReShade, by hand (QV_RESHADE_DLL)
 #include "shadow_rec_test.h"
 #include "gb_rec_count_test.h"
 #include "gb_rec_test.h"
@@ -31,6 +32,10 @@ const qvshard::Cost kCosts[] = {
 
 // Runs a part of the groups by hand (QV_*_ONLY and the like); true: it ran.
 bool Switches() {
+  if (const char* dll = getenv("QV_RESHADE_DLL")) {
+    reshadetest::Run(dll);
+    return true;
+  }
   // QV_DEFREC_ONLY=1: only the deferred-recording tests (R15 A1 infrastructure).
   // QV_DEFREC_BENCH=<rounds>: only its render-thread timing benchmark (3 runs).
   if (const char* n = getenv("QV_DEFREC_BENCH")) {

@@ -310,6 +310,25 @@ void Run() {
     Check(Line().empty() && d3dproxy::g_seen.load() == d3dproxy::kD3d11, "R146: d3d11's own device logs nothing");
   }
 
+  // ---- ReShade's wrapper taken with the device under it (the recorders' own), add-ons told apart ----
+  {
+    auto* wrapped = reinterpret_cast<ID3D11Device*>(&devProxyObj);
+    ID3D11Device* other = nullptr;
+    D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &other, nullptr, nullptr);
+    Check(d3dproxy::BehindReShadeWhy(wrapped, dev) == nullptr, "ReShade: its wrapper is taken with the d3d11 device under it");
+    Check(other && d3dproxy::BehindReShadeWhy(wrapped, other) && d3dproxy::BehindReShadeWhy(wrapped, nullptr) &&
+              d3dproxy::BehindReShadeWhy(dev, dev),
+          "ReShade: refused with another device, with none, and when the device is no wrapper");
+    if (other) other->Release();
+    using d3dproxy::AddonOf;
+    Check(AddonOf(L"G:\\DCS World\\bin\\reshade DCS VREM.addon64") == d3dproxy::kVrem &&
+              AddonOf(L"C:\\x\\dcs_vrem2.ADDON64") == d3dproxy::kVrem &&
+              AddonOf(L"C:\\VREM\\ShaderToggler.addon64") == d3dproxy::kOtherAddon &&
+              AddonOf(L"C:\\x.addon64\\dxgi.dll") == d3dproxy::kNoAddon && AddonOf(L"C:\\x\\VREM.dll") == d3dproxy::kNoAddon &&
+              AddonOf(L"") == d3dproxy::kNoAddon,
+          "ReShade: VREM, another add-on and no add-on are told apart by the file name");
+  }
+
   // Leave the split filter as a fresh payload would find it.
   g_cfg.proxyGuard = guardWas;
   d3dproxy::g_testNoPayloadSkip = false;

@@ -37,7 +37,8 @@ static class DeploymentTests
             var found = GraphicsAddons.Detect(bin, product: Product);
             Require(found is { IsReShade: true, Version: "6.8.0.2155" } && found.Files.SequenceEqual(["dxgi.dll", "ReShade.ini", "reshade-shaders"]), "ReShade as dxgi.dll");
             var text = GraphicsAddons.Describe(found!);
-            Require(text.StartsWith("ReShade 6.8.0.2155 is in DCS's bin folder (dxgi.dll, ReShade.ini, reshade-shaders).", StringComparison.Ordinal) && text.Contains("only part of the image", StringComparison.Ordinal), "named with what is supported");
+            Require(text.StartsWith("ReShade 6.8.0.2155 is in DCS's bin folder (dxgi.dll, ReShade.ini, reshade-shaders).", StringComparison.Ordinal) && text.Contains("only part of the image", StringComparison.Ordinal) && text.EndsWith(GraphicsAddons.ReShadeNote, StringComparison.Ordinal)
+                && GraphicsAddons.Describe(found! with { Files = ["dxgi.dll", "reshade DCS VREM.addon64"] }).EndsWith(GraphicsAddons.VremNote, StringComparison.Ordinal), "named with what is supported");
             // This app's own DLSS 5 loader as dxgi.dll is not a third-party proxy; ReShade chained behind it as dxgi2.dll is.
             File.WriteAllText(Path.Combine(bin, "dxgi.dll"), "cheeky"); File.WriteAllText(Path.Combine(bin, "dxgi2.dll"), "reshade");
             found = GraphicsAddons.Detect(bin, isOurs: p => Path.GetFileName(p) is "dxgi.dll" or "dxgi2.dll", product: p => Path.GetFileName(p) == "dxgi2.dll" ? ("ReShade", "6.7.3") : (null, null));
@@ -62,12 +63,13 @@ static class DeploymentTests
         Test("ReShade as the dxgi.dll the loader sets aside is one warning, not two (GitHub #50)", () =>
         {
             var dxgi = new ForeignDxgi(@"D:\DCS World\bin\dxgi.dll", "ReShade", "00");
-            var reshade = new GraphicsAddon(GraphicsAddons.ReShade, "6.8.0", ["dxgi.dll", "ReShade.ini"]);
+            var reshade = new GraphicsAddon(GraphicsAddons.ReShade, "6.8.0", ["dxgi.dll", "ReShade.ini", "x.addon64"]);
             foreach (var keep in new[] { false, true })
             {
                 var merged = Readiness.DxgiChecks(new VrProfile { KeepOtherDxgi = keep }, dxgi, reshade).ToArray();
                 Require(merged is [{ Id: "foreign-dxgi", State: CheckState.Warning, Title: "ReShade's dxgi.dll" }], "one check for one file: " + string.Join(" | ", merged.Select(c => c.Id)));
-                Require(merged[0].Detail.Contains("from ReShade (", StringComparison.Ordinal) && merged[0].Detail.Contains(GraphicsAddons.EffectsNote, StringComparison.Ordinal) == keep,
+                Require(merged[0].Detail.Contains("from ReShade (", StringComparison.Ordinal) && merged[0].Detail.Contains(GraphicsAddons.EffectsNote, StringComparison.Ordinal) == keep
+                    && merged[0].Detail.Contains(GraphicsAddons.AddOnNote, StringComparison.Ordinal) == keep,
                     "what Launch DCS does with it, and the effects note only while it keeps working: " + merged[0].Detail);
             }
             // Different files (ReShade as d3d11.dll next to an overlay's dxgi.dll) stay two checks; each alone is one.

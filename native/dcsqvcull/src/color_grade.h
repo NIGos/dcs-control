@@ -182,7 +182,7 @@ struct ModeParams {
   double nvPhotopic = 5.0;   // cd/m2: at and above which it is fully photopic
   // R50 realistic glare (Enhanced only): veiling halo + optional streak from genuinely bright sources.
   int glare = 0;             // 1: on
-  double glareStrength = 0.35;    // 0..1 share of the above-threshold light scattered into the glare
+  double glareStrength = 0.35;    // 0..1 x kGlareGain: the share of the light scattered into the glare (0.35 = the eye's own)
   double glareThresholdEv = 3.5;  // 0..8 EV above the adapted mid-grey where a source starts to glare
   double glareRadiusDeg = 5.0;    // 1..20: radius (deg) of the wide halo (the PSF's widest Gaussian, sigma)
   double glareStreak = 0.3;       // 0..1 share of the glare drawn as a 6-spike radial streak (0 = halo only)
@@ -387,10 +387,16 @@ inline void RodTint(double blue, float out[3]) {
   const double t[3] = {0.70617, 0.98993, 1.96572};
   for (int c = 0; c < 3; ++c) out[c] = static_cast<float>(1.0 + (t[c] - 1.0) * blue);
 }
-// Glare PSF: three Gaussians (sigma = 0.12 / 0.35 / 1.0 x radius, weights 0.55 / 0.30 / 0.15): a core, a halo and
-// a wide veil, a ~1/theta^2-like fall-off as Stiles-Holladay's veiling glare, in angular (tangent) units.
-constexpr double kPsfF[3] = {0.12, 0.35, 1.0}, kPsfW[3] = {0.55, 0.30, 0.15};
-constexpr double kGlareCapEv = 8.0;  // per-pixel exposed level cap (fireflies, the sun's core): 2^8 x mid-grey
+// Glare PSF: three Gaussians (sigma = 0.12 / 0.35 / 1.0 x radius): a core, a halo and a wide veil, in angular
+// (tangent) units. Weights and gain are fitted to the eye's own veiling glare (CIE disability glare, Lv / E =
+// 10 / theta^3 + 5 / theta^2, theta in degrees) up to 10 deg at the default radius: GlareStrength 0.35 is the
+// eye's scatter, 7.6 % of the light.
+constexpr double kPsfF[3] = {0.12, 0.35, 1.0}, kPsfW[3] = {0.53, 0.22, 0.25};
+constexpr double kGlareGain = 0.0764 / 0.35;
+// Where a pixel's exposed level levels off (e / (1 + e / cap), in EV over mid-grey): fireflies and the sun's core stay
+// bounded. Far above DCS's lit cockpit lamps (drawn at up to 5, about 90 exposed in a dark cockpit), so that a landing
+// light or an afterburner glares more than they do.
+constexpr double kGlareCapEv = 11.0;
 
 constexpr double kRec709[3] = {0.2126, 0.7152, 0.0722};
 // R111: linear sRGB / Rec.709 -> linear DCI-P3 (D65 white, Display P3 primaries): inv(NPM_P3) x NPM_709, from the
@@ -459,7 +465,7 @@ inline ColorCb BuildCb(const ModeParams& p, bool sunValid, double sunY, uint32_t
   c.nvConeLo = -1.0f, c.nvConeHi = 1.5f;
   // R50 glare
   c.glareOn = p.glare ? 1.0f : 0.0f;
-  c.glareStrength = static_cast<float>(p.glareStrength);
+  c.glareStrength = static_cast<float>(p.glareStrength * kGlareGain);
   c.glareT = static_cast<float>(0.18 * std::exp2(p.glareThresholdEv));
   c.glareCap = static_cast<float>(0.18 * std::exp2(kGlareCapEv));
   c.glareStreak = static_cast<float>(p.glareStreak);
@@ -723,8 +729,7 @@ inline void BrightRef(const ColorCb& c, const float in[3], float out[3]) {
   }
   const float k = 0.5f * c.glareT;
   const float s = std::clamp(e - c.glareT + k, 0.0f, 2 * k);
-  float f = std::max(s * s / (4 * k), e - c.glareT) / e;
-  if (e > c.glareCap) f *= c.glareCap / e;
+  const float f = std::max(s * s / (4 * k), e - c.glareT) / e * (c.glareCap / (c.glareCap + e));
   for (int i = 0; i < 3; ++i) out[i] = in[i] * f;
 }
 // Bilinear sample (clamp sampler) of a level allocated `alloc` x `alloc` whose used part is w x h (the rest 0).

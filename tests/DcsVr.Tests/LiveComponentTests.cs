@@ -118,12 +118,12 @@ static class LiveComponentTests
             Require(!LiveSettings.IsLiveKey(LiveSettings.FlowFile, "ofxr.smooth_cursor", "1", null) && !LiveSettings.IsLiveKey(LiveSettings.FlowFile, "ofxr.cursor_follow_mouse", "1", null), "the smooth cursor waits");
             Require(!LiveSettings.IsLiveKey(LiveSettings.FlowFile, "ofxr.nvidia_preset", "fast", null), "the preset waits");
             Require(!LiveSettings.IsLiveKey(LiveSettings.FlowFile, "ofxr.backend", "nvidia", null) && !LiveSettings.IsLiveKey(LiveSettings.FlowFile, "ofxr.triple_frame_gen", "1", null, fgMode: false) && !LiveSettings.IsLiveKey(LiveSettings.FlowFile, "ofxr.nvidia_preset", "fast", null, current: false));
-            // Cheeky: the seventeen keys of dcs_live_keys, each one Cheeky's writer emits (the model only for Original); its start-only keys never.
+            // Cheeky: the nineteen keys of dcs_live_keys, each one Cheeky's writer emits (the model only for Original); its start-only keys never.
             var cheeky = IniFile.Parse(ConfigurationWriters.Cheeky(new VrProfile { FoveatedDlss = true, NeuralModel = NeuralModel.Original }));
             var hpp = File.ReadAllText(Path.Combine(workspace, "native/cheeky/source/uevr/dcs_live_reload.hpp"));
             var liveKeys = cheeky.Keys.Where(k => LiveSettings.IsLiveKey(LiveSettings.NeuralFile, k, "1", null)).ToArray();
-            Require(liveKeys.Length == 17 && liveKeys.All(k => hpp.Contains('"' + k[(k.IndexOf('.') + 1)..] + '"')), "Cheeky live keys: " + string.Join(", ", liveKeys));
-            foreach (var key in new[] { "Enabled", "D3D11D3D12Transport", "NrEnabled", "NrFoveated", "NrUseSrFoveation", "NrProcessingOrder", "PeripheralDlaa", "CenterPreset", "D3D12LowerHook", "NrWidth", "NrHeight", "NrWorkingScale", "Width", "Height", "PeripheralDlaaScale", "CenterMode", "AutoStereoAlignment", "EyeCalibrationContinuous" })
+            Require(liveKeys.Length == 19 && liveKeys.All(k => hpp.Contains('"' + k[(k.IndexOf('.') + 1)..] + '"')), "Cheeky live keys: " + string.Join(", ", liveKeys));
+            foreach (var key in new[] { "Enabled", "D3D11D3D12Transport", "NrFoveated", "NrUseSrFoveation", "NrProcessingOrder", "PeripheralDlaa", "D3D12LowerHook", "NrWidth", "NrHeight", "NrWorkingScale", "Width", "Height", "PeripheralDlaaScale", "CenterMode", "AutoStereoAlignment", "EyeCalibrationContinuous" })
                 Require(!LiveSettings.IsLiveKey(LiveSettings.NeuralFile, "CheekyFoveatedDLSS." + key, "1", null), key);
             // Tags: Quad Views, OFXR and Cheeky only for a profile a current app applied; OFXR only with NVIDIA frame generation;
             // Diagnostic hooks only while off; an older install keeps phase 1.
@@ -733,6 +733,101 @@ static class LiveComponentTests
             f.Service.SyncApplied(draft, inventory); Require(Model(File.ReadAllText(ini)) is "0" or "none", "launched with Faster");
             f.Service.SyncApplied(original, inventory); Require(Model(File.ReadAllText(ini)) == "1", "launched with Original again");
             Require(f.Service.RestoreOriginals().Complete && f.Service.Originals.Status() is { Count: 0, State: "clean" });
+        });
+        Test("DLSS 5 off is loaded with DCS when its file is there, and goes on and off in flight; loading it never changes the pilot's DCS (PR 104)", () =>
+        {
+            if (RealNeuralRuntime() is not { } real) { Skip("no signed nvngx_dlssnr.dll (set DCSVR_TEST_NEURAL_PATH)"); return; }
+            string Runtime(string says) => CheekyReloads() + " NrGameExposure " + says; const string switches = "DCS Control turned DLSS 5 %s";
+            var off = LiveDraft() with { NeuralRuntimePath = null }; var on = ProfileValidation.ResolveFeatures(off with { NeuralRendering = true });
+            var f = E2e("live-neural-switch"); CheekyRuntime(f, Runtime(switches));
+            void Upscaling(string value) { var lua = new LuaOptions(File.ReadAllText(f.Options)); File.WriteAllText(f.Options, LuaOptions.Patch(File.ReadAllText(f.Options), new Dictionary<string, object> { ["graphics.Upscaling"] = value })); }
+            InventorySnapshot Inventory() => E2eInventory(f);
+            bool Loaded() => f.Service.Originals.ReadCurrent()!.Entries.Any(e => e.Path.EndsWith("nvngx_dlssnr.dll", StringComparison.OrdinalIgnoreCase));
+            string Value(string key) => IniFile.Parse(File.ReadAllText(LiveEntry(f, LiveSettings.NeuralFile).Path))["CheekyFoveatedDLSS." + key];
+            LiveApplyResult Live(VrProfile p) => WhileDcsRuns(f, () => f.Service.ApplyLive(p, Inventory()));
+
+            Upscaling("DLSS"); f.Service.SyncApplied(off, Inventory()); Require(!Loaded(), "no DLSS 5 file: nothing is loaded");
+            // The file arrives, nothing else changes: the next launch loads DLSS 5, off, with its key.
+            f.Service.RememberNeuralRuntime(real); f.Service.SyncApplied(off, Inventory());
+            Require(Loaded() && Value("NrEnabled") == "0" && Value("D3D11D3D12Transport") == "1", "loaded, off");
+            var launched = f.Service.Preview(off, Inventory());
+            Require(launched.LaunchEnvironment["DCSVR_NR_HOTKEY"] != "0:0" && launched.LaunchEnvironment["DCSVR_QUAD_FOCUS"] == "1", "the key and the focus adapter are ready");
+            Require(!File.ReadAllText(LiveEntry(f, "profile.json").Path).Contains("neuralStandby", StringComparison.OrdinalIgnoreCase) && f.Service.ReadAppliedProfile()!.Profile is { NeuralStandby: true, NeuralRendering: false }, "never saved");
+            var again = f.Service.SyncApplied(off, Inventory()); Require(again.Kind == LaunchSyncKind.Unchanged, "launched again: " + again.Message);
+            for (var round = 0; round < 2; round++)
+            {
+                var turnedOn = Live(on); Require(turnedOn.Applied.Contains("neuralRendering") && turnedOn.Waiting.Count == 0 && Value("NrEnabled") == "1", "on in flight: " + turnedOn.Message + " " + string.Join(",", turnedOn.Waiting));
+                Require(Live(on) is { Written.Count: 0, Waiting.Count: 0 }, "on: nothing left to write");
+                var turnedOff = Live(off); Require(turnedOff.Applied.Contains("neuralRendering") && turnedOff.Waiting.Count == 0 && Value("NrEnabled") == "0", "off in flight: " + turnedOff.Message);
+            }
+            var preset = Live(off with { FocusDlssPreset = 12 }); Require(preset.Applied.Contains("focusDlssPreset") && Value("CenterPreset") == "12", "the focus preset stays live: " + preset.Message);
+            // Loaded off, everything but the switch itself is as with DLSS 5 on, so turning it on in flight is the whole change.
+            Dictionary<string, string> Installed(VrProfile p) => f.Service.Preview(p, Inventory()).Files.Where(x => x.LuaChanges is null && !x.Path.EndsWith("profile.json", StringComparison.OrdinalIgnoreCase))
+                .ToDictionary(x => x.Path, x => x.IniValues is { } ini ? string.Join("\n", ini.Where(v => v.Key != LiveSettings.NeuralSwitchKey).OrderBy(v => v.Key, StringComparer.Ordinal).Select(v => v.Key + "=" + v.Value)) : x.Source.Sha256 ?? "", StringComparer.OrdinalIgnoreCase);
+            var asOff = Installed(off); var asOn = Installed(on);
+            Require(asOff.Count == asOn.Count && asOff.All(x => asOn.TryGetValue(x.Key, out var same) && same == x.Value), "off and on install the same: " + string.Join(", ", asOff.Keys.Union(asOn.Keys).Where(k => asOff.GetValueOrDefault(k) != asOn.GetValueOrDefault(k))));
+            // The file forgotten in flight: the rest still goes live, with DLSS 5 started on or off.
+            foreach (var start in new[] { on, off })
+            {
+                f.Service.SyncApplied(start, Inventory()); Require(Loaded(), "loaded before the file is forgotten");
+                f.Service.ForgetNeuralRuntime();
+                var forgotten = Live(off with { QuadSharpening = .31 }); Require(forgotten.Applied.Contains("quadSharpening"), "the file forgotten, started " + (start.NeuralRendering ? "on" : "off") + ": " + forgotten.Message);
+                f.Service.RememberNeuralRuntime(real);
+                // Its key given to another feature while it is off: the same.
+                var key = Live(off with { QuadSharpening = .32, NeuralToggleKey = "120:6", EngineToggleKey = "120:6" }); Require(key.Applied.Contains("quadSharpening") && Value("NrEnabled") == "0", "its key taken, started " + (start.NeuralRendering ? "on" : "off") + ": " + key.Message);
+            }
+            // DLSS turned off in DCS since: the pilot's choice stays, and DLSS 5 is no longer loaded.
+            f.Service.SyncApplied(off, Inventory()); Upscaling("OFF"); f.Service.SyncApplied(off, Inventory());
+            Require(!Loaded() && new LuaOptions(File.ReadAllText(f.Options)).Get("graphics", "Upscaling")!.Contains("OFF"), "DLSS turned off in DCS stays off"); Upscaling("DLSS");
+            // Started with DLSS 5 on: the same, and turned off for the next launch it stays loaded.
+            f.Service.SyncApplied(on, Inventory()); Require(Value("NrEnabled") == "1", "launched on");
+            Require(Live(off) is { Waiting.Count: 0 } && Value("NrEnabled") == "0" && Live(on) is { Waiting.Count: 0 } && Value("NrEnabled") == "1", "off and on again");
+            // An earlier runtime reads the switch at start: it waits.
+            CheekyRuntime(f, Runtime("")); f.Service.SyncApplied(off, Inventory());
+            var early = Live(on); Require(early.Written.Count == 0 && early.Waiting.Contains("neuralRendering") && Value("NrEnabled") == "0", "an earlier runtime: " + early.Message);
+            CheekyRuntime(f, Runtime(switches)); Require(f.Service.RestoreOriginals().Complete, "restored");
+
+            // Whatever loading it would change for a pilot who has DLSS 5 off keeps it out.
+            void NotLoaded(string why, VrProfile? draft = null) { f.Service.SyncApplied(draft ?? off, Inventory()); Require(!Loaded(), why); }
+            Upscaling("OFF"); NotLoaded("DCS without DLSS");
+            // The pilot's DLAA is DCS's DLSS at full size: DLSS 5 loads and runs on it, and leaves both options alone (GitHub #114).
+            string? Dcs(string key) => new LuaOptions(File.ReadAllText(f.Options)).Get("graphics", key)?.Trim('"');
+            void Aa(string value) => File.WriteAllText(f.Options, LuaOptions.Patch(File.ReadAllText(f.Options), new Dictionary<string, object> { ["graphics.AA"] = value }));
+            var antiAliasing = Dcs("AA"); Aa("DLAA");
+            f.Service.SyncApplied(off, Inventory()); Require(Loaded() && Dcs("Upscaling") == "OFF", "loaded, off, on DLAA");
+            Require(Live(on) is { Waiting.Count: 0 } && Value("NrEnabled") == "1", "on in flight on DLAA");
+            f.Service.SyncApplied(on, Inventory()); Require(Loaded() && Dcs("Upscaling") == "OFF" && Dcs("AA") == "DLAA", "DLSS 5 on keeps DLAA");
+            Require(ProfileValidation.Validate(on, Inventory()).Single(i => i.Code == "dlaa-cost").Severity == IssueSeverity.Info && ProfileValidation.Validate(off, Inventory()).All(i => i.Code != "dlaa-cost"), "DLAA's cost is said with DLSS 5 on");
+            f.Service.RestoreOriginals(); Aa("TAA");
+            f.Service.SyncApplied(on, Inventory()); Require(Dcs("Upscaling") == "DLSS" && Dcs("AA") == "TAA", "without DLAA it still sets DLSS");
+            f.Service.RestoreOriginals(); Aa(antiAliasing ?? "OFF"); NotLoaded("DCS without DLSS again");
+            f.Service.SyncApplied(on, Inventory()); Require(Loaded() && new LuaOptions(File.ReadAllText(f.Options)).Get("graphics", "Upscaling")!.Contains("DLSS"), "DLSS 5 on sets DLSS");
+            NotLoaded("DLSS set for DLSS 5 goes back with it"); Require(new LuaOptions(File.ReadAllText(f.Options)).Get("graphics", "Upscaling")!.Contains("OFF"), "the pilot's own upscaling is back");
+            f.Service.RestoreOriginals(); Upscaling("DLSS");
+            // DLSS already on at the first launch, turned off in DCS afterwards: DLSS 5 on sets it at the next one.
+            f.Service.SyncApplied(on, Inventory()); Require(f.Service.SyncApplied(on, Inventory()).Kind == LaunchSyncKind.Unchanged, "DLSS on: nothing to write");
+            Upscaling("OFF"); var set = f.Service.SyncApplied(on, Inventory()); Require(set.Kind == LaunchSyncKind.Applied && Dcs("Upscaling") == "DLSS", "DLSS turned off in DCS, DLSS 5 on: " + set.Message);
+            // DCS writes DLAA beside the DLSS that Launch DCS set: DLSS stays. DLAA picked by the pilot turns upscaling off.
+            Aa("DLAA"); f.Service.SyncApplied(on, Inventory()); Require(Dcs("Upscaling") == "DLSS", "DCS's own DLAA beside DLSS is no choice of full resolution");
+            Require(f.Service.SyncApplied(on, Inventory()).Kind == LaunchSyncKind.Unchanged && Dcs("Upscaling") == "DLSS", "and nothing is written again");
+            Upscaling("OFF"); f.Service.SyncApplied(on, Inventory()); Require(Dcs("Upscaling") == "OFF" && Dcs("AA") == "DLAA", "DLAA picked in DCS stays");
+            f.Service.RestoreOriginals(); Aa(antiAliasing ?? "OFF"); Require(Dcs("Upscaling") == "OFF", "the pilot's own is back"); Upscaling("DLSS");
+            NotLoaded("Foveated Super Resolution", ProfileValidation.ResolveFeatures(off with { QuadViews = QuadProvider.None, FoveatedDlss = true }));
+            NotLoaded("Optimizations only", off with { Desktop = true });
+            NotLoaded("its key is another feature's", off with { NeuralToggleKey = "120:6", EngineToggleKey = "120:6" });
+            f.Service.RestoreOriginals(); var helpers = DcsProcess.HelperProvider;
+            try
+            {
+                DcsProcess.HelperProvider = () => [new(5000, "DCS_server", Path.Combine(Path.GetDirectoryName(f.Exe)!, "DCS_server.exe"), "DCS_server_fixture")];
+                NotLoaded("a DCS server runs: the launch goes ahead without it");
+                DcsProcess.HelperProvider = () => []; f.Service.SyncApplied(off, Inventory()); Require(Loaded(), "loaded once the server is closed");
+                DcsProcess.HelperProvider = () => [new(5000, "DCS_server", Path.Combine(Path.GetDirectoryName(f.Exe)!, "DCS_server.exe"), "DCS_server_fixture")];
+                Require(f.Service.SyncApplied(off, Inventory()).Kind == LaunchSyncKind.Unchanged && Loaded(), "a server started since: it stays");
+            }
+            finally { DcsProcess.HelperProvider = helpers; }
+            f.Service.RestoreOriginals(); var dxgi = Path.Combine(Path.GetDirectoryName(f.Exe)!, "dxgi.dll"); File.WriteAllText(dxgi, "MZ another program's");
+            NotLoaded("another program's dxgi.dll"); Require(File.ReadAllText(dxgi) == "MZ another program's", "which stays"); File.Delete(dxgi);
+            Require(f.Service.RestoreOriginals().Complete && f.Service.Originals.Status() is { Count: 0, State: "clean" }, "clean");
         });
         Test("Round focus area changed in flight: DLSS 5's edge fade keeps the shape Quad Views runs with until the next launch", () =>
         {

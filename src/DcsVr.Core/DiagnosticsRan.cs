@@ -257,11 +257,11 @@ public static partial class Diagnostics
         var engineOn = p?.EngineOptimizations;
         var engineRan = flight?.Engine is { } e
             ? $"{e.On} of {e.Configured} on" + (e.TurnedOff.Count > 0 ? "; turned off for safety: " + string.Join(", ", e.TurnedOff) : "") + (e.NotStarted.Count > 0 ? "; never started: " + string.Join(", ", e.NotStarted) : "")
-                + (e.OffAtExit ? "; off with the in-flight key at the end" : "")
+                + (e.WrapperNote is { } w ? "; " + w : "") + (e.OffAtExit ? "; off with the in-flight key at the end" : "")
             : engine is not null ? $"{engine.State}: {engine.Summary}" : "no module log";
         var engineSaid = flight?.Engine is { } es
             ? $"{es.On} of {es.Configured} parts on" + (es.TurnedOff.Count > 0 ? "; turned off for safety: " + string.Join(", ", es.TurnedOff) : "") + (es.NotStarted.Count > 0 ? "; not started: " + string.Join(", ", es.NotStarted) : "")
-                + (es.OffAtExit ? "; off with the key at the end" : "")
+                + (es.WrapperNote is { } wrapped ? "; " + wrapped : "") + (es.OffAtExit ? "; off with the key at the end" : "")
             : engine is not null ? Say(engine.State, engine.Summary) : noLog;
         // On with no part on (GitHub #34): launched as with them off, so a module not loaded for them is no mismatch.
         if (applied?.EngineNothingToRun == true)
@@ -354,9 +354,9 @@ public static partial class Diagnostics
                 panelLayer == false, panelLayer switch { true => "Loaded", false => "Not loaded", _ => noLog });
 
         // DLSS 5 / Foveated SR (Cheeky).
-        var cheekyWanted = p is null ? noProfile : p.NeuralRendering ? "DLSS 5" + (p.UsesQuadFocus ? " on the focus area" : "") : p.UsesFoveatedDlss ? "Foveated SR" : "off";
+        var cheekyWanted = p is null ? noProfile : p.NeuralRendering ? "DLSS 5" + (p.UsesQuadFocus ? " on the focus area" : "") : p.UsesFoveatedDlss ? "Foveated SR" : p.NeuralStandby ? "DLSS 5 off, loaded to turn on in flight" : "off";
         var cheekyRan = flight?.Dlss5 is { } n ? n.State + (n.Version is { } v ? " " + v : "") + (n.Error is { } err ? ": " + err : "") + (n.Rejected > 0 ? ", some frames skipped" : "") + (n.OnAtExit is { } on ? on ? ", on at exit" : ", off at exit" : "") : "no Cheeky log for this session";
-        AddVr("DLSS 5 / Foveated SR (Cheeky)", cheekyWanted, cheekyRan, p?.UsesCheeky == true && flight is not null && flight.Dlss5?.State != "ran",
+        AddVr("DLSS 5 / Foveated SR (Cheeky)", cheekyWanted, cheekyRan, p?.UsesCheeky == true && flight is not null && (p.NeuralStandby ? flight.Dlss5?.State == "failed" : flight.Dlss5?.State != "ran"),
             flight?.Dlss5 is null ? noLog : cheekyRan.Replace("not-started", "not started", StringComparison.Ordinal),
             p?.NeuralRendering == true ? "DLSS 5" : p?.UsesFoveatedDlss == true ? "Foveated Super Resolution" : "DLSS 5 and Foveated Super Resolution",
             p?.NeuralRendering != true && p?.UsesFoveatedDlss == true ? "on" : p?.NeuralRendering == true ? p.UsesQuadFocus ? "on, focus area" : "on" : null);

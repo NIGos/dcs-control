@@ -127,7 +127,7 @@ public sealed class WindowsInventory
     public static Dictionary<string, string> ReadDcsSettings(string options)
     {
         var settings = new Dictionary<string, string>(); var lua = new LuaOptions(File.ReadAllText(options));
-        foreach (var path in new[] { "VR.openxr_quadView", "VR.openxr_eyeGaze", "VR.pixel_density", "graphics.Upscaling", "graphics.DLSS_PerfQuality", "graphics.AA", "graphics.MSAA", "views.cockpit.mirrors", "views.cockpit.mirrorsEveryFrame", "graphics.maxFPS", "graphics.sync", "VR.custom_IPD_enable", "VR.custom_IPD", "sound.main_layout", "sound.driver_name", "difficulty.geffect" })
+        foreach (var path in new[] { "VR.openxr_quadView", "VR.openxr_eyeGaze", "VR.pixel_density", "graphics.Upscaling", "graphics.DLSS_PerfQuality", "graphics.AA", "graphics.MSAA", ControlService.ColorGradingSetting, "views.cockpit.mirrors", "views.cockpit.mirrorsEveryFrame", "graphics.maxFPS", "graphics.sync", "VR.custom_IPD_enable", "VR.custom_IPD", "sound.main_layout", "sound.driver_name", "difficulty.geffect" })
             if (lua.Get(path.Split('.')) is { } raw) settings[path] = raw;
         return settings;
     }

@@ -1327,7 +1327,7 @@ bool Install() {
   g_smrVtbl = g_ng + smrRva;
   g_modelMatVtbl = g_ng + matRva;
   shadowinst::g_device->GetImmediateContext(&g_ctx);
-  if (!CreateOffsetBuffer(shadowinst::g_device, kMaxOffsets, &g_buf, &g_srv)) {
+  if (!CreateOffsetBuffer(shadowinst::CreatingDevice(), kMaxOffsets, &g_buf, &g_srv)) {
     g_ctx->Release();  // latched off (-1): Shutdown does not release it
     g_ctx = nullptr;
     return false;

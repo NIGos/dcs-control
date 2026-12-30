@@ -628,8 +628,7 @@ int MenuScene(void* ls, bool out) {
     HMODULE m = GetModuleHandleW(vis);
     const char* why = "Visualizer.dll is not loaded";
     if (m)
-      resolved = menuscene::Resolve(reinterpret_cast<const uint8_t*>(m),
-                                    reinterpret_cast<const uint8_t*>(GetProcAddress(m, menuscene::kChangeName)), swap.t, why);
+      resolved = menuscene::Resolve(reinterpret_cast<const uint8_t*>(m), menuscene::FindExports(m), swap.t, why);
     if (!resolved) Logf("menu hangar: kept: %s", why);
   }
   if (resolved) {

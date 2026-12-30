@@ -246,6 +246,13 @@ static class VectorXrTests
             var lasso = new InventorySnapshot { ProcessLassoRunning = true }; var boosted = new VrProfile { CpuBoost = true, Desktop = true };
             Require(AddOnOffers.For(boosted, lasso).SequenceEqual([AddOnOffers.OneCpuManager]) && ProcessLasso.Check(boosted, lasso) is { Id: "process-lasso", State: CheckState.Manual }, "Process Lasso with CPU Boost");
             Require(AddOnOffers.For(boosted with { CpuBoost = false }, lasso).Count == 0 && AddOnOffers.For(boosted, new InventorySnapshot()).Count == 0 && ProcessLasso.Check(boosted with { CpuBoost = false }, lasso) is null, "nothing with CPU Boost off or without Process Lasso");
+            // ReShade in DCS with Engine Optimizations on: what it is decides the text; not set up but not loading, or another program.
+            var engine = new VrProfile { EngineOptimizations = true, CpuBoost = false }; var bare = new InventorySnapshot();
+            IReadOnlyList<string> Beside(VrProfile p, params string[] files) => AddOnOffers.For(p, bare, graphics: new GraphicsAddon(GraphicsAddons.ReShade, null, files));
+            Require(Beside(engine, "dxgi.dll").SequenceEqual([AddOnOffers.ReShade]) && Beside(engine, "dxgi2.dll", "reshade DCS VREM.addon64").SequenceEqual([AddOnOffers.ReShadeVrem])
+                && Beside(engine, "dxgi.dll", "DCS_VREM2.addon64", "x.addon").SequenceEqual([AddOnOffers.ReShadeAddOn]), "ReShade alone, with VREM, with another add-on");
+            Require(Beside(engine with { EngineOptimizations = false }, "dxgi.dll").Count == 0 && Beside(engine, "ReShade.ini").Count == 0 && AddOnOffers.For(engine, bare).Count == 0
+                && AddOnOffers.For(engine, bare, graphics: new GraphicsAddon("Some Overlay", null, ["dxgi.dll"])).Count == 0, "no engine, no DLL, nothing found, another program");
             // Checks: the turned-off ones get one pass line instead of their warning.
             var checks = OtherLayers.Checks(profile with { QuadViews = QuadProvider.QuadViewsFoveated }, [toolkit, kneeboard]).ToArray();
             Require(checks.Single(c => c.Id == "layers-off-for-dcs") is { State: CheckState.Pass, Detail: "OpenXR Toolkit is off for DCS (VR add-ons). Other games keep it." } && !checks.Any(c => c.Id == "layer-openxr-toolkit") && checks.Any(c => c.Id == "layer-known"), string.Join("; ", checks.Select(c => c.Id)));
