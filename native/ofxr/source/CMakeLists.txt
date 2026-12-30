@@ -2860,6 +2860,22 @@ if(WIN32 AND XRFG_BUILD_LAYER)
                 "-DEXPECT_FLIGHT_COUNT=1"
                 -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/layer_call_chain_depth.cmake")
         set_tests_properties(xrfg_layer_presenter_stall_end_two PROPERTIES TIMEOUT 120)
+        # And for one frame only, at 2X with the deeper pipeline: the runtime
+        # keeps a frame the presenter shows again longer than the next capture
+        # waits for it (slow_step result=6 c=2), far under the latch's bound.
+        # That capture's frame passes through, and generation goes on after it.
+        add_test(
+            NAME xrfg_layer_presenter_stall_one_frame
+            COMMAND "${CMAKE_COMMAND}"
+                "-DLAYER_DLL=$<TARGET_FILE:XR_APILAYER_XRFrameBridge_diagnostic>"
+                "-DCALL_CHAIN=$<TARGET_FILE:xrfg_layer_call_chain>"
+                "-DPIPELINE_INI=${CMAKE_CURRENT_BINARY_DIR}/ofxr_bridge_hold_panel.ini"
+                "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/presenter-stall-one-frame"
+                "-DMODE=dcs-deep-hold"
+                "-DEXPECT_FLIGHT=op=slow_step result=6 .* c=2$"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/layer_call_chain_depth.cmake")
+        set_tests_properties(xrfg_layer_presenter_stall_one_frame PROPERTIES TIMEOUT 120
+            ENVIRONMENT "XRFG_TEST_STALL_ONE_FRAME=1")
 
         # NVIDIA optical flow cannot initialise on the fake runtime's WARP
         # device, so an ini asking for it exercises the layer's fallback to
@@ -3285,6 +3301,8 @@ set(XRFG_DCS_ALONE_ONLY_TESTS
         # The scenario must show a held slot's repeat (in refused_frames as its last refusal), which a full processor may
         # leave out.
         xrfg_layer_pipelined_deep_hold_refused_frames
+        # One frame may pass through, no second one because of other work on the PC.
+        xrfg_layer_presenter_stall_one_frame
         xrfg_layer_two_layers_deep_hold_2x
         xrfg_layer_two_layers_deep_hold_composed_2x
         xrfg_layer_two_layers_deep_hold_composed_refused

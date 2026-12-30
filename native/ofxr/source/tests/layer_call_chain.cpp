@@ -590,6 +590,11 @@ std::atomic<int> g_presenter_stall_ms{0};
 bool g_presenter_stall_end_mode = false;
 std::atomic<int> g_presenter_stall_end_ms{0};
 constexpr int kPresenterStallMs = 2500;
+// XRFG_TEST_STALL_ONE_FRAME=1 with dcs-deep-hold: the runtime keeps one real
+// frame the 2X hold shows again in its xrEndFrame until the application has been
+// in its own for 150 ms: past the layer's wait for that frame's private image
+// (begin_capture_epoch, 50 ms), far under the stall latch's 500 ms.
+std::atomic<bool> g_stall_next_repeat{false};
 // dcs-cadence (DCS Control, 0032): dcs-latency's shape under adaptive cadence
 // (`adaptive_frame_gen=1`, `adaptive_cadence=1` in the ini beside the layer):
 // a frame that holds two periods (9 ms of render), then stretches of one
@@ -2328,14 +2333,27 @@ XRAPI_ATTR XrResult XRAPI_CALL fake_end_frame(
     if (refuse_submission(record)) { // DCS Control (0263)
         return record.panel_layer_count != 0 ? XR_ERROR_HANDLE_INVALID : XR_ERROR_LAYER_INVALID; // 0291
     }
+    bool shown_again = false;
     {
         std::scoped_lock lock(g_end_records_mutex);
+        shown_again = record.target == SubmittedTarget::current && !g_end_records.empty() &&
+            g_end_records.back().current_named == record.current_named;
         g_end_records.push_back(record);
     }
     if ((record.target == SubmittedTarget::current || g_arm_refused_mode) &&
         GetCurrentThreadId() != g_test_application_thread_id) {
         if (const int stall = g_presenter_stall_end_ms.exchange(0); stall > 0) {
             std::this_thread::sleep_for(std::chrono::milliseconds(stall));
+        }
+    }
+    if (shown_again && g_stall_next_repeat.exchange(false)) {
+        const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+        while (std::chrono::steady_clock::now() < until &&
+               (!g_application_in_end_frame.load(std::memory_order_acquire) ||
+                std::chrono::steady_clock::now().time_since_epoch() -
+                        std::chrono::nanoseconds(g_last_end_entered_ns.load(std::memory_order_acquire)) <
+                    std::chrono::milliseconds(150))) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
     }
     // DCS Control (0059): the presenter's submissions, timed.
@@ -8420,7 +8438,46 @@ int call_chain_main(int argc, char** argv) {
                 sequence_succeeded = false;
             }
         }
-        if (g_deep_hold_mode && !g_release_offset_mode) {
+        // XRFG_TEST_STALL_ONE_FRAME=1 (g_stall_next_repeat): the one frame that
+        // waited in vain goes to the runtime as it is, the next one alone, and
+        // from then on there are pairs again: no second without generation.
+        if (g_deep_hold_mode && GetEnvironmentVariableA("XRFG_TEST_STALL_ONE_FRAME", nullptr, 0) != 0) {
+            const auto run = [&](int count, int render_us) {
+                g_simulated_render_us = render_us;
+                for (int index = 0; sequence_succeeded && index < count; ++index) {
+                    sequence_succeeded = run_frame(true);
+                }
+            };
+            run(200, 12'000);
+            const std::size_t from = scene_mark();
+            g_stall_next_repeat = true;
+            // The hold shows a frame again when the next one comes late. An
+            // earlier hold leaves a slot to spare, so each try comes later.
+            for (int late_us = 22'000; g_stall_next_repeat && late_us <= 62'000; late_us += 5'000) {
+                run(1, late_us);
+                run(10, 12'000);
+            }
+            run(60, 12'000);
+            std::size_t passed_through = 0;
+            std::size_t synthetics = 0;
+            {
+                // The session's end submits no layers; checked up to here.
+                std::scoped_lock lock(g_end_records_mutex);
+                deep_hold_destroy_from = g_end_records.size();
+                for (std::size_t index = from; index < g_end_records.size(); ++index) {
+                    const SubmittedTarget target = g_end_records[index].target;
+                    passed_through += target == SubmittedTarget::original ? 1U : 0U;
+                    synthetics = target == SubmittedTarget::original ? 0U
+                        : synthetics + (target == SubmittedTarget::synthetic ? 1U : 0U);
+                }
+            }
+            std::cout << "STALL_ONE_FRAME passed through " << passed_through << ", then synthetics " << synthetics << '\n';
+            if (g_stall_next_repeat || passed_through != 1 || synthetics < 50) {
+                std::cerr << "one stalled frame: " << passed_through << " frames passed through, expected 1; then "
+                          << synthetics << " synthetics in 60 frames or more\n";
+                sequence_succeeded = false;
+            }
+        } else if (g_deep_hold_mode && !g_release_offset_mode) {
             // The late frames go past the slack the steady ones leave by a
             // few ms, as DCS's +5 ms do past its ~2 ms at 90 Hz. Here the
             // steady frame leaves ~6.5 ms (a steady frame heavy enough to
