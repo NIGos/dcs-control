@@ -1,6 +1,6 @@
 # DCS Control — User Guide
 
-**Version 0.8.3-preview (early beta).** This guide is for pilots. It explains what the app does, how to set it up and how to get help. Developers: see [Building DCS Control](BUILDING.md). A printable book with a Quick Start and numbered screenshots: **[User Manual (PDF)](https://github.com/NIGos/dcs-control/releases/download/v0.8.3-preview/DcsControl-0.8.3-User-Manual.pdf)**.
+**Version 0.8.4-preview (early beta).** This guide is for pilots. It explains what the app does, how to set it up and how to get help. Developers: see [Building DCS Control](BUILDING.md). A printable book with a Quick Start and numbered screenshots: **[User Manual (PDF)](https://github.com/NIGos/dcs-control/releases/download/v0.8.3-preview/DcsControl-0.8.3-User-Manual.pdf)**.
 
 > **Early beta.** Every file DCS Control changes is backed up and can be put back with one click (**Back to stock DCS**), so trying it is safe. The gains in this guide are a guide only: they depend on your PC, the mission and the view. Please read [Requirements](#requirements) and [Launch DCS](#launch-dcs) before your first flight.
 
@@ -8,7 +8,7 @@
 
 ## Contents
 
-- [New in 0.8.3](#new-in-083), [0.8.2](#new-in-082) and [0.8.1](#new-in-081)
+- [New in 0.8.4](#new-in-084), [0.8.3](#new-in-083) and [0.8.2](#new-in-082)
 - [What the app does](#what-the-app-does)
 - [Requirements](#requirements)
 - [Install](#install), [Updates](#updates) and [DCS versions and notices](#dcs-versions-and-notices)
@@ -30,6 +30,15 @@
 - [Reporting a problem](#reporting-a-problem)
 - [Support](#support)
 
+## New in 0.8.4
+
+- **DLSS 5 in flight.** Turn it on and off with its key or in the app, even when DCS started with it off. It also keeps DLAA if you chose it in DCS. See [DLSS 5](#dlss-5).
+- **Turn off Color Grading.** Your DCS preset is off while you fly from DCS Control and comes back afterwards. See [Color](#color).
+- **ReShade.** The largest optimizations now run with it, and Home says which parts stay off. See [ReShade](#reshade-or-another-dxgidll-mod-with-dlss-5).
+- **DCS frame rate.** Last flight shows the frames DCS itself drew, on any headset and on a monitor. See [Last flight](#last-flight).
+- **Tips for your headset.** Home suggests turning Quad Views on or off when that suits it better. See [Quad Views](#quad-views).
+- **More natural picture.** Light glare has a more natural size, and Far depth reaches its full strength with DLAA. See [Night vision and glare](#night-vision-and-glare) and [Far depth](#far-depth).
+
 ## New in 0.8.3
 
 - **Less video memory.** **Low-memory frame generation** is on by default and saves up to about 4 GB with normal frame generation. See [Flight helpers](#flight-helpers).
@@ -49,11 +58,6 @@
 - **Fast head-turn compensation** reduces the black edges you see when you turn your head quickly. See [Fast head-turn compensation](#fast-head-turn-compensation).
 - **Focus area.** **Move focus with head angle** shifts a fixed focus area as you turn or tilt your head, on a Quest 3, a Quest with Link and SteamVR headsets, and **From Pimax Play** also takes over the position you set there. See [Quad Views](#quad-views).
 - **The manual in the app.** The **?** next to a page's title opens it at the section about that page.
-
-## New in 0.8.1
-
-- **Holiday snow.** Until 6 January, snow falls over the app and settles on a few buttons. It stops while DCS runs. To turn it off, open **Help** and look under **Updates and notices**.
-- **Video tour.** The new 10-minute video is on the Help page.
 
 What changed in earlier versions is in the [release notes](RELEASE_NOTES.md).
 
@@ -106,7 +110,7 @@ What it does **not** do: it does not change Windows settings (apart from the mon
 
 ## Install
 
-**With the setup (recommended):** download `DcsControl-0.8.3-preview-Setup.exe` from the [Releases page](https://github.com/NIGos/dcs-control/releases) and double-click it. Its first page lets you choose:
+**With the setup (recommended):** download `DcsControl-0.8.4-preview-Setup.exe` from the [Releases page](https://github.com/NIGos/dcs-control/releases) and double-click it. Its first page lets you choose:
 
 - the **install folder**: `%LOCALAPPDATA%\Programs\DcsControl` unless you pick another one with **Browse...** (it shows the space needed and free). Any folder your Windows user can write to works, for example `D:\Games\DcsControl`; `Program Files` needs administrator rights, so it is refused. A folder that already holds other files gets a `DcsControl` folder inside it;
 - whether DCS Control goes in the **Start menu** and on the **desktop**.
@@ -115,7 +119,7 @@ What it does **not** do: it does not change Windows settings (apart from the mon
 
 It waits until DCS and DCS Control are closed (the page says which one is still open). Running it again over an installed copy updates it in place; if anything goes wrong the installation is rolled back to the version you had. Its log is `%TEMP%\DcsControl-Setup.log`.
 
-**Portable, from the ZIP:** download `DcsControl-0.8.3-preview-win-x64.zip` and extract it to a folder of your choice. Then either:
+**Portable, from the ZIP:** download `DcsControl-0.8.4-preview-win-x64.zip` and extract it to a folder of your choice. Then either:
 
 - **Run it directly:** double-click `DcsControl.exe` in the extracted folder (.NET is included), or
 - **Install it:** double-click `Install DCS Control.cmd`. It does what the setup does, in a console window, with the Start menu entry but no desktop shortcut.
