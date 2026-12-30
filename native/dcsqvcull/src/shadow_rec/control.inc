@@ -60,8 +60,9 @@ bool Install() {
     return fail("DX11Renderer or the immediate context not matched");
   if (shadowtex::g_state.load() != 1 || !shadowtex::g_shaderVtblPtr) return fail("shadow texture skip not installed");
   if (!shadowinst::g_compiler.reflect) return fail("D3DReflect not loaded");
-  ID3D11Device* dev = shadowinst::g_device;
-  if (!dev) return false;
+  if (!shadowinst::g_device) return false;
+  ID3D11Device* dev = shadowinst::RecorderDevice();
+  if (!dev) return fail("DCS's device is a wrapper with no d3d11 device known under it");
   if (shadowinst::g_deviceSingleThreaded) return fail("the D3D11 device is single-threaded");
   const defrec::Caps caps = defrec::QueryCaps(dev);
   // Driver command lists: offset windows; else, with [Model] RecordersEmulatedLists=1, plain buffers by UpdateSubresource.

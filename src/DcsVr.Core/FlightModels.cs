@@ -163,11 +163,11 @@ public sealed record FrameCap(double? Fps, double? RefreshHz, int CappedReports,
 public sealed record DlssRepairFlight(IReadOnlyList<string> Worked, IReadOnlyList<string> Idle, long Repaired, long Skipped, long Injected,
     long Toned, long ToneMissed, long FaultCount, string? Faults, int Summaries, int Created = 0, int CreatedWithAutoExposure = 0);
 
-/// <param name="WrappedBy">The program that wrapped DCS's D3D11 device ("ReShade", else its DLL's name), so the recorders
-/// stayed off; null when none did.</param>
+/// <param name="WrappedBy">The program that wrapped DCS's D3D11 device ("ReShade", else its DLL's name), with a
+/// recorder that never ran; null otherwise.</param>
 public sealed record EngineFlight(int On, int Configured, IReadOnlyList<string> TurnedOff, IReadOnlyList<string> NotStarted, bool RecordersUnavailable,
     int OffSeconds, int Seconds, bool OffAtExit, int Toggles, int? WarmupSeconds, bool WarmupUnfinished, bool RecordersEmulated = false, string? WrappedBy = null)
 {
-    /// <summary>Why the recorders stayed off, for the engine row; null without a wrapper or with both of them on.</summary>
-    public string? WrapperNote => WrappedBy is null ? null : $"{WrappedBy} is loaded in DCS: multi-threaded shadows and G-buffer stay off";
+    /// <summary>Why the recorders stayed off, for the engine row; null without a wrapper or when both ran.</summary>
+    public string? WrapperNote => WrappedBy is null ? null : $"{WrappedBy} is loaded in DCS and keeps some multi-threaded parts off";
 }

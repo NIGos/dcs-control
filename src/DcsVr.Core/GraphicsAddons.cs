@@ -7,6 +7,8 @@ namespace DcsVr.Core;
 public sealed record GraphicsAddon(string Name, string? Version, IReadOnlyList<string> Files)
 {
     public bool IsReShade => Name == GraphicsAddons.ReShade;
+    /// <summary>What ReShade's add-ons beside it cost, for the check's text; null without one.</summary>
+    public string? AddonsNote => IsReShade && Files.Any(f => Path.GetExtension(f).StartsWith(".addon", StringComparison.OrdinalIgnoreCase)) ? GraphicsAddons.AddonsNote : null;
 }
 
 /// <summary>Finds ReShade or another dxgi.dll / d3d11.dll proxy in DCS's bin folder (GitHub #50: ReShade effects on part
@@ -60,16 +62,16 @@ public static class GraphicsAddons
         var proxy = addon.Files.Any(f => ProxyNames.Contains(f, StringComparer.OrdinalIgnoreCase));
         var found = $"{what} is in DCS's bin folder ({string.Join(", ", addon.Files.Take(4))}{(addon.Files.Count > 4 ? ", …" : "")}).";
         if (!proxy) return found + " Its DLL is not there, so it probably does not load into DCS now.";
-        return found + " It can run with DCS Control, but " + EffectsNote + (addon.IsReShade ? " " + ReShadeCost : "");
+        return found + " It can run with DCS Control, but " + EffectsNote + (addon.AddonsNote is { } note ? " " + note : "");
     }
 
     /// <summary>What may look different with an add-on that loads: shared with the merged dxgi.dll check.</summary>
     public const string EffectsNote = "DLSS 5, Foveated SR, Quad Views and Engine Optimizations change how DCS draws,"
         + " so its effects may cover only part of the image or look different. If they do, turn those off once to find which one it is.";
 
-    /// <summary>ReShade wraps DCS's D3D11 device, so the module's recorders leave it alone (d3d_proxy.h): said beside the
-    /// effects note (GitHub #119, a flight with 13 of 18 parts and no word why).</summary>
-    public const string ReShadeCost = "While ReShade is loaded, the multi-threaded shadows and G-buffer of Engine Optimizations stay off.";
+    /// <summary>An add-on may need every draw of DCS, so the module keeps its recorders off beside one (d3d_proxy.h LoadedAddons;
+    /// GitHub #119, a flight with 13 of 18 parts and no word why).</summary>
+    public const string AddonsNote = "With VREM, the multi-threaded G-buffer of Engine Optimizations stays off; with other ReShade add-ons, the multi-threaded shadows too.";
 
     private static (string? Name, string? Version) ReadProduct(string path)
     {

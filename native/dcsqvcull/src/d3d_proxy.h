@@ -16,8 +16,12 @@
 //    the real context (its state block around effects and overlay, an add-on that binds state mid-frame) never
 //    reach the shadow; a skip after an incomplete restore leaves the proxy's state bound for DCS's draws. It is not
 //    installed under a proxy ([D3D] ProxyGuard=1, the default; 0 hooks the wrapper's table as before).
-//  - Shadow instancing compares CEffect's device (the wrapper) with its shaders' device (the real one) and refuses
-//    it; the recorders and batching need that device and stay off. The tone-map toggle points take d3d11's own
+//  - Shadow instancing finds CEffect's device (the wrapper) and its shaders' device (the real one). Under ReShade without
+//    add-ons (BehindReShade) it takes the wrapper, as DCS does, for itself and batching; the recorders make their
+//    contexts and lists on the real device and execute them on its immediate context, so that no hook of ours in the
+//    wrapper's class table, which every context it wraps shares, runs on a worker. ReShade's effects run at Present and
+//    see the same picture. An add-on may count or replace each draw: with one loaded, and under any other proxy, the
+//    device is refused and those parts stay off, but for VREM (kVrem). The tone-map toggle points take d3d11's own
 //    entries only (fixation_depth.h InD3d11), PerceptionOnly's context check needs d3d11's IUnknown entries
 //    (perception_device.h): under a wrapper those stay off, as before R146.
 //  - Writes into a read-only wrapper table (protect / write / restore) are serialised (d3dstate.h).
@@ -164,8 +168,8 @@ inline void Report(const Verdict& v, const void* obj, const char* noun, const ch
   else if (!v.version.empty()) api = " (version " + v.version + ")";
   char line[1024];
   qvlog::Format(line, sizeof(line),
-                "d3d proxy: DCS's D3D11 %s %p is wrapped by %ls%s, found by %s; %s. Shadow instancing and the "
-                "recorders refuse its device, the tone-map toggle points take d3d11's own entries only",
+                "d3d proxy: DCS's D3D11 %s %p is wrapped by %ls%s, found by %s; %s. The tone-map toggle points take "
+                "d3d11's own entries only",
                 noun, obj, v.module.c_str(), api.c_str(), who, action);
   {
     std::lock_guard<std::mutex> lock(g_lineMutex);
@@ -182,6 +186,64 @@ inline bool RefuseSplitFilter(const void* ctx) {
          refuse ? "split filter left stock ([D3D] ProxyGuard=1)"
                 : "split filter hooks the wrapper's table ([D3D] ProxyGuard=0)");
   return refuse;
+}
+
+// Whether wrapper forwards to real: a value stored through the one is read back through the other.
+inline bool SameDevice(ID3D11Device* wrapper, ID3D11Device* real) {
+  // {6B1E0C52-93D7-4F0E-A2C4-3D5F7B8E9A10}
+  static const GUID kMark = {0x6b1e0c52, 0x93d7, 0x4f0e, {0xa2, 0xc4, 0x3d, 0x5f, 0x7b, 0x8e, 0x9a, 0x10}};
+  void* const mark = wrapper;
+  void* read = nullptr;
+  UINT size = sizeof(read);
+  if (FAILED(wrapper->SetPrivateData(kMark, sizeof(mark), &mark))) return false;
+  const bool same = SUCCEEDED(real->GetPrivateData(kMark, &size, &read)) && size == sizeof(read) && read == mark;
+  wrapper->SetPrivateData(kMark, 0, nullptr);
+  return same;
+}
+
+// A module named as ReShade's add-ons are (it loads *.addon and *.addon64 only). Its built-in ones only read.
+inline bool IsReShadeAddon(const std::wstring& path) {
+  const size_t dot = path.find_last_of(L"./\\");
+  if (dot == std::wstring::npos || path[dot] != L'.') return false;
+  return _wcsicmp(path.c_str() + dot, L".addon64") == 0 || _wcsicmp(path.c_str() + dot, L".addon") == 0;
+}
+inline std::vector<HMODULE> LoadedModules() {
+  std::vector<HMODULE> mods(1024);
+  DWORD need = 0;
+  for (int pass = 0; pass < 2; ++pass) {
+    const DWORD room = static_cast<DWORD>(mods.size() * sizeof(HMODULE));
+    if (!K32EnumProcessModules(GetCurrentProcess(), mods.data(), room, &need)) return {};
+    if (need <= room) break;
+    mods.resize(need / sizeof(HMODULE) + 64);
+  }
+  mods.resize(std::min<size_t>(mods.size(), need / sizeof(HMODULE)));
+  return mods;
+}
+// kVrem: only VREM (DCS VR mod, github.com/lefufu/DCS-world-reshade-VREM and VREM2, read 2026-12-30). It replaces DCS's
+// shaders when they are created and follows a list of them at each bind. None is a shadow shader, but the cockpit's
+// G-buffer vertex shader tells it that a flight, not the map, is drawn: the G-buffer recorder would hide it.
+enum Addons { kNoAddon = 0, kVrem = 1, kOtherAddon = 2 };
+inline Addons AddonOf(const std::wstring& path) {
+  if (!IsReShadeAddon(path)) return kNoAddon;
+  std::wstring name = path.substr(path.find_last_of(L"/\\") + 1);
+  std::transform(name.begin(), name.end(), name.begin(), [](wchar_t c) { return static_cast<wchar_t>(towupper(c)); });
+  return name.find(L"VREM") != std::wstring::npos ? kVrem : kOtherAddon;
+}
+inline Addons LoadedAddons() {
+  Addons all = kNoAddon;
+  for (HMODULE m : LoadedModules()) all = std::max(all, AddonOf(PathOf(m)));
+  return all;
+}
+
+// Shadow instancing: dev (CEffect's) is ReShade's wrapper of real (DCS's shaders' own), and no add-on but VREM is loaded:
+// null, or why the wrapper is not taken.
+inline const char* BehindReShadeWhy(ID3D11Device* dev, ID3D11Device* real) {
+  const Verdict v = Classify(dev);
+  if (v.kind != kProxy) return "it is no wrapper of the shaders' device";
+  if (!v.reshade) return "its wrapper is not ReShade";
+  if (!real || Classify(real).kind != kD3d11 || !SameDevice(dev, real)) return "the device under ReShade was not found";
+  if (LoadedAddons() == kOtherAddon) return "a ReShade add-on is loaded, and it may need every draw of DCS";
+  return nullptr;
 }
 
 // Shadow instancing found CEffect's device on another device than its shaders: names the wrapper, if it is one.
@@ -270,19 +332,9 @@ inline bool ModuleIsWrapper(HMODULE m, const std::wstring& sysDir, ModuleWrapper
 
 inline ModuleWrapper ScanModules() {
   ModuleWrapper w;
-  std::vector<HMODULE> mods(1024);
-  DWORD need = 0;
-  if (!K32EnumProcessModules(GetCurrentProcess(), mods.data(), static_cast<DWORD>(mods.size() * sizeof(HMODULE)), &need))
-    return w;
-  if (need > mods.size() * sizeof(HMODULE)) {
-    mods.resize(need / sizeof(HMODULE) + 64);
-    if (!K32EnumProcessModules(GetCurrentProcess(), mods.data(), static_cast<DWORD>(mods.size() * sizeof(HMODULE)), &need))
-      return w;
-  }
-  const size_t n = std::min<size_t>(mods.size(), need / sizeof(HMODULE));
   const std::wstring sysDir = SystemDirPath();
-  for (size_t i = 0; i < n; ++i)
-    if (ModuleIsWrapper(mods[i], sysDir, &w)) return w;
+  for (HMODULE m : LoadedModules())
+    if (ModuleIsWrapper(m, sysDir, &w)) return w;
   return w;
 }
 
