@@ -7,8 +7,15 @@ namespace DcsVr.Core;
 public sealed record GraphicsAddon(string Name, string? Version, IReadOnlyList<string> Files)
 {
     public bool IsReShade => Name == GraphicsAddons.ReShade;
-    /// <summary>What ReShade's add-ons beside it cost, for the check's text; null without one.</summary>
-    public string? AddonsNote => IsReShade && Files.Any(f => Path.GetExtension(f).StartsWith(".addon", StringComparison.OrdinalIgnoreCase)) ? GraphicsAddons.AddonsNote : null;
+    /// <summary>One of its DLLs is there, so DCS loads it (left-over settings alone do nothing).</summary>
+    public bool Loads => Files.Any(GraphicsAddons.IsProxy);
+    private IEnumerable<string> AddOnFiles => Files.Where(f => Path.GetExtension(f).StartsWith(".addon", StringComparison.OrdinalIgnoreCase));
+    /// <summary>An add-on of ReShade other than VREM.</summary>
+    public bool HasOtherAddOn => AddOnFiles.Any(f => !GraphicsAddons.IsVrem(f));
+    public bool HasVrem => AddOnFiles.Any(GraphicsAddons.IsVrem);
+    /// <summary>What stays off in DCS with ReShade loaded, for the checks; null for another program.</summary>
+    public string? PartsNote => !IsReShade || !Loads ? null : GraphicsAddons.ReShadeNote
+        + (HasOtherAddOn ? " " + GraphicsAddons.AddOnNote : HasVrem ? " " + GraphicsAddons.VremNote : "");
 }
 
 /// <summary>Finds ReShade or another dxgi.dll / d3d11.dll proxy in DCS's bin folder (GitHub #50: ReShade effects on part
@@ -59,19 +66,25 @@ public static class GraphicsAddons
     public static string Describe(GraphicsAddon addon)
     {
         var what = addon.Name + (addon.Version is { } v ? " " + v : "");
-        var proxy = addon.Files.Any(f => ProxyNames.Contains(f, StringComparer.OrdinalIgnoreCase));
         var found = $"{what} is in DCS's bin folder ({string.Join(", ", addon.Files.Take(4))}{(addon.Files.Count > 4 ? ", …" : "")}).";
-        if (!proxy) return found + " Its DLL is not there, so it probably does not load into DCS now.";
-        return found + " It can run with DCS Control, but " + EffectsNote + (addon.AddonsNote is { } note ? " " + note : "");
+        if (!addon.Loads) return found + " Its DLL is not there, so it probably does not load into DCS now.";
+        return found + " It can run with DCS Control, but " + EffectsNote + (addon.PartsNote is { } note ? " " + note : "");
     }
 
     /// <summary>What may look different with an add-on that loads: shared with the merged dxgi.dll check.</summary>
     public const string EffectsNote = "DLSS 5, Foveated SR, Quad Views and Engine Optimizations change how DCS draws,"
         + " so its effects may cover only part of the image or look different. If they do, turn those off once to find which one it is.";
 
-    /// <summary>An add-on may need every draw of DCS, so the module keeps its recorders off beside one (d3d_proxy.h LoadedAddons;
-    /// GitHub #119, a flight with 13 of 18 parts and no word why).</summary>
-    public const string AddonsNote = "With VREM, the multi-threaded G-buffer of Engine Optimizations stays off; with other ReShade add-ons, the multi-threaded shadows too.";
+    // What the engine module leaves off behind ReShade's wrapper (native d3d_proxy.h; GitHub #119).
+    public const string ReShadeNote = "With ReShade, Faster distant trees, Packed distant trees, Redundant state filter, Fix stars and the DLSS fixes for lights, vapor and canopy glass stay off.";
+    /// <summary>VREM recognizes a flight by the cockpit's G-buffer draws, and brings its own colors and sharpening.</summary>
+    public const string VremNote = "With VREM, Multi-threaded G-buffer stays off too, and VREM's colors and sharpening add to those of DCS Control: use one or the other.";
+    /// <summary>Any other add-on may need every draw of DCS.</summary>
+    public const string AddOnNote = "With its add-ons, Multi-threaded shadows and Multi-threaded G-buffer, the largest optimizations, stay off too.";
+
+    internal static bool IsProxy(string file) => ProxyNames.Contains(file, StringComparer.OrdinalIgnoreCase);
+    /// <summary>The module's rule (d3d_proxy.h AddonOf).</summary>
+    internal static bool IsVrem(string file) => file.Contains("VREM", StringComparison.OrdinalIgnoreCase);
 
     private static (string? Name, string? Version) ReadProduct(string path)
     {

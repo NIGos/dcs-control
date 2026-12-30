@@ -11,12 +11,17 @@ public static class AddOnOffers
     /// <summary>CPU Boost or Process Lasso, not both (<see cref="ProcessLasso.BesideCpuBoost"/>).</summary>
     public const string OneCpuManager = "oneCpuManager";
 
+    /// <summary>ReShade loads into DCS and keeps parts of Engine Optimizations off: alone, with VREM, or with another add-on.</summary>
+    public const string ReShade = "reShade", ReShadeVrem = "reShadeVrem", ReShadeAddOn = "reShadeAddOn";
+
+    /// <param name="graphics">What wraps DCS's graphics with this profile (<see cref="ControlService.LoadedGraphicsAddon"/>).</param>
     /// <param name="perceptionLayerPresent">As for <see cref="DeploymentPlanner.LoadsOwnLayers"/>.</param>
-    public static IReadOnlyList<string> For(VrProfile profile, InventorySnapshot inventory, bool perceptionLayerPresent = true) =>
+    public static IReadOnlyList<string> For(VrProfile profile, InventorySnapshot inventory, bool perceptionLayerPresent = true, GraphicsAddon? graphics = null) =>
         [.. new (bool On, string Id)[]
         {
             (OtherLayers.OffersToolkitOff(profile, inventory, perceptionLayerPresent), ToolkitOff),
             (ProcessLasso.BesideCpuBoost(profile, inventory), OneCpuManager),
             (VectorXr.OffersHeadRotation(profile, inventory), HeadRotation),
+            (profile.EngineRuns && graphics is { IsReShade: true, Loads: true }, graphics is { HasOtherAddOn: true } ? ReShadeAddOn : graphics is { HasVrem: true } ? ReShadeVrem : ReShade),
         }.Where(o => o.On).Select(o => o.Id)];
 }

@@ -192,6 +192,15 @@ public sealed partial class ControlService(string distributionRoot, string state
         });
     }
 
+    /// <summary>The one of <see cref="GraphicsAddon"/> that DCS loads with this profile: not a dxgi.dll that Launch DCS sets aside.</summary>
+    public GraphicsAddon? LoadedGraphicsAddon(VrProfile profile, InventorySnapshot inventory)
+    {
+        if (GraphicsAddon(inventory) is not { } addon) return null;
+        if (!profile.KeepOtherDxgi && ForeignDxgi(profile, inventory) is { } aside)
+            addon = addon with { Files = [.. addon.Files.Where(f => !string.Equals(f, Path.GetFileName(aside.Path), StringComparison.OrdinalIgnoreCase))] };
+        return addon.Loads ? addon : null;
+    }
+
     /// <summary>
     /// The pilot's own dxgi.dll to chain after the DLSS 5 loader as bin\dxgi2.dll: the one in bin now, or the one an
     /// earlier apply set aside (its backup). Null when there is none, when chaining is off, or when bin\dxgi2.dll

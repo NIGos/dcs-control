@@ -1370,7 +1370,7 @@ window.runWebSmoke = async function(userGuide) {
       check('Kept on, VectorXR never blocks the launch',ui.profile.keepVectorXrHeadRotation === true && !ui.checkItems().some(c => c.id.startsWith('vectorxr') && c.group === 'fix'));
       check('Optimizations only hides it',f.hide({...ui.profile,desktop:true}) && !f.hide(ui.profile));
       edit('keepVectorXrHeadRotation',false); await ui.run('refresh'); check('and it turns off again',!ui.profile.keepVectorXrHeadRotation);
-      { const offered = ui.state.addOnOffers, keys = ['toolkitOff','oneCpuManager','headRotation'].map(id => 'addOnOfferClosed:'+id), closed = keys.map(k => localStorage.getItem(k)), layersOff = ui.profile.layersOffForDcs, boosted = ui.profile.cpuBoost; keys.forEach(k => localStorage.removeItem(k));
+      { const offered = ui.state.addOnOffers, keys = ['toolkitOff','oneCpuManager','headRotation','reShadeVrem'].map(id => 'addOnOfferClosed:'+id), closed = keys.map(k => localStorage.getItem(k)), layersOff = ui.profile.layersOffForDcs, boosted = ui.profile.cpuBoost; keys.forEach(k => localStorage.removeItem(k));
         const shown = id => Boolean($('offer-'+id)), offer = (...ids) => { ui.state.addOnOffers = ids; ui.renderAddOnOffers(); }, press = (what,id) => $('offer-'+id).querySelector(`[data-offer-${what}]`).click();
         offer(); const none = $('addOnOffers').hidden; offer('toolkitOff','headRotation');
         check('Home offers what the backend found about the VR add-ons, and nothing else',none && shown('toolkitOff') && shown('headRotation'));
@@ -1378,6 +1378,8 @@ window.runWebSmoke = async function(userGuide) {
         press('apply','toolkitOff'); check('Turn off for DCS names OpenXR Toolkit in the profile and its offer goes',JSON.stringify(ui.profile.layersOffForDcs) === '["XR_APILAYER_MBUCCHIA_toolkit"]' && $('addOnOffers').hidden);
         ui.profile.cpuBoost = true; offer('oneCpuManager'); const lasso = shown('oneCpuManager'); press('apply','oneCpuManager');
         check('With Process Lasso running, Home says to let one manage DCS and can turn CPU Boost off',lasso && ui.profile.cpuBoost === false && !shown('oneCpuManager'));
+        { const engine = ui.profile.engineOptimizations; ui.profile.engineOptimizations = true; offer('reShadeVrem'); const told = shown('reShadeVrem') && !$('offer-reShadeVrem').querySelector('[data-offer-apply]');
+          ui.profile.engineOptimizations = false; offer('reShadeVrem'); check('With ReShade in DCS, Home says what stays off, while Engine Optimizations is on',told && !shown('reShadeVrem')); ui.profile.engineOptimizations = engine; }
         ui.profile.cpuBoost = boosted; ui.profile.layersOffForDcs = layersOff; edit('keepVectorXrHeadRotation',false); await ui.run('refresh');
         offer('toolkitOff','headRotation'); press('close','headRotation'); offer('toolkitOff','headRotation');
         check('Closed, an offer stays away, and only that one',!shown('headRotation') && shown('toolkitOff'));
