@@ -76,7 +76,7 @@ public static class GraphicsAddons
         + " so its effects may cover only part of the image or look different. If they do, turn those off once to find which one it is.";
 
     // What the engine module leaves off behind ReShade's wrapper (native d3d_proxy.h; GitHub #119).
-    public const string ReShadeNote = "With ReShade, Faster distant trees, Packed distant trees, Redundant state filter, Fix stars and the DLSS fixes for lights, vapor and canopy glass stay off.";
+    public const string ReShadeNote = "With ReShade, these stay off: the distant tree optimizations, Redundant state filter, Skip unused effects, Leave out empty terrain items, Fix stars, Fix sun glare, and the DLSS fixes for lights, vapor and canopy glass.";
     /// <summary>VREM recognizes a flight by the cockpit's G-buffer draws, and brings its own colors and sharpening.</summary>
     public const string VremNote = "With VREM, Multi-threaded G-buffer stays off too, and VREM's colors and sharpening add to those of DCS Control: use one or the other.";
     /// <summary>Any other add-on may need every draw of DCS.</summary>

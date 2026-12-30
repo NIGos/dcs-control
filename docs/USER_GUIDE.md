@@ -34,7 +34,7 @@
 
 - **DLSS 5 in flight.** Turn it on and off with its key or in the app, even when DCS started with it off. It also keeps DLAA if you chose it in DCS. See [DLSS 5](#dlss-5).
 - **Turn off Color Grading.** Your DCS preset is off while you fly from DCS Control and comes back afterwards. See [Color](#color).
-- **ReShade.** The largest optimizations now run with it, and Home says which parts stay off. See [ReShade](#reshade-or-another-dxgidll-mod-with-dlss-5).
+- **ReShade.** The largest optimizations now run with it, and Checks lists the parts that stay off. See [ReShade](#reshade-or-another-dxgidll-mod-with-dlss-5).
 - **DCS frame rate.** Last flight shows the frames DCS itself drew, on any headset and on a monitor. See [Last flight](#last-flight).
 - **Tips for your headset.** Home suggests turning Quad Views on or off when that suits it better. See [Quad Views](#quad-views).
 - **More natural picture.** Light glare has a more natural size, and Far depth reaches its full strength with DLAA. See [Night vision and glare](#night-vision-and-glare) and [Far depth](#far-depth).
@@ -853,9 +853,9 @@ DLSS 5 and Foveated Super Resolution need the file name `dxgi.dll` in DCS's `bin
 
 Checks also names ReShade (or another `dxgi.dll` / `d3d11.dll` add-on) in `bin` whatever the profile. It can run with DCS Control, but DLSS 5, Foveated Super Resolution, Quad Views and Engine Optimizations change how DCS draws, so its effects may cover only part of the image or look different. If they do, turn those off once to find which one it is.
 
-Engine Optimizations works with ReShade, but not every part. Home and Checks say what stays off:
+Engine Optimizations works with ReShade, but not every part. Checks says what stays off:
 
-- **ReShade alone:** Faster distant trees, Packed distant trees, Redundant state filter, Fix stars, and the DLSS fixes for lights, vapor and canopy glass. The largest optimizations run.
+- **ReShade alone:** Faster distant trees, Packed distant trees, Cull hidden distant trees, Redundant state filter, Skip unused effects, Leave out empty terrain items, Fix stars, Fix sun glare, and the DLSS fixes for lights, vapor and canopy glass. The largest optimizations run.
 - **With VREM:** also Multi-threaded G-buffer. VREM has its own colors and sharpening, which add to those of DCS Control: use one or the other.
 - **With other ReShade add-ons** (`.addon64` files): also Multi-threaded shadows and Multi-threaded G-buffer, the two largest.
 

@@ -6,7 +6,7 @@ Turn DLSS 5 on and off in flight, fly with ReShade and the largest optimizations
 
 - **DLSS 5** can be turned on and off in flight, even when you started DCS with it off.
 - **Turn off Color Grading**, under Color: your DCS preset is off while you fly from DCS Control and comes back afterwards (GitHub #117).
-- The largest **Engine Optimizations** now run with ReShade, and Home tells you which parts stay off (GitHub #119).
+- The largest **Engine Optimizations** now run with ReShade, and Checks lists the parts that stay off (GitHub #119).
 - **Last flight** shows the frame rate of DCS itself, on any headset and on a monitor (GitHub #121).
 - Home suggests turning Quad Views on or off when that suits your headset better.
 

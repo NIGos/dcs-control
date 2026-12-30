@@ -122,6 +122,22 @@ verdict. State: 2026-12-28, `integ/refactor-1225` (b5230e3a), DCS 2.9.34.31370.
 Entries whose "Blocks release" is yes: the next release is not built until each is closed (Q1 is closed and stays
 as the record). The freeze commit of [DEVELOPING.md](DEVELOPING.md#releases) is named here when the branch is frozen.
 
+<a id="flights-084"></a>**0.8.4, trial package e267c19a, flown 2026-12-30** (DCS 2.9.34.31370, driver 621.47, Pimax at 90 Hz; eleven starts,
+no crash, no driver stall of 100 ms). Rounds `20261230-1230` to `-1400`, readers `readout_close082.py`, `readout_ah082.py` and
+`readout_new084.py`:
+
+- Closing flight against 0.8.3: late frames 0.01 %, 2X, 3X, Auto, panels, a mission restart and the picture PASS. The
+  DLSS 5 row said FAIL because its picture region lies outside the focus area; the night flight, read inside it (rule
+  changed after seeing data), shows the key working from a start with DLSS 5 off: 0.0005 of change against 0.0003 of drift.
+- AH-64D at the GPU's limit at 2X: 42.4 real frames a second, none refused, late 0.00 %, Far depth on every focus picture.
+- DLSS 5 loaded and off against not loaded (F-4E ramp, FG off, A B B A): 20.45, 19.88, 20.88, 20.90 ms. Mean +0.3 ms, with
+  1.0 ms between the two starts without it: no cost seen, none excluded below that. Video memory the same.
+- Night vision goggles: inside them Fix and Enhanced are within 1.3 % of DCS's light. Glare: seen around the sun; in the
+  night scene, with no strong lamp in view, close to nothing.
+- ReShade 6.9.1 as `dxgi.dll`, two starts: no fault, both recorders fully execute 95 to 99 % of their passes as without it.
+  Off under it: the parts in [LEVERS.md](LEVERS.md), Proxy guard; three of them were missing from the app's texts. A first
+  start with ReShade as `d3d11.dll` is void: DCS did not load it. VREM not flown.
+
 **0.7.6 published 2026-12-12** (`main` / tag 4c7af9b9, built from cand-r12d bc3aec60; its flights: Q3 SMOKE PASS, Q2 SOAK
 PASS, Q5 verify PASS and stock vs all REPORT −8.77 ms, Q40 PASS, Q41 identification PASS, Q6 0223 engage GO; Q1 below stays
 as the record).

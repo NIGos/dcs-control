@@ -306,7 +306,7 @@ const ADDON_OFFERS = {
     path:'cpuBoost', isDone:p => !p.cpuBoost, apply:() => { profile.cpuBoost = false; boostChanged(); }},
   headRotation:{title:'VectorXR found', text:'To use its head rotation in DCS, turn it on here.', action:'Turn on', done:'VectorXR head rotation is on from the next launch.', open:['addons','group-rotation'],
     path:'keepVectorXrHeadRotation', isDone:p => p.desktop || Boolean(p.keepVectorXrHeadRotation), apply:() => { profile.keepVectorXrHeadRotation = true; }},
-  reShade:{title:'ReShade found', text:'With it, the faster distant trees, the state filter and Fix stars stay off. The largest optimizations still run.', open:['engine'], isDone:p => !p.engineOptimizations},
+  reShade:{title:'ReShade found', text:'The largest optimizations run with it. Some smaller ones, Fix stars and Fix sun glare stay off: Checks lists them.', open:['engine'], isDone:p => !p.engineOptimizations},
   reShadeVrem:{title:'ReShade with VREM found', text:'Multi-threaded G-buffer, one of the largest optimizations, stays off with VREM. Its colors and sharpening add to those of DCS Control: use one or the other.', open:['engine'], isDone:p => !p.engineOptimizations},
   reShadeAddOn:{title:'ReShade add-on found', text:'With it, the largest optimizations stay off: multi-threaded shadows and G-buffer. For their gain, remove the add-on from DCS.', open:['engine'], isDone:p => !p.engineOptimizations},
   foveatedFg:{title:'Graphics card at its limit', text:'It was in your last flight. Foveated frame generation takes less of its time.', action:'Turn on', done:'Foveated frame generation is on from the next launch.', open:['framegen','setting-frameGenFoveated'],
