@@ -501,6 +501,58 @@ if(WIN32 AND XRFG_BUILD_LAYER)
             VERBATIM)
         list(APPEND XRFG_FG_EXTRAS_HEADERS ${XRFG_COVER_GROUP_HEADERS})
     endforeach()
+    # HUD fix: every NVIDIA composition once more with djules75's still mask
+    # compiled in (XRFG_HUD_FIX=1), bound only for a pair with [ofxr] hud_fix:
+    # suffix _hud with the _cover twins' options, _hud_extras with all of them.
+    # The compositions above are the same bytes as without it.
+    foreach(XRFG_HUD_SUFFIX _hud _hud_extras)
+        foreach(XRFG_HUD_GROUP "" _masked _masked_depth _masked_motion _masked_depth_motion)
+            set(XRFG_HUD_DEFINES /D XRFG_HUD_FIX=1 /D XRFG_FG_EXTRAS=1)
+            if(XRFG_HUD_SUFFIX STREQUAL "_hud")
+                list(APPEND XRFG_HUD_DEFINES /D XRFG_FG_COVER_ONLY=1)
+            endif()
+            if(XRFG_HUD_GROUP MATCHES "_depth")
+                list(APPEND XRFG_HUD_DEFINES /D XRFG_COCKPIT_MASK=1 /D XRFG_COCKPIT_DEPTH=1)
+            elseif(XRFG_HUD_GROUP MATCHES "_masked")
+                list(APPEND XRFG_HUD_DEFINES /D XRFG_COCKPIT_MASK=1 /D XRFG_COCKPIT_DEPTH=0)
+            endif()
+            if(XRFG_HUD_GROUP MATCHES "_motion")
+                list(APPEND XRFG_HUD_DEFINES /D XRFG_DCS_MOTION=1)
+            endif()
+            foreach(XRFG_INDEX RANGE 0 ${XRFG_NVIDIA_COMPOSITION_VARIANT_LAST} 2)
+                math(EXPR XRFG_NAME_INDEX "${XRFG_INDEX} + 1")
+                list(GET XRFG_NVIDIA_COMPOSITION_VARIANTS ${XRFG_INDEX} XRFG_ENTRY)
+                list(GET XRFG_NVIDIA_COMPOSITION_VARIANTS ${XRFG_NAME_INDEX} XRFG_NAME)
+                set(XRFG_HEADER "${XRFG_GENERATED_SHADER_DIR}/${XRFG_NAME}${XRFG_HUD_GROUP}${XRFG_HUD_SUFFIX}.hpp")
+                add_custom_command(
+                    OUTPUT "${XRFG_HEADER}"
+                    COMMAND "${CMAKE_COMMAND}" -E make_directory "${XRFG_GENERATED_SHADER_DIR}"
+                    COMMAND "${XRFG_FXC_EXECUTABLE}" /nologo /T ps_5_1 /E ${XRFG_ENTRY}
+                        ${XRFG_HUD_DEFINES}
+                        /O3 /WX /Ges /Qstrip_debug /Qstrip_reflect
+                        /Fh "${XRFG_HEADER}" /Vn g_xrfg_${XRFG_NAME}${XRFG_HUD_GROUP}${XRFG_HUD_SUFFIX}
+                        "${CMAKE_CURRENT_SOURCE_DIR}/src/d3d12/frame_synthesis.hlsl"
+                    DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/d3d12/frame_synthesis.hlsl"
+                    VERBATIM)
+                list(APPEND XRFG_FG_EXTRAS_HEADERS "${XRFG_HEADER}")
+            endforeach()
+        endforeach()
+    endforeach()
+    foreach(XRFG_STILL_PASS Build Dilate Coarse Reduce)
+        string(TOLOWER "${XRFG_STILL_PASS}" XRFG_STILL_NAME)
+        set(XRFG_HEADER "${XRFG_GENERATED_SHADER_DIR}/still_mask_${XRFG_STILL_NAME}_shader.hpp")
+        add_custom_command(
+            OUTPUT "${XRFG_HEADER}"
+            COMMAND "${CMAKE_COMMAND}" -E make_directory "${XRFG_GENERATED_SHADER_DIR}"
+            COMMAND "${XRFG_FXC_EXECUTABLE}" /nologo /T cs_5_1 /E ${XRFG_STILL_PASS}StillMask
+                /D XRFG_STILL_MASK=1 /D XRFG_COCKPIT_MASK=1 /D XRFG_COCKPIT_DEPTH=0 /D XRFG_DCS_MOTION=1
+                /O3 /WX /Ges /Qstrip_debug /Qstrip_reflect
+                /Fh "${XRFG_HEADER}" /Vn g_xrfg_still_mask_${XRFG_STILL_NAME}_shader
+                "${CMAKE_CURRENT_SOURCE_DIR}/src/d3d12/frame_synthesis.hlsl"
+            DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/d3d12/frame_synthesis.hlsl"
+            VERBATIM)
+        list(APPEND XRFG_FG_EXTRAS_HEADERS "${XRFG_HEADER}")
+    endforeach()
     # DCS Control (0049): the HUD symbology's passes (hud_symbology.hlsl),
     # run only with [ofxr] hud_symbology for a pair whose frames carry it.
     set(XRFG_HUD_SYMBOLOGY_HEADERS
@@ -2998,6 +3050,11 @@ if(WIN32 AND XRFG_BUILD_LAYER)
         add_test(NAME xrfg_d3d12_fg_extras_async COMMAND xrfg_d3d12_history_tests)
         set_tests_properties(xrfg_d3d12_fg_extras_async PROPERTIES
             ENVIRONMENT "XRFG_TEST_FG_EXTRAS_ASYNC=1" LABELS alone TIMEOUT 300 SKIP_RETURN_CODE 77)
+        # HUD fix: [ofxr] hud_fix against the true middle frame, and off the
+        # same bytes as never on. NVIDIA hardware, skipped without one.
+        add_test(NAME xrfg_d3d12_hud_fix COMMAND xrfg_d3d12_history_tests)
+        set_tests_properties(xrfg_d3d12_hud_fix PROPERTIES
+            ENVIRONMENT "XRFG_TEST_HUD_FIX=1" TIMEOUT 280 SKIP_RETURN_CODE 77)
         # DCS Control (0057): the benches (GPU times printed, nothing
         # required), labelled bench: `ctest -L bench` runs them, a build
         # leaves them out (-LE bench). Skipped without NVIDIA hardware.

@@ -472,6 +472,23 @@ int main(int argc, char** argv) {
                     replace(live_ini_written);
                     require(fg_reads(0), "live ini: back as it was (0228)");
                 }
+                // HUD fix: hud_fix, taken in while the game runs, on and back off.
+                {
+                    const auto hud_fix = reinterpret_cast<int (*)()>(GetProcAddress(module, "OFXR_HudFixV1"));
+                    const auto* marker = reinterpret_cast<const char*>(GetProcAddress(module, "OFXR_HudFixContract"));
+                    require(hud_fix != nullptr && marker != nullptr &&
+                            std::string(marker) == "DCSC-OFXR-HUD-FIX/1", "live ini: the HUD fix exports");
+                    const auto hud_reads = [&](int expected) {
+                        const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+                        while (hud_fix() != expected && std::chrono::steady_clock::now() < until) Sleep(20);
+                        return hud_fix() == expected;
+                    };
+                    require(hud_reads(0), "live ini: no hud_fix: off");
+                    replace(with_free("hud_fix=1\n"));
+                    require(hud_reads(1), "live ini: HUD fix on");
+                    replace(live_ini_written);
+                    require(hud_reads(0), "live ini: HUD fix back off");
+                }
                 // DCS Control (0262): presenter_priority, 0 without the key
                 // and for a value it does not know.
                 {
@@ -736,12 +753,15 @@ int main(int argc, char** argv) {
         const std::string flow = " op=live_settings result=1 dur_us=0 a=" +
             std::to_string(2ULL | (75ULL << 8) | (1ULL << 16) | (1ULL << 24) | (256ULL << 32)) +
             " b=" + std::to_string(1ULL | (50ULL << 8) | (256ULL << 32)) + " c=" + std::to_string(15ULL | (2ULL << 32)) + "\r\n";
-        if (count(flow) != 1 || count(" op=live_settings result=1 ") != 3 || // 0283: and the quality key off and on
+        if (count(flow) != 1 || count(" op=live_settings result=1 ") != 5 || // 0283: and the quality key off and on; HUD fix on and off
             count(" op=live_settings result=2 dur_us=0 a=0 b=0 c=2\r\n") != 1 ||
             count(" op=live_settings result=2 ") != 1 ||
             // 0095: diag_vram 0 -> 1 is its own record, not a start-only key.
             count(" op=live_settings result=3 dur_us=0 a=1 b=0 c=0\r\n") != 1 ||
             count(" op=live_settings result=3 ") != 1 ||
+            // HUD fix: the session's start, off and with a flow it cannot run on; never drawn with.
+            count(" op=live_settings result=1280 dur_us=0 a=0 b=0 c=0\r\n") != 1 ||
+            count(" op=live_settings result=1280 ") != 1 || count(" op=live_settings result=1281 ") != 0 ||
             count(" op=embedded_configuration result=0 dur_us=0 a=2 ") != 1 ||
             // DCS Control (0123): the unused swapchain waited for a projection
             // layer and was never armed (no ready record, no history); the

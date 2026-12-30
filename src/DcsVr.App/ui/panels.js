@@ -21,6 +21,8 @@ const usesLowMemoryFg = p => Boolean(p.frameGenLowMemory && p.frameGen !== 'Off'
 const usesDepthBoost = p => Boolean(p.depthBoost && eyeTrackedVr(p));
 /** Sharp HUD runs (VrProfile.UsesHudSymbology): a VR flight with frame generation (no Depth boost needed since 0.7). */
 const usesHudSymbology = p => Boolean(p.frameGenHudSymbology && p.frameGen !== 'Off' && !p.desktop);
+/** HUD fix can work (VrProfile.HudFixCan), with or without Sharp HUD and Foveated frame generation. */
+const hudFixCan = p => Boolean(!p.desktop && p.frameGen === 'Nvidia');
 /** The strength of the selected Depth boost mode (VrProfile.DepthBoostActiveMax). */
 const depthMax = p => p.depthBoostMode === 'Enhanced' ? p.depthBoostMax : p.depthBoostRealisticMax;
 /** The strength the layer reaches with an eye distance of mm (1 when it is unknown): with the dual camera the world's

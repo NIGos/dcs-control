@@ -1,6 +1,7 @@
 #include "xrfg/d3d12_frame_synthesizer.hpp"
 #include "xrfg/bridge_flight_logger.hpp"
 #include "xrfg/copy_gpu_timer.hpp" // DCS Control (0156)
+#include "xrfg/hud_fix_report.hpp" // HUD fix
 #include "xrfg/hud_symbology.hpp" // DCS Control (0049)
 #include "xrfg/adapter_vendor.hpp"
 #include "xrfg/head_mesh_pass.hpp" // DCS Control (0282)
@@ -139,6 +140,91 @@
 #include "nvidia_triple_bidirectional_synthesize_midpoint_pixel_shader_masked_depth_motion_cover.hpp"
 #include "nvidia_triple_fast_synthesize_midpoint_pixel_shader_masked_depth_motion_cover.hpp"
 #include "nvidia_triple_fast_bidirectional_synthesize_midpoint_pixel_shader_masked_depth_motion_cover.hpp"
+// HUD fix: the compositions' _hud twins, and the still mask's passes.
+#include "nvidia_synthesize_midpoint_pixel_shader_hud.hpp"
+#include "nvidia_bidirectional_synthesize_midpoint_pixel_shader_hud.hpp"
+#include "nvidia_fast_synthesize_midpoint_pixel_shader_hud.hpp"
+#include "nvidia_fast_bidirectional_synthesize_midpoint_pixel_shader_hud.hpp"
+#include "nvidia_triple_synthesize_midpoint_pixel_shader_hud.hpp"
+#include "nvidia_triple_bidirectional_synthesize_midpoint_pixel_shader_hud.hpp"
+#include "nvidia_triple_fast_synthesize_midpoint_pixel_shader_hud.hpp"
+#include "nvidia_triple_fast_bidirectional_synthesize_midpoint_pixel_shader_hud.hpp"
+#include "nvidia_synthesize_midpoint_pixel_shader_masked_hud.hpp"
+#include "nvidia_bidirectional_synthesize_midpoint_pixel_shader_masked_hud.hpp"
+#include "nvidia_fast_synthesize_midpoint_pixel_shader_masked_hud.hpp"
+#include "nvidia_fast_bidirectional_synthesize_midpoint_pixel_shader_masked_hud.hpp"
+#include "nvidia_triple_synthesize_midpoint_pixel_shader_masked_hud.hpp"
+#include "nvidia_triple_bidirectional_synthesize_midpoint_pixel_shader_masked_hud.hpp"
+#include "nvidia_triple_fast_synthesize_midpoint_pixel_shader_masked_hud.hpp"
+#include "nvidia_triple_fast_bidirectional_synthesize_midpoint_pixel_shader_masked_hud.hpp"
+#include "nvidia_synthesize_midpoint_pixel_shader_masked_depth_hud.hpp"
+#include "nvidia_bidirectional_synthesize_midpoint_pixel_shader_masked_depth_hud.hpp"
+#include "nvidia_fast_synthesize_midpoint_pixel_shader_masked_depth_hud.hpp"
+#include "nvidia_fast_bidirectional_synthesize_midpoint_pixel_shader_masked_depth_hud.hpp"
+#include "nvidia_triple_synthesize_midpoint_pixel_shader_masked_depth_hud.hpp"
+#include "nvidia_triple_bidirectional_synthesize_midpoint_pixel_shader_masked_depth_hud.hpp"
+#include "nvidia_triple_fast_synthesize_midpoint_pixel_shader_masked_depth_hud.hpp"
+#include "nvidia_triple_fast_bidirectional_synthesize_midpoint_pixel_shader_masked_depth_hud.hpp"
+#include "nvidia_synthesize_midpoint_pixel_shader_masked_motion_hud.hpp"
+#include "nvidia_bidirectional_synthesize_midpoint_pixel_shader_masked_motion_hud.hpp"
+#include "nvidia_fast_synthesize_midpoint_pixel_shader_masked_motion_hud.hpp"
+#include "nvidia_fast_bidirectional_synthesize_midpoint_pixel_shader_masked_motion_hud.hpp"
+#include "nvidia_triple_synthesize_midpoint_pixel_shader_masked_motion_hud.hpp"
+#include "nvidia_triple_bidirectional_synthesize_midpoint_pixel_shader_masked_motion_hud.hpp"
+#include "nvidia_triple_fast_synthesize_midpoint_pixel_shader_masked_motion_hud.hpp"
+#include "nvidia_triple_fast_bidirectional_synthesize_midpoint_pixel_shader_masked_motion_hud.hpp"
+#include "nvidia_synthesize_midpoint_pixel_shader_masked_depth_motion_hud.hpp"
+#include "nvidia_bidirectional_synthesize_midpoint_pixel_shader_masked_depth_motion_hud.hpp"
+#include "nvidia_fast_synthesize_midpoint_pixel_shader_masked_depth_motion_hud.hpp"
+#include "nvidia_fast_bidirectional_synthesize_midpoint_pixel_shader_masked_depth_motion_hud.hpp"
+#include "nvidia_triple_synthesize_midpoint_pixel_shader_masked_depth_motion_hud.hpp"
+#include "nvidia_triple_bidirectional_synthesize_midpoint_pixel_shader_masked_depth_motion_hud.hpp"
+#include "nvidia_triple_fast_synthesize_midpoint_pixel_shader_masked_depth_motion_hud.hpp"
+#include "nvidia_triple_fast_bidirectional_synthesize_midpoint_pixel_shader_masked_depth_motion_hud.hpp"
+#include "nvidia_synthesize_midpoint_pixel_shader_hud_extras.hpp"
+#include "nvidia_bidirectional_synthesize_midpoint_pixel_shader_hud_extras.hpp"
+#include "nvidia_fast_synthesize_midpoint_pixel_shader_hud_extras.hpp"
+#include "nvidia_fast_bidirectional_synthesize_midpoint_pixel_shader_hud_extras.hpp"
+#include "nvidia_triple_synthesize_midpoint_pixel_shader_hud_extras.hpp"
+#include "nvidia_triple_bidirectional_synthesize_midpoint_pixel_shader_hud_extras.hpp"
+#include "nvidia_triple_fast_synthesize_midpoint_pixel_shader_hud_extras.hpp"
+#include "nvidia_triple_fast_bidirectional_synthesize_midpoint_pixel_shader_hud_extras.hpp"
+#include "nvidia_synthesize_midpoint_pixel_shader_masked_hud_extras.hpp"
+#include "nvidia_bidirectional_synthesize_midpoint_pixel_shader_masked_hud_extras.hpp"
+#include "nvidia_fast_synthesize_midpoint_pixel_shader_masked_hud_extras.hpp"
+#include "nvidia_fast_bidirectional_synthesize_midpoint_pixel_shader_masked_hud_extras.hpp"
+#include "nvidia_triple_synthesize_midpoint_pixel_shader_masked_hud_extras.hpp"
+#include "nvidia_triple_bidirectional_synthesize_midpoint_pixel_shader_masked_hud_extras.hpp"
+#include "nvidia_triple_fast_synthesize_midpoint_pixel_shader_masked_hud_extras.hpp"
+#include "nvidia_triple_fast_bidirectional_synthesize_midpoint_pixel_shader_masked_hud_extras.hpp"
+#include "nvidia_synthesize_midpoint_pixel_shader_masked_depth_hud_extras.hpp"
+#include "nvidia_bidirectional_synthesize_midpoint_pixel_shader_masked_depth_hud_extras.hpp"
+#include "nvidia_fast_synthesize_midpoint_pixel_shader_masked_depth_hud_extras.hpp"
+#include "nvidia_fast_bidirectional_synthesize_midpoint_pixel_shader_masked_depth_hud_extras.hpp"
+#include "nvidia_triple_synthesize_midpoint_pixel_shader_masked_depth_hud_extras.hpp"
+#include "nvidia_triple_bidirectional_synthesize_midpoint_pixel_shader_masked_depth_hud_extras.hpp"
+#include "nvidia_triple_fast_synthesize_midpoint_pixel_shader_masked_depth_hud_extras.hpp"
+#include "nvidia_triple_fast_bidirectional_synthesize_midpoint_pixel_shader_masked_depth_hud_extras.hpp"
+#include "nvidia_synthesize_midpoint_pixel_shader_masked_motion_hud_extras.hpp"
+#include "nvidia_bidirectional_synthesize_midpoint_pixel_shader_masked_motion_hud_extras.hpp"
+#include "nvidia_fast_synthesize_midpoint_pixel_shader_masked_motion_hud_extras.hpp"
+#include "nvidia_fast_bidirectional_synthesize_midpoint_pixel_shader_masked_motion_hud_extras.hpp"
+#include "nvidia_triple_synthesize_midpoint_pixel_shader_masked_motion_hud_extras.hpp"
+#include "nvidia_triple_bidirectional_synthesize_midpoint_pixel_shader_masked_motion_hud_extras.hpp"
+#include "nvidia_triple_fast_synthesize_midpoint_pixel_shader_masked_motion_hud_extras.hpp"
+#include "nvidia_triple_fast_bidirectional_synthesize_midpoint_pixel_shader_masked_motion_hud_extras.hpp"
+#include "nvidia_synthesize_midpoint_pixel_shader_masked_depth_motion_hud_extras.hpp"
+#include "nvidia_bidirectional_synthesize_midpoint_pixel_shader_masked_depth_motion_hud_extras.hpp"
+#include "nvidia_fast_synthesize_midpoint_pixel_shader_masked_depth_motion_hud_extras.hpp"
+#include "nvidia_fast_bidirectional_synthesize_midpoint_pixel_shader_masked_depth_motion_hud_extras.hpp"
+#include "nvidia_triple_synthesize_midpoint_pixel_shader_masked_depth_motion_hud_extras.hpp"
+#include "nvidia_triple_bidirectional_synthesize_midpoint_pixel_shader_masked_depth_motion_hud_extras.hpp"
+#include "nvidia_triple_fast_synthesize_midpoint_pixel_shader_masked_depth_motion_hud_extras.hpp"
+#include "nvidia_triple_fast_bidirectional_synthesize_midpoint_pixel_shader_masked_depth_motion_hud_extras.hpp"
+#include "still_mask_build_shader.hpp"
+#include "still_mask_dilate_shader.hpp"
+#include "still_mask_coarse_shader.hpp"
+#include "still_mask_reduce_shader.hpp"
 #include "nvidia_bidirectional_synthesize_midpoint_pixel_shader_masked_motion.hpp"
 #include "nvidia_fast_synthesize_midpoint_pixel_shader_masked_motion.hpp"
 #include "nvidia_fast_bidirectional_synthesize_midpoint_pixel_shader_masked_motion.hpp"
@@ -225,7 +311,10 @@ constexpr UINT kMaxReprojectionViews = 2;
 // vectors resampled into the target view and their scatter (bound once at
 // creation with [ofxr] dcs_motion; read only by the compositions that have
 // them compiled in).
-constexpr UINT kSrvDescriptorCount = 13;
+// HUD fix: the fourteenth, t13, the still mask (null until `[ofxr] hud_fix`
+// is on; read only by the compositions' _hud twins).
+constexpr UINT kSrvDescriptorCount = 14;
+constexpr UINT kStillMaskSrvDescriptor = 13;
 constexpr UINT kDcsMotionSrvDescriptor = 11;
 constexpr UINT kDcsMotionScatterSrvDescriptor = 12;
 constexpr UINT kMaskSrvDescriptor = 7;
@@ -252,6 +341,23 @@ constexpr UINT kDescriptorCount =
 // reserved one: the MVs' resample and scatter (t0 the MV copy, t1 the class
 // copy, t2 the resampled motion; u0 the resampled motion, u1 the scatter).
 constexpr UINT kDcsMotionBlock = kMaxReprojectionViews + 2U;
+// HUD fix: per view the still mask's slices (frame_synthesis.hlsl,
+// kStillMaskSlices), its format, and its passes' constants (GameMotionPadding).
+constexpr UINT kStillMaskSlicesPerView = 6;
+constexpr UINT kStillMaskMips = 5;
+constexpr std::array<UINT, kUavDescriptorCount> kStillMaskUavMips{0U, 3U, 4U}; // u0-u2 of the passes
+constexpr DXGI_FORMAT kStillMaskFormat = DXGI_FORMAT_R8_UINT;
+constexpr UINT kStillMaskParityBit = 1U;
+// From the last pass to the last composition: drawn with, and copied from.
+constexpr D3D12_RESOURCE_STATES kStillMaskReadState =
+    D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_COPY_SOURCE;
+constexpr UINT kStillMaskAgedBit = 2U;
+constexpr UINT kStillMaskCoarse = 1U << (kStillMaskMips - 1U); // mask texels a coarse tile is wide
+// Its global bits and count of tiles (ReduceStillMask), three texels a view,
+// in the readback buffer: a region per work slot and view.
+constexpr UINT kStillMaskGlobalSlice = 3;
+constexpr UINT kStillMaskGlobalTexels = 3;
+constexpr UINT kStillMaskReadbackBytes = D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT;
 // DCS Control (0123): each NVIDIA composition and its _extras twin (the same
 // entry point with the quality options compiled in).
 struct ExtrasShader {
@@ -262,9 +368,15 @@ struct ExtrasShader {
     // dcs_motion_cover code: a cover-only pair composes with the plain one there).
     const void* cover;
     SIZE_T cover_size;
+    // HUD fix: the _hud twins: the light one ([0], with the _cover twins' options compiled in and no others) and the one
+    // with every quality option ([1]).
+    std::array<D3D12_SHADER_BYTECODE, 2> hud;
 };
-#define XRFG_EXTRAS_TWIN(name) ExtrasShader{name, name##_extras, sizeof(name##_extras), nullptr, 0}
-#define XRFG_COVER_TWIN(name) ExtrasShader{name, name##_extras, sizeof(name##_extras), name##_cover, sizeof(name##_cover)}
+#define XRFG_HUD_TWINS(name) \
+    {{{name##_hud, sizeof(name##_hud)}, {name##_hud_extras, sizeof(name##_hud_extras)}}}
+#define XRFG_EXTRAS_TWIN(name) ExtrasShader{name, name##_extras, sizeof(name##_extras), nullptr, 0, XRFG_HUD_TWINS(name)}
+#define XRFG_COVER_TWIN(name) \
+    ExtrasShader{name, name##_extras, sizeof(name##_extras), name##_cover, sizeof(name##_cover), XRFG_HUD_TWINS(name)}
 const std::array kExtrasShaders{
     XRFG_EXTRAS_TWIN(g_xrfg_nvidia_synthesize_midpoint_pixel_shader),
     XRFG_EXTRAS_TWIN(g_xrfg_nvidia_bidirectional_synthesize_midpoint_pixel_shader),
@@ -309,6 +421,7 @@ const std::array kExtrasShaders{
 };
 #undef XRFG_EXTRAS_TWIN
 #undef XRFG_COVER_TWIN
+#undef XRFG_HUD_TWINS
 [[nodiscard]] const ExtrasShader* find_extras_shader(const void* plain) noexcept {
     for (const ExtrasShader& shader : kExtrasShaders) {
         if (shader.plain == plain) return &shader;
@@ -774,7 +887,7 @@ constexpr UINT kSharpCompositionBit = 1U << 23U;
 constexpr UINT kPackFillUncoveredBit = 1U;
 constexpr UINT kPackEncodeSrgbBit = 2U; // DCS Control (0261)
 // The ini keys and the option bits are one list (implicit_layer::kFgQualityKeys).
-static_assert(implicit_layer::kFgQualityKeys.size() == 9U &&
+static_assert(implicit_layer::kFgQualityKeys.size() == 10U &&
     implicit_layer::kFgQualityKeys[8].bit == kFgQualityHeadMesh && // DCS Control (0282)
     (kFgQualityHeadMesh & kFgQualityAll) == 0U &&
     implicit_layer::kFgQualityKeys[0].bit == kFgQualitySkyOcclusion &&
@@ -787,6 +900,8 @@ static_assert(implicit_layer::kFgQualityKeys.size() == 9U &&
     (kFgQualityFlowInputFill & kFgQualityAll) == 0U &&
     implicit_layer::kFgQualityKeys[7].bit == kFgQualityFlowInputSrgb && // DCS Control (0261)
     (kFgQualityFlowInputSrgb & kFgQualityAll) == 0U &&
+    implicit_layer::kFgQualityKeys[9].bit == kFgQualityHudFix && // HUD fix
+    (kFgQualityHudFix & kFgQualityAll) == 0U &&
     (kFgQualitySharpComposition & kFgQualityAll) == 0U &&
     (kFgQualitySkyOcclusion | kFgQualityEdgeChoice | kFgQualityMaskBand | kFgQualityHudGuard | kFgQualityCover) ==
         kFgQualityAll);
@@ -1792,6 +1907,8 @@ struct D3D12FrameSynthesizer::Impl {
         std::uint64_t bytes{};
     };
     struct WorkSlot {
+        ID3D12Resource* still_mask_views{}; // HUD fix: the still mask its descriptors name
+        UINT still_mask_read{}; // the views whose global bits its work copied to the readback buffer
         ComPtr<ID3D12CommandAllocator> allocator;
         ComPtr<ID3D12GraphicsCommandList> command_list;
         // DCS Control (0156): copy_timers only.
@@ -2430,6 +2547,17 @@ struct D3D12FrameSynthesizer::Impl {
     // the first pair after a quality key is turned on; made at
     // creation when the options already have one), so a synthesizer with
     // every key off makes none and composes exactly as before 0104.
+    // HUD fix: a _hud twin's pipeline, made on a thread of its own the first
+    // time a pair needs it (a composition of these takes hundreds of
+    // milliseconds to compile): never on the frame thread, and never without
+    // `[ofxr] hud_fix`. It has its own references, so it outlives a rebuild.
+    struct HudFixPipeline {
+        ComPtr<ID3D12Device> device;
+        ComPtr<ID3D12RootSignature> root;
+        D3D12_GRAPHICS_PIPELINE_STATE_DESC description{};
+        ComPtr<ID3D12PipelineState> pipeline;
+        std::atomic<std::uint8_t> state{0}; // 0 to make, 1 made, 2 failed
+    };
     struct ExtrasTwin {
         ComPtr<ID3D12PipelineState> plain;
         D3D12_GRAPHICS_PIPELINE_STATE_DESC description{};
@@ -2443,6 +2571,9 @@ struct D3D12FrameSynthesizer::Impl {
         bool cover_failed{};
         std::size_t build_index{};
         std::size_t cover_build_index{};
+        // HUD fix: the _hud twins (ExtrasShader::hud) and what makes each.
+        std::array<D3D12_SHADER_BYTECODE, 2> hud_shaders{};
+        std::array<std::shared_ptr<HudFixPipeline>, 2> hud_pipelines{};
     };
     std::vector<ExtrasTwin> extras_twins;
     [[nodiscard]] HRESULT create_composition_pipeline(
@@ -2454,6 +2585,7 @@ struct D3D12FrameSynthesizer::Impl {
                 twin.plain = static_cast<ID3D12PipelineState*>(*out);
                 twin.description = *description;
                 twin.description.PS = {shader->extras, shader->extras_size};
+                twin.hud_shaders = shader->hud; // HUD fix
                 if (shader->cover != nullptr) { // DCS Control (0130)
                     twin.has_cover = true;
                     twin.cover_description = *description;
@@ -2644,9 +2776,85 @@ struct D3D12FrameSynthesizer::Impl {
         extras_build.reset();
         if (extras_build_thread.joinable()) extras_build_thread.join();
     }
+    // HUD fix. The still mask, half the image's size, kStillMaskSlicesPerView
+    // slices per view: one for the synthesizer, not one per work slot, because
+    // its ages carry over from pair to pair (the pairs run in order on one
+    // queue). In COMMON between pairs, whether or not a pair was submitted.
+    // `still_mask_serial`: the current capture of the last submitted pair that
+    // built it; a pair whose previous capture is another starts the ages over.
+    // The texture and the four passes are made on a thread of their own by
+    // the first pair that needs them, as the _hud twins are.
+    struct StillMaskParts {
+        ComPtr<ID3D12Device> device;
+        ComPtr<ID3D12RootSignature> root;
+        ComPtr<ID3D12Resource> mask;
+        ComPtr<ID3D12Resource> readback; // null: the picture is too small to be reported
+        std::array<ComPtr<ID3D12PipelineState>, 4> passes; // build, dilate, coarse, reduce
+        UINT views{};
+        HRESULT result{E_PENDING};
+        std::atomic<std::uint8_t> state{0}; // 0 to make, 1 made, 2 failed
+    };
+    std::shared_ptr<StillMaskParts> still_mask_parts;
+    ComPtr<ID3D12Resource> still_mask; // the parts' texture, once made
+    bool still_mask_settled{};         // made or failed, and logged
+    UINT still_mask_parity{};
+    std::uint64_t still_mask_serial{};
+    bool pair_still_bound{}; // t13 holds this pair's mask
+    bool pair_still_built{}; // it was recorded for this pair
+    std::uint64_t hud_fix_binds{}; // compositions recorded with a _hud twin
+    std::vector<std::thread> hud_fix_threads; // joined at the destructor
+    // The key, NVIDIA backend, a composed image. With foveated layers too, each
+    // layer's synthesizer with its own mask: a focus layer's field of view
+    // follows the gaze, and the shader maps a place before the eye from one
+    // frame's to the other's (still_image_place).
+    [[nodiscard]] bool hud_fix_enabled() const noexcept {
+        return backend == D3D12OpticalFlowBackend::nvidia &&
+            (nvidia_options.fg_quality & kFgQualityHudFix) != 0U;
+    }
+    // The _hud twin of `pipeline` for this pair, or null until it is made: the
+    // pair then composes without the fix, exactly as with it off.
+    [[nodiscard]] ID3D12PipelineState* hud_fix_twin(ID3D12PipelineState* pipeline) noexcept {
+        if (pipeline == nullptr) return nullptr;
+        // The light one where the pair needs no quality option but the cover.
+        const bool full = fg_diag_pair ||
+            (quality_bits() & kQualityShaderBits & ~(kQualityCoverBit | kQualityLinearInputBit)) != 0U;
+        for (ExtrasTwin& twin : extras_twins) {
+            if (twin.plain.Get() != pipeline) continue;
+            std::shared_ptr<HudFixPipeline>& made = twin.hud_pipelines[full ? 1U : 0U];
+            if (made == nullptr) {
+                try {
+                    auto build = std::make_shared<HudFixPipeline>();
+                    build->device = device;
+                    build->root = twin.description.pRootSignature;
+                    build->description = twin.description;
+                    build->description.PS = twin.hud_shaders[full ? 1U : 0U];
+                    hud_fix_threads.emplace_back([build] {
+                        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+                        const bool done = SUCCEEDED(build->device->CreateGraphicsPipelineState(
+                            &build->description, IID_PPV_ARGS(build->pipeline.GetAddressOf())));
+                        build->state.store(done ? 1U : 2U, std::memory_order_release);
+                    });
+                    made = std::move(build);
+                } catch (...) {
+                    return nullptr; // no thread: tried again by the next pair
+                }
+            }
+            return made->state.load(std::memory_order_acquire) == 1U ? made->pipeline.Get() : nullptr;
+        }
+        return nullptr;
+    }
     // `pipeline`, or its _extras twin when the pair needs it.
     [[nodiscard]] ID3D12PipelineState* with_extras(ID3D12PipelineState* pipeline) noexcept {
         finish_extras_build(); // DCS Control (0125)
+        // HUD fix: its twin, which has the quality options too.
+        if (pair_still_bound) {
+            if (ID3D12PipelineState* const twin = hud_fix_twin(pipeline)) {
+                ++hud_fix_binds;
+                hud_fix_report().images.fetch_add(1, std::memory_order_relaxed);
+                if (fg_diag_pair) fg_diag_twin = true;
+                return twin;
+            }
+        }
         if (!pair_extras()) return pipeline;
         // DCS Control (0125): the background build normally starts when the
         // key is turned on (set_fg_quality); a pair that
@@ -3119,6 +3327,9 @@ struct D3D12FrameSynthesizer::Impl {
         // pipeline it is making.
         retire_extras_build();
         for (std::thread& build : retired_extras_builds) {
+            if (build.joinable()) build.join();
+        }
+        for (std::thread& build : hud_fix_threads) { // HUD fix
             if (build.joinable()) build.join();
         }
         if (hud_capture_thread.joinable()) { // DCS Control (0053)
@@ -6338,6 +6549,248 @@ struct D3D12FrameSynthesizer::Impl {
         slot.motion_views_fine = false; // DCS Control (0128)
     }
 
+    // HUD fix. t13 of every view block, and the passes' own u0-u2 at the end
+    // of the slot's heap: the still mask, or nulls without one.
+    [[nodiscard]] UINT still_mask_uav_base() const noexcept {
+        return kDescriptorCount + (dcs_motion_enabled() ? 2U * kDescriptorBlockSize : 0U);
+    }
+    void write_still_mask_views(WorkSlot& slot) noexcept {
+        const UINT slices = kStillMaskSlicesPerView * (still_mask != nullptr ? still_mask_parts->views : 1U);
+        const D3D12_CPU_DESCRIPTOR_HANDLE start = slot.descriptor_heap->GetCPUDescriptorHandleForHeapStart();
+        D3D12_SHADER_RESOURCE_VIEW_DESC view{};
+        view.Format = kStillMaskFormat;
+        view.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2DARRAY;
+        view.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+        view.Texture2DArray.MipLevels = kStillMaskMips;
+        view.Texture2DArray.ArraySize = slices;
+        for (UINT block = 0; block < kMaxReprojectionViews; ++block) {
+            device->CreateShaderResourceView(still_mask.Get(), &view,
+                offset_cpu_handle(start, block * kDescriptorBlockSize + kStillMaskSrvDescriptor, descriptor_increment));
+        }
+        D3D12_UNORDERED_ACCESS_VIEW_DESC target{};
+        target.Format = kStillMaskFormat;
+        target.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2DARRAY;
+        target.Texture2DArray.ArraySize = slices;
+        for (UINT index = 0; index < kUavDescriptorCount; ++index) {
+            target.Texture2DArray.MipSlice = kStillMaskUavMips[index];
+            device->CreateUnorderedAccessView(still_mask.Get(), nullptr, &target,
+                offset_cpu_handle(start, still_mask_uav_base() + index, descriptor_increment));
+        }
+        slot.still_mask_views = still_mask.Get();
+    }
+
+    // HUD fix: the still mask's texture and passes. False until they are made,
+    // and for good (until a rebuild) where this device cannot.
+    [[nodiscard]] bool ensure_still_mask(UINT views) noexcept {
+        if (still_mask_parts == nullptr) {
+            try {
+                auto parts = std::make_shared<StillMaskParts>();
+                parts->device = device;
+                parts->root = root_signature;
+                parts->views = views;
+                const UINT node_mask = queue->GetDesc().NodeMask;
+                // Whole coarse tiles, so that every mip has all of its texels.
+                const auto padded = [](UINT size) {
+                    return ((size + 1U) / 2U + kStillMaskCoarse - 1U) / kStillMaskCoarse * kStillMaskCoarse;
+                };
+                D3D12_RESOURCE_DESC description = texture2d_description(
+                    padded(static_cast<UINT>(image_description.Width)), padded(image_description.Height),
+                    kStillMaskFormat, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+                description.DepthOrArraySize = static_cast<UINT16>(kStillMaskSlicesPerView * views);
+                description.MipLevels = static_cast<UINT16>(kStillMaskMips);
+                const UINT64 readback_bytes = description.Width / kStillMaskCoarse >= kStillMaskGlobalTexels
+                    ? static_cast<UINT64>(work_slots.size()) * kMaxReprojectionViews * kStillMaskReadbackBytes : 0U;
+                hud_fix_threads.emplace_back([parts, description, node_mask, readback_bytes] {
+                    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+                    parts->result = make_still_mask_parts(*parts, description, node_mask, readback_bytes);
+                    parts->state.store(SUCCEEDED(parts->result) ? 1U : 2U, std::memory_order_release);
+                });
+                still_mask_parts = std::move(parts);
+            } catch (...) {
+            }
+            return false; // no thread: tried again by the next pair
+        }
+        const std::uint8_t state = still_mask_parts->state.load(std::memory_order_acquire);
+        if (state == 0U) return false;
+        if (!still_mask_settled) {
+            still_mask_settled = true;
+            if (state == 1U) still_mask = still_mask_parts->mask;
+            HudFixReport& report = hud_fix_report();
+            if (state != 1U) report.error.store(still_mask_parts->result, std::memory_order_relaxed);
+            (state == 1U ? report.made : report.failed).fetch_add(1, std::memory_order_release);
+            // live_settings result=1278.
+            bridge_flight_logger().event(BridgeFlightOperation::live_settings, 1278, state == 1U ? 1U : 0U,
+                state == 1U ? (((image_description.Width + 1U) / 2U) << 32U) | ((image_description.Height + 1U) / 2U)
+                            : static_cast<std::uint64_t>(static_cast<std::uint32_t>(still_mask_parts->result)),
+                views);
+        }
+        return state == 1U && views <= still_mask_parts->views;
+    }
+    [[nodiscard]] static HRESULT make_still_mask_parts(
+        StillMaskParts& parts, const D3D12_RESOURCE_DESC& description, UINT node_mask, UINT64 readback_bytes) noexcept {
+        // The passes read R8_UINT through a typed UAV.
+        D3D12_FEATURE_DATA_FORMAT_SUPPORT support{};
+        support.Format = kStillMaskFormat;
+        HRESULT result = parts.device->CheckFeatureSupport(D3D12_FEATURE_FORMAT_SUPPORT, &support, sizeof(support));
+        if (FAILED(result)) return result;
+        if ((support.Support1 & D3D12_FORMAT_SUPPORT1_TYPED_UNORDERED_ACCESS_VIEW) == 0 ||
+            (support.Support2 & D3D12_FORMAT_SUPPORT2_UAV_TYPED_LOAD) == 0 ||
+            (support.Support2 & D3D12_FORMAT_SUPPORT2_UAV_TYPED_STORE) == 0) {
+            return DXGI_ERROR_UNSUPPORTED;
+        }
+        D3D12_COMPUTE_PIPELINE_STATE_DESC compute{};
+        compute.pRootSignature = parts.root.Get();
+        compute.NodeMask = node_mask;
+        const std::array<D3D12_SHADER_BYTECODE, 4> shaders{{
+            {g_xrfg_still_mask_build_shader, sizeof(g_xrfg_still_mask_build_shader)},
+            {g_xrfg_still_mask_dilate_shader, sizeof(g_xrfg_still_mask_dilate_shader)},
+            {g_xrfg_still_mask_coarse_shader, sizeof(g_xrfg_still_mask_coarse_shader)},
+            {g_xrfg_still_mask_reduce_shader, sizeof(g_xrfg_still_mask_reduce_shader)},
+        }};
+        for (std::size_t pass = 0; pass < shaders.size(); ++pass) {
+            compute.CS = shaders[pass];
+            result = parts.device->CreateComputePipelineState(
+                &compute, IID_PPV_ARGS(parts.passes[pass].GetAddressOf()));
+            if (FAILED(result)) return result;
+        }
+        const D3D12_HEAP_PROPERTIES heap = default_heap_properties(node_mask);
+        result = parts.device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &description,
+            D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(parts.mask.GetAddressOf()));
+        if (FAILED(result)) return result;
+        parts.mask->SetName(L"OFXR Still Mask");
+        if (readback_bytes != 0U) {
+            // Without it the fix works the same, only unreported.
+            D3D12_HEAP_PROPERTIES readback_heap = heap;
+            readback_heap.Type = D3D12_HEAP_TYPE_READBACK;
+            const D3D12_RESOURCE_DESC readback = buffer_description(readback_bytes, D3D12_RESOURCE_FLAG_NONE);
+            if (SUCCEEDED(parts.device->CreateCommittedResource(&readback_heap, D3D12_HEAP_FLAG_NONE, &readback,
+                    D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(parts.readback.GetAddressOf())))) {
+                parts.readback->SetName(L"OFXR Still Mask Readback");
+            }
+        }
+        return result;
+    }
+
+    // HUD fix: the still mask of this pair (frame_synthesis.hlsl,
+    // BuildStillMask), on `list` after the MVs' resample and before the
+    // compositions, which then find it at t13 (pair_still_bound). The flow
+    // must be readable by a compute shader (still_mask_flow_state). `drawn`:
+    // the pair's constants, with its camera mappings.
+    void record_still_mask(ID3D12GraphicsCommandList* list, WorkSlot& slot, const SynthesisParameters& drawn,
+        std::uint64_t previous_serial, std::span<const D3D12ReprojectionView> target_views) noexcept {
+        pair_still_bound = false;
+        if (!hud_fix_enabled() || target_views.empty() || target_views.size() > kMaxReprojectionViews ||
+            !ensure_still_mask(static_cast<UINT>(target_views.size()))) {
+            return;
+        }
+        if (slot.still_mask_views != still_mask.Get()) write_still_mask_views(slot);
+        dred_marker(list, "OFXR still mask");
+        const D3D12_RESOURCE_BARRIER writable = transition_barrier(
+            still_mask.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        list->ResourceBarrier(1, &writable);
+        ID3D12DescriptorHeap* heaps[] = {slot.descriptor_heap.Get()};
+        list->SetDescriptorHeaps(1, heaps);
+        list->SetComputeRootSignature(root_signature.Get());
+        const D3D12_GPU_DESCRIPTOR_HANDLE start = slot.descriptor_heap->GetGPUDescriptorHandleForHeapStart();
+        list->SetComputeRootDescriptorTable(1, offset_gpu_handle(start, still_mask_uav_base(), descriptor_increment));
+        const UINT ages = still_mask_parity |
+            (still_mask_serial != 0 && still_mask_serial == previous_serial ? kStillMaskAgedBit : 0U);
+        const UINT width = (static_cast<UINT>(image_description.Width) + 1U) / 2U;
+        const UINT height = (image_description.Height + 1U) / 2U;
+        const auto dispatch = [&](ID3D12PipelineState* pipeline, UINT columns, UINT rows) {
+            list->SetPipelineState(pipeline);
+            for (UINT view_index = 0; view_index < static_cast<UINT>(target_views.size()); ++view_index) {
+                SynthesisParameters parameters = drawn;
+                parameters.slice = resolved_array_slice(target_views[view_index], view_index, target_views.size(),
+                    image_description.DepthOrArraySize);
+                parameters.view_index = view_index;
+                parameters.use_game_motion = 0U;
+                apply_dcs_motion(parameters, view_index, 0U);
+                // The bit the edges are encoded by (still_encoded), whether or
+                // not a quality option is on.
+                parameters.use_game_motion |= srgb_view_format(view_format) ? kQualityLinearInputBit : 0U;
+                parameters.game_motion_padding = ages;
+                list->SetComputeRootDescriptorTable(0,
+                    offset_gpu_handle(start, parameters.slice * kDescriptorBlockSize, descriptor_increment));
+                list->SetComputeRoot32BitConstants(2, kSynthesisConstantCount, &parameters, 0);
+                list->Dispatch((columns + 7U) / 8U, (rows + 7U) / 8U, 1);
+            }
+        };
+        const D3D12_RESOURCE_BARRIER written = uav_barrier(still_mask.Get());
+        dispatch(still_mask_parts->passes[0].Get(), width, height);
+        list->ResourceBarrier(1, &written);
+        dispatch(still_mask_parts->passes[1].Get(), width, height);
+        list->ResourceBarrier(1, &written);
+        dispatch(still_mask_parts->passes[2].Get(), (width + kStillMaskCoarse - 1U) / kStillMaskCoarse,
+            (height + kStillMaskCoarse - 1U) / kStillMaskCoarse);
+        list->ResourceBarrier(1, &written);
+        dispatch(still_mask_parts->passes[3].Get(), 1U, 1U);
+        const D3D12_RESOURCE_BARRIER readable = transition_barrier(
+            still_mask.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, kStillMaskReadState);
+        list->ResourceBarrier(1, &readable);
+        read_back_still_mask(list, slot, static_cast<UINT>(target_views.size()));
+        hud_fix_report().pairs.fetch_add(1, std::memory_order_relaxed);
+        still_mask_parity ^= kStillMaskParityBit;
+        pair_still_bound = true;
+        pair_still_built = true;
+    }
+
+    // HUD fix: each view's global bits and how many of its tiles hold
+    // something, for the frame generation log. Read when the slot is taken again, so nothing
+    // ever waits for them.
+    void read_back_still_mask(ID3D12GraphicsCommandList* list, WorkSlot& slot, UINT views) noexcept {
+        slot.still_mask_read = 0;
+        if (still_mask_parts->readback == nullptr) return;
+        const UINT64 slot_index = static_cast<UINT64>(&slot - work_slots.data());
+        for (UINT view = 0; view < views; ++view) {
+            D3D12_TEXTURE_COPY_LOCATION source{};
+            source.pResource = still_mask.Get();
+            source.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+            source.SubresourceIndex = kStillMaskMips - 1U +
+                (view * kStillMaskSlicesPerView + kStillMaskGlobalSlice) * kStillMaskMips;
+            D3D12_TEXTURE_COPY_LOCATION target{};
+            target.pResource = still_mask_parts->readback.Get();
+            target.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+            target.PlacedFootprint.Offset = (slot_index * kMaxReprojectionViews + view) * kStillMaskReadbackBytes;
+            target.PlacedFootprint.Footprint = {
+                kStillMaskFormat, kStillMaskGlobalTexels, 1U, 1U, D3D12_TEXTURE_DATA_PITCH_ALIGNMENT};
+            const D3D12_BOX texels{0U, 0U, 0U, kStillMaskGlobalTexels, 1U, 1U};
+            list->CopyTextureRegion(&target, 0U, 0U, 0U, &source, &texels);
+        }
+        slot.still_mask_read = views;
+    }
+    void harvest_still_mask(WorkSlot& slot) noexcept {
+        if (slot.still_mask_read == 0U || still_mask_parts == nullptr || still_mask_parts->readback == nullptr ||
+            fence_status(fence.Get(), slot.fence_value) != S_OK) {
+            return;
+        }
+        const SIZE_T begin = static_cast<SIZE_T>(&slot - work_slots.data()) *
+            kMaxReprojectionViews * kStillMaskReadbackBytes;
+        const D3D12_RANGE read_range{begin, begin + static_cast<SIZE_T>(slot.still_mask_read) * kStillMaskReadbackBytes};
+        void* mapped = nullptr;
+        if (SUCCEEDED(still_mask_parts->readback->Map(0, &read_range, &mapped)) && mapped != nullptr) {
+            for (UINT view = 0; view < slot.still_mask_read; ++view) {
+                std::array<std::uint8_t, kStillMaskGlobalTexels> texels{};
+                std::memcpy(texels.data(), static_cast<const std::byte*>(mapped) + begin +
+                    static_cast<SIZE_T>(view) * kStillMaskReadbackBytes, texels.size());
+                hud_fix_report().looked(static_cast<std::uint32_t>(image_description.Width), image_description.Height,
+                    texels[0], texels[1] | (static_cast<std::uint32_t>(texels[2]) << 8U));
+            }
+            const D3D12_RANGE no_write{0, 0};
+            still_mask_parts->readback->Unmap(0, &no_write);
+        }
+        slot.still_mask_read = 0;
+    }
+
+    // HUD fix: after the pair's last composition.
+    void finish_still_mask(ID3D12GraphicsCommandList* list) noexcept {
+        if (!pair_still_bound) return;
+        const D3D12_RESOURCE_BARRIER done = transition_barrier(
+            still_mask.Get(), kStillMaskReadState, D3D12_RESOURCE_STATE_COMMON);
+        list->ResourceBarrier(1, &done);
+        pair_still_bound = false;
+    }
+
     // DCS Control (0036): records the resample and the scatter of the
     // current frame's MVs into the target views, on `list` after the cockpit
     // mask's resample, for a pair that bound a mask whose current frame
@@ -8713,7 +9166,8 @@ struct D3D12FrameSynthesizer::Impl {
             descriptor_description.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
             descriptor_description.NumDescriptors = kDescriptorCount +
                 (dcs_motion_enabled() ? kDescriptorBlockSize : 0U) + // 0033's place, reserved (0057)
-                (dcs_motion_enabled() ? kDescriptorBlockSize : 0U); // DCS Control (0036)
+                (dcs_motion_enabled() ? kDescriptorBlockSize : 0U) + // DCS Control (0036)
+                kUavDescriptorCount; // HUD fix: the still mask's passes' UAVs (still_mask_uav_base)
             descriptor_description.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
             descriptor_description.NodeMask = node_mask;
             result = device->CreateDescriptorHeap(
@@ -8727,6 +9181,7 @@ struct D3D12FrameSynthesizer::Impl {
             // DCS Control (0031): no cockpit mask until a pair binds one.
             write_cockpit_mask_view(slot, false);
             write_cockpit_mask_block(slot, nullptr, nullptr);
+            write_still_mask_views(slot); // HUD fix: none until a pair builds one
 
             // DCS VR Control (0008): the visibility mask's vertices, the
             // same view in every block.
@@ -9296,6 +9751,13 @@ struct D3D12FrameSynthesizer::Impl {
         retire_extras_build(); // DCS Control (0125): a build for the old twins is left to finish
         extras_twins.clear(); // DCS Control (0123): registered again with the pipelines
         extras_build_started = false; // DCS Control (0125): a key turned on later builds the new ones
+        // HUD fix: made again for this image, by the next pair that needs it.
+        still_mask_parts.reset();
+        still_mask.Reset();
+        still_mask_settled = false;
+        still_mask_serial = 0;
+        pair_still_bound = false;
+        pair_still_built = false;
         result = create_root_signature_and_pipelines(node_mask);
         if (FAILED(result)) {
             return result;
@@ -9862,6 +10324,7 @@ struct D3D12FrameSynthesizer::Impl {
                 harvest_cursor_stats(work_slots[index]); // DCS VR Control (0010)
                 harvest_cockpit_depth(work_slots[index]); // DCS Control (0035)
                 harvest_dcs_motion(work_slots[index]); // DCS Control (0036)
+                harvest_still_mask(work_slots[index]); // HUD fix
                 const HRESULT timing_result =
                     harvest_nvidia_gpu_timing(work_slots[index]);
                 if (FAILED(timing_result)) {
@@ -10863,6 +11326,9 @@ struct D3D12FrameSynthesizer::Impl {
                 slot.timing_query_base +
                     kNvidiaTimestampCompositionBegin);
         }
+        // HUD fix: the still mask's passes read the flow too.
+        const D3D12_RESOURCE_STATES flow_read_state =
+            hud_fix_enabled() ? kShaderReadState : D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
         std::array<D3D12_RESOURCE_BARRIER,
                    2U + 4U * kMaxReprojectionViews> before_synthesis{};
         UINT before_synthesis_count = 0;
@@ -10881,7 +11347,7 @@ struct D3D12FrameSynthesizer::Impl {
             before_synthesis[before_synthesis_count++] = transition_barrier(
                 eye.flow.Get(),
                 D3D12_RESOURCE_STATE_COMMON,
-                D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+                flow_read_state);
             before_synthesis[before_synthesis_count++] = transition_barrier(
                 eye.cost.Get(),
                 D3D12_RESOURCE_STATE_COMMON,
@@ -10910,6 +11376,7 @@ struct D3D12FrameSynthesizer::Impl {
         // DCS Control (0036): DCS's motion vectors, resampled into the target
         // views (counted in the composition's time as well).
         record_dcs_motion(synthesis, slot, previous_source, target_views);
+        record_still_mask(synthesis, slot, parameters, previous_source.ticket.serial, target_views); // HUD fix
 
         synthesis->SetDescriptorHeaps(1, heaps);
         synthesis->SetGraphicsRootSignature(root_signature.Get());
@@ -11087,6 +11554,7 @@ struct D3D12FrameSynthesizer::Impl {
         record_hud_readd(synthesis, slot, previous_source, current_source, target_views,
             synthetic_destination_index);
 
+        finish_still_mask(synthesis); // HUD fix
         finish_cockpit_mask(synthesis); // DCS Control (0031)
         finish_dcs_motion(synthesis, slot); // DCS Control (0036)
         end_foveated_flow(synthesis, slot); // foveated layers, round 7
@@ -11100,7 +11568,7 @@ struct D3D12FrameSynthesizer::Impl {
             before_current_copy[before_current_copy_count++] =
                 transition_barrier(
                     eye.flow.Get(),
-                    D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
+                    flow_read_state,
                     D3D12_RESOURCE_STATE_COMMON);
             before_current_copy[before_current_copy_count++] =
                 transition_barrier(
@@ -12552,6 +13020,8 @@ struct D3D12FrameSynthesizer::Impl {
         pair_mask_previous_bound = false;
         pair_depth_bound = false; // DCS Control (0035)
         pair_motion_bound = false; // DCS Control (0036)
+        pair_still_bound = false; // HUD fix
+        pair_still_built = false;
         drop_unsubmitted_hud_capture(); // DCS Control (0053)
         result = record_pair(
             slot,
@@ -12684,6 +13154,9 @@ struct D3D12FrameSynthesizer::Impl {
         }
 
         const std::uint64_t previous_serial = previous.ticket.serial;
+        // HUD fix: the edges' ages are this pair's (0: it built none, or not
+        // on this path: the next pair's start over).
+        still_mask_serial = pair_still_built ? current.serial : 0U;
         previous = std::move(next);
         // DCS Control (0031): the masks this pair read stay unwritten until
         // it completes; the current one is the next pair's previous.
@@ -12837,6 +13310,7 @@ struct D3D12FrameSynthesizer::Impl {
             [](const WorkSlot* a, const WorkSlot* b) { return a->motion_order < b->motion_order; });
         for (WorkSlot* slot : ordered) {
             harvest_dcs_motion(*slot);
+            harvest_still_mask(*slot); // HUD fix
         }
         // DCS Control (0053): and a pending HUD capture is written.
         write_hud_captures(false);
@@ -13218,6 +13692,7 @@ D3D12FrameSynthesizer::FgSettings D3D12FrameSynthesizer::fg_settings() const noe
                 !impl_->extras_build->done.load(std::memory_order_acquire);
             settings.extras_build_us = impl_->extras_build_microseconds;
             settings.extras_binds = impl_->extras_binds;
+            settings.hud_fix_binds = impl_->hud_fix_binds; // HUD fix
             settings.flow_input_scale = impl_->flow_input_scale;
         }
     } catch (...) {

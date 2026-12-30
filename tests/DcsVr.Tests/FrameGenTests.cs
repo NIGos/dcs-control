@@ -87,7 +87,8 @@ static class FrameGenTests
                     Require(ini.GetValueOrDefault("ofxr.hud_helmet_pair_relative") == (choice == HelmetSymbols.Off ? null : "1"));
                     if (choice != HelmetSymbols.Off) continue;
                     // UTF-8 bytes from the unmodified 9c0dced3 writers, before the profile setting (and without the keys 0.8 added).
-                    foreach (var added in new[] { "release_offset_unfit=1", "cold_busy_wait_us=10000", "prime_busy_wait_us=10000", method == FrameGeneration.Nvidia ? "flow_input_fill=1" : "flow_input_srgb=1" })
+                    foreach (var added in new[] { "release_offset_unfit=1", "cold_busy_wait_us=10000", "prime_busy_wait_us=10000", method == FrameGeneration.Nvidia ? "flow_input_fill=1" : "flow_input_srgb=1",
+                        "; A still HUD in front of a moving world stays still in the generated frames (NVIDIA path only).\nhud_fix=0" })
                     {
                         Require(text.Contains("\n" + added));
                         text = text.Replace("\n" + added, "");
@@ -326,6 +327,27 @@ static class FrameGenTests
             Require(ProfileValidation.Validate(new VrProfile { NeuralRendering = true, QuadViews = QuadProvider.QuadViewsFoveated, FrameGen = FrameGeneration.Nvidia, NeuralToggleKey = "Alt+Shift+F12" }).Any(i => i.Code == "hotkey-conflict"));
             Require(ProfileValidation.Validate(new VrProfile { DiagnosticOverlayKey = "Scroll" }).Any(i => i.Code == "diagnostic-hotkey"));
             Require(ProfileValidation.Validate(new VrProfile()).All(i => i.Code is not ("hotkey-conflict" or "diagnostic-hotkey")));
+        });
+        Test("HUD fix: off by default, NVIDIA in the headset only, with Sharp HUD and Foveated frame generation too; its live switch", () =>
+        {
+            var p = new VrProfile { FrameGen = FrameGeneration.Nvidia };
+            string Ini(VrProfile x) => ConfigurationWriters.Ofxr(x).ReplaceLineEndings("\n");
+            Require(!p.FrameGenHudFix && !p.UsesHudFix && Ini(p).Contains("\nhud_fix=0\n"), "off by default");
+            var foveated = p with { FrameGenFoveated = true, QuadViews = QuadProvider.QuadViewsFoveated }; Require(foveated.UsesFoveatedFrameGen, "the foveated fixture");
+            foreach (var with in new[] { p, p with { FrameGenHudSymbology = true }, foveated, foveated with { FrameGenHudSymbology = true } })
+            {
+                var on = with with { FrameGenHudFix = true };
+                Require(on.UsesHudFix && Ini(on).Replace("\nhud_fix=1\n", "\nhud_fix=0\n") == Ini(with) && Ini(on) != Ini(with), "one key of the file, nothing else");
+                Require(ConfigurationWriters.DcsQvCull(on) == ConfigurationWriters.DcsQvCull(with), "the engine module is not involved: Helmet symbols stay as chosen");
+            }
+            foreach (var not in new[] { p with { FrameGen = FrameGeneration.FidelityFx }, p with { FrameGen = FrameGeneration.Off }, p with { Desktop = true } })
+                Require(!(not with { FrameGenHudFix = true }).UsesHudFix && Ini(not with { FrameGenHudFix = true }).Contains("\nhud_fix=0\n"), JsonData.Serialize(not));
+            Require(JsonData.Deserialize<VrProfile>(JsonData.Serialize(p with { FrameGenHudFix = true })).FrameGenHudFix);
+            Require(LiveSettings.IsLiveKey(LiveSettings.FlowFile, "ofxr.hud_fix", "1", null) && !LiveSettings.IsLiveKey(LiveSettings.FlowFile, "ofxr.hud_fix", "1", null, hudFix: false) && !LiveSettings.IsLiveKey(LiveSettings.FlowFile, "ofxr.hud_fix", "1", null, nvidiaFlow: false));
+            // The names the layer and the app agree on.
+            string Layer(string file) => File.ReadAllText(Path.Combine(workspace, "native/ofxr/source", file));
+            Require(Layer("src/common/embedded_control.cpp") is var control && control.Contains(LiveSettings.HudFixMarker) && control.Contains("hud_fix_teller.tell(") && Layer("include/xrfg/hud_fix_report.hpp").Contains("event(1282")
+                && Layer("include/xrfg/implicit_layer.hpp").Contains("L\"hud_fix\""), "the layer's names");
         });
         Test("Joystick buttons (GitHub #71): joy:VVVV:PPPP:B for the headset panel and frame generation keys only", () =>
         {

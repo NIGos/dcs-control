@@ -350,6 +350,7 @@ function buildFields() {
   field('headsetRefreshHz', 'number', [50,240,.5], p => !followsHeadset(p), 'Hz');
   field('frameGenHelmetSymbols', 'select', null, helmetSymbolsAvailable);
   field('frameGenHudSymbology', 'toggle', null, p => p.frameGen !== 'Off');
+  field('frameGenHudFix', 'toggle', null, p => hudFixCan(p));
   field('smoothCursor', 'toggle', null, p => p.frameGen !== 'Off');
   // Generated-frame quality options (OFXR 0104), NVIDIA only, Developer options only: DLSS improvements removes the trails
   // they were for, so a pilot profile loads them off (VrProfile.ForPilots).
@@ -568,6 +569,7 @@ function buildFields() {
   because(at('frameGenAdaptiveCadence'),p => fgOff(p) ? on('frameGen') : auto);
   because(at('frameGenPassThrough'),p => fgOff(p) ? on('frameGen') : p.frameGenFactor !== 0 && p.frameGenFactor !== 1 ? auto : on('frameGenAdaptiveCadence'));
   because(at('frameGenHelmetSymbols'),p => p.desktop ? NEEDS_VR : on(fgOff(p) ? 'frameGen' : 'frameGenHudSymbology'));
+  because(at('frameGenHudFix'),p => p.desktop ? NEEDS_VR : fgOff(p) ? on('frameGen') : ['NVIDIA frame generation only.','frameGen']);
   because(at('diagnosticFrameRecords'),p => on(fgOff(p) ? 'frameGen' : 'diagnosticRecorder'));
   because(f => f.condition === flow || f.condition === nvidia,p => fgOff(p) ? on('frameGen') : ['NVIDIA frame generation only.','frameGen']);
   because(at('frameGenFoveated'),foveatedWhy);

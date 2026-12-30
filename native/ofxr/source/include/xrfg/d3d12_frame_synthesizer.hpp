@@ -462,6 +462,15 @@ inline constexpr std::uint32_t kFgQualityFlowInputSrgb = 128U;
 // Not one of kFgQualityAll: no composition shader changes. On by default in
 // the ini (implicit_layer::kFgQualityKeys), off here.
 inline constexpr std::uint32_t kFgQualityHeadMesh = 256U;
+// HUD fix: `[ofxr] hud_fix` (the still mask of djules75's OFXR-Bridge, as its
+// nightly v1365 has it, ported): the strokes and borders that stay where they
+// are while the world behind them moves (a HUD, DCS's frame rate counter) are
+// found once per pair from both frames' edges, kept in place in the generated
+// frames, and no sample is taken across them. NVIDIA flow only, with or
+// without foveated layers and hud_symbology. Not one of kFgQualityAll: its
+// code is in the compositions' _hud twins alone, and with the key off neither
+// they nor the mask are made.
+inline constexpr std::uint32_t kFgQualityHudFix = 512U;
 
 
 // Foveated layers: the Waits a command queue already has queued, by fence.
@@ -1163,6 +1172,7 @@ public:
         bool extras_building{};
         std::uint64_t extras_build_us{};
         std::uint64_t extras_binds{};
+        std::uint64_t hud_fix_binds{}; // HUD fix: the compositions recorded with a _hud twin so far
         // What the flow input is packed at: input_scale, or a smaller one
         // when an RTX 20 card's optical flow does not take that size.
         D3D12OpticalFlowInputScale flow_input_scale{};

@@ -31,6 +31,7 @@ public sealed partial class ControlService
         var nvidiaFlow = applied.Profile.ForLaunch().FrameGen == FrameGeneration.Nvidia;
         var audio = LiveSettings.AudioInstalled(journal); var hrtfSets = LiveSettings.InstalledHrtfSets(journal);
         var fgQuality = LiveSettings.FgQualityInstalled(journal);
+        var hudFix = LiveSettings.HudFixInstalled(journal);
         // 3D audio turned on in flight starts at once only when nothing else it needs is read at launch: in VR with
         // Follow the head the head pose (PupilShift.ini [HeadPose], read when DCS starts VR), and DCS's speaker layout
         // unless options.lua already has Stereo (none is Auto: Launch DCS writes Stereo into DCS's sound settings, which
@@ -125,7 +126,7 @@ public sealed partial class ControlService
                 var installedValues = IniFile.Parse(IniFile.Decode(bytes));
                 foreach (var (key, _, get) in ConfigurationWriters.FineTuneKeys)
                     if (get(launchDraft) == get(effectLaunch) && installedValues.TryGetValue(key, out var held) && held != fineTune[key]
-                        && !LiveSettings.IsLiveKey(name, key, fineTune[key], null, current, current07, nvidiaFlow, audio, hrtfSets, audioOnLive, fgQuality, fgMode))
+                        && !LiveSettings.IsLiveKey(name, key, fineTune[key], null, current, current07, nvidiaFlow, audio, hrtfSets, audioOnLive, fgQuality, fgMode, hudFix))
                         fineTune[key] = held;
                 // A fixed 2X or 3X written live: Only when needed and Stop generating (read at start) keep their installed
                 // values. OFXR runs adaptive cadence only with adaptive control, which the fixed mode turns off, and starts
@@ -184,7 +185,7 @@ public sealed partial class ControlService
             // Likewise the switch and the focus preset. Foveated Super Resolution's own focus preset waits for the launch.
             if (selfWritten && !neuralSwitch && (changed.Contains(LiveSettings.NeuralSwitchKey, StringComparer.OrdinalIgnoreCase) || changed.Contains(LiveSettings.CenterPresetKey, StringComparer.OrdinalIgnoreCase))) { blocked.Add(name); continue; }
             if (!LiveSettings.Reloads(name, applied.Profile, journal)
-                || changed.Any(k => !LiveSettings.IsLiveKey(name, k, after.GetValueOrDefault(k), name == LiveSettings.EngineFile ? atStart.GetValueOrDefault(k) : null, current, current07, nvidiaFlow, audio, hrtfSets, audioOnLive, fgQuality, fgMode))) { blocked.Add(name); continue; }
+                || changed.Any(k => !LiveSettings.IsLiveKey(name, k, after.GetValueOrDefault(k), name == LiveSettings.EngineFile ? atStart.GetValueOrDefault(k) : null, current, current07, nvidiaFlow, audio, hrtfSets, audioOnLive, fgQuality, fgMode, hudFix))) { blocked.Add(name); continue; }
             if (!selfWritten) { updates.Add(new(entry.Path, content, entry.InstalledSha256)); continue; }
             // Only the changed keys, in the file as it is now (Cheeky's learned calibration and formatting stay).
             var values = changed.Where(after.ContainsKey).ToDictionary(k => k, k => after[k], StringComparer.OrdinalIgnoreCase);

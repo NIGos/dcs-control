@@ -437,7 +437,7 @@ struct FgQualityKey {
     std::uint32_t bit;
     std::uint32_t missing{}; // DCS Control (0282): the value of a missing key
 };
-inline constexpr std::array<FgQualityKey, 9> kFgQualityKeys{{
+inline constexpr std::array<FgQualityKey, 10> kFgQualityKeys{{
     {L"dcs_motion_sky_occlusion", 1U},
     {L"nvidia_edge_choice", 2U},
     {L"dcs_motion_mask_band", 4U},
@@ -447,6 +447,7 @@ inline constexpr std::array<FgQualityKey, 9> kFgQualityKeys{{
     {L"flow_input_fill", 64U}, // DCS Control (0260): NVIDIA's flow input
     {L"flow_input_srgb", 128U}, // DCS Control (0261): FidelityFX's flow input
     {L"cockpit_head_mesh", 256U, 1U}, // DCS Control (0282): with cockpit_depth; on unless 0
+    {L"hud_fix", 512U}, // HUD fix: the still mask, NVIDIA's compositions
 }};
 [[nodiscard]] std::uint32_t read_fg_quality(
     const std::filesystem::path& module_directory) noexcept;

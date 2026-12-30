@@ -155,6 +155,9 @@ static class InterfaceTests
                 // The frame generation Fine-tune options: off while Canopy frame and aircraft trails runs, unless Developer options.
                 new() { FrameGen = FrameGeneration.Nvidia, DlssImprovements = true, EngineOptimizations = true }, new() { FrameGen = FrameGeneration.Nvidia, DlssImprovements = true, EngineOptimizations = true, DeveloperOptions = true },
                 new() { FrameGen = FrameGeneration.Nvidia, DlssImprovements = true, EngineOptimizations = true, DlssEdgeRepair = false }, new() { FrameGen = FrameGeneration.Nvidia, DlssImprovements = true, EngineOptimizations = true, Desktop = true },
+                // HUD fix: with Sharp HUD and Foveated frame generation, not with FidelityFX or on a monitor.
+                new() { FrameGen = FrameGeneration.Nvidia, FrameGenHudFix = true, FrameGenHudSymbology = true }, new() { FrameGen = FrameGeneration.FidelityFx, FrameGenHudFix = true },
+                eye with { FrameGen = FrameGeneration.Nvidia, FrameGenFoveated = true, FrameGenHudFix = true }, new() { FrameGen = FrameGeneration.Nvidia, FrameGenHudFix = true, Desktop = true },
                 // 3D headphone audio: the layer for the head pose in VR only, with Follow the head on; on a monitor too.
                 new() { BinauralAudio = true }, new() { BinauralAudio = true, Desktop = true }, new() { BinauralAudio = true, BinauralLateHeadTracking = false }, new() { BinauralLateHeadTracking = true },
                 eye with { BinauralAudio = true, PupilShift = true }, new() { BinauralAudio = true, Runtime = RuntimeKind.VirtualDesktop, QuadViews = QuadProvider.None },
@@ -194,7 +197,7 @@ static class InterfaceTests
                     usesGazePublish:Boolean(usesGazePublish(p)), usesPeripheryDlssPreset:usesPeripheryDlssPreset(p), foveatedSr:foveatedSr(p), dlss:featureState(p).dlss, stereoCheeky:stereoCheeky(p), quad:Boolean(quad(p)),
                     nativeAllowed:Boolean(nativeAllowed(p)), depthMax:depthMax(p), usesAdaptiveCadence:usesAdaptiveCadence(p), capDivider:capDivider(p), resolvedFoveatedDlss:Boolean(r.foveatedDlss), resolvedQuadViews:r.quadViews, resolvedQuadFocusAdapter:r.quadFocusAdapter,
                     usesFoveatedFg:usesFoveatedFg(p), usesHudSymbology:usesHudSymbology(p), usesHeadsetPanel:usesHeadsetPanel(p), usesPeripheryStability:usesPeripheryStability(p), usesFarDepth:usesFarDepth(p), usesEvenLights:usesEvenLights(p), usesHeadFocus:usesHeadFocus(p), usesRecordersEmulatedLists:usesRecordersEmulatedLists(p),
-                    usesBinauralAudio:usesBinauralAudio(p), usesHeadPosePublish:usesHeadPosePublish(p), usesFgModeKey:usesFgModeKey(p), startsNative:startsNative(p),
+                    usesBinauralAudio:usesBinauralAudio(p), usesHeadPosePublish:usesHeadPosePublish(p), usesFgModeKey:usesFgModeKey(p), startsNative:startsNative(p), hudFixCan:hudFixCan(p),
                     usesDlssImprovements:usesDlssImprovements(p), usesAnyDlssImprovement:usesAnyDlssImprovement(p), usesFrameGenFineTune:usesFrameGenFineTune(p), dlssParts:Object.fromEntries(DLSS_PARTS.map(k => [k, usesDlssPart(p, k)])),
                     usesQuadFocus:usesQuadFocus(p), usesFocusDlssPreset:usesFocusDlssPreset(p), usesDlssViewPresets:Boolean(usesDlssViewPresets(p)), usesCpuOpt:usesCpuOpt(p)};
                 })`, {profiles, window});
@@ -253,7 +256,7 @@ static class InterfaceTests
                     ["depthMax"] = p.DepthBoostActiveMax, ["usesAdaptiveCadence"] = p.UsesAdaptiveCadence, ["capDivider"] = (double)FramePacing.CapDivider(p), ["resolvedFoveatedDlss"] = resolved.FoveatedDlss, ["resolvedQuadViews"] = resolved.QuadViews.ToString(), ["resolvedQuadFocusAdapter"] = resolved.QuadFocusAdapter,
                     ["usesFoveatedFg"] = p.UsesFoveatedFrameGen, ["usesHudSymbology"] = p.UsesHudSymbology, ["usesHeadsetPanel"] = p.UsesHeadsetPanel, ["usesPeripheryStability"] = p.UsesPeripheryStability, ["usesFarDepth"] = p.UsesFarDepth, ["usesEvenLights"] = p.UsesEvenLights, ["usesHeadFocus"] = p.UsesHeadFocus,
                     ["usesRecordersEmulatedLists"] = p.UsesRecordersEmulatedLists, ["usesBinauralAudio"] = p.UsesBinauralAudio, ["usesHeadPosePublish"] = p.UsesHeadPosePublish,
-                    ["usesFgModeKey"] = p.UsesFrameGenModeKey, ["startsNative"] = p.StartsNative,
+                    ["usesFgModeKey"] = p.UsesFrameGenModeKey, ["startsNative"] = p.StartsNative, ["hudFixCan"] = p.HudFixCan,
                     ["usesDlssImprovements"] = p.UsesDlssImprovements, ["usesAnyDlssImprovement"] = p.UsesAnyDlssImprovement, ["usesFrameGenFineTune"] = p.UsesFrameGenFineTune,
                     ["usesQuadFocus"] = p.UsesQuadFocus, ["usesFocusDlssPreset"] = p.UsesFocusDlssPreset, ["usesDlssViewPresets"] = p.UsesDlssViewPresets, ["usesCpuOpt"] = p.UsesCpuOpt,
                 };

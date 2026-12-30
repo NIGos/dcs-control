@@ -988,7 +988,7 @@ enum class BridgeFlightOperation : std::uint32_t {
     //     nvidia_input_scale, 4 nvidia_bidirectional, 8
     //     nvidia_occlusion_aware; DCS Control (0104): 16 the quality keys,
     //     implicit_layer::kFgQualityKeys, whose bits a= and b= carry in bits
-    //     32-39) and the control revision from bit 32.
+    //     32-47) and the control revision from bit 32.
     //     Each session then applies it on its next xrEndFrame (a rebuild
     //     for the flow keys; DCS Control (0123): the quality keys are set
     //     live, result=5) (apply_embedded_control): an embedded_configuration
@@ -1033,6 +1033,20 @@ enum class BridgeFlightOperation : std::uint32_t {
     //     FidelityFX takes over); b= the size asked for, c= the largest the
     //     card takes, width in bits 32-63 and height in 0-31. Once per process
     //     for each pair of scales.
+    //   result=1278 (HUD fix), a synthesizer's still mask, once: a= 1 made,
+    //     b= its width in bits 32-63 and height, c= its views; or a= 0 it
+    //     could not be, b= the HRESULT (`[ofxr] hud_fix` does nothing there).
+    //   result=1280 (HUD fix), a session's start: a= bits 1 NVIDIA's flow (the
+    //     fix can run), 2 foveated layers, 4 hud_symbology; b= 1 on, 0 off.
+    //   result=1281 (HUD fix), it runs, once a session: a= the generated images
+    //     drawn with it so far, b= the pairs of frames whose still mask was made.
+    //   result=1282 (HUD fix), what it did since the last such record, 5 s
+    //     after 1281, then every 30 s while it runs and when it is turned off:
+    //     a= generated images drawn with it, b= pairs of frames.
+    //   result=1283 (HUD fix), after a 1282, one per picture size: a= width in
+    //     bits 32-63 and height, b= the eyes' pictures looked at, c= in tenths
+    //     of a percent: of them with something kept still (bits 0-15), before
+    //     the eye (16-31), in the cockpit (32-47); of their area (48-63).
     live_settings,
     // Foveated frame generation (`[ofxr] foveated_layers`): the session's
     // state, one record each time it changes (the application's xrEndFrame).

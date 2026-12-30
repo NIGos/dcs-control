@@ -1467,6 +1467,415 @@ bool cockpit_depth_compose(float2 pixel, out float4 color) {
 }
 #endif
 
+// HUD fix: the still mask for HUDs and flat windows over a moving background.
+// A port to this tree of the still mask of djules75's OFXR-Bridge as its
+// nightly v1365 has it (branch nightly, 35f955d; GPL-3; djules75 and
+// tig3rmast3r); what differs from it is said where it does. Compiled only into
+// the "_hud" twins of the NVIDIA compositions (XRFG_HUD_FIX=1) and into the
+// mask's own passes (XRFG_STILL_MASK=1): without `[ofxr] hud_fix` neither is
+// bound, and every other shader of this file is the same bytes as without it.
+//
+// A translucent HUD (a combiner glass's symbology, a helmet's) changes with
+// what is behind it, and a flat window (DCS's frame rate counter) has no
+// motion vectors of its own: nothing tells them from the world, and the flow
+// and DCS's vectors there describe the world, so a synthetic shows them
+// displaced along the world's motion, a copy either side of their place. Their
+// edges do not move: a strong edge at the same place, with the same
+// orientation and a similar strength, in the previous frame (A) and in the
+// current one (B), pair after pair, while the content behind it moves, is
+// content that stayed. The mask's passes find those once per pair; the
+// composition keeps a masked pixel where it is and refuses a warped sample
+// that lands on the mask or that crosses a window's border.
+#ifndef XRFG_HUD_FIX
+#define XRFG_HUD_FIX 0
+#endif
+#ifndef XRFG_STILL_MASK
+#define XRFG_STILL_MASK 0
+#endif
+#if XRFG_HUD_FIX || XRFG_STILL_MASK
+#if XRFG_STILL_MASK
+// Mips 0 (half the image), 3 (a texel for 16x16 pixels) and 4 (32x32).
+RWTexture2DArray<uint> StillMaskOut : register(u0);
+RWTexture2DArray<uint> StillMaskMip3Out : register(u1);
+RWTexture2DArray<uint> StillMaskMip4Out : register(u2);
+#else
+Texture2DArray<uint> StillMask : register(t13);
+#endif
+
+// Six slices per view (per view, not per image slice as the original: two
+// views may share one, double-wide stereo). Mip 0: 0 the mask as built, 1 the
+// mask grown, 2 and 3 the edges' ages (read from one and written to the other
+// by the pair's parity), 4 and 5 the moving strokes' vectors, as found and
+// grown. Mip 3, slice 0: what the tile holds. Mip 4: slice 0 the exact tile,
+// 1 it and those around it, 2 both and those two tiles away, 3 at (0, 0) the
+// whole view's, and beside it how many tiles hold something.
+static const uint kStillMaskSlices = 6u;
+
+// A mask byte (mip 0): bit 7 something still is here (no warped sample may
+// land on it), bit 6 it stays with the cockpit and not with the head, bit 5
+// as found, bit 4 to be held (as found, and a texel around it), bit 3 bright
+// (its glow is kept off the generated frames too), bit 2 a window's border (no
+// sample may cross it), bit 1 a stroke that moves on its own (a pitch ladder),
+// bit 0 (slice 0) an age is still alive here.
+static const uint kStillValidBit = 128u;
+static const uint kStillCockpitBit = 64u;
+static const uint kStillCoreBit = 32u;
+static const uint kStillInnerBit = 16u;
+static const uint kStillBrightBit = 8u;
+static const uint kStillStepBit = 4u;
+static const uint kStillMovingBit = 2u;
+static const uint kStillAgeAliveBit = 1u;
+// The coarse mips' bits: 0 a helmet's stroke, 1 a cockpit's, 2 and 3 their
+// borders, 4 an age alive, 5 a moving stroke. In mip 4's slice 2, bits 0-3 of
+// the tiles within two, 4 and 5 this tile's bits 0 and 1, 6 and 7 those of
+// the tiles around it.
+static const uint kStillMaskActiveBits = 15u;
+
+// The mask's tiers. A helmet's (128) stays at its place before the eye
+// whatever the head does; a cockpit's (192), a HUD's on its glass, stays at
+// its place in the cockpit, which the head pose maps like the cockpit's own
+// struts. Both stay put while the world beyond them moves.
+static const uint kStillHelmet = 128u;
+static const uint kStillCockpit = 192u;
+
+uint still_mask_tier(uint word) {
+    return word & 192u;
+}
+
+uint2 still_mask_size() {
+    return (uint2(Width, Height) + 1u) / 2u;
+}
+
+// The mask's texel of an image coordinate. (Rounded to the nearest pixel, which
+// the original does not: a coordinate that went through a mapping comes back a
+// hair short of its whole pixel.)
+int2 still_mask_texel(float2 coordinate) {
+    return clamp(int2(floor((coordinate + 0.5) * 0.5)), int2(0, 0), int2(still_mask_size()) - int2(1, 1));
+}
+
+float2 unpack_moving_delta(uint packed) {
+    return float2(float(int(packed & 15u) - 8), float(int((packed >> 4u) & 15u) - 8));
+}
+
+// Whether the two frames look the same way through the same view: the same
+// pixel of both is the same direction, before the eye and in the cockpit.
+bool still_same_view() {
+    CameraMapping m = PreviousMappings[ViewIndex];
+    return all(abs(m.SourceTangents - m.TargetTangents) < 1.0e-6) && all(abs(m.SourceRect - m.TargetRect) < 1.0e-4);
+}
+
+bool still_same_pose() {
+    return still_same_view() && all(abs(PreviousMappings[ViewIndex].TargetToSourceRotation.xyz) < 1.0e-6);
+}
+
+// Where the previous frame shows the direction, before the eye, of a pixel of
+// the current one, and back. Not in the original, whose two frames always have
+// one view: the focus layer's of foveated layers follows the gaze, so what
+// stays before the eye is at another pixel of each.
+float2 still_image_place(float2 pixel) {
+    CameraMapping m = PreviousMappings[ViewIndex];
+    float2 place = pixel;
+    [branch] if (!still_same_view()) {
+        float2 uv = (pixel - m.TargetRect.xy + 0.5) / m.TargetRect.zw;
+        float2 tangent = lerp(m.TargetTangents.xz, m.TargetTangents.yw, uv);
+        place = m.SourceRect.xy - 0.5 + m.SourceRect.zw * (tangent - m.SourceTangents.xz) /
+            (m.SourceTangents.yw - m.SourceTangents.xz);
+    }
+    return place;
+}
+
+float2 still_target_place(float2 source) {
+    CameraMapping m = PreviousMappings[ViewIndex];
+    float2 place = source;
+    [branch] if (!still_same_view()) {
+        float2 uv = (source - m.SourceRect.xy + 0.5) / m.SourceRect.zw;
+        float2 tangent = lerp(m.SourceTangents.xz, m.SourceTangents.yw, uv);
+        place = m.TargetRect.xy - 0.5 + m.TargetRect.zw * (tangent - m.TargetTangents.xz) /
+            (m.TargetTangents.yw - m.TargetTangents.xz);
+    }
+    return place;
+}
+
+// The previous frame at one of its own image pixels, with no pose mapping.
+CameraSample sample_previous_image(float2 image_coordinate) {
+    CameraSample output;
+    output.color = float4(0.0, 0.0, 0.0, 1.0);
+    output.valid = 0.0;
+    output.padding = float3(0.0, 0.0, 0.0);
+    float2 source_minimum = PreviousMappings[ViewIndex].SourceRect.xy;
+    float2 source_maximum = source_minimum + PreviousMappings[ViewIndex].SourceRect.zw;
+    bool valid = image_coordinate.x >= source_minimum.x - 0.5 &&
+        image_coordinate.y >= source_minimum.y - 0.5 &&
+        image_coordinate.x <= source_maximum.x - 0.5 &&
+        image_coordinate.y <= source_maximum.y - 0.5;
+    [branch] if (valid) {
+        output.color = bilinear_previous_source(image_coordinate, Slice);
+        output.valid = 1.0;
+    }
+    return output;
+}
+#endif
+
+#if XRFG_HUD_FIX
+uint still_mask_word(int2 texel, bool grown) {
+    return StillMask.Load(int4(texel, int(kStillMaskSlices * ViewIndex + (grown ? 1u : 0u)), 0));
+}
+
+uint still_mask_coarse(int2 tile, uint slice) {
+    return StillMask.Load(int4(tile, int(kStillMaskSlices * ViewIndex + slice), 4));
+}
+
+uint still_mask_global_bits() {
+    return StillMask.Load(int4(0, 0, int(kStillMaskSlices * ViewIndex + 3u), 4)) & kStillMaskActiveBits;
+}
+
+// Whether a sample taken at `to` for the pixel `from` lands on something still
+// of the tier (0: either), or crossed a window's border of it on the way: a
+// translucent window is a tint over the background, and a sample pulled from
+// its other side carries the wrong one. `tile` and `near` are the start's own
+// tile and its mip 4 slice 2, which rule most paths out without a tap.
+bool still_mask_excluded(float2 from, float2 to, uint tier, uint global_bits, int2 tile, uint near) {
+    uint tier_bit = tier == 0u ? 3u : (tier == kStillHelmet ? 1u : 2u);
+    int2 to_texel = still_mask_texel(to);
+    int2 to_tile = to_texel >> 4;
+    int away = max(abs(to_tile.x - tile.x), abs(to_tile.y - tile.y));
+    bool near_any = away == 0 ? ((near >> 4u) & tier_bit) != 0u
+        : away == 1 ? ((near >> 6u) & tier_bit) != 0u
+        : away == 2 ? (near & tier_bit) != 0u
+        : true;
+    bool excluded = false;
+    [branch] if (near_any) {
+        uint exact = away == 0 ? ((near >> 4u) & 3u) : still_mask_coarse(to_tile, 0u);
+        [branch] if ((exact & tier_bit) != 0u) {
+            uint word = still_mask_word(to_texel, true);
+            excluded = tier == 0u ? (word & kStillValidBit) != 0u : still_mask_tier(word) == tier;
+        }
+        uint step_bit = tier_bit << 2u;
+        [branch] if (!excluded && (global_bits & step_bit) != 0u &&
+            (away > 2 || ((near & step_bit) != 0u && (away > 0 || ((near >> 4u) & tier_bit) != 0u)))) {
+            uint taps = clamp(uint(ceil(length(to - from) / 4.0)), 1u, 24u);
+            [loop] for (uint tap = 1u; tap < taps && !excluded; ++tap) {
+                uint word = still_mask_word(still_mask_texel(lerp(from, to, float(tap) / float(taps))), true);
+                excluded = (word & kStillStepBit) != 0u &&
+                    (tier == 0u ? (word & kStillValidBit) != 0u : still_mask_tier(word) == tier);
+            }
+        }
+    }
+    return excluded;
+}
+
+// The previous frame at one of its image pixels, read as the pixels a
+// composition shows are (sharp with [ofxr] sharp_composition).
+CameraSample still_final_image(float2 image_coordinate) {
+    CameraSample sample = sample_previous_image(image_coordinate);
+#if XRFG_FG_EXTRAS
+    [branch] if (sample.valid >= 0.5) {
+        sample.color = final_source(PreviousFrame, image_coordinate, Slice);
+    }
+#endif
+    return sample;
+}
+
+// A pixel the mask holds: its colour, ahead of the cockpit's depth, the MVs
+// and the flow. False everywhere else, which is composed as without the fix
+// (hud_fix_refuse besides).
+bool hud_fix_hold(float2 position, out float4 color) {
+    color = float4(0.0, 0.0, 0.0, 1.0);
+    bool held = false;
+    uint2 integer_pixel = uint2(position);
+    float2 pixel = float2(integer_pixel);
+    uint global_bits = 0u;
+    [branch] if (repeated_capture_flag() == 0 && integer_pixel.x < Width && integer_pixel.y < Height &&
+        Slice < ArraySize) {
+        global_bits = still_mask_global_bits();
+    }
+    [branch] if (global_bits != 0u) {
+        float t = synthesis_fraction();
+        int2 texel = still_mask_texel(pixel);
+        uint near = still_mask_coarse(texel >> 4, 2u);
+        uint exact = (near >> 4u) & 3u;
+        // Where a helmet's stroke belongs in this synthetic. The frame goes
+        // out with B's pose and the compositor warps it to the head at its own
+        // display time, so the stroke is placed between A's reprojected place
+        // and B's by the fraction - the pose shift of this pixel, scaled - and
+        // reads as steady against the head. A cockpit's is not moved: the
+        // compositor places the cockpit. So it is looked for at the pixel
+        // itself, where no helmet's stroke is.
+        float2 source = pixel;
+        uint word = 0u;
+        bool here = true;
+        [branch] if ((global_bits & 1u) != 0u && !still_same_pose()) {
+            MappedCoordinate shifted = map_source_to_target(still_image_place(pixel), PreviousMappings[ViewIndex]);
+            float2 pose_shift = shifted.valid >= 0.5 ? shifted.coordinate - pixel : float2(0.0, 0.0);
+            // The focus layer's view moved and the head did not: a rounding.
+            source = length(pose_shift) < 0.02 ? pixel : pixel - (1.0 - t) * pose_shift;
+            int2 source_texel = still_mask_texel(source);
+            here = all(source_texel == texel);
+            [branch] if (!here) {
+                [branch] if ((still_mask_coarse(source_texel >> 4, 0u) & 1u) != 0u) {
+                    word = still_mask_word(source_texel, true);
+                }
+                if (still_mask_tier(word) != kStillHelmet || (word & kStillInnerBit) == 0u) {
+                    word = 0u;
+                }
+            }
+        }
+        [branch] if (word == 0u && exact != 0u) {
+            word = still_mask_word(texel, true);
+            // (A helmet's word at the pixel itself is not this pixel's: its
+            // stroke is elsewhere in this synthetic.)
+            if (!here && still_mask_tier(word) != kStillCockpit && (word & kStillMovingBit) == 0u) {
+                word = 0u;
+            }
+        }
+        [branch] if ((word & kStillInnerBit) != 0u) {
+            CameraSample b = (CameraSample)0;
+            CameraSample a = (CameraSample)0;
+            [branch] if ((word & kStillMovingBit) != 0u) {
+                // A stroke that moves on its own (the pitch ladder): along its
+                // own vector, where that lands on the stroke again.
+                uint packed = StillMask.Load(int4(texel, int(kStillMaskSlices * ViewIndex + 5u), 0));
+                [branch] if (packed != 0u) {
+                    float2 delta = unpack_moving_delta(packed);
+                    float2 b_coordinate = pixel - delta * (1.0 - t);
+                    int2 b_texel = still_mask_texel(b_coordinate);
+                    bool on_core = (still_mask_word(b_texel, false) & kStillMovingBit) != 0u;
+                    [branch] if (!on_core) {
+                        // The inside of a bar three or four pixels thick.
+                        int2 limit = int2(still_mask_size()) - int2(1, 1);
+                        int2 across = abs(delta.x) >= abs(delta.y) ? int2(1, 0) : int2(0, 1);
+                        on_core = (still_mask_word(clamp(b_texel - across, int2(0, 0), limit), false) &
+                            still_mask_word(clamp(b_texel + across, int2(0, 0), limit), false) & kStillMovingBit) != 0u;
+                    }
+                    [branch] if (on_core) {
+                        a = final_previous_target(pixel + delta * t, Slice, ViewIndex);
+                        b = final_current_target(b_coordinate, Slice, ViewIndex);
+                    }
+                }
+            } else {
+                b = final_current_target(source, Slice, ViewIndex);
+                [branch] if (still_mask_tier(word) == kStillCockpit) {
+                    b = sample_current_target(pixel, Slice, ViewIndex);
+                    a = final_previous_target(pixel, Slice, ViewIndex);
+                    // The cockpit itself, where the two frames agree at the
+                    // pixel: left to the cockpit's own rules, which follow
+                    // its parallax.
+                    if (cockpit_mask_bound() && cockpit_mask_at(pixel) >= 0.75 && sample_match(a, b) >= 0.5) {
+                        a.valid = 0.0;
+                    }
+                } else {
+                    a = still_final_image(still_image_place(source));
+                }
+            }
+            // (The original shows B alone where A has nothing. Here that is
+            // the edge of the focus layer, whose own rules fill it.)
+            held = a.valid >= 0.5 && b.valid >= 0.5;
+            color = foveated_alpha(position, saturate(lerp(a.color, b.color, t)));
+        }
+    }
+    return held;
+}
+
+// A pixel composed along a vector: whether a sample of it was taken from
+// something still, or from across a window's border, which would paint a copy
+// here, and the colour to show instead: the other frame's sample alone, or
+// with both the frame nearest in time at the pixel. `previous_coordinate` and
+// `current_coordinate`: where the two samples were taken, as target
+// coordinates.
+bool hud_fix_refuse(float2 pixel, float2 previous_coordinate, float2 current_coordinate,
+    CameraSample previous_sample, CameraSample current_sample, out float4 color) {
+    color = float4(0.0, 0.0, 0.0, 1.0);
+    bool refused = false;
+    uint global_bits = 0u;
+    [branch] if (repeated_capture_flag() == 0) {
+        global_bits = still_mask_global_bits();
+    }
+    [branch] if (global_bits != 0u) {
+        int2 tile = still_mask_texel(pixel) >> 4;
+        uint near = still_mask_coarse(tile, 2u);
+        bool previous_on_mask = false;
+        [branch] if (still_same_pose()) {
+            previous_on_mask = still_mask_excluded(pixel, previous_coordinate, 0u, global_bits, tile, near);
+        } else {
+            [branch] if ((global_bits & 1u) != 0u) {
+                // The A sample's own place before the eye, where a helmet's
+                // stroke would be, and the path to it from this pixel's.
+                MappedCoordinate sampled = map_target_to_source(previous_coordinate, PreviousMappings[ViewIndex]);
+                MappedCoordinate start = map_target_to_source(pixel, PreviousMappings[ViewIndex]);
+                [branch] if (sampled.valid >= 0.5) {
+                    float2 from = start.valid >= 0.5 ? still_target_place(start.coordinate) : pixel;
+                    int2 from_tile = still_mask_texel(from) >> 4;
+                    previous_on_mask = still_mask_excluded(from, still_target_place(sampled.coordinate), kStillHelmet,
+                        global_bits, from_tile, all(from_tile == tile) ? near : still_mask_coarse(from_tile, 2u));
+                }
+            }
+            [branch] if (!previous_on_mask && (global_bits & 2u) != 0u) {
+                // A cockpit's stroke sat in A where the pose puts it.
+                previous_on_mask = still_mask_excluded(
+                    pixel, previous_coordinate, kStillCockpit, global_bits, tile, near);
+            }
+        }
+        bool current_on_mask = still_mask_excluded(pixel, current_coordinate, 0u, global_bits, tile, near);
+        [branch] if (previous_on_mask && current_on_mask) {
+            refused = true;
+            CameraSample at_pixel = sample_current_target(pixel, Slice, ViewIndex);
+            [branch] if (synthesis_fraction() < 0.5) {
+                CameraSample before = sample_previous_target(pixel, Slice, ViewIndex);
+                if (before.valid >= 0.5) {
+                    at_pixel = before;
+                }
+            }
+            color = saturate(at_pixel.color);
+        } else if (previous_on_mask && current_sample.valid >= 0.5) {
+            refused = true;
+            color = saturate(current_sample.color);
+        } else if (current_on_mask && previous_sample.valid >= 0.5) {
+            refused = true;
+            color = saturate(previous_sample.color);
+        }
+    }
+    return refused;
+}
+
+// In the compositions' entry points: a held pixel is that and nothing more.
+// Ahead of the cockpit's depth: a window before the eye may lie over the
+// cockpit, whose parallax is not its own.
+#define XRFG_HUD_FIX_RETURN(input) \
+    { \
+        float4 hud_color; \
+        [branch] if (hud_fix_hold(input.position.xy, hud_color)) { \
+            return hud_color; \
+        } \
+    }
+// Both synthetics of the 3X pass held, or on to the rest (XRFG_HUD_FIX_ASSIGN
+// then holds the one that is).
+#define XRFG_HUD_FIX_RETURN_TRIPLE(input) \
+    { \
+        TripleOutputs hud_output; \
+        [branch] if (hud_fix_hold(input.position.xy, hud_output.first)) { \
+            g_synthesis_fraction = second_synthesis_fraction(); \
+            bool hud_second = hud_fix_hold(input.position.xy, hud_output.second); \
+            g_synthesis_fraction = -1.0; \
+            [branch] if (hud_second) { \
+                return hud_output; \
+            } \
+        } \
+    }
+#define XRFG_HUD_FIX_ASSIGN(input, target, compose) \
+    { \
+        float4 hud_color; \
+        [branch] if (hud_fix_hold(input.position.xy, hud_color)) { \
+            target = hud_color; \
+        } else { \
+            compose \
+        } \
+    }
+#else
+#define XRFG_HUD_FIX_RETURN(input)
+#define XRFG_HUD_FIX_RETURN_TRIPLE(input)
+#define XRFG_HUD_FIX_ASSIGN(input, target, compose) compose
+#endif
+
 // DCS Control (0036): DCS's own motion vectors (R70 Stage 2; dcs_motion.hlsl
 // resamples the current frame's into this view). Compiled in only for the
 // compositions built with XRFG_DCS_MOTION=1 (always with the mask), which
@@ -1863,6 +2272,10 @@ float dcs_motion_pixel(float2 position, uint output, bool count, out float4 colo
     float diag_mask = 0.0;
     float2 diag_used = float2(0.0, 0.0); // DCS Control (0130)
     uint diag_cover = 0u;
+#if XRFG_HUD_FIX
+    bool hud_refused = false;
+    float4 hud_color = float4(0.0, 0.0, 0.0, 1.0);
+#endif
     uint2 integer_pixel = uint2(position);
     [branch] if (dcs_motion_bound() && cockpit_mask_bound() && repeated_capture_flag() == 0 &&
         integer_pixel.x < Width && integer_pixel.y < Height && Slice < ArraySize) {
@@ -1934,6 +2347,10 @@ float dcs_motion_pixel(float2 position, uint output, bool count, out float4 colo
                     diag_word = (diag_word & ~0xFu) | (scattered ? 5u : 4u); // DCS Control (0129)
                     diag_used = motion; // DCS Control (0130)
                     color = saturate(lerp(previous.color, current.color, t));
+#if XRFG_HUD_FIX
+                    hud_refused = hud_fix_refuse(pixel, pixel + t * motion, pixel - (1.0 - t) * motion,
+                        previous, current, hud_color);
+#endif
                     if ((UseGameMotion & 4u) != 0u) {
                         weight = 1.0;
                     } else {
@@ -2010,6 +2427,12 @@ float dcs_motion_pixel(float2 position, uint output, bool count, out float4 colo
                 }
             }
         }
+#if XRFG_HUD_FIX
+        if (hud_refused) {
+            color = hud_color;
+            weight = 1.0;
+        }
+#endif
 #if XRFG_FG_EXTRAS && !XRFG_FG_COVER_ONLY // DCS Control (0130): not in the _cover twins
         dcs_motion_diag_write(integer_pixel, output, diag_word, weight, diag_check, diag_disagreement, diag_mask,
             diag_used, diag_cover);
@@ -2576,6 +2999,10 @@ float4 synthesize_midpoint(
     // Round 6 (foveated_uncovered_fill): 1 where the pixel was filled and
     // needs no periphery layer under it; a floor under the ramp's factor.
     float foveated_fill_keep = 0.0;
+#if XRFG_HUD_FIX
+    bool hud_refused = false;
+    float4 hud_color = float4(0.0, 0.0, 0.0, 1.0);
+#endif
     uint2 integer_pixel = uint2(input.position.xy);
     bool in_bounds = integer_pixel.x < Width && integer_pixel.y < Height &&
         Slice < ArraySize;
@@ -2819,6 +3246,17 @@ float4 synthesize_midpoint(
                     } else if (cockpit_side == 2u) {
                         current_sample = previous_sample;
                     }
+#if XRFG_HUD_FIX
+                    {
+                        // Where the two samples were really taken.
+                        float2 hud_previous = pixel + residual_backward * synthesis_fraction();
+                        float2 hud_current = pixel - residual_backward * (1.0 - synthesis_fraction());
+                        hud_refused = hud_fix_refuse(pixel,
+                            cockpit_side == 1u ? hud_current : hud_previous,
+                            cockpit_side == 2u ? hud_previous : hud_current,
+                            previous_sample, current_sample, hud_color);
+                    }
+#endif
                 }
                 if (endpoints_valid) {
                     if (previous_sample.valid >= 0.5 && current_sample.valid >= 0.5) {
@@ -2909,6 +3347,11 @@ float4 synthesize_midpoint(
                 }
             }
         }
+#if XRFG_HUD_FIX
+        if (hud_refused) {
+            output_color = hud_color;
+        }
+#endif
         // Foveated layers, round 6 (foveated_uncovered_fill): where the
         // previous focus image has nothing to give (and next to its edge),
         // the current frame moved along a vector from inside it. On the
@@ -3021,23 +3464,27 @@ float4 SynthesizeGameMotionMidpointPS(FullscreenVertex input) : SV_Target {
 // The NVIDIA variants read flow in signed S10.5 fixed point, and from a
 // previous input the pack warped into the current camera (PackNvidiaFlowInput).
 float4 SynthesizeNvidiaMidpointPS(FullscreenVertex input) : SV_Target {
+    XRFG_HUD_FIX_RETURN(input)
     XRFG_COCKPIT_DEPTH_RETURN(input, false) // DCS Control (0035)
     XRFG_DCS_MOTION_COMPOSE(input, synthesize_midpoint(input, 1.0 / 32.0, true, false, false, false, true)) // DCS Control (0036)
 }
 
 float4 SynthesizeNvidiaBidirectionalMidpointPS(
     FullscreenVertex input) : SV_Target {
+    XRFG_HUD_FIX_RETURN(input)
     XRFG_COCKPIT_DEPTH_RETURN(input, false) // DCS Control (0035)
     XRFG_DCS_MOTION_COMPOSE(input, synthesize_midpoint(input, 1.0 / 32.0, true, true, false, false, true)) // DCS Control (0036)
 }
 
 float4 SynthesizeNvidiaFastMidpointPS(FullscreenVertex input) : SV_Target {
+    XRFG_HUD_FIX_RETURN(input)
     XRFG_COCKPIT_DEPTH_RETURN(input, false) // DCS Control (0035)
     XRFG_DCS_MOTION_COMPOSE(input, synthesize_midpoint(input, 1.0 / 32.0, true, false, true, false, true)) // DCS Control (0036)
 }
 
 float4 SynthesizeNvidiaFastBidirectionalMidpointPS(
     FullscreenVertex input) : SV_Target {
+    XRFG_HUD_FIX_RETURN(input)
     XRFG_COCKPIT_DEPTH_RETURN(input, false) // DCS Control (0035)
     XRFG_DCS_MOTION_COMPOSE(input, synthesize_midpoint(input, 1.0 / 32.0, true, true, true, false, true)) // DCS Control (0036)
 }
@@ -3060,53 +3507,1303 @@ float second_synthesis_fraction() {
 }
 
 TripleOutputs SynthesizeNvidiaTripleMidpointPS(FullscreenVertex input) {
+    XRFG_HUD_FIX_RETURN_TRIPLE(input)
     XRFG_COCKPIT_DEPTH_RETURN_TRIPLE(input) // DCS Control (0035)
     TripleOutputs output;
     // DCS Control (0036): XRFG_DCS_MOTION_ASSIGN is the plain assignment
     // without the MVs compiled in.
-    XRFG_DCS_MOTION_ASSIGN(input, output.first, 0u, true,
-        synthesize_midpoint(input, 1.0 / 32.0, true, false, false, false, true))
+    XRFG_HUD_FIX_ASSIGN(input, output.first, XRFG_DCS_MOTION_ASSIGN(input, output.first, 0u, true,
+        synthesize_midpoint(input, 1.0 / 32.0, true, false, false, false, true)))
     g_synthesis_fraction = second_synthesis_fraction();
-    XRFG_DCS_MOTION_ASSIGN(input, output.second, 1u, false,
-        synthesize_midpoint(input, 1.0 / 32.0, true, false, false, false, true))
+    XRFG_HUD_FIX_ASSIGN(input, output.second, XRFG_DCS_MOTION_ASSIGN(input, output.second, 1u, false,
+        synthesize_midpoint(input, 1.0 / 32.0, true, false, false, false, true)))
     return output;
 }
 
 TripleOutputs SynthesizeNvidiaTripleBidirectionalMidpointPS(FullscreenVertex input) {
+    XRFG_HUD_FIX_RETURN_TRIPLE(input)
     XRFG_COCKPIT_DEPTH_RETURN_TRIPLE(input) // DCS Control (0035)
     TripleOutputs output;
     // DCS Control (0036): XRFG_DCS_MOTION_ASSIGN is the plain assignment
     // without the MVs compiled in.
-    XRFG_DCS_MOTION_ASSIGN(input, output.first, 0u, true,
-        synthesize_midpoint(input, 1.0 / 32.0, true, true, false, false, true))
+    XRFG_HUD_FIX_ASSIGN(input, output.first, XRFG_DCS_MOTION_ASSIGN(input, output.first, 0u, true,
+        synthesize_midpoint(input, 1.0 / 32.0, true, true, false, false, true)))
     g_synthesis_fraction = second_synthesis_fraction();
-    XRFG_DCS_MOTION_ASSIGN(input, output.second, 1u, false,
-        synthesize_midpoint(input, 1.0 / 32.0, true, true, false, false, true))
+    XRFG_HUD_FIX_ASSIGN(input, output.second, XRFG_DCS_MOTION_ASSIGN(input, output.second, 1u, false,
+        synthesize_midpoint(input, 1.0 / 32.0, true, true, false, false, true)))
     return output;
 }
 
 TripleOutputs SynthesizeNvidiaTripleFastMidpointPS(FullscreenVertex input) {
+    XRFG_HUD_FIX_RETURN_TRIPLE(input)
     XRFG_COCKPIT_DEPTH_RETURN_TRIPLE(input) // DCS Control (0035)
     TripleOutputs output;
     // DCS Control (0036): XRFG_DCS_MOTION_ASSIGN is the plain assignment
     // without the MVs compiled in.
-    XRFG_DCS_MOTION_ASSIGN(input, output.first, 0u, true,
-        synthesize_midpoint(input, 1.0 / 32.0, true, false, true, false, true))
+    XRFG_HUD_FIX_ASSIGN(input, output.first, XRFG_DCS_MOTION_ASSIGN(input, output.first, 0u, true,
+        synthesize_midpoint(input, 1.0 / 32.0, true, false, true, false, true)))
     g_synthesis_fraction = second_synthesis_fraction();
-    XRFG_DCS_MOTION_ASSIGN(input, output.second, 1u, false,
-        synthesize_midpoint(input, 1.0 / 32.0, true, false, true, false, true))
+    XRFG_HUD_FIX_ASSIGN(input, output.second, XRFG_DCS_MOTION_ASSIGN(input, output.second, 1u, false,
+        synthesize_midpoint(input, 1.0 / 32.0, true, false, true, false, true)))
     return output;
 }
 
 TripleOutputs SynthesizeNvidiaTripleFastBidirectionalMidpointPS(FullscreenVertex input) {
+    XRFG_HUD_FIX_RETURN_TRIPLE(input)
     XRFG_COCKPIT_DEPTH_RETURN_TRIPLE(input) // DCS Control (0035)
     TripleOutputs output;
     // DCS Control (0036): XRFG_DCS_MOTION_ASSIGN is the plain assignment
     // without the MVs compiled in.
-    XRFG_DCS_MOTION_ASSIGN(input, output.first, 0u, true,
-        synthesize_midpoint(input, 1.0 / 32.0, true, true, true, false, true))
+    XRFG_HUD_FIX_ASSIGN(input, output.first, XRFG_DCS_MOTION_ASSIGN(input, output.first, 0u, true,
+        synthesize_midpoint(input, 1.0 / 32.0, true, true, true, false, true)))
     g_synthesis_fraction = second_synthesis_fraction();
-    XRFG_DCS_MOTION_ASSIGN(input, output.second, 1u, false,
-        synthesize_midpoint(input, 1.0 / 32.0, true, true, true, false, true))
+    XRFG_HUD_FIX_ASSIGN(input, output.second, XRFG_DCS_MOTION_ASSIGN(input, output.second, 1u, false,
+        synthesize_midpoint(input, 1.0 / 32.0, true, true, true, false, true)))
     return output;
 }
+
+#if XRFG_STILL_MASK
+// HUD fix: the still mask's passes, once per pair and view before its
+// compositions (the note at XRFG_HUD_FIX says what for and whose they are).
+// The compositions' constants, besides: GameMotionPadding bit 0 the pair's
+// parity (which of the two age slices is read), bit 1 the ages are the last
+// pair's (without it, after a pair that built no mask, they start at 0; the
+// original always reads them).
+uint still_slice(uint which) {
+    return kStillMaskSlices * ViewIndex + which;
+}
+
+uint still_age_read_slice() {
+    return still_slice(2u + (GameMotionPadding & 1u));
+}
+
+uint still_age_write_slice() {
+    return still_slice(3u - (GameMotionPadding & 1u));
+}
+
+bool still_aged() {
+    return (GameMotionPadding & 2u) != 0u;
+}
+
+// The edges are measured on encoded values whichever way the image is read
+// (an sRGB view reads linear light, where the thresholds, a few of 255 levels,
+// miss a dim HUD at night). The original measures what it reads.
+float4 still_encoded(float4 color) {
+    [branch] if ((UseGameMotion & kQualityLinearInput) != 0u) {
+        color.rgb = quality_srgb_encode(color.rgb);
+    }
+    return color;
+}
+
+// Chroma-aware edge channels:
+//   x = HDR luma (edge_luma)
+//   y = 0.85 * Cg = 0.85 * (G - 0.5*(R + B))  (green/magenta axis: daylight DCS HUDs)
+//   z = 0.85 * Co = 0.85 * (0.5*(R - B))      (amber/red vs cyan/blue axis)
+// Isoluminant coloured HUD strokes over bright sky or clouds have tiny luma
+// deltas after tonemapping but strong Cg/Co edges that stay invariant across
+// moving white clouds and blue sky.
+float3 edge_channels(float4 color) {
+    float3 rgb = max(color.rgb, 0.0);
+    float y = max(dot(rgb, float3(0.2126, 0.7152, 0.0722)), 0.6 * max(rgb.r, max(rgb.g, rgb.b)));
+    float cg = 0.85 * (rgb.g - 0.5 * (rgb.r + rgb.b));
+    float co = 0.85 * (0.5 * (rgb.r - rgb.b));
+    return float3(y, cg, co);
+}
+
+float select_edge_channel(float3 ch, uint channel) {
+    return channel == 1u ? ch.y : (channel == 2u ? ch.z : ch.x);
+}
+
+// An edge between a pixel and the next, right and down, in one channel: its
+// gradient and strength, whether it is a stroke rather than a step - the
+// signal that rose across the pixel falls at least half of that again close
+// by, or had fallen so just before. HUD text and lines are strokes; a
+// surface's outline, a window's border and a repeating texture's steps are
+// steps.
+struct StrokeProbe {
+    float2 gradient;
+    float strength;
+    float2 axis;
+    bool edge;   // a strong edge, of either kind
+    bool stroke;
+    // The share of the rise over five pixels along the axis that happens
+    // between the two adjacent ones, 0-1.
+    float sharpness;
+    // The dominant channel: 0 luma, 1 Cg, 2 Co.
+    uint channel;
+};
+
+// The original's tuning at its defaults (strength 50 %, margin 1, "Balanced"),
+// the values its authors settled on in the headset. An edge's threshold; an
+// edge whose adjacent pixels carry kStillSharp of its rise (a HUD's line or
+// text, not a light's glow) and dimmer than kStillDim is a dim element's,
+// judged on its own contrast. Pairs in a row an edge must stay put before it
+// is held (a step one more), the age it is given then, and the share of the
+// moved reading's error the still reading may have.
+static const float kStillEdge = 10.0 / 255.0;
+static const float kStillSharp = 0.5;
+static const float kStillDim = 24.0 / 255.0;
+static const uint kStillAgePairs = 2u;
+static const uint kStillAgeBoost = 4u;
+static const float kStillMovedRatio = 0.05;
+static const float kStillMatchRatio = 0.40;
+static const float kStillTapMinimum = 0.04;
+static const float kStillTapRatio = 0.25;
+static const float kStillTapMargin = 0.012;
+static const float kStillStrokeRatio = 0.65;
+static const float kStillThinPeak = 0.20;
+static const float kStillThinStrength = 0.08;
+static const float kStillMovingLuma = 26.0 / 255.0;
+static const float kStillMovingChroma = 18.0 / 255.0;
+
+// Which frame a sample is of: B, A at the same place before the eye (a
+// helmet's symbology), or A through the head pose (a cockpit's).
+static const uint kProbeCurrent = 0u;
+static const uint kProbeImage = 1u;
+static const uint kProbePose = 2u;
+
+CameraSample probe_sample(float2 pixel, uint frame) {
+    CameraSample sample = (CameraSample)0;
+    [branch] if (frame == kProbeImage) {
+        sample = sample_previous_image(still_image_place(pixel));
+    } else if (frame == kProbePose) {
+        sample = sample_previous_target(pixel, Slice, ViewIndex);
+    } else {
+        sample = sample_current_target(pixel, Slice, ViewIndex);
+    }
+    sample.color = still_encoded(sample.color);
+    return sample;
+}
+
+// The previous frame at one of its own image coordinates.
+CameraSample still_previous(float2 image_coordinate) {
+    CameraSample sample = sample_previous_image(image_coordinate);
+    sample.color = still_encoded(sample.color);
+    return sample;
+}
+
+// The same edge in both frames: the same orientation, a similar strength. (Not
+// its colour: a translucent stroke's follows what is behind it.) A read between
+// pixels (`blurred`) loses 30 to 50 % of a thin stroke's contrast: its own
+// floor and share are lower, B's as strict.
+bool edges_match(StrokeProbe previous, StrokeProbe current, float match_ratio, bool blurred) {
+    float along = dot(previous.gradient, current.gradient) /
+        max(previous.strength * current.strength, 1.0e-6);
+    return previous.edge && current.edge &&
+        current.strength >= kStillEdge &&
+        previous.strength >= (blurred ? 0.65 : 1.0) * kStillEdge &&
+        along >= (blurred ? 0.82 : 0.85) &&
+        previous.strength >= (blurred ? 0.70 : 1.0) * match_ratio * current.strength &&
+        current.strength >= match_ratio * previous.strength;
+}
+
+// The content's own motion at a pixel of B, B to A beyond the head pose:
+// DCS's motion vector of what is behind the HUD where the pair has one (it is
+// what the composition moves this pixel along; the original reads the game's
+// vectors another way), the flow otherwise.
+float2 still_residual(float2 pixel) {
+    float2 residual = float2(0.0, 0.0);
+    bool found = false;
+    [branch] if (dcs_motion_bound()) {
+        float4 field = dcs_motion_field(pixel, ViewIndex * 3u);
+        uint flags = uint(field.w);
+        found = (flags & 1u) != 0u && dcs_motion_class_use(uint(field.z + 0.5)) != 0u;
+        residual = field.xy;
+    }
+    [branch] if (!found) {
+        residual = flow_for_pixel(pixel, Slice, ViewIndex, 1.0 / 32.0, true);
+    }
+    return residual;
+}
+
+// One tier's reading of a texel's edges in A: whether one matched, whether a
+// matched one is a stroke, and whether the match is a dim element's.
+struct StillMatch {
+    bool matched;
+    bool stroke;
+    bool dim;
+    float dim_strength;
+};
+
+// The age a matched edge has this pair, from the last pair's. Held only where
+// holding explains the two frames better than moving: A at the tier's place
+// (its own image place for a helmet's stroke, through the pose for a
+// cockpit's) against B, and A where the game's vectors say this content came
+// from against B, over the three pixels the probe read. A HUD stays still
+// while the world moves past; world content, however its edges match by
+// chance, is where the motion put it. Where nothing moved the two readings
+// are alike and the age is left as it is: a HUD that has earned its age keeps
+// it through a still view, and nothing ghosts there anyway.
+//
+// A cockpit's stroke is judged on its edge: A through the pose is a bilinear
+// reading between pixels, which blurs a thin stroke by up to half its
+// contrast, and the colour share is never won. It is held where the edge is
+// not where the motion says the content came from (`moved_edge` false: no
+// matching edge there in A) and the pose reading explains the colours at
+// least as well as the moved one. A world edge the motion describes has its
+// match at the moved place; one that happens to match at its pose place,
+// where the motion is wrong (a light), is world content that stayed - what
+// holding shows.
+uint judge_age_from_errors(
+    bool helmet, StillMatch match, bool moved_edge, bool parallel_to_motion,
+    bool judged, float still_error, float moved_error,
+    float best_tap_still, float best_tap_moved, uint previous_age) {
+    float share = match.dim ? max(kStillMovedRatio, 0.5) : kStillMovedRatio;
+    float margin = match.dim ? 3.0 * 0.1 * match.dim_strength : 3.0 * 2.0 / 255.0;
+    bool strict_still = still_error + margin <= share * moved_error;
+    // On textured moving backgrounds, 1-2 of the 3 L-probe taps lie on the
+    // moving world rather than the HUD stroke. When the edge did not move
+    // (`!moved_edge`) and the HUD-side tap itself is much steadier in place
+    // than along the vector, credit the bright stroke without letting moving
+    // textured world edges pass.
+    bool stroke_still = !moved_edge && match.stroke &&
+        best_tap_moved >= kStillTapMinimum &&
+        best_tap_still + kStillTapMargin <= kStillTapRatio * best_tap_moved &&
+        still_error <= kStillStrokeRatio * moved_error;
+    // Between pixels (the focus layer's view moved with the gaze) a stroke is
+    // read blurred before the eye too, and is judged on its edge there, as a
+    // cockpit's is. Not in the original (still_image_place).
+    bool blurred = helmet && !still_same_view() && !moved_edge &&
+        still_error <= kStillStrokeRatio * moved_error;
+    bool still_wins = helmet ? judged && (strict_still || stroke_still || blurred)
+                             : judged && !moved_edge && still_error <= moved_error;
+    // Aperture-problem guard: a confirmed long horizontal HUD line during a
+    // pure horizontal yaw turn (or vertical tape during a pitch turn) maps
+    // onto itself under `pixel + residual`, making `moved_error` tiny even
+    // though the line did not move. Preserve already-confirmed age instead of
+    // wiping it to 0; unconfirmed world edges stay at 0.
+    bool preserve_parallel = parallel_to_motion && previous_age >= kStillAgePairs;
+    bool moved_wins = !preserve_parallel &&
+        (helmet ? judged && 2.0 * moved_error + margin <= still_error && !stroke_still && !blurred
+                : judged && moved_edge && moved_error <= still_error);
+    // Once a HUD edge reaches kStillAgePairs, boost its age so a brief background
+    // flash decays without dropping out and re-engages immediately.
+    uint next_age = previous_age + 1u;
+    if (next_age >= kStillAgePairs && next_age < kStillAgeBoost) {
+        next_age = kStillAgeBoost;
+    }
+    return still_wins ? min(next_age, 15u) : moved_wins ? 0u : previous_age;
+}
+
+void measure_still_errors(
+    float2 pixel, float2 residual, float pose_shift, uint frame, bool pose_identity,
+    out bool judged, out float still_error, out float moved_error,
+    out float best_tap_still, out float best_tap_moved) {
+    bool helmet = frame == kProbeImage;
+    still_error = 0.0;
+    moved_error = 0.0;
+    best_tap_still = 1.0;
+    best_tap_moved = 0.0;
+    float best_tap_gain = -1.0;
+    float pose_error = 0.0;
+    judged = true;
+    bool pose_valid = helmet && pose_shift >= 2.0;
+    bool flow_valid = true;
+    uint still_frame = pose_identity ? kProbeImage : frame;
+    [loop] for (uint tap = 0u; tap < 3u; ++tap) {
+        float2 at = pixel + float2(tap == 1u ? 1.0 : 0.0, tap == 2u ? 1.0 : 0.0);
+        CameraSample b = probe_sample(at, kProbeCurrent);
+        CameraSample a_still = probe_sample(at, still_frame);
+        CameraSample a_moved = probe_sample(at + residual, pose_identity ? kProbeImage : kProbePose);
+        judged = judged && b.valid >= 0.5 && a_still.valid >= 0.5;
+        flow_valid = flow_valid && a_moved.valid >= 0.5;
+        float ts = rgb_error(a_still.color, b.color);
+        float tm = rgb_error(a_moved.color, b.color);
+        still_error += ts;
+        moved_error += tm;
+        float tap_eff_moved = tm;
+        [branch] if (pose_valid) {
+            CameraSample a_pose = probe_sample(at, kProbePose);
+            pose_valid = a_pose.valid >= 0.5;
+            float tp = rgb_error(a_pose.color, b.color);
+            pose_error += tp;
+            tap_eff_moved = flow_valid ? min(tm, tp) : tp;
+        }
+        float gain = tap_eff_moved - ts;
+        if (gain > best_tap_gain) {
+            best_tap_gain = gain;
+            best_tap_still = ts;
+            best_tap_moved = tap_eff_moved;
+        }
+    }
+    judged = judged && (flow_valid || pose_valid);
+    moved_error = flow_valid && pose_valid ? min(moved_error, pose_error)
+        : pose_valid ? pose_error : moved_error;
+}
+
+uint judge_still_age(
+    float2 pixel, float2 residual, float pose_shift, uint frame, StillMatch match,
+    bool moved_edge, bool parallel_to_motion, uint previous_age, bool pose_identity) {
+    bool helmet = frame == kProbeImage;
+    uint age = previous_age;
+    [branch] if (length(residual) >= 1.0 || (helmet && pose_shift >= 1.0)) {
+        bool judged;
+        float still_error, moved_error, best_tap_still, best_tap_moved;
+        measure_still_errors(pixel, residual, pose_shift, frame, pose_identity,
+            judged, still_error, moved_error, best_tap_still, best_tap_moved);
+        age = judge_age_from_errors(helmet, match, moved_edge, parallel_to_motion, judged,
+            still_error, moved_error, best_tap_still, best_tap_moved, previous_age);
+    }
+    return age;
+}
+
+float3 current_edge_if_valid(int2 p) {
+    float2 target_min = PreviousMappings[ViewIndex].TargetRect.xy;
+    float2 target_max = target_min + PreviousMappings[ViewIndex].TargetRect.zw;
+    float2 fp = float2(p);
+    float3 result = float3(-1.0, 0.0, 0.0);
+    if (fp.x >= target_min.x - 0.5 && fp.y >= target_min.y - 0.5 &&
+        fp.x <= target_max.x - 0.5 && fp.y <= target_max.y - 0.5) {
+        int2 clamped = clamp(p, int2(0, 0), int2(int(Width) - 1, int(Height) - 1));
+        result = edge_channels(still_encoded(CurrentFrame.Load(int4(clamped, int(Slice), 0))));
+    }
+    return result;
+}
+
+float current_channel_if_valid(int2 p, uint channel, out bool valid) {
+    float2 target_min = PreviousMappings[ViewIndex].TargetRect.xy;
+    float2 target_max = target_min + PreviousMappings[ViewIndex].TargetRect.zw;
+    float2 fp = float2(p);
+    valid = fp.x >= target_min.x - 0.5 && fp.y >= target_min.y - 0.5 &&
+            fp.x <= target_max.x - 0.5 && fp.y <= target_max.y - 0.5;
+    float result = 0.0;
+    if (valid) {
+        int2 clamped = clamp(p, int2(0, 0), int2(int(Width) - 1, int(Height) - 1));
+        result = select_edge_channel(edge_channels(still_encoded(CurrentFrame.Load(int4(clamped, int(Slice), 0)))), channel);
+    }
+    return result;
+}
+
+float previous_channel_if_valid_int(int2 p, uint channel, out bool valid) {
+    float2 source_min = PreviousMappings[ViewIndex].SourceRect.xy;
+    float2 source_max = source_min + PreviousMappings[ViewIndex].SourceRect.zw;
+    float2 fp = float2(p);
+    valid = fp.x >= source_min.x - 0.5 && fp.y >= source_min.y - 0.5 &&
+            fp.x <= source_max.x - 0.5 && fp.y <= source_max.y - 0.5;
+    float result = 0.0;
+    if (valid) {
+        int2 clamped = clamp(p, int2(0, 0), int2(int(Width) - 1, int(Height) - 1));
+        result = select_edge_channel(edge_channels(still_encoded(PreviousFrame.Load(int4(clamped, int(Slice), 0)))), channel);
+    }
+    return result;
+}
+
+// Compute stroke + sharpness lazily for a current-frame edge only after
+// edges_match(before, now) succeeds, saving 2 CurrentFrame loads on the
+// ~99% of world edges that moved and never match Frame A.
+void finish_current_probe(int2 p, float3 ch_c, float3 ch_r, float3 ch_d, inout StrokeProbe probe) {
+    float val_c = select_edge_channel(ch_c, probe.channel);
+    float val_r = select_edge_channel(ch_r, probe.channel);
+    float val_d = select_edge_channel(ch_d, probe.channel);
+    probe.axis = abs(probe.gradient.x) >= abs(probe.gradient.y)
+        ? float2(sign(probe.gradient.x), 0.0)
+        : float2(0.0, sign(probe.gradient.y));
+    bool forward = probe.axis.x > 0.0 || probe.axis.y > 0.0;
+    float val_next = abs(probe.axis.x) > 0.0 ? val_r : val_d;
+    float near_plus = forward ? val_next : val_c;
+    float near_minus = forward ? val_c : val_next;
+    int2 iaxis = int2(probe.axis);
+    int2 plus_at = forward ? abs(iaxis) : int2(0, 0);
+    int2 minus_at = forward ? int2(0, 0) : abs(iaxis);
+    bool fp_ok = false, fm_ok = false;
+    float val_fp = current_channel_if_valid(p + plus_at + 2 * iaxis, probe.channel, fp_ok);
+    float val_fm = current_channel_if_valid(p + minus_at - 2 * iaxis, probe.channel, fm_ok);
+    float bright_stroke = near_plus - val_fp;
+    float dark_stroke = val_fm - near_minus;
+    bool far_valid = fp_ok && fm_ok;
+    probe.stroke = far_valid && max(bright_stroke, dark_stroke) >= 0.5 * probe.strength;
+    float near_rise = near_plus - near_minus;
+    float span_rise = val_fp - val_fm;
+    probe.sharpness = far_valid
+        ? near_rise / max(max(span_rise, near_rise), 1.0e-4)
+        : 0.0;
+    // A bright thin HUD line with a 2-4 px emissive bloom skirt (or a 3-4 px
+    // VR-res stroke) stays elevated at +-2 px (or climbs on its bloom slope
+    // toward the peak, giving sharpness < 0.5) and falls back down within
+    // +-5..8 px, whereas a wide tinted panel stays flat and sharp. Check only
+    // the bright-side fall (`ref_plus - val_fpn`) so dark translucent HUD
+    // panel borders with light text 5-8 px inside them keep their step bit.
+    [branch] if (!probe.stroke && far_valid) {
+        int dist = probe.sharpness < 0.5 ? 8 : 5;
+        bool fpn_ok = false;
+        float val_fpn = current_channel_if_valid(p + plus_at + dist * iaxis, probe.channel, fpn_ok);
+        if (fpn_ok) {
+            float ref_plus = max(near_plus, val_fp);
+            if (ref_plus - val_fpn >= 0.5 * probe.strength) {
+                probe.stroke = true;
+            }
+        }
+    }
+}
+
+// Lightweight single-pass lazy edge match: reads only the 3 adjacent taps in
+// Frame A on `now.channel` (integer Load where `exact`, bilinear SampleLevel
+// elsewhere; `base` is the mapped coordinate), and only fetches the far
+// sharpness/stroke taps (in Frame B and Frame A) when edges_match() succeeds.
+bool match_one_edge_lazy(
+    float2 base, bool mapped_ok, int2 p_curr,
+    float3 ch_c, float3 ch_r, float3 ch_d,
+    inout StrokeProbe now, inout bool now_finished,
+    bool exact, out bool is_dim, out float dim_strength) {
+    is_dim = false;
+    dim_strength = 1.0;
+    bool matched = false;
+    [branch] if (mapped_ok) {
+        float lc, lr, ld;
+        bool valid3;
+        if (exact) {
+            int2 ip = int2(base);
+            bool vc = false, vr = false, vd = false;
+            lc = previous_channel_if_valid_int(ip, now.channel, vc);
+            lr = previous_channel_if_valid_int(ip + int2(1, 0), now.channel, vr);
+            ld = previous_channel_if_valid_int(ip + int2(0, 1), now.channel, vd);
+            valid3 = vc && vr && vd;
+        } else {
+            CameraSample c = still_previous(base);
+            CameraSample r = still_previous(base + float2(1.0, 0.0));
+            CameraSample d = still_previous(base + float2(0.0, 1.0));
+            lc = select_edge_channel(edge_channels(c.color), now.channel);
+            lr = select_edge_channel(edge_channels(r.color), now.channel);
+            ld = select_edge_channel(edge_channels(d.color), now.channel);
+            valid3 = min(c.valid, min(r.valid, d.valid)) >= 0.5;
+        }
+        StrokeProbe before;
+        before.gradient = float2(lr - lc, ld - lc);
+        before.strength = length(before.gradient);
+        before.axis = float2(1.0, 0.0);
+        before.edge = valid3 && before.strength >= (!exact ? 0.65 * kStillEdge : kStillEdge);
+        before.stroke = false;
+        before.sharpness = 0.0;
+        before.channel = now.channel;
+        matched = edges_match(before, now, kStillMatchRatio, !exact);
+        [branch] if (matched) {
+            if (!now_finished) {
+                finish_current_probe(p_curr, ch_c, ch_r, ch_d, now);
+                now_finished = true;
+            }
+            float weakest = min(before.strength, now.strength);
+            [branch] if (weakest < kStillDim && now.sharpness >= kStillSharp) {
+                float2 axis = abs(before.gradient.x) >= abs(before.gradient.y)
+                    ? float2(sign(before.gradient.x), 0.0)
+                    : float2(0.0, sign(before.gradient.y));
+                bool forward = axis.x > 0.0 || axis.y > 0.0;
+                float luma_next = abs(axis.x) > 0.0 ? lr : ld;
+                float near_plus = forward ? luma_next : lc;
+                float near_minus = forward ? lc : luma_next;
+                float2 plus_at = forward ? abs(axis) : float2(0.0, 0.0);
+                float2 minus_at = forward ? float2(0.0, 0.0) : abs(axis);
+                float lfp, lfm;
+                bool far_ok;
+                if (exact) {
+                    int2 ip = int2(base);
+                    int2 ia = int2(axis);
+                    bool vfp = false, vfm = false;
+                    lfp = previous_channel_if_valid_int(ip + int2(plus_at) + 2 * ia, now.channel, vfp);
+                    lfm = previous_channel_if_valid_int(ip + int2(minus_at) - 2 * ia, now.channel, vfm);
+                    far_ok = vfp && vfm;
+                } else {
+                    CameraSample fp = still_previous(base + plus_at + 2.0 * axis);
+                    CameraSample fm = still_previous(base + minus_at - 2.0 * axis);
+                    lfp = select_edge_channel(edge_channels(fp.color), now.channel);
+                    lfm = select_edge_channel(edge_channels(fm.color), now.channel);
+                    far_ok = fp.valid >= 0.5 && fm.valid >= 0.5;
+                }
+                float near_rise = near_plus - near_minus;
+                float span_rise = lfp - lfm;
+                float b_sharp = far_ok ? near_rise / max(max(span_rise, near_rise), 1.0e-4) : 0.0;
+                if (b_sharp >= kStillSharp) {
+                    is_dim = true;
+                    dim_strength = weakest;
+                }
+            }
+        }
+    }
+    return matched;
+}
+
+// Fast gradient-only check for cockpit `moved_edge` (never needs far taps).
+bool moved_edge_matches(float2 pixel, StrokeProbe now, bool pose_identity) {
+    float2 base = pixel;
+    bool mapped_ok = true;
+    [branch] if (!pose_identity) {
+        MappedCoordinate mapped = map_target_to_source(pixel, PreviousMappings[ViewIndex]);
+        base = mapped.coordinate;
+        mapped_ok = mapped.valid >= 0.5;
+    }
+    bool matched = false;
+    [branch] if (mapped_ok) {
+        CameraSample c = still_previous(base);
+        CameraSample r = still_previous(base + float2(1.0, 0.0));
+        CameraSample d = still_previous(base + float2(0.0, 1.0));
+        float lc = select_edge_channel(edge_channels(c.color), now.channel);
+        float lr = select_edge_channel(edge_channels(r.color), now.channel);
+        float ld = select_edge_channel(edge_channels(d.color), now.channel);
+        StrokeProbe moved;
+        moved.gradient = float2(lr - lc, ld - lc);
+        moved.strength = length(moved.gradient);
+        moved.axis = float2(1.0, 0.0);
+        moved.edge = min(c.valid, min(r.valid, d.valid)) >= 0.5 && moved.strength >= kStillEdge;
+        moved.stroke = false;
+        moved.sharpness = 0.0;
+        moved.channel = now.channel;
+        matched = edges_match(moved, now, kStillMatchRatio, false);
+    }
+    return matched;
+}
+
+StillMatch match_still_edges_lazy(
+    float2 base_even, bool ok_even, int2 p_even,
+    float3 c0, float3 r0, float3 d0,
+    float2 base_odd, bool ok_odd, int2 p_odd,
+    float3 c1, float3 r1, float3 d1,
+    inout StrokeProbe now, inout bool now_finished,
+    inout StrokeProbe now_odd, inout bool now_odd_finished,
+    bool exact) {
+    StillMatch match;
+    match.matched = false;
+    match.stroke = false;
+    match.dim = false;
+    match.dim_strength = 1.0;
+    bool bright = false;
+    [branch] if (now.edge) {
+        bool dim0 = false; float ds0 = 1.0;
+        match.matched = match_one_edge_lazy(
+            base_even, ok_even, p_even, c0, r0, d0, now, now_finished, exact, dim0, ds0);
+        match.stroke = match.matched && now.stroke;
+        if (match.matched && dim0) {
+            match.dim = true;
+            match.dim_strength = min(match.dim_strength, ds0);
+        } else if (match.matched) {
+            bright = true;
+        }
+    }
+    [branch] if (now_odd.edge) {
+        bool dim1 = false; float ds1 = 1.0;
+        bool matched_odd = match_one_edge_lazy(
+            base_odd, ok_odd, p_odd, c1, r1, d1,
+            now_odd, now_odd_finished, exact, dim1, ds1);
+        match.stroke = match.stroke || (matched_odd && now_odd.stroke);
+        match.matched = match.matched || matched_odd;
+        if (matched_odd && dim1) {
+            match.dim = true;
+            match.dim_strength = min(match.dim_strength, ds1);
+        } else if (matched_odd) {
+            bright = true;
+        }
+    }
+    match.dim = match.dim && !bright;
+    return match;
+}
+
+StrokeProbe init_current_gradient(float3 c, float3 r, float3 d) {
+    StrokeProbe probe;
+    bool valid = min(c.x, min(r.x, d.x)) >= 0.0;
+    float2 gy = float2(r.x - c.x, d.x - c.x);
+    float sy = length(gy);
+    float2 gcg = float2(r.y - c.y, d.y - c.y);
+    float scg = length(gcg);
+    float2 gco = float2(r.z - c.z, d.z - c.z);
+    float sco = length(gco);
+    if (sy >= scg && sy >= sco) {
+        probe.gradient = gy;
+        probe.strength = sy;
+        probe.channel = 0u;
+    } else if (scg >= sco) {
+        probe.gradient = gcg;
+        probe.strength = scg;
+        probe.channel = 1u;
+    } else {
+        probe.gradient = gco;
+        probe.strength = sco;
+        probe.channel = 2u;
+    }
+    probe.axis = float2(1.0, 0.0);
+    probe.edge = valid && probe.strength >= kStillEdge;
+    probe.stroke = false;
+    probe.sharpness = 0.0;
+    return probe;
+}
+
+uint still_mask_pack_flags(bool cockpit, bool bright, bool is_step) {
+    return kStillValidBit | kStillCoreBit | kStillInnerBit | (cockpit ? kStillCockpitBit : 0u) |
+        (bright ? kStillBrightBit : 0u) | (is_step ? kStillStepBit : 0u);
+}
+
+uint pack_moving_delta(int2 d) {
+    int2 c = clamp(d, int2(-7, -7), int2(7, 7));
+    return uint(c.x + 8) | (uint(c.y + 8) << 4u);
+}
+
+// Search Frame A along a sharp thin stroke's normal (+-6 px) when the stroke
+// is neither static nor explained by the game's DLSS motion vector (e.g. DCS's
+// collimated green pitch ladder/horizon bar moving 1-6 px while clouds behind
+// it move 18+ px). Returns packed (dx, dy) B->A delta in [-6..+6], or 0.
+uint find_moving_hud_delta(
+    float2 pixel, float2 cand_px, int2 cand_p,
+    float3 ch_c, float3 ch_r, float3 ch_d,
+    inout StrokeProbe cand, inout bool cand_finished,
+    bool pose_identity, bool exact, float2 base_a) {
+    uint result = 0u;
+    float min_str = cand.channel != 0u ? kStillMovingChroma : kStillMovingLuma;
+    [branch] if (cand.edge && cand.strength >= min_str) {
+        if (!cand_finished) {
+            finish_current_probe(cand_p, ch_c, ch_r, ch_d, cand);
+            cand_finished = true;
+        }
+        [branch] if (cand.stroke && (cand.channel != 0u || cand.sharpness >= 0.45)) {
+            // Require significant background motion that fails to explain this stroke.
+            float2 residual = still_residual(pixel);
+            [branch] if (length(residual) >= 3.0 && !moved_edge_matches(cand_px + residual, cand, pose_identity)) {
+                // 1D search along the stroke's normal axis (+-6 px) in Frame A: 14 scalar
+                // taps along one contiguous line.
+                bool horiz_grad = abs(cand.axis.x) > 0.0;
+                int2 step_dir = horiz_grad ? int2(1, 0) : int2(0, 1);
+                int2 perp_dir = horiz_grad ? int2(0, 1) : int2(1, 0);
+                float target_g = horiz_grad ? cand.gradient.x : cand.gradient.y;
+                float abs_target = abs(target_g);
+                float res_along = dot(residual, float2(step_dir));
+
+                float vals[14];
+                bool val_ok[14];
+                int2 base_int = int2(base_a);
+                [unroll] for (int k = 0; k < 14; ++k) {
+                    int off = k - 6;
+                    if (exact) {
+                        bool ok = false;
+                        vals[k] = previous_channel_if_valid_int(base_int + off * step_dir, cand.channel, ok);
+                        val_ok[k] = ok;
+                    } else {
+                        CameraSample cs = still_previous(base_a + float2(off * step_dir));
+                        vals[k] = select_edge_channel(edge_channels(cs.color), cand.channel);
+                        val_ok[k] = cs.valid >= 0.5;
+                    }
+                }
+
+                int best_s = 0;
+                float best_score = 1.0e9;
+                [unroll] for (int m = 0; m < 13; ++m) {
+                    int off = m - 6;
+                    if (off != 0 && val_ok[m] && val_ok[m + 1] && abs(float(off) - res_along) >= 2.5) {
+                        float g1d = vals[m + 1] - vals[m];
+                        float abs_g = abs(g1d);
+                        if (g1d * target_g > 0.0 && abs_g >= 0.50 * abs_target && abs_target >= 0.50 * abs_g) {
+                            float score = abs(float(off)) * 0.05 + abs(abs_g - abs_target) / max(abs_target, 1.0e-4);
+                            if (score < best_score) {
+                                best_score = score;
+                                best_s = off;
+                            }
+                        }
+                    }
+                }
+                [branch] if (best_s != 0) {
+                    // 2D gradient confirmation at best_s (1 extra perpendicular tap) so crossed
+                    // edges or noise cannot masquerade as a parallel moving stroke.
+                    int bk = best_s + 6;
+                    float vc = vals[bk];
+                    float v_step = vals[bk + 1];
+                    float v_perp = 0.0;
+                    bool perp_ok = false;
+                    if (exact) {
+                        v_perp = previous_channel_if_valid_int(base_int + best_s * step_dir + perp_dir, cand.channel, perp_ok);
+                    } else {
+                        CameraSample ps = still_previous(base_a + float2(best_s * step_dir + perp_dir));
+                        v_perp = select_edge_channel(edge_channels(ps.color), cand.channel);
+                        perp_ok = ps.valid >= 0.5;
+                    }
+                    if (perp_ok) {
+                        StrokeProbe before_2d;
+                        before_2d.gradient = horiz_grad ? float2(v_step - vc, v_perp - vc) : float2(v_perp - vc, v_step - vc);
+                        before_2d.strength = length(before_2d.gradient);
+                        before_2d.axis = cand.axis;
+                        before_2d.edge = before_2d.strength >= (!exact ? 0.65 * kStillEdge : kStillEdge);
+                        before_2d.stroke = false;
+                        before_2d.sharpness = 0.0;
+                        before_2d.channel = cand.channel;
+                        if (edges_match(before_2d, cand, 0.50, !exact)) {
+                            result = pack_moving_delta(best_s * step_dir);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return result;
+}
+
+// Per texel, whether the stroke at its even pixel or at the odd one
+// diagonally next to it stayed in place between the frames (the edge between
+// adjacent pixels sits on one of the texel's two columns and one of its two
+// rows), or moved along a vector of its own.
+groupshared float3 gs_curr_edge[17][17];
+
+[numthreads(8, 8, 1)]
+void BuildStillMask(
+    uint3 id : SV_DispatchThreadID,
+    uint3 gtid : SV_GroupThreadID,
+    uint3 gid : SV_GroupID) {
+    uint2 size = still_mask_size();
+    float4 rect = PreviousMappings[ViewIndex].TargetRect;
+    int2 group_base = int2(gid.xy) * 16;
+    uint lx = gtid.x * 2u;
+    uint ly = gtid.y * 2u;
+    int2 p0 = group_base + int2(int(lx), int(ly));
+    bool group_interior = float(group_base.x) >= rect.x && float(group_base.y) >= rect.y &&
+        float(group_base.x + 16) <= min(rect.x + rect.z - 1.0, float(Width) - 1.0) &&
+        float(group_base.y + 16) <= min(rect.y + rect.w - 1.0, float(Height) - 1.0);
+    if (group_interior) {
+        gs_curr_edge[ly][lx] = edge_channels(still_encoded(CurrentFrame.Load(int4(p0, int(Slice), 0))));
+        gs_curr_edge[ly][lx + 1u] = edge_channels(still_encoded(CurrentFrame.Load(int4(p0 + int2(1, 0), int(Slice), 0))));
+        gs_curr_edge[ly + 1u][lx] = edge_channels(still_encoded(CurrentFrame.Load(int4(p0 + int2(0, 1), int(Slice), 0))));
+        gs_curr_edge[ly + 1u][lx + 1u] = edge_channels(still_encoded(CurrentFrame.Load(int4(p0 + int2(1, 1), int(Slice), 0))));
+        if (gtid.x == 7u) {
+            gs_curr_edge[ly][16] = edge_channels(still_encoded(CurrentFrame.Load(int4(group_base + int2(16, int(ly)), int(Slice), 0))));
+            gs_curr_edge[ly + 1u][16] = edge_channels(still_encoded(CurrentFrame.Load(int4(group_base + int2(16, int(ly + 1u)), int(Slice), 0))));
+        }
+        if (gtid.y == 7u) {
+            gs_curr_edge[16][lx] = edge_channels(still_encoded(CurrentFrame.Load(int4(group_base + int2(int(lx), 16), int(Slice), 0))));
+            gs_curr_edge[16][lx + 1u] = edge_channels(still_encoded(CurrentFrame.Load(int4(group_base + int2(int(lx + 1u), 16), int(Slice), 0))));
+        }
+    } else {
+        gs_curr_edge[ly][lx] = current_edge_if_valid(p0);
+        gs_curr_edge[ly][lx + 1u] = current_edge_if_valid(p0 + int2(1, 0));
+        gs_curr_edge[ly + 1u][lx] = current_edge_if_valid(p0 + int2(0, 1));
+        gs_curr_edge[ly + 1u][lx + 1u] = current_edge_if_valid(p0 + int2(1, 1));
+        if (gtid.x == 7u) {
+            gs_curr_edge[ly][16] = current_edge_if_valid(group_base + int2(16, int(ly)));
+            gs_curr_edge[ly + 1u][16] = current_edge_if_valid(group_base + int2(16, int(ly + 1u)));
+        }
+        if (gtid.y == 7u) {
+            gs_curr_edge[16][lx] = current_edge_if_valid(group_base + int2(int(lx), 16));
+            gs_curr_edge[16][lx + 1u] = current_edge_if_valid(group_base + int2(int(lx + 1u), 16));
+        }
+    }
+    GroupMemoryBarrierWithGroupSync();
+
+    if (id.x >= size.x || id.y >= size.y) return;
+    // The texel's even pixel. A double-wide image's two views each have their
+    // own slices: nothing outside this one's half.
+    float2 pixel = float2(id.xy) * 2.0;
+    if (!coordinate_inside_rect(pixel, rect)) {
+        StillMaskOut[uint3(id.xy, still_slice(0u))] = 0u;
+        StillMaskOut[uint3(id.xy, still_age_write_slice())] = 0u;
+        return;
+    }
+
+    // The same place before the eye in the last pair's current frame, which
+    // is this one's previous: its ages, where its tile says that one is alive.
+    bool exact = still_same_view();
+    bool pose_identity = still_same_pose();
+    float2 image_place = still_image_place(pixel);
+    uint2 previous_texel = uint2(still_mask_texel(image_place));
+    uint previous_ages = 0u;
+    [branch] if (still_aged() && (StillMaskMip3Out[uint3(previous_texel >> 3u, still_slice(0u))] & 19u) != 0u) {
+        previous_ages = StillMaskOut[uint3(previous_texel, still_age_read_slice())];
+    }
+    // An edge that is gone (a flash behind it) keeps its age for a while.
+    uint decayed_helmet = previous_ages & 15u;
+    uint decayed_cockpit = previous_ages >> 4u;
+    decayed_helmet = decayed_helmet > 1u ? decayed_helmet - 1u : 0u;
+    decayed_cockpit = decayed_cockpit > 1u ? decayed_cockpit - 1u : 0u;
+
+    // Check primary parities from LDS; only check the 2 internal 2x2 edges
+    // `(1,0)` and `(0,1)` on thin 1-px lines passing the tuned peak/strength
+    // gates so textured backgrounds keep the full flat-texel early-out.
+    float3 c0 = gs_curr_edge[ly][lx], r0 = gs_curr_edge[ly][lx + 1u], d0 = gs_curr_edge[ly + 1u][lx];
+    float3 c1 = gs_curr_edge[ly + 1u][lx + 1u], r1 = gs_curr_edge[ly + 1u][lx + 2u], d1 = gs_curr_edge[ly + 2u][lx + 1u];
+    float3 orig_d0 = d0;
+    float peak_luma = max(max(c0.x, r0.x), max(d0.x, c1.x));
+    int2 p_even = p0;
+    float2 px_even = pixel;
+    StrokeProbe now = init_current_gradient(c0, r0, d0);
+    if (!now.edge && peak_luma >= kStillThinPeak) {
+        float3 c_tr_r = gs_curr_edge[ly][lx + 2u];
+        StrokeProbe tr = init_current_gradient(r0, c_tr_r, c1);
+        if (tr.edge && tr.strength >= kStillThinStrength) {
+            now = tr;
+            p_even = p0 + int2(1, 0);
+            px_even = pixel + float2(1.0, 0.0);
+            c0 = r0; r0 = c_tr_r; d0 = c1;
+        }
+    }
+    int2 p_odd = p0 + int2(1, 1);
+    float2 px_odd = pixel + float2(1.0, 1.0);
+    StrokeProbe now_odd = init_current_gradient(c1, r1, d1);
+    if (!now_odd.edge && peak_luma >= kStillThinPeak) {
+        float3 c_bl_d = gs_curr_edge[ly + 2u][lx];
+        StrokeProbe bl = init_current_gradient(orig_d0, c1, c_bl_d);
+        if (bl.edge && bl.strength >= kStillThinStrength) {
+            now_odd = bl;
+            p_odd = p0 + int2(0, 1);
+            px_odd = pixel + float2(0.0, 1.0);
+            float3 orig_c1 = c1;
+            c1 = orig_d0; r1 = orig_c1; d1 = c_bl_d;
+        }
+    }
+
+    [branch] if (!now.edge && !now_odd.edge) {
+        StillMaskOut[uint3(id.xy, still_slice(0u))] =
+            max(decayed_helmet, decayed_cockpit) >= kStillAgePairs ? kStillAgeAliveBit : 0u;
+        StillMaskOut[uint3(id.xy, still_age_write_slice())] = decayed_helmet | (decayed_cockpit << 4u);
+        return;
+    }
+
+    uint word = 0u;
+    bool now_finished = false, now_odd_finished = false;
+    // The edge at its own place before the eye in A: a helmet's symbology and
+    // DCS's flat windows are there whatever the head did. No search around it:
+    // a world edge moving a few pixels a pair would match at its offset.
+    StillMatch helmet = match_still_edges_lazy(
+        image_place + (px_even - pixel), true, p_even, c0, r0, d0, image_place + (px_odd - pixel), true, p_odd,
+        c1, r1, d1, now, now_finished, now_odd, now_odd_finished, exact);
+    // And at its place in A through the head pose: a cockpit's. Where the head
+    // moved it less than half a pixel the two places are one.
+    MappedCoordinate pose_mapped = (MappedCoordinate)0;
+    float pose_shift = 0.0;
+    [branch] if (!pose_identity) {
+        pose_mapped = map_target_to_source(pixel, PreviousMappings[ViewIndex]);
+        pose_shift = pose_mapped.valid >= 0.5 ? length(pose_mapped.coordinate - image_place) : 0.0;
+    }
+    StillMatch cockpit = helmet;
+    [branch] if (pose_shift >= 0.5) {
+        cockpit = match_still_edges_lazy(
+            pose_mapped.coordinate + (px_even - pixel), pose_mapped.valid >= 0.5, p_even, c0, r0, d0,
+            pose_mapped.coordinate + (px_odd - pixel), pose_mapped.valid >= 0.5, p_odd, c1, r1, d1,
+            now, now_finished, now_odd, now_odd_finished, false);
+    }
+    uint helmet_age = 0u, cockpit_age = 0u;
+    uint moving_delta = 0u;
+    [branch] if (helmet.matched || cockpit.matched) {
+        // The age byte holds a helmet's in bits 0-3 and a cockpit's in bits
+        // 4-7: a cockpit's stroke was where the pose put it in A.
+        // Read whatever the tile says: an age of one is not marked there.
+        uint previous_helmet = 0u;
+        uint previous_cockpit = 0u;
+        [branch] if (still_aged()) {
+            uint own = StillMaskOut[uint3(previous_texel, still_age_read_slice())];
+            previous_helmet = own & 15u;
+            previous_cockpit = own >> 4u;
+            [branch] if (cockpit.matched && !pose_identity) {
+                previous_cockpit = pose_mapped.valid >= 0.5 ? StillMaskOut[uint3(
+                    uint2(still_mask_texel(pose_mapped.coordinate)), still_age_read_slice())] >> 4u : 0u;
+            }
+        }
+        if (!helmet.matched) {
+            helmet_age = decayed_helmet;
+        }
+        float2 residual = still_residual(pixel);
+        float res_len = length(residual);
+        bool residual_moved = res_len >= 1.0;
+        bool moved_edge = false;
+        bool parallel_to_motion = false;
+        [branch] if (residual_moved) {
+            float2 res_dir = residual / res_len;
+            [branch] if (now.edge) {
+                moved_edge = moved_edge_matches(px_even + residual, now, pose_identity);
+                if (moved_edge) {
+                    parallel_to_motion = abs(dot(now.gradient, res_dir)) < 0.35 * now.strength;
+                }
+            }
+            [branch] if (now_odd.edge && !moved_edge) {
+                moved_edge = moved_edge_matches(px_odd + residual, now_odd, pose_identity);
+                if (moved_edge) {
+                    parallel_to_motion = abs(dot(now_odd.gradient, res_dir)) < 0.35 * now_odd.strength;
+                }
+            }
+        }
+        [branch] if (pose_identity && helmet.matched && cockpit.matched) {
+            if (!residual_moved) {
+                helmet_age = previous_helmet;
+                cockpit_age = previous_cockpit;
+            } else {
+                bool shared_judged;
+                float shared_still, shared_moved, shared_bt_still, shared_bt_moved;
+                measure_still_errors(pixel, residual, 0.0, kProbeImage, true,
+                    shared_judged, shared_still, shared_moved, shared_bt_still, shared_bt_moved);
+                helmet_age = judge_age_from_errors(true, helmet, moved_edge, parallel_to_motion,
+                    shared_judged, shared_still, shared_moved, shared_bt_still, shared_bt_moved,
+                    previous_helmet);
+                cockpit_age = judge_age_from_errors(false, cockpit, moved_edge, parallel_to_motion,
+                    shared_judged, shared_still, shared_moved, shared_bt_still, shared_bt_moved,
+                    previous_cockpit);
+            }
+        } else {
+            [branch] if (helmet.matched) {
+                helmet_age = judge_still_age(pixel, residual, pose_shift, kProbeImage, helmet,
+                    moved_edge, parallel_to_motion, previous_helmet, pose_identity);
+            }
+            [branch] if (cockpit.matched) {
+                if (!residual_moved) {
+                    cockpit_age = previous_cockpit;
+                } else {
+                    cockpit_age = judge_still_age(pixel, residual, pose_shift, kProbePose, cockpit,
+                        moved_edge, parallel_to_motion, previous_cockpit, pose_identity);
+                }
+            }
+        }
+    } else {
+        helmet_age = decayed_helmet;
+        cockpit_age = decayed_cockpit;
+        float2 candidate_base = pose_shift >= 0.5 ? pose_mapped.coordinate : image_place;
+        bool pick_odd = now_odd.edge && (!now.edge || now_odd.strength > now.strength);
+        if (pick_odd) {
+            moving_delta = find_moving_hud_delta(
+                pixel, px_odd, p_odd, c1, r1, d1, now_odd, now_odd_finished,
+                pose_identity, exact && pose_shift < 0.5, candidate_base + (px_odd - pixel));
+        } else if (now.edge) {
+            moving_delta = find_moving_hud_delta(
+                pixel, px_even, p_even, c0, r0, d0, now, now_finished,
+                pose_identity, exact && pose_shift < 0.5, candidate_base + (px_even - pixel));
+        }
+    }
+    bool helmet_ready = helmet.matched && helmet_age >= kStillAgePairs + (helmet.stroke ? 0u : 1u);
+    bool cockpit_ready = cockpit.matched && cockpit_age >= kStillAgePairs + (cockpit.stroke ? 0u : 1u);
+    float max_strength = max(now.strength, now_odd.strength);
+    float max_sharpness = max(now.sharpness, now_odd.sharpness);
+    if (cockpit_ready && (!helmet_ready || (pose_shift >= 1.0 && cockpit_age > helmet_age))) {
+        bool bright = !cockpit.dim && peak_luma >= 0.25 && max_strength >= 0.08;
+        bool is_step = !cockpit.stroke && max_sharpness >= 0.45;
+        word = still_mask_pack_flags(true, bright, is_step);
+    } else if (helmet_ready) {
+        bool bright = !helmet.dim && peak_luma >= 0.25 && max_strength >= 0.08;
+        bool is_step = !helmet.stroke && max_sharpness >= 0.45;
+        word = still_mask_pack_flags(false, bright, is_step);
+    } else if (moving_delta != 0u) {
+        bool bright = peak_luma >= 0.25 && max_strength >= 0.08;
+        word = kStillValidBit | kStillCoreBit | kStillInnerBit | kStillCockpitBit | kStillMovingBit |
+            (bright ? kStillBrightBit : 0u);
+    } else if (helmet_age >= kStillAgePairs || cockpit_age >= kStillAgePairs) {
+        word = kStillAgeAliveBit;
+    }
+    StillMaskOut[uint3(id.xy, still_slice(0u))] = word;
+    StillMaskOut[uint3(id.xy, still_age_write_slice())] = helmet_age | (cockpit_age << 4u);
+    if (moving_delta != 0u) {
+        StillMaskOut[uint3(id.xy, still_slice(4u))] = moving_delta;
+    }
+}
+
+// The mask grown: a texel around it is held too, a further one around bright
+// strokes only refuses samples, and a moving stroke's vector is given to the
+// pixels it passes over. And what each 16x16 pixels hold.
+groupshared uint gs_still_dilate[14][14];
+groupshared uint gs_moving_delta[14][14];
+groupshared uint gs_still_tile_any;
+groupshared uint gs_still_out_bits;
+groupshared uint gs_still_coarse_hint;
+
+[numthreads(8, 8, 1)]
+void DilateStillMask(
+    uint3 id : SV_DispatchThreadID,
+    uint3 gtid : SV_GroupThreadID,
+    uint3 gid : SV_GroupID) {
+    uint2 size = still_mask_size();
+    int2 limit = int2(size) - int2(1, 1);
+    int2 group_origin = int2(gid.xy) * 8 - int2(3, 3);
+    uint flat_tid = gtid.y * 8u + gtid.x;
+    uint slice_base = still_slice(0u);
+    if (flat_tid == 0u) {
+        uint2 m4_size = (size + 15u) >> 4u;
+        uint2 m4_coord = min(gid.xy >> 1u, max(m4_size, uint2(1u, 1u)) - 1u);
+        gs_still_coarse_hint = StillMaskMip4Out[uint3(m4_coord, slice_base + 1u)];
+        gs_still_tile_any = 0u;
+        gs_still_out_bits = 0u;
+    }
+    GroupMemoryBarrierWithGroupSync();
+
+    // Load only the inner 10x10 tile first (centered at [2..11] x [2..11]).
+    uint local_any = 0u;
+    for (uint idx = flat_tid; idx < 100u; idx += 64u) {
+        int2 loc = int2(idx % 10u, idx / 10u) + int2(2, 2);
+        int2 texel = clamp(group_origin + loc, int2(0, 0), limit);
+        uint v = StillMaskOut[uint3(texel, slice_base)];
+        gs_still_dilate[loc.y][loc.x] = v;
+        local_any |= v;
+    }
+    if (local_any != 0u) {
+        InterlockedOr(gs_still_tile_any, local_any);
+    }
+    GroupMemoryBarrierWithGroupSync();
+    uint tile_any = gs_still_tile_any;
+    // The outer ring, which refuses samples and holds nothing: four pixels, on
+    // bright strokes (the original's margin "Balanced"; its wider ones and
+    // the tight one are left out).
+    bool need_outer4 = (tile_any & kStillBrightBit) != 0u || (gs_still_coarse_hint & 3u) != 0u;
+    bool need_moving = ((tile_any & kStillMovingBit) != 0u) || ((gs_still_coarse_hint & 32u) != 0u);
+    bool load_outer4 = need_outer4 || need_moving;
+
+    // Load the 44-texel +-4 px perimeter ([1..12] border) only on/near HUD tiles.
+    if (load_outer4 && flat_tid < 44u) {
+        int2 loc;
+        if (flat_tid < 12u) {
+            loc = int2(int(flat_tid) + 1, 1);
+        } else if (flat_tid < 24u) {
+            loc = int2(int(flat_tid - 12u) + 1, 12);
+        } else if (flat_tid < 34u) {
+            loc = int2(1, int(flat_tid - 24u) + 2);
+        } else {
+            loc = int2(12, int(flat_tid - 34u) + 2);
+        }
+        int2 texel = clamp(group_origin + loc, int2(0, 0), limit);
+        gs_still_dilate[loc.y][loc.x] = StillMaskOut[uint3(texel, slice_base)];
+    }
+    // Load the 52-texel +-6 px perimeter ([0..13] border) on moving-HUD tiles.
+    if (need_moving && flat_tid < 52u) {
+        int2 loc;
+        if (flat_tid < 14u) {
+            loc = int2(int(flat_tid), 0);
+        } else if (flat_tid < 28u) {
+            loc = int2(int(flat_tid - 14u), 13);
+        } else if (flat_tid < 40u) {
+            loc = int2(0, int(flat_tid - 28u) + 1);
+        } else {
+            loc = int2(13, int(flat_tid - 40u) + 1);
+        }
+        int2 texel = clamp(group_origin + loc, int2(0, 0), limit);
+        gs_still_dilate[loc.y][loc.x] = StillMaskOut[uint3(texel, slice_base)];
+    }
+    GroupMemoryBarrierWithGroupSync();
+
+    // Load moving-HUD deltas into LDS only on tiles that actually have moving HUD strokes
+    // (and only at texels whose raw slice-0 word has kStillMovingBit set).
+    if (need_moving) {
+        for (uint midx = flat_tid; midx < 196u; midx += 64u) {
+            int2 mloc = int2(midx % 14u, midx / 14u);
+            uint mv_delta = 0u;
+            if ((gs_still_dilate[mloc.y][mloc.x] & kStillMovingBit) != 0u) {
+                int2 mtexel = clamp(group_origin + mloc, int2(0, 0), limit);
+                mv_delta = StillMaskOut[uint3(mtexel, slice_base + 4u)];
+            }
+            gs_moving_delta[mloc.y][mloc.x] = mv_delta;
+        }
+        GroupMemoryBarrierWithGroupSync();
+    }
+
+    if (id.x < size.x && id.y < size.y) {
+        uint grown = 0u;
+        uint alive_bit = 0u;
+        uint out_delta = 0u;
+        [branch] if (tile_any != 0u || load_outer4) {
+            uint center = gs_still_dilate[gtid.y + 3u][gtid.x + 3u];
+            bool center_moving = (center & kStillMovingBit) != 0u;
+            grown = (!center_moving && (center & kStillValidBit) != 0u) ? center : 0u;
+            alive_bit = (center & kStillAgeAliveBit) != 0u ? 16u : 0u;
+            // Suppress isolated 1-2 texel kStillStepBit vertices at thin-HUD
+            // L-corners/T-junctions while keeping continuous translucent panel
+            // borders (which always have >= 3 step texels in their 3x3 block).
+            uint step_count = 0u;
+            if ((tile_any & kStillStepBit) != 0u) {
+                [unroll] for (uint dy = 2u; dy <= 4u; ++dy) {
+                    [unroll] for (uint dx = 2u; dx <= 4u; ++dx) {
+                        if ((gs_still_dilate[gtid.y + dy][gtid.x + dx] & kStillStepBit) != 0u) {
+                            ++step_count;
+                        }
+                    }
+                }
+                if (step_count < 3u) {
+                    grown &= ~kStillStepBit;
+                }
+            }
+            if (grown == 0u && (tile_any & kStillValidBit) != 0u) {
+                uint inner = 0u;
+                uint inner_flags = 0u;
+                [unroll] for (uint dy = 2u; dy <= 4u; ++dy) {
+                    [unroll] for (uint dx = 2u; dx <= 4u; ++dx) {
+                        uint n = gs_still_dilate[gtid.y + dy][gtid.x + dx];
+                        if ((n & kStillValidBit) != 0u && (n & kStillMovingBit) == 0u) {
+                            if (inner == 0u) inner = n;
+                            inner_flags |= (n & (kStillBrightBit | kStillStepBit));
+                        }
+                    }
+                }
+                if (inner != 0u) {
+                    if (step_count < 3u) inner_flags &= ~kStillStepBit;
+                    grown = (inner & (kStillValidBit | kStillCockpitBit)) | kStillInnerBit | inner_flags;
+                }
+            }
+            if (grown == 0u && need_outer4) {
+                uint outer = 0u;
+                [unroll] for (uint d = 0u; d <= 4u; ++d) {
+                    uint n0 = gs_still_dilate[gtid.y + 1u][gtid.x + 1u + d];
+                    uint n1 = gs_still_dilate[gtid.y + 5u][gtid.x + 1u + d];
+                    if (outer == 0u && (n0 & kStillBrightBit) != 0u && (n0 & kStillMovingBit) == 0u) outer = n0;
+                    if (outer == 0u && (n1 & kStillBrightBit) != 0u && (n1 & kStillMovingBit) == 0u) outer = n1;
+                }
+                [unroll] for (uint r = 1u; r <= 3u; ++r) {
+                    uint n2 = gs_still_dilate[gtid.y + 1u + r][gtid.x + 1u];
+                    uint n3 = gs_still_dilate[gtid.y + 1u + r][gtid.x + 5u];
+                    if (outer == 0u && (n2 & kStillBrightBit) != 0u && (n2 & kStillMovingBit) == 0u) outer = n2;
+                    if (outer == 0u && (n3 & kStillBrightBit) != 0u && (n3 & kStillMovingBit) == 0u) outer = n3;
+                }
+                if (outer != 0u) {
+                    grown = outer & (kStillValidBit | kStillCockpitBit | kStillBrightBit);
+                }
+            }
+            bool static_hold = (grown & kStillInnerBit) != 0u;
+            if (need_moving && !static_hold) {
+                if (center_moving) {
+                    grown = center;
+                    out_delta = gs_moving_delta[gtid.y + 3u][gtid.x + 3u];
+                } else {
+                    uint best_delta = 0u;
+                    int best_d2 = 99;
+                    bool excl_hit = false;
+                    static const int excl_b_d2 = 2;
+                    static const float excl_a_r2 = 9.0;
+                    [loop] for (int oy = -3; oy <= 3; ++oy) {
+                        [loop] for (int ox = -3; ox <= 3; ++ox) {
+                            if (ox == 0 && oy == 0) continue;
+                            uint n = gs_still_dilate[int(gtid.y) + 3 + oy][int(gtid.x) + 3 + ox];
+                            if ((n & kStillMovingBit) == 0u) continue;
+                            uint nd = gs_moving_delta[int(gtid.y) + 3 + oy][int(gtid.x) + 3 + ox];
+                            if (nd == 0u) continue;
+                            float2 d = unpack_moving_delta(nd);
+                            float2 px_v = float2(float(-2 * ox), float(-2 * oy));
+                            float len2 = max(dot(d, d), 1.0);
+                            float t_proj = dot(px_v, d) / len2;
+                            float2 perp = px_v - saturate(t_proj) * d;
+                            int d2 = ox * ox + oy * oy;
+                            if (t_proj >= -0.35 && t_proj <= 1.35 && dot(perp, perp) <= 6.25 && d2 < best_d2) {
+                                best_d2 = d2;
+                                best_delta = nd;
+                            }
+                            float2 da = px_v - d;
+                            if (d2 <= excl_b_d2 || dot(da, da) <= excl_a_r2) {
+                                excl_hit = true;
+                            }
+                        }
+                    }
+                    if (best_delta != 0u) {
+                        grown |= kStillMovingBit | kStillInnerBit | kStillCockpitBit |
+                            (excl_hit ? kStillValidBit : 0u);
+                        out_delta = best_delta;
+                    } else if (excl_hit) {
+                        grown |= kStillValidBit | kStillCockpitBit;
+                    }
+                }
+            }
+        }
+        StillMaskOut[uint3(id.xy, slice_base + 1u)] = grown;
+        if (out_delta != 0u) {
+            StillMaskOut[uint3(id.xy, slice_base + 5u)] = out_delta;
+        }
+        uint tier = still_mask_tier(grown);
+        bool is_step = (grown & kStillStepBit) != 0u;
+        bool is_moving = (grown & kStillMovingBit) != 0u;
+        uint bits = alive_bit |
+               (tier == kStillHelmet ? (1u | (is_step ? 4u : 0u)) : 0u) |
+               ((tier == kStillCockpit || is_moving) ? (2u | (is_step ? 8u : 0u)) : 0u) |
+               (is_moving ? 32u : 0u);
+        if (bits != 0u) {
+            InterlockedOr(gs_still_out_bits, bits);
+        }
+    }
+    GroupMemoryBarrierWithGroupSync();
+    if (flat_tid == 0u) {
+        StillMaskMip3Out[uint3(gid.xy, slice_base)] = gs_still_out_bits;
+    }
+}
+
+// What each 32x32 pixels hold, and those within one and two such tiles.
+groupshared uint gs_still_m4[12][12];
+
+[numthreads(8, 8, 1)]
+void CoarseStillMask(
+    uint3 id : SV_DispatchThreadID,
+    uint3 gtid : SV_GroupThreadID,
+    uint3 gid : SV_GroupID) {
+    uint2 size = still_mask_size();
+    uint2 m3_size = (size + 7u) >> 3u;
+    uint2 m4_size = (size + 15u) >> 4u;
+    int2 m4_origin = int2(gid.xy) * 8 - int2(2, 2);
+    uint flat_tid = gtid.y * 8u + gtid.x;
+    uint slice_base = still_slice(0u);
+    for (uint idx = flat_tid; idx < 144u; idx += 64u) {
+        int2 loc = int2(idx % 12u, idx / 12u);
+        int2 c = m4_origin + loc;
+        uint v = 0u;
+        if (c.x >= 0 && c.y >= 0 && uint(c.x) < m4_size.x && uint(c.y) < m4_size.y) {
+            uint2 b = uint2(c) * 2u;
+            v = StillMaskMip3Out[uint3(b, slice_base)];
+            if (b.x + 1u < m3_size.x) {
+                v |= StillMaskMip3Out[uint3(b + uint2(1u, 0u), slice_base)];
+            }
+            if (b.y + 1u < m3_size.y) {
+                v |= StillMaskMip3Out[uint3(b + uint2(0u, 1u), slice_base)];
+            }
+            if (b.x + 1u < m3_size.x && b.y + 1u < m3_size.y) {
+                v |= StillMaskMip3Out[uint3(b + uint2(1u, 1u), slice_base)];
+            }
+        }
+        gs_still_m4[loc.y][loc.x] = v;
+    }
+    GroupMemoryBarrierWithGroupSync();
+
+    if (id.x >= m4_size.x || id.y >= m4_size.y) return;
+    uint exact = gs_still_m4[gtid.y + 2u][gtid.x + 2u];
+    uint dil3 = 0u;
+    [unroll] for (uint dy = 1u; dy <= 3u; ++dy) {
+        [unroll] for (uint dx = 1u; dx <= 3u; ++dx) {
+            dil3 |= gs_still_m4[gtid.y + dy][gtid.x + dx];
+        }
+    }
+    uint dil5 = dil3;
+    [unroll] for (uint d = 0u; d <= 4u; ++d) {
+        dil5 |= gs_still_m4[gtid.y][gtid.x + d];
+        dil5 |= gs_still_m4[gtid.y + 4u][gtid.x + d];
+    }
+    [unroll] for (uint r = 1u; r <= 3u; ++r) {
+        dil5 |= gs_still_m4[gtid.y + r][gtid.x];
+        dil5 |= gs_still_m4[gtid.y + r][gtid.x + 4u];
+    }
+    StillMaskMip4Out[uint3(id.xy, slice_base + 0u)] = exact;
+    StillMaskMip4Out[uint3(id.xy, slice_base + 1u)] = dil3;
+    // Pack exact (bits 4..5) and dil3 +-32 px (bits 6..7) alongside dil5 +-64 px
+    // (bits 0..3) so a composition gets all three coarse tiers from ONE load.
+    StillMaskMip4Out[uint3(id.xy, slice_base + 2u)] =
+        (dil5 & 15u) | ((exact & 3u) << 4u) | ((dil3 & 3u) << 6u);
+}
+
+groupshared uint gs_still_global[256];
+
+// Tiles with something still in them, counted (from bit 8) beside their bits.
+uint still_merge(uint a, uint b) {
+    return (((a >> 8u) + (b >> 8u)) << 8u) | ((a | b) & 255u);
+}
+
+// The whole view's bits, and beside them the number of its tiles that hold
+// something, in two bytes: what the layer reads back for its log (not in
+// the original).
+[numthreads(16, 16, 1)]
+void ReduceStillMask(uint3 gtid : SV_GroupThreadID) {
+    uint2 tiles = (still_mask_size() + 15u) >> 4u;
+    uint merged = 0u;
+    for (uint y = gtid.y; y < tiles.y; y += 16u) {
+        for (uint x = gtid.x; x < tiles.x; x += 16u) {
+            uint bits = StillMaskMip4Out[uint3(x, y, still_slice(0u))];
+            merged = still_merge(merged, bits | ((bits & 3u) != 0u ? 256u : 0u));
+        }
+    }
+    uint tid = gtid.y * 16u + gtid.x;
+    gs_still_global[tid] = merged;
+    GroupMemoryBarrierWithGroupSync();
+    if (tid < 128u) gs_still_global[tid] = still_merge(gs_still_global[tid], gs_still_global[tid + 128u]);
+    GroupMemoryBarrierWithGroupSync();
+    if (tid < 64u) gs_still_global[tid] = still_merge(gs_still_global[tid], gs_still_global[tid + 64u]);
+    GroupMemoryBarrierWithGroupSync();
+    if (tid < 32u) gs_still_global[tid] = still_merge(gs_still_global[tid], gs_still_global[tid + 32u]);
+    GroupMemoryBarrierWithGroupSync();
+    if (tid < 16u) gs_still_global[tid] = still_merge(gs_still_global[tid], gs_still_global[tid + 16u]);
+    GroupMemoryBarrierWithGroupSync();
+    if (tid < 8u) gs_still_global[tid] = still_merge(gs_still_global[tid], gs_still_global[tid + 8u]);
+    GroupMemoryBarrierWithGroupSync();
+    if (tid < 4u) gs_still_global[tid] = still_merge(gs_still_global[tid], gs_still_global[tid + 4u]);
+    GroupMemoryBarrierWithGroupSync();
+    if (tid < 2u) gs_still_global[tid] = still_merge(gs_still_global[tid], gs_still_global[tid + 2u]);
+    GroupMemoryBarrierWithGroupSync();
+    if (tid == 0u) {
+        uint all = still_merge(gs_still_global[0], gs_still_global[1]);
+        StillMaskMip4Out[uint3(0u, 0u, still_slice(3u))] = all & 255u;
+        StillMaskMip4Out[uint3(1u, 0u, still_slice(3u))] = (all >> 8u) & 255u;
+        StillMaskMip4Out[uint3(2u, 0u, still_slice(3u))] = (all >> 16u) & 255u;
+    }
+}
+#endif

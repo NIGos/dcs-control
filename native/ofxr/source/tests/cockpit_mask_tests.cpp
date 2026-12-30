@@ -17,6 +17,7 @@
 // DCS Control (0049): and the HUD symbology (hud_symbology_tests.inc).
 
 #include "xrfg/cockpit_mask.hpp"
+#include "xrfg/hud_fix_report.hpp" // HUD fix
 #include "xrfg/copy_gpu_timer.hpp" // DCS Control (0156)
 #include "xrfg/d3d12_frame_synthesizer.hpp" // DCS Control (0049)
 #include "xrfg/d3d12_history.hpp"
@@ -2664,6 +2665,53 @@ void test_ini() {
     std::cout << "cockpit mask: [ofxr] cockpit_mask and nvidia_occlusion_aware=1 read\n";
 }
 
+// HUD fix: what the frame generation log is told of it (hud_fix_report.hpp).
+void test_hud_fix_records() {
+    using Record = std::array<std::uint64_t, 4>;
+    std::vector<Record> told;
+    xrfg::HudFixReport report;
+    xrfg::HudFixTeller teller;
+    const auto tell = [&](int state, std::uint64_t now) {
+        told.clear();
+        teller.tell(report, state, now, [&told](std::int64_t result, std::uint64_t a, std::uint64_t b, std::uint64_t c) {
+            told.push_back({static_cast<std::uint64_t>(result), a, b, c});
+        });
+        return told;
+    };
+    using Records = std::vector<Record>;
+    constexpr std::uint64_t size = (320ULL << 32U) | 320ULL; // 100 tiles
+    const auto draw = [&report](std::uint32_t bits, std::uint32_t tiles) {
+        report.pairs.fetch_add(1);
+        report.images.fetch_add(2);
+        report.looked(320, 320, bits, tiles);
+    };
+    require(tell(1, 0).empty(), "hud fix records: nothing without frame generation");
+    report.told(true, true, false);
+    require(tell(-1, 0).empty(), "hud fix records: nothing before the ini is read");
+    require(tell(0, 0) == Records{{1280, 3, 0, 0}}, "hud fix records: the session's start");
+    require(tell(0, 100000).empty(), "hud fix records: nothing while it is off");
+    require(tell(1, 100000).empty(), "hud fix records: on, nothing drawn yet");
+    draw(1, 10);
+    require(tell(1, 100250) == Records{{1281, 2, 1, 0}}, "hud fix records: the first images");
+    draw(0, 0);
+    require(tell(1, 105000).empty(), "hud fix records: not before five seconds");
+    require(tell(1, 105250) == Records{{1282, 4, 2, 0}, {1283, size, 2, 500ULL | (500ULL << 16U) | (50ULL << 48U)}},
+        "hud fix records: what it did");
+    draw(2, 100);
+    require(tell(1, 135000).empty(), "hud fix records: then every half minute");
+    require(tell(0, 135100) == Records{{1282, 2, 1, 0}, {1283, size, 1, 1000ULL | (1000ULL << 32U) | (1000ULL << 48U)}},
+        "hud fix records: and when it is turned off");
+    require(tell(0, 200000).empty(), "hud fix records: nothing new, nothing told");
+    // Another session, another watcher too: not the images of the one before.
+    draw(1, 10);
+    report.told(true, false, true);
+    teller = {};
+    require(tell(1, 300000) == Records{{1280, 5, 1, 0}}, "hud fix records: another session's start");
+    require(tell(1, 300250).empty(), "hud fix records: the images of the session before are not its own");
+    draw(1, 10);
+    require(tell(1, 300500) == Records{{1281, 2, 1, 0}}, "hud fix records: its own first images");
+}
+
 // DCS Control (0066): the [ofxr] section in one read (the live watcher's)
 // gives what the per-key readers give for the same file, ANSI or UTF-16 with
 // a BOM (DCS Control's), comments and spacing included; a missing file or
@@ -2763,6 +2811,13 @@ void test_live_ini_section() {
             xrfg::implicit_layer::read_fg_quality(directory) == section.fg_quality &&
             (xrfg::kFgQualityFlowInputSrgb & xrfg::kFgQualityAll) == 0U,
         "live ini: flow_input_srgb's bit");
+    // HUD fix: hud_fix, likewise, the tenth.
+    write("[ofxr]\nhud_fix=1\ndcs_motion_sky_occlusion=1\n");
+    section = same_as_readers("live ini: as the readers (hud_fix)");
+    require(section.fg_quality == (xrfg::kFgQualityHudFix | xrfg::kFgQualitySkyOcclusion | xrfg::kFgQualityHeadMesh) &&
+            xrfg::implicit_layer::read_fg_quality(directory) == section.fg_quality &&
+            (xrfg::kFgQualityHudFix & xrfg::kFgQualityAll) == 0U,
+        "live ini: hud_fix's bit");
     // DCS Control (0282): cockpit_head_mesh, off only by 0.
     write("[ofxr]\ncockpit_head_mesh=0\n");
     section = same_as_readers("live ini: as the readers (cockpit_head_mesh)");
@@ -3100,6 +3155,7 @@ int main() {
             return 0;
         }
         test_ini();
+        test_hud_fix_records();
         test_live_ini_section(); // DCS Control (0066)
         test_parallax_and_focus_math(); // DCS Control (0034)
         test_rects_and_motion_backoff(); // DCS Control (0040)
