@@ -60,12 +60,16 @@ public static class GraphicsAddons
         var proxy = addon.Files.Any(f => ProxyNames.Contains(f, StringComparer.OrdinalIgnoreCase));
         var found = $"{what} is in DCS's bin folder ({string.Join(", ", addon.Files.Take(4))}{(addon.Files.Count > 4 ? ", …" : "")}).";
         if (!proxy) return found + " Its DLL is not there, so it probably does not load into DCS now.";
-        return found + " It can run with DCS Control, but " + EffectsNote;
+        return found + " It can run with DCS Control, but " + EffectsNote + (addon.IsReShade ? " " + ReShadeCost : "");
     }
 
     /// <summary>What may look different with an add-on that loads: shared with the merged dxgi.dll check.</summary>
     public const string EffectsNote = "DLSS 5, Foveated SR, Quad Views and Engine Optimizations change how DCS draws,"
         + " so its effects may cover only part of the image or look different. If they do, turn those off once to find which one it is.";
+
+    /// <summary>ReShade wraps DCS's D3D11 device, so the module's recorders leave it alone (d3d_proxy.h): said beside the
+    /// effects note (GitHub #119, a flight with 13 of 18 parts and no word why).</summary>
+    public const string ReShadeCost = "While ReShade is loaded, the multi-threaded shadows and G-buffer of Engine Optimizations stay off.";
 
     private static (string? Name, string? Version) ReadProduct(string path)
     {

@@ -257,11 +257,11 @@ public static partial class Diagnostics
         var engineOn = p?.EngineOptimizations;
         var engineRan = flight?.Engine is { } e
             ? $"{e.On} of {e.Configured} on" + (e.TurnedOff.Count > 0 ? "; turned off for safety: " + string.Join(", ", e.TurnedOff) : "") + (e.NotStarted.Count > 0 ? "; never started: " + string.Join(", ", e.NotStarted) : "")
-                + (e.OffAtExit ? "; off with the in-flight key at the end" : "")
+                + (e.WrapperNote is { } w ? "; " + w : "") + (e.OffAtExit ? "; off with the in-flight key at the end" : "")
             : engine is not null ? $"{engine.State}: {engine.Summary}" : "no module log";
         var engineSaid = flight?.Engine is { } es
             ? $"{es.On} of {es.Configured} parts on" + (es.TurnedOff.Count > 0 ? "; turned off for safety: " + string.Join(", ", es.TurnedOff) : "") + (es.NotStarted.Count > 0 ? "; not started: " + string.Join(", ", es.NotStarted) : "")
-                + (es.OffAtExit ? "; off with the key at the end" : "")
+                + (es.WrapperNote is { } wrapped ? "; " + wrapped : "") + (es.OffAtExit ? "; off with the key at the end" : "")
             : engine is not null ? Say(engine.State, engine.Summary) : noLog;
         // On with no part on (GitHub #34): launched as with them off, so a module not loaded for them is no mismatch.
         if (applied?.EngineNothingToRun == true)

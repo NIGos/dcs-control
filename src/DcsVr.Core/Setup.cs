@@ -235,7 +235,7 @@ public static class Readiness
                 ? $"DCS's bin folder has a dxgi.dll from {name} ({dxgi.Path}). DLSS 5 needs that file name, so Launch DCS backs it up and loads it together with DLSS 5: {name} keeps working. If DCS misbehaves with both, turn off Keep existing dxgi.dll under DLSS 5."
                 : $"DCS's bin folder has a dxgi.dll from {name} ({dxgi.Path}). DLSS 5 needs that file name, so Launch DCS backs it up and sets it aside while this profile is applied: {name} is off in DCS until Back to stock DCS puts it back.";
             // Kept working, its effects may still cover only part of the image: the add-on's note, said once here.
-            if (same && profile.KeepOtherDxgi) detail += " " + GraphicsAddons.EffectsNote;
+            if (same && profile.KeepOtherDxgi) detail += " " + GraphicsAddons.EffectsNote + (addon!.IsReShade ? " " + GraphicsAddons.ReShadeCost : "");
             yield return new("foreign-dxgi", CheckState.Warning, same && addon!.IsReShade ? "ReShade's dxgi.dll" : "Another program's dxgi.dll", detail);
         }
         if (addon is not null && !same)

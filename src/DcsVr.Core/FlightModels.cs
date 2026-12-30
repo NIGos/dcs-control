@@ -17,7 +17,7 @@ public sealed record FlightSources(string? DcsLog, string? PimaxLogDirectory = n
 /// <summary>A summary of the last DCS session, read from logs after DCS exits. Parts without a source are null.</summary>
 public sealed record FlightSummary(DateTimeOffset Start, DateTimeOffset End, bool Closed, int? DcsPid, HeadsetFrames? Headset, FramegenShare? Framegen,
     FrameTimes? FrameTime, NeuralState? Dlss5, BoostResult? Boost, PrefetchResult? Prefetch, EyeTrackingState? EyeTracking = null, FrameCap? Cap = null,
-    EngineFlight? Engine = null, AudioStatus? Audio = null, DlssRepairFlight? DlssRepair = null, bool FramegenLog = false)
+    EngineFlight? Engine = null, AudioStatus? Audio = null, DlssRepairFlight? DlssRepair = null, bool FramegenLog = false, DcsFrameRate? DcsRate = null)
 {
     // FramegenLog: OFXR wrote a log in this session. With no Framegen it generated nothing: Native all the time.
     public TimeSpan Duration => End - Start;
@@ -76,6 +76,9 @@ public sealed record FramegenShare(int Seconds2x, int Seconds3x, int Switches, b
 /// <summary>DCS frame time from OFXR's adaptive control: each second's p90 of max(CPU, GPU) per DCS frame; the median
 /// and p90 of those over the session, in milliseconds.</summary>
 public sealed record FrameTimes(double P50Ms, double P90Ms, int Seconds);
+/// <summary>The frames DCS itself drew, without generated ones, from the engine module's report every 10 s: the median
+/// and the rate the slowest tenth of the reports stayed under. Known on every headset, unlike <see cref="HeadsetFrames"/>.</summary>
+public sealed record DcsFrameRate(double Fps, double SlowFps, int Reports);
 /// <param name="State">"ran", "not-started" or "failed".</param>
 /// <param name="Rejected">Logged DLSS-NR frames skipped while DLSS 5 kept running (Cheeky logs the first 8, then powers of two).</param>
 public sealed record NeuralState(string State, string? Version, int Toggles, bool? OnAtExit, string? Error, int Rejected = 0);
@@ -160,5 +163,11 @@ public sealed record FrameCap(double? Fps, double? RefreshHz, int CappedReports,
 public sealed record DlssRepairFlight(IReadOnlyList<string> Worked, IReadOnlyList<string> Idle, long Repaired, long Skipped, long Injected,
     long Toned, long ToneMissed, long FaultCount, string? Faults, int Summaries, int Created = 0, int CreatedWithAutoExposure = 0);
 
+/// <param name="WrappedBy">The program that wrapped DCS's D3D11 device ("ReShade", else its DLL's name), so the recorders
+/// stayed off; null when none did.</param>
 public sealed record EngineFlight(int On, int Configured, IReadOnlyList<string> TurnedOff, IReadOnlyList<string> NotStarted, bool RecordersUnavailable,
-    int OffSeconds, int Seconds, bool OffAtExit, int Toggles, int? WarmupSeconds, bool WarmupUnfinished, bool RecordersEmulated = false);
+    int OffSeconds, int Seconds, bool OffAtExit, int Toggles, int? WarmupSeconds, bool WarmupUnfinished, bool RecordersEmulated = false, string? WrappedBy = null)
+{
+    /// <summary>Why the recorders stayed off, for the engine row; null without a wrapper or with both of them on.</summary>
+    public string? WrapperNote => WrappedBy is null ? null : $"{WrappedBy} is loaded in DCS: multi-threaded shadows and G-buffer stay off";
+}

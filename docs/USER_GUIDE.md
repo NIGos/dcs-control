@@ -631,7 +631,8 @@ The settings you can change while you fly, and the keys that work in the headset
 
 After DCS exits, this page shows how the flight went, from the logs of that session:
 
-- the frame rate in the headset and the **smoothness**: the share of the time the headset got its frames on time;
+- the frame rate in the headset and the **smoothness**: the share of the time the headset got its frames on time (Pimax headsets: other headset software doesn't log it);
+- **DCS frame rate**: the frames DCS itself drew, without generated ones, on any headset or a monitor. It needs Engine Optimizations;
 - **Generated frames**: how long the flight ran with none, 2× and 3×;
 - what turned itself off, and what you changed while flying, with **Keep** or **Put back** for each change;
 - **Details**: DCS's frame times, DLSS 5, CPU Boost and each part of Engine Optimizations.
@@ -846,7 +847,7 @@ On AMD cards the driver usually does not offer command lists. Everything else in
 
 DLSS 5 and Foveated Super Resolution need the file name `dxgi.dll` in DCS's `bin` folder. When another program already has one there (ReShade, an overlay), Checks says so and Launch DCS asks once: **Keep it working** loads it after the DLSS 5 loader (as `dxgi2.dll`), **Set it aside** keeps it off while the profile is applied. It is backed up either way, and **Back to stock DCS** puts it back. If DCS misbehaves with both, turn off *Keep existing dxgi.dll* under DLSS 5.
 
-Checks also names ReShade (or another `dxgi.dll` / `d3d11.dll` add-on) in `bin` whatever the profile. It can run with DCS Control, but DLSS 5, Foveated Super Resolution, Quad Views and Engine Optimizations change how DCS draws, so its effects may cover only part of the image or look different. If they do, turn those off once to find which one it is.
+Checks also names ReShade (or another `dxgi.dll` / `d3d11.dll` add-on) in `bin` whatever the profile. It can run with DCS Control, but DLSS 5, Foveated Super Resolution, Quad Views and Engine Optimizations change how DCS draws, so its effects may cover only part of the image or look different. If they do, turn those off once to find which one it is. While ReShade is loaded, the multi-threaded shadows and G-buffer of Engine Optimizations stay off, and Last flight says so.
 
 ### Framegen 3× feels laggy
 

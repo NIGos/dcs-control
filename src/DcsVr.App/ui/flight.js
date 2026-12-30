@@ -28,6 +28,8 @@ function renderFlight() {
   renderFlightStrip(f, seconds); renderShare(f);
   const rows = [];
   if (f.headset) rows.push(['Headset',`${fmt(f.headset.averageFps,1)} FPS`,`${share(f.headset.atRefreshShare)} of the time at ${fmt(f.headset.compositorFps)} Hz · ${fmt(f.headset.missed)} missed, ${fmt(f.headset.discarded)} discarded`]);
+  else if (!profile.desktop && noPimax(profile)) rows.push(['Headset','Not available','Only Pimax software logs the frames that reach the headset.']);
+  if (f.dcsRate) rows.push(['DCS frame rate',`${fmt(f.dcsRate.fps,0)} FPS`,`typical · under ${fmt(f.dcsRate.slowFps,0)} FPS in the slowest 10% · without generated frames`]);
   if (f.framegen) {
     // Seconds at each level; 1× is full rate with generation paused (adaptive cadence).
     const g = f.framegen, native = g.secondsNative || 0, total = native + (g.seconds1x || 0) + g.seconds2x + g.seconds3x;
@@ -64,6 +66,7 @@ function renderFlight() {
       e.turnedOff.length ? `${e.turnedOff.length} turned off for safety (${e.turnedOff.join(', ')})` : null,
       e.recordersUnavailable ? 'multi-threaded G-buffer and shadows did not run: no driver support' : e.recordersEmulated ? 'multi-threaded G-buffer and shadows ran without driver support' : null,
       e.notStarted.length ? `not started: ${e.notStarted.join(', ')}` : null,
+      e.wrapperNote,
       e.warmupSeconds != null ? `warm-up ${span(e.warmupSeconds)}${e.warmupUnfinished ? ', another still running at exit' : ''}` : e.warmupUnfinished ? 'warm-up not finished' : null].filter(Boolean);
     rows.push(['Engine Optimizations',mostlyOff ? 'Off in flight' : count,notes.join(' · ') || 'All flight',mostlyOff ? 'off' : e.turnedOff.length ? true : 'ok']);
   }
@@ -107,7 +110,8 @@ function renderFlightStrip(f, seconds) {
     cells.push([share(f.headset.atRefreshShare),`of the time at ${fmt(f.headset.compositorFps)} Hz`,f.headset.atRefreshShare >= .95 ? 'good' : f.headset.atRefreshShare < .8 ? 'bad' : '',`Smooth ${share(f.headset.atRefreshShare)} of the time`]);
     cells.push([fmt(f.headset.averageFps,0),'FPS in the headset'+(!g ? '' : levels[0][0] === '1×' ? ', mostly without generated frames' : `, mostly ${levels[0][0]}`),'',`${fmt(f.headset.averageFps,0)} FPS in the headset`]);
   }
-  if (f.frameTime) cells.push([fmt(f.frameTime.p50Ms,1)+' ms','typical DCS frame time','',f.headset ? null : `${fmt(f.frameTime.p50Ms,1)} ms DCS frame time`]);
+  else if (f.dcsRate) cells.push([fmt(f.dcsRate.fps,0),'typical DCS FPS','',`${fmt(f.dcsRate.fps,0)} FPS from DCS`]);
+  if (f.frameTime) cells.push([fmt(f.frameTime.p50Ms,1)+' ms','typical DCS frame time','',f.headset || f.dcsRate ? null : `${fmt(f.frameTime.p50Ms,1)} ms DCS frame time`]);
   cells.push([duration(seconds),'length','',duration(seconds)]);
   $('flightStrip').innerHTML = cells.map(([v,text,kind]) => `<div class="${kind}"><b>${escape(v)}</b><span>${escape(text)}</span></div>`).join('');
   const home = $('homeFlight'), order = [cells.at(-1), ...cells.slice(0,-1)].map(c => c[3]).filter(Boolean);
