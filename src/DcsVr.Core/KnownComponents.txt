@@ -306,3 +306,7 @@ e93f59d87b0d4bf2628b369b18cf1a7c3ea134d3fe4166960b98292cce6c48e7 cheeky-focus/Ch
 b4c5ccbbf210750eb8072452734f490a400348f5543a2d89ab4ad7b7cb85927c dcsqvcull/DcsQvCullPayload.dll (0.8.2-preview)
 4685e999422093c866f29aa01fcb48590cc5e9bcd7dd084fb94ae407d4fbddc0 dcsqvcull/dcs_cpu_opt.dll (dev b79e011b)
 8a9cab1a9e5dfeef394d1c9ee062a1425b2aa64c36436ac277a553d954737495 dcsqvcull/DcsQvCullPayload.dll (dev b79e011b)
+cf06a926e98d53d75f0696fae92c1006f199e3107fd94eeb1e7de2e40e2bc738 cheeky-focus/CheekyFoveatedDLSS/CheekyFoveatedDLSSRuntime.dll (0.8.4-preview)
+5f614cff29f173f900acc964039ead02c5600390d2e69ece7b95416452e386d7 dcsqvcull/DcsQvCull.dll (0.8.4-preview)
+5f929f539bc7c7ab71169ce53cb5902e00d8e80d21d6523d999477e8e84baebe dcsqvcull/DcsQvCullPayload.dll (0.8.4-preview)
+d9c9bf7d068e441174275f4d29c37931132c2b3fe202a5798044905a38c4515e dcsqvcull/dcs_cpu_opt.dll (0.8.4-preview)
