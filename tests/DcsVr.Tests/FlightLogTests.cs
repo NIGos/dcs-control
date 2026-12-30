@@ -302,6 +302,7 @@ static class FlightLogTests
             var idle = "08:01:00.000 " + Features(13, "ShadowRec=idle(starting) GBufferRec=idle(starting)");
             const string refused = "08:00:31.000 shadow inst: device rejected (its wrapper is not ReShade); no VS objects will be created";
             Require(LastFlight.ParseEngine([proxy, idle]) is { WrappedBy: null }, "a recorder idle for another reason is not ReShade's doing");
+            Require(LastFlight.IsModuleLine(refused) && LastFlight.IsModuleLine("08:00:31.000 gbuffer recorder: DCS's device is a wrapper with no d3d11 device known under it; unavailable"), "the refusals are read from the log");
             Require(LastFlight.ParseEngine([proxy, "08:00:31.000 gbuffer recorder: the VREM add-on of ReShade follows the cockpit's G-buffer draws; unavailable", idle]) is { WrappedBy: "ReShade" }, "VREM");
             Require(LastFlight.ParseEngine([proxy, refused, idle]) is { WrappedBy: "ReShade", NotStarted.Count: 2 } wrappedFlight && wrappedFlight.WrapperNote!.StartsWith("ReShade is loaded in DCS", StringComparison.Ordinal), "ReShade named");
             Require(LastFlight.ParseEngine([proxy.Replace(" (ReShade add-on API, version 6.9.1.2251)", "", StringComparison.Ordinal), refused, idle]) is { WrappedBy: "dxgi.dll" }, "another wrapper by its file");

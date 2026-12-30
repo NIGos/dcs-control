@@ -807,7 +807,11 @@ static class LiveComponentTests
             // DLSS already on at the first launch, turned off in DCS afterwards: DLSS 5 on sets it at the next one.
             f.Service.SyncApplied(on, Inventory()); Require(f.Service.SyncApplied(on, Inventory()).Kind == LaunchSyncKind.Unchanged, "DLSS on: nothing to write");
             Upscaling("OFF"); var set = f.Service.SyncApplied(on, Inventory()); Require(set.Kind == LaunchSyncKind.Applied && Dcs("Upscaling") == "DLSS", "DLSS turned off in DCS, DLSS 5 on: " + set.Message);
-            f.Service.RestoreOriginals(); Require(Dcs("Upscaling") == "OFF", "the pilot's own is back"); Upscaling("DLSS");
+            // DCS writes DLAA beside the DLSS that Launch DCS set: DLSS stays. DLAA picked by the pilot turns upscaling off.
+            Aa("DLAA"); f.Service.SyncApplied(on, Inventory()); Require(Dcs("Upscaling") == "DLSS", "DCS's own DLAA beside DLSS is no choice of full resolution");
+            Require(f.Service.SyncApplied(on, Inventory()).Kind == LaunchSyncKind.Unchanged && Dcs("Upscaling") == "DLSS", "and nothing is written again");
+            Upscaling("OFF"); f.Service.SyncApplied(on, Inventory()); Require(Dcs("Upscaling") == "OFF" && Dcs("AA") == "DLAA", "DLAA picked in DCS stays");
+            f.Service.RestoreOriginals(); Aa(antiAliasing ?? "OFF"); Require(Dcs("Upscaling") == "OFF", "the pilot's own is back"); Upscaling("DLSS");
             NotLoaded("Foveated Super Resolution", ProfileValidation.ResolveFeatures(off with { QuadViews = QuadProvider.None, FoveatedDlss = true }));
             NotLoaded("Optimizations only", off with { Desktop = true });
             NotLoaded("its key is another feature's", off with { NeuralToggleKey = "120:6", EngineToggleKey = "120:6" });

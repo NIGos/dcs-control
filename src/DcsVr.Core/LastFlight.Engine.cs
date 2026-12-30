@@ -59,10 +59,11 @@ public static partial class LastFlight
         if (written < start.AddMinutes(-1) || written > end.AddMinutes(10)) return null;
         return Cached(path, () => ReadLines(path, Binaural.AudioLogWindow, IsModuleLine));
     }
-    private static bool IsModuleLine(string l) => l.Contains(" perf: fps=", StringComparison.Ordinal) || l.Contains("governor: capped at", StringComparison.Ordinal)
+    internal static bool IsModuleLine(string l) => l.Contains(" perf: fps=", StringComparison.Ordinal) || l.Contains("governor: capped at", StringComparison.Ordinal)
         || l.Contains("loader started", StringComparison.Ordinal) || l.Contains(" features: ", StringComparison.Ordinal)
         || l.Contains(" hotkey: engine optimizations ", StringComparison.Ordinal) || l.Contains(" warmup: ", StringComparison.Ordinal)
-        || l.Contains("DriverCommandLists=0", StringComparison.Ordinal) || l.Contains(" d3d proxy: ", StringComparison.Ordinal) || l.Contains(" audio: ", StringComparison.Ordinal)
+        || l.Contains("DriverCommandLists=0", StringComparison.Ordinal) || l.Contains(" d3d proxy: ", StringComparison.Ordinal)
+        || l.Contains(" shadow inst: device rejected", StringComparison.Ordinal) || l.Contains("; unavailable", StringComparison.Ordinal) || l.Contains(" audio: ", StringComparison.Ordinal)
         || l.Contains(" ==== DcsQvCull test suite ", StringComparison.Ordinal) || l.Contains(" ==== suite ", StringComparison.Ordinal)
         || l.Contains(" dlss repair: summary (", StringComparison.Ordinal) || l.Contains("; create flags 0x", StringComparison.Ordinal);
 

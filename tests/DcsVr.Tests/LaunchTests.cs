@@ -550,6 +550,9 @@ static class LaunchTests
             Require(service.RestoreOriginals().Complete && get(key) == "0" && get("graphics.width") == "2560", "stock: " + File.ReadAllText(options));
             service.SyncApplied(profile, inventory); Closed(); set(key, "4"); service.SyncApplied(profile, inventory);
             Require(get(key) == "0", "first applied with no preset"); Closed(); Require(get(key) == "4" && service.RestoreOriginals().Complete && get(key) == "4", "the later preset is the pilot's");
+            // The option written by DCS only after the profile was applied.
+            File.WriteAllText(options, new LuaOptions(File.ReadAllText(options)).Remove(key.Split('.'))); service.SyncApplied(profile, inventory); Require(get(key) is null, "no option, none written");
+            set(key, "2"); service.SyncApplied(profile, inventory); Require(get(key) == "0", "the option came later"); Closed(); Require(get(key) == "2", "its preset is back");
         });
         Test("Launch applies a draft when nothing is applied, then changes nothing while the draft is unchanged", () =>
         {

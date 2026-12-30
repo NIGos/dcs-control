@@ -353,7 +353,7 @@ Full detail in the focus area, less in the periphery. How much it saves depends 
 | **Meta Quest 3** and other headsets without eye tracking | Quad Views off. The focus area has to be large, so it saves less and can even lower the frame rate. Try it on when you run a high resolution and the graphics card is the slower one. With Quad Views off, an RTX card and DLSS on in DCS, try [Foveated Super Resolution](#foveated-super-resolution): it helps most with a heavy DLSS preset. |
 | **SteamVR headset**, **PICO Connect** or **Meta Quest (Link)** with working eye tracking | Quad Views on, **Eye tracked**. |
 
-Home shows a tip when your settings differ from this and a change is worth trying. Nothing changes until you press its button; × hides it for good.
+Home shows a tip in two cases: Quad Views with a fixed focus on a headset other than Pimax, and a Quest Pro without Quad Views when the graphics card was at its limit in the last flight. Nothing changes until you press its button; × hides it for good.
 
 - **Quad Views**: **Bundled** works with every feature. **Pimax native** is Pimax Play's own and does not work with DLSS 5. **Off** gives one resolution everywhere.
 - **Keep Quad Views on in Pimax Play**, with eye tracking. The bundled one takes over from it for DCS and uses the values you set there.

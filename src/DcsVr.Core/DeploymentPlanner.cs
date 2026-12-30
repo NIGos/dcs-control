@@ -113,6 +113,8 @@ public sealed class DeploymentPlanner(ComponentLocations components)
         try { text = utf8.GetString(optionsBytes); }
         // Hand-edited and saved in another encoding: nothing is written into it, and the pilot reads how to fix it.
         catch (DecoderFallbackException) { throw new InvalidDataException(optionsPath + " is not saved as UTF-8 (it was probably edited and saved in another encoding). Open it in Notepad, choose Save as → Encoding UTF-8, and launch again; DCS reads it either way."); }
+        // DLSS set by an earlier profile and still on: DCS writes DLAA into graphics.AA beside it, which is no choice of the pilot's.
+        var ownDlss = ownedSettings?.ContainsKey("graphics.Upscaling") == true && LuaOptions.NormalizeLiteral(new LuaOptions(text).Get("graphics", "Upscaling")) == LuaOptions.NormalizeLiteral("\"DLSS\"");
         // Settings an earlier profile changed start from the user's own values.
         foreach (var (key, original) in ownedSettings ?? new Dictionary<string, string?>())
         {
@@ -147,7 +149,7 @@ public sealed class DeploymentPlanner(ComponentLocations components)
         else if ((profile.UsesCheeky || OwnQuadViewsOff(profile, inventory, perceptionPresent))
                  && current.Get("VR", "openxr_quadView") is not null) Require("VR.openxr_quadView", false);
         // Cheeky and DLSS 5 work on DCS's DLSS, at any size: the pilot's DLAA stays (GitHub #114).
-        if (profile.UsesCheeky && !ProfileValidation.RunsDlss(current.Get("graphics", "Upscaling"), current.Get("graphics", "AA"))) Require("graphics.Upscaling", "DLSS");
+        if (profile.UsesCheeky && (ownDlss || !ProfileValidation.RunsDlss(current.Get("graphics", "Upscaling"), current.Get("graphics", "AA")))) Require("graphics.Upscaling", "DLSS");
         // Frame pacing is set for the headset; on a monitor DCS keeps the user's own frame cap and vertical sync.
         if (!profile.Desktop && FramePacing.RequestedCap(profile) is { } fpsCap) optionChanges["graphics.maxFPS"] = fpsCap;
         if (!profile.Desktop && profile.DisableDcsVSync) optionChanges["graphics.sync"] = false;

@@ -108,6 +108,9 @@ public sealed partial class ControlService
             // DLSS turned off or on in DCS, or DLAA chosen there, since the last launch: DLSS 5 and Foveated SR need one of them.
             else if (preview is not null && InstalledComparison.OptionDiffers("graphics.Upscaling", preview, applied.Journal))
             { planned = preview; reason = "DCS's upscaling was changed in DCS"; }
+            // DCS wrote its Color Grading option only after the profile was applied.
+            else if (preview is not null && InstalledComparison.OptionDiffers(ColorGradingSetting, preview, applied.Journal))
+            { planned = preview; reason = "DCS's Color Grading was changed in DCS"; }
             else if (InstalledComparison.FrameCapOutOfDate(draft, applied.Journal, inventory) is { } cap) reason = cap;
             else
             {

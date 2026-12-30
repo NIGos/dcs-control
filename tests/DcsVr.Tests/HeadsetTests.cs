@@ -697,6 +697,9 @@ static class HeadsetTests
             Require(SetupDetection.DetectActiveRoute(running with { ProcessRunning = name => name is "PICO Connect" or "VirtualDesktop.Streamer" }) is { Route: null } both && both.Summary.Contains("both running"), "with Virtual Desktop the pilot chooses");
             var steamLog = Make("pico-steamvr/vrserver.txt", "[Info] - Active HMD set to pico.123\n");
             Require(SetupDetection.DetectActiveRoute(running with { SteamVrServerLog = steamLog, ProcessRunning = name => name is "PICO Connect" or "vrserver" }).Id == "SteamVr", "a Pico through SteamVR");
+            var ownFile = pico with { RuntimeManifestPath = manifest };
+            Require(SetupDetection.Detect(ownFile, pc, running with { SteamVrServerLog = steamLog, ProcessRunning = name => name == "vrserver" }).Profile is { OnPicoConnect: true } beside && beside.RuntimeManifestPath == manifest, "SteamVR beside it leaves the profile's runtime file");
+            Require(SetupDetection.Detect(ownFile with { PicoConnect = false }, pc, running).Profile is { OnPicoConnect: true, RuntimeManifestPath: null }, "SteamVR's file does not come along to PICO Connect");
         });
         Test("SteamVR headset and Meta Link: Checks and Read settings from this PC", () =>
         {
