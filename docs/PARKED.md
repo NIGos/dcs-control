@@ -1,12 +1,12 @@
 # Parked work
 
 Work that exists only outside the integration branch: local branches with commits that `integ/refactor-1225` does not hold,
-the tooling that lives on them, and features that were planned but never built. State: `integ/refactor-1225` b5230e3a (0.8.3 and
+the tooling that lives on them, and features that were planned but never built. State: `feat/glare-scale` 06478b36 (0.8.4 and
 the notice published after it), 2026-12-27; the unmerged table was regenerated from git against it that day. The merged tables
 below are the record of the earlier rounds.
 
 How it was checked: `git rev-list integ/refactor-1225..<branch>` plus `git cherry integ/refactor-1225 <branch>` (a
-patch-equivalent or rebased copy counts as merged). `main` and the tags up to `v0.8.3-preview` (d2526f19) are ancestors of
+patch-equivalent or rebased copy counts as merged). `main` and the tags up to `v0.8.4-preview` (f24bddb5) are ancestors of
 `integ/refactor-1225`: nothing shipped is missing from it.
 
 The verdicts behind each row are in [MEASUREMENTS.md](MEASUREMENTS.md) (what is still owed: its
@@ -15,7 +15,7 @@ developer's local evidence folder, which git ignores.
 
 ## Merged into integ/refactor-1225
 
-`integ/refactor-1225` starts at `feat/view-angles` and became 0.8.2 (d84236b2) and 0.8.3 (d2526f19). It holds the code clean-up of 2026-12-25 (rejected
+`integ/refactor-1225` starts at `feat/view-angles` and became 0.8.2 (d84236b2) and 0.8.3 (d2526f19); `feat/glare-scale` goes on from it and became 0.8.4 (f24bddb5). It holds the code clean-up of 2026-12-25 (rejected
 experiments out of the engine, the engine tests in parts, the three patched layers as plain sources), Fast head-turn
 compensation ([EDGE_LEAD](EDGE_LEAD.md)) and the fixes of the review rounds. Its topic branches (`cons/*`, `fix/*`,
 `feat/clear-edges*`) are all merged by commits that name them: `git log --merges f99a905f..d84236b2`.

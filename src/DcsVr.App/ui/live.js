@@ -8,7 +8,7 @@
 let liveOn = true, liveTimer = null, liveBase = null, liveWaits = new Set(), liveBusy = null, liveAgain = false, liveStatus = '';
 const liveMode = () => Boolean(state?.dcsRunning && state.launchReady && liveOn);
 const liveSet = () => new Set(state?.liveFields || []);
-const LIVE_HITCH = new Set(['neuralIntensity','neuralLocalTone','neuralLocalStructure','neuralSkinStructure','neuralStyle','neuralModel','neuralAutomaticMask','neuralUiCorrection','nvidiaFlowScale','bidirectionalFlow']);
+const LIVE_HITCH = new Set(['neuralRendering','neuralIntensity','neuralLocalTone','neuralLocalStructure','neuralSkinStructure','neuralStyle','neuralModel','neuralAutomaticMask','neuralUiCorrection','nvidiaFlowScale','bidirectionalFlow']);
 function renderLive() {
   const on = liveMode(), set = liveSet();
   document.body.classList.toggle('live-mode', on);
@@ -195,7 +195,7 @@ const CHECK_INFO = {
   'foreign-dxgi':['Another program\'s dxgi.dll',null], 'graphics-addon':['Graphics add-on in DCS',null],
   'tobii-paused':['Desktop Tobii',{action:'resumeTobii',label:'Start Tobii'}],
   'pupil-gaze':['Pupil shift',{page:'pupil',label:'Open'}], 'pupil-radius':['Pupil shift',{reveal:'pupilShiftEyeRadiusMm',label:'Open'}], 'pupil-image':['Pupil shift',{reveal:'pupilShiftVirtualImageM',label:'Open'}],
-  'periphery-stability-strength':['Periphery stability',{reveal:'peripheryStabilityStrength',label:'Open'}], 'periphery-stability-provider':['Periphery stability',{page:'foveation',label:'Open'}], 'far-depth-needs':['Far depth',{page:'pupil',label:'Open'}], 'dcs-msaa':['DCS anti-aliasing',null], 'dcs-mirrors-fg':['DCS mirrors',null],
+  'periphery-stability-strength':['Periphery stability',{reveal:'peripheryStabilityStrength',label:'Open'}], 'periphery-stability-provider':['Periphery stability',{page:'foveation',label:'Open'}], 'far-depth-needs':['Far depth',{page:'pupil',label:'Open'}], 'dcs-msaa':['DCS anti-aliasing',null], 'dcs-color-grading':['DCS Color Grading',{reveal:'colorGradingOff',label:'Open'}], 'dcs-mirrors-fg':['DCS mirrors',null],
   'pupil-hotkey':['Pupil shift key',{reveal:'pupilShiftToggleKey',label:'Open'}], 'pupil-hotkey-dcs':['Pupil shift key',{reveal:'pupilShiftToggleKey',label:'Open'}],
   'depth-gaze':['Depth boost',{page:'pupil',label:'Open'}], 'depth-max':['Depth boost',{reveal:'depthBoostMax',label:'Open'}], 'depth-near':['Depth boost',{reveal:'depthBoostNearM',label:'Open'}],
   'depth-mode':['Depth boost',{reveal:'depthBoostMode',label:'Open'}], 'depth-realistic-max':['Depth boost',{reveal:'depthBoostRealisticMax',label:'Open'}], 'depth-far':['Depth boost',{reveal:'depthBoostFarStartM',label:'Open'}],
@@ -206,7 +206,7 @@ const CHECK_INFO = {
 
   'focus-preset':['Focus DLSS preset',{reveal:'focusDlssPreset',label:'Open'}],
   'periphery-preset':['Periphery DLSS preset',{reveal:'peripheryDlssPreset',label:'Open'}], 'periphery-preset-needs':['Periphery DLSS preset',{reveal:'peripheryDlssPreset',label:'Open'}],
-  'periphery-preset-dlss':['DLSS preset',{reveal:'peripheryDlssPreset',label:'Open'}], 'dlss-improvements-dlss':['DLSS improvements',{reveal:'dlssImprovements',label:'Open'}], 'fg-dlss-improvements-off':['DLSS improvements',{reveal:'dlssImprovements',label:'Open'}], 'nvidia-dlss-preset':['NVIDIA DLSS preset',{reveal:'peripheryDlssPreset',label:'Open'}],
+  'dlaa-cost':['DLAA'], 'periphery-preset-dlss':['DLSS preset',{reveal:'peripheryDlssPreset',label:'Open'}], 'dlss-improvements-dlss':['DLSS improvements',{reveal:'dlssImprovements',label:'Open'}], 'fg-dlss-improvements-off':['DLSS improvements',{reveal:'dlssImprovements',label:'Open'}], 'nvidia-dlss-preset':['NVIDIA DLSS preset',{reveal:'peripheryDlssPreset',label:'Open'}],
   'neural-area':['DLSS 5 area',{reveal:'neuralFocusArea',label:'Open'}], 'neural-depth':['Depth direction',{reveal:'neuralDepth',label:'Open'}],
   'fovea-width':['Focus width in stereo',{reveal:'foveaWidth',label:'Open'}], 'fovea-height':['Focus height in stereo',{reveal:'foveaHeight',label:'Open'}], 'peripheral-scale':['Periphery resolution',{reveal:'pimaxPeripheral',label:'Open'}],
   'foveated-sr-periphery':['Super Resolution periphery',{reveal:'foveatedDlssPeripheralScale',label:'Open'}], 'foveated-sr-center-preset':['Focus preset',{reveal:'foveatedDlssCenterPreset',label:'Open'}],

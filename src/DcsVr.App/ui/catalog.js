@@ -70,8 +70,8 @@ window.UI = (() => {
     fsr: {name:'Foveated Super Resolution', line:'Lighter DLSS in the periphery, without Quad Views.', get:'More FPS in stereo VR.', cost:'A softer periphery.', picture:'Slightly softer', needs:'Quad Views off.', feature:'foveatedDlss', vr:true,
       main:['foveatedDlss','foveatedDlssCenterPreset','foveatedDlssPeripheryPreset','foveatedDlssPeripheralScale','foveaWidth','foveaHeight'], adv:[], dev:[]},
 
-    color: {name:'Color', line:'Color correction in the headset.', get:'Fix: deeper blacks. Enhanced: film-like color, night vision and glare.', cost:'0.05 ms for Fix, about 0.1 ms for Enhanced.', picture:'Different look', needs:'Color Grading off in the DCS graphics settings.', key:'colorModeKey', feature:'colorMode', on:'Fix', vr:true,
-      main:['colorMode','panelGamut','colorFixExposureEv','colorFixNightEv','colorFixSaturation','colorEnhancedExposureEv','colorEnhancedNightEv','colorEnhancedSaturation'],
+    color: {name:'Color', line:'Color correction in the headset.', get:'Fix: deeper blacks. Enhanced: film-like color, night vision and glare.', cost:'0.05 ms for Fix, about 0.1 ms for Enhanced.', picture:'Different look', needs:'Color Grading off in DCS.', key:'colorModeKey', feature:'colorMode', on:'Fix', vr:true,
+      main:['colorMode','colorGradingOff','panelGamut','colorFixExposureEv','colorFixNightEv','colorFixSaturation','colorEnhancedExposureEv','colorEnhancedNightEv','colorEnhancedSaturation'],
       adv:['colorFixWarmth','colorFixAdaptBright','colorFixAdaptDark','colorEnhancedWarmth','colorEnhancedAdaptBright','colorEnhancedAdaptDark'], dev:[]},
     lights: {name:'Light fixes', line:'Corrects how DCS renders lights, stars and sun glare with Quad Views.', get:'Consistent lighting across the whole view.', cost:'Negligible.', picture:'Cleaner', needs:'Quad Views, bundled or Pimax’s own.', feature:'evenLightsCity', vr:true,
       main:['evenLightsCity','evenLightsStars','evenLightsSun'], adv:[], dev:[]},
@@ -285,6 +285,7 @@ window.UI = (() => {
     foveaHeight: {name:'Focus height in stereo', was:'Focus height', lead:'1 is the full height.'},
 
     /* ---- Color and vision ---- */
+    colorGradingOff: {name:'Turn off Color Grading', lead:'Only for flights launched from here; your DCS preset comes back when DCS closes.', words:'lut teal orange preset'},
     colorMode: {name:'Color mode', choices:[['Off','Off','DCS’s own picture.'],['Fix','Fix','Deeper blacks, both eyes equally bright.'],['Enhanced','Enhanced','Fix with film-like color, Night vision and Light glare.']], words:'dark black washed out grey gray contrast colour'},
     panelGamut: {name:'Panel color correction', lead:'For oversaturated colors on Crystal Super panels.', more:'HUD and MFD colors do not change. Use this correction or Pimax’s, not both.', choices:[[0,'Off','','Default'],[1,'Full'],[2,'Half']], words:'crystal super saturation qled'},
     colorFixExposureEv: {name:'Brightness (Fix)', lead:'+1 is twice as bright, −1 half.', words:'dark bright exposure'},
@@ -363,7 +364,7 @@ window.UI = (() => {
     frameGenModeKey: {name:'Frame generation key', was:'Frame generation', lead:'Native, Auto, 2×. Keyboard or joystick.', more:'Only the modes the flight allows. A flight that cannot change its multiplier has Native and its fixed one. Of two identical sticks the first one works. A new key applies at the next DCS start; Match refresh then sets the frame limit to the full refresh rate, so Native is not held at half.', words:'hotkey shortcut fps'},
     engineToggleKey: {name:'Engine Optimizations key', was:'Engine Optimizations', lead:'One beep for off, two for on.', words:'hotkey shortcut'},
     colorModeKey: {name:'Color mode key', was:'Color mode', lead:'Off, Fix, Enhanced. One, two or three beeps.', words:'hotkey shortcut colour'},
-    neuralToggleKey: {name:'DLSS 5 key', was:'DLSS 5', words:'hotkey shortcut'},
+    neuralToggleKey: {name:'DLSS 5 key', was:'DLSS 5', lead:'Turns DLSS 5 on and off in flight.', words:'hotkey shortcut'},
     farDepthToggleKey: {name:'Far depth key', was:'Far depth', lead:'One low beep for off, two high for on.', words:'hotkey shortcut'},
     depthBoostToggleKey: {name:'Depth boost key', was:'Depth boost', lead:'A low beep for off, a high one for on.', words:'hotkey shortcut'},
     pupilShiftToggleKey: {name:'Pupil shift key', was:'Pupil shift', lead:'A low beep for off, a high one for on.', words:'hotkey shortcut'},

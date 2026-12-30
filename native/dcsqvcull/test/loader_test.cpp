@@ -331,33 +331,50 @@ int main() {
       memcpy(call + 3, &scene, 4), memcpy(call + 10, &name, 4), memcpy(call + 18, &fn, 4);
       memcpy(im + 0x1200, call, sizeof(call));
       strcpy_s(reinterpret_cast<char*>(im + 0x2020), 16, "loadScene");
+      const uint8_t reset[] = {0x48, 0x8B, 0x99, 0x50, 0x03, 0, 0};
+      memcpy(im + 0x1400, reset, sizeof(reset));
+      for (int i = 0; i < 2; ++i) {
+        uint8_t shorten[] = {0x48, 0x8D, 0x8E, static_cast<uint8_t>(0x50 + 0x18 * i), 0x03, 0, 0, 0xE8, 0, 0, 0, 0};
+        const int32_t to = 0x1800 - (0x1540 + 0x40 * i + 12);
+        memcpy(shorten + 8, &to, 4), memcpy(im + 0x1540 + 0x40 * i, shorten, sizeof(shorten));
+      }
     };
     menuscene::Target t;
     const char* why = nullptr;
+    const menuscene::Exports dcs{im + 0x1100, im + 0x1400, im + 0x1500};
     build();
-    const bool found = menuscene::Resolve(im, im + 0x1100, t, why) && t.scene == reinterpret_cast<void**>(im + 0x3010) && t.path == 0x330;
+    const bool found = menuscene::Resolve(im, dcs, t, why) && t.beams == 0x368 && t.scene == reinterpret_cast<void**>(im + 0x3010) && t.path == 0x330;
     int refused = 0;
-    const auto no = [&] { menuscene::Target x; refused += !menuscene::Resolve(im, im + 0x1100, x, why) && !x.scene && *why; };
+    const auto no = [&] { menuscene::Target x; refused += !menuscene::Resolve(im, dcs, x, why) && !x.scene && *why; };
     build(), im[0x2020] = 'x', no();                        // another function name
     build(), im[0x1106] = 4, no();                          // another path offset
     build(), memcpy(im + 0x1300, im + 0x1200, 22), im[0x1312] -= 0, *reinterpret_cast<int32_t*>(im + 0x1312) -= 0x100, no();  // two callers
     build(), im[0x1200] = 0x90, no();                       // another load of the scene
-    { menuscene::Target x; refused += !menuscene::Resolve(im, nullptr, x, why); }  // not exported
-    Check(found && refused == 5, "menu hangar: DCS's scene and its path found by the code around changeScene; five differences refused");
+    build(), im[0x1403] = 0x58, no();                       // the controllers' list elsewhere
+    build(), im[0x1583] = 0x70, no();                       // the beams' list elsewhere
+    build(), im[0x1580] = 0x90, no();                       // one list only
+    { menuscene::Target x; refused += !menuscene::Resolve(im, {nullptr, dcs.reset, dcs.update}, x, why); }  // not exported
+    Check(found && refused == 8, "menu hangar: DCS's scene, its path and its beam list found by the code around them; eight differences refused");
 
     static std::vector<std::string> calls;
-    struct Scene { uint8_t head[0x330]; std::string path; };
-    static_assert(offsetof(Scene, path) == 0x330 && sizeof(std::string) == 32);
-    Scene sc;
+    // As DCS's: a new scene deletes the objects of both lists and empties only the first.
+    struct Scene { uint8_t head[0x330]; std::string path; void* models[3]; void** beams[3]; };
+    static_assert(offsetof(Scene, path) == 0x330 && sizeof(std::string) == 32 && offsetof(Scene, beams) == 0x368);
+    static size_t staleBeams = 0;
+    void* beam[2] = {beam, beam};
+    Scene sc{};
+    const auto point = [&] { sc.beams[0] = beam, sc.beams[1] = sc.beams[2] = beam + 2; };  // both controllers point at the menu
+    point();
     void* ptr = &sc;
     menuscene::Swap w;
-    w.t.scene = &ptr, w.t.path = 0x330;
-    w.t.change = [](void* s, const char* p, const char* f) { calls.push_back(std::string(p) + "|" + f), static_cast<Scene*>(s)->path = p; };
+    w.t.scene = &ptr, w.t.path = 0x330, w.t.beams = 0x368;
+    w.t.change = [](void* s, const char* p, const char* f) { calls.push_back(std::string(p) + "|" + f), static_cast<Scene*>(s)->path = p, staleBeams += static_cast<Scene*>(s)->beams[1] - static_cast<Scene*>(s)->beams[0]; };
     const char* empty = "C:/Saved Games/DCS/Scripts/DcsQvCull/empty-menu-scene.lua";
     bool o1 = false, o2 = false, o3 = true, o4 = true, o5 = false, o6 = false;
     sc.path = "Scripts/DemoScenes/sceneVR.lua";
     w.Out(empty, o1);
     const bool out = o1 && sc.path == empty;
+    point();
     w.Back(empty, o2);
     const bool back = o2 && sc.path == "Scripts/DemoScenes/sceneVR.lua" && calls.size() == 2 && calls[1] == sc.path + "|loadScene";
     w.Back(empty, o3);  // nothing is out
@@ -365,17 +382,19 @@ int main() {
     sc.path = "s.lua", w.Out(empty, o5), sc.path = "theme/sceneVR.lua", w.Back(empty, o6);  // a theme chosen meanwhile stays
     const bool theme = o5 && o6 && sc.path == "theme/sceneVR.lua" && calls.size() == 3;
     ptr = nullptr;
-    bool o7 = true;
+    bool o7 = true, o8 = true;
     w.Out(empty, o7);  // no VR menu
+    ptr = &sc, sc.beams[1] = beam - 1, w.Out(empty, o8);  // no list of pointers there
+    Check(staleBeams == 0 && !o8 && calls.size() == 3 && sc.beams[1] == beam - 1,
+          "menu hangar: no pointer beam of the old scene is left when it changes, out and back; an odd list: kept");
     Check(out && back && !o3 && !o4 && theme && !o7 && calls.size() == 3,
           "menu hangar: out and back once each, the menu's own path; unknown path or no VR menu: kept; a theme chosen meanwhile stays");
     wchar_t vis[MAX_PATH];  // by hand: QV_VISUALIZER = DCS's Visualizer.dll (mapped, none of its code runs)
     if (GetEnvironmentVariableW(L"QV_VISUALIZER", vis, MAX_PATH)) {
       HMODULE m = LoadLibraryExW(vis, nullptr, DONT_RESOLVE_DLL_REFERENCES);
       menuscene::Target r;
-      const bool okR = m && menuscene::Resolve(reinterpret_cast<const uint8_t*>(m),
-                                               reinterpret_cast<const uint8_t*>(GetProcAddress(m, menuscene::kChangeName)), r, why);
-      printf("     Visualizer.dll: scene +0x%llx, path +0x%x, %s\n", okR ? static_cast<unsigned long long>(reinterpret_cast<uint8_t*>(r.scene) - reinterpret_cast<uint8_t*>(m)) : 0ull, r.path, why);
+      const bool okR = m && menuscene::Resolve(reinterpret_cast<const uint8_t*>(m), menuscene::FindExports(m), r, why);
+      printf("     Visualizer.dll: scene +0x%llx, path +0x%x, beams +0x%x, %s\n", okR ? static_cast<unsigned long long>(reinterpret_cast<uint8_t*>(r.scene) - reinterpret_cast<uint8_t*>(m)) : 0ull, r.path, r.beams, why);
       Check(okR, "menu hangar: found in the installed Visualizer.dll");
     }
   }

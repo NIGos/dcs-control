@@ -7,7 +7,7 @@ release is built from. Building and testing themselves are in the [README](BUILD
 
 - `main` is what is published. Every release is a commit on it, tagged `v<version>-preview`.
 - Work runs in rounds, each on one integration branch: `integ/<round>` or `r<N>/integ` (`r10/integ` to
-  `r12/integ`, then `integ/levers-079` after 0.7.8 `integ/0.8` from it `feat/view-angles` after 0.8.1 and `integ/refactor-1225` for 0.8.2 and 0.8.3; the current one is in the State line of [LEVERS](LEVERS.md); a
+  `r12/integ`, then `integ/levers-079` after 0.7.8 `integ/0.8` from it `feat/view-angles` after 0.8.1 and `integ/refactor-1225` for 0.8.2 and 0.8.3, `feat/glare-scale` for 0.8.4; the current one is in the State line of [LEVERS](LEVERS.md); a
   closed round's branch is deleted or archived once merged, see PARKED). A round's integration branch starts from the previous one (or from `main` after a release), so it
   holds everything not yet published.
 - Topic branches are cut from the current integration branch and merged back into it by a merge commit that names

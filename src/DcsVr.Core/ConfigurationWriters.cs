@@ -82,7 +82,7 @@ public static partial class ConfigurationWriters
         [CheekyFoveatedDLSS]
         SchemaVersion=1
         Enabled={(p.UsesFoveatedDlss ? 1 : 0)}
-        D3D11D3D12Transport={(p.NeuralRendering ? 1 : 0)}
+        D3D11D3D12Transport={(p.LoadsNeural ? 1 : 0)}
         D3D12LowerHook=1
         DcsTransportWorker={(p.UsesTransportWorker ? 1 : 0)}
         PeripheralDlaa={(p.UsesFoveatedDlss ? 1 : 0)}

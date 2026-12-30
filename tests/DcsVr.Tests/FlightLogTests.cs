@@ -262,6 +262,11 @@ static class FlightLogTests
             Require(LastFlight.ParseFrameCap(["08:00:01.000 perf: fps=30.0 ft p50/p95=33.0/40.0 ms verdict=GPU (9 s GPU)", "08:07:14.884 DcsQvCull loader started from x", "08:13:10.807 perf: fps=30.0 ft p50/p95=33.0/40.0 ms verdict=GPU (9 s GPU)",
                 "08:13:20.807 perf: fps=30.0 ft p50/p95=33.0/40.0 ms verdict=CPU (0 s GPU)"]) is { GpuReports: 1, CappedReports: 0, Reports: 2 }, "reports at the graphics card's limit, of the last DCS start only");
             Require(LastFlight.ParseFrameCap(["garbage", "08:00:00.000 DcsQvCull loader started from x"]) is null, "no reports");
+            // DCS's own frame rate from the same reports (#121): the last DCS start, without menus and loading ("none").
+            static string Rate(string fps, string verdict) => $"08:13:10.807 perf: fps={fps} ft p50/p95=11.1/14.9 ms render-thread busy=n/a gpu util=14% (dcs 10%) verdict={verdict} (0 s GPU)";
+            Require(LastFlight.ParseDcsRate([Rate("200.0", "CPU"), "08:07:14.884 DcsQvCull loader started from x", Rate("8.9", "none"), Rate("40.5", "GPU"), Rate("80.0", "CPU"), Rate("72,0", "capped 72,0 fps = 72/1"), "garbage"])
+                is { Fps: 72, SlowFps: 40.5, Reports: 3 }, "DCS's frame rate: median and slowest tenth");
+            Require(LastFlight.ParseDcsRate([Rate("80.0", "CPU"), Rate("80.0", "CPU")]) is null, "too short for a rate");
             // The engine optimizations row: the features line (perf_mon.h FeatureText), the in-flight key (engine.inc ToggleEngine,
             // config_load.inc), the shader warm-up (perf_mon.h WarmTick) and the GPU line (LogGpuEnv). Lines of a real flight (s11).
             string Features(int on, string states) => $"features: {on} of 18 configured on; AllocSlabs=on BigPages=on FrameHeap=on TriCounter=on TaskClock=on TimerCache=on TexDedupe=on CbSkip=on CostWeights=on PartitionBoost=on ShadowInst=on ShadowBatch=on PlanAsync=on ShadowTexSkip=on {states} SplitFilter=on Prefetch=on";
@@ -292,6 +297,16 @@ static class FlightLogTests
             Require(amd is { On: 16, Configured: 18, RecordersUnavailable: true, RecordersEmulated: false, TurnedOff.Count: 0, NotStarted.Count: 0, WarmupSeconds: null }, "recorders unavailable");
             // The opt-in (RecordersEmulatedLists) on: the recorders ran on emulated lists and count as usual.
             const string emulatedGpu = "08:00:00.000 env: GPU AMD Radeon RX 7900 XTX (DCS's device, vendor 0x1002), driver 32.0.12011.1036, dedicated 24560 MB, VRAM budget 24000 MB, DCS uses 9000 MB; DriverCommandLists=0 (recorders on emulated lists); feature level b100; GPU busy from D3DKMT";
+            // ReShade around DCS's device (#119): the recorders never start, and the row says why.
+            const string proxy = @"08:00:30.000 d3d proxy: DCS's D3D11 device 0000025FAE25C580 is wrapped by G:\Games\DCS World\bin\dxgi.dll (ReShade add-on API, version 6.9.1.2251), found by shadow instancing; split filter left stock";
+            var idle = "08:01:00.000 " + Features(13, "ShadowRec=idle(starting) GBufferRec=idle(starting)");
+            const string refused = "08:00:31.000 shadow inst: device rejected (its wrapper is not ReShade); no VS objects will be created";
+            Require(LastFlight.ParseEngine([proxy, idle]) is { WrappedBy: null }, "a recorder idle for another reason is not ReShade's doing");
+            Require(LastFlight.IsModuleLine(refused) && LastFlight.IsModuleLine("08:00:31.000 gbuffer recorder: DCS's device is a wrapper with no d3d11 device known under it; unavailable"), "the refusals are read from the log");
+            Require(LastFlight.ParseEngine([proxy, "08:00:31.000 gbuffer recorder: the VREM add-on of ReShade follows the cockpit's G-buffer draws; unavailable", idle]) is { WrappedBy: "ReShade" }, "VREM");
+            Require(LastFlight.ParseEngine([proxy, refused, idle]) is { WrappedBy: "ReShade", NotStarted.Count: 2 } wrappedFlight && wrappedFlight.WrapperNote!.StartsWith("ReShade is loaded in DCS", StringComparison.Ordinal), "ReShade named");
+            Require(LastFlight.ParseEngine([proxy.Replace(" (ReShade add-on API, version 6.9.1.2251)", "", StringComparison.Ordinal), refused, idle]) is { WrappedBy: "dxgi.dll" }, "another wrapper by its file");
+            Require(LastFlight.ParseEngine([idle]) is { WrappedBy: null, WrapperNote: null } && LastFlight.ParseEngine([proxy, refused, "08:07:14.884 DcsQvCull loader started from x", idle]) is { WrappedBy: null }, "no wrapper in this DCS start");
             Require(LastFlight.ParseEngine([emulatedGpu, "08:01:00.000 " + Features(18, "ShadowRec=on GBufferRec=on")]) is { On: 18, Configured: 18, RecordersUnavailable: false, RecordersEmulated: true, NotStarted.Count: 0 }, "recorders on emulated lists: they ran");
             Require(LastFlight.ParseEngine([emulatedGpu, "08:00:01.000 shadow recorder: the D3D11 device lacks what the recorder needs: DriverCommandLists=0 ConstantBufferOffsetting=0 ID3D11DeviceContext1=1 creation flags 0x0 on AMD; unavailable",
                 "08:01:00.000 " + Features(16, "ShadowRec=idle(starting) GBufferRec=idle(starting)")]) is { On: 16, RecordersUnavailable: true, RecordersEmulated: false, NotStarted.Count: 0 }, "opt-in on but the device still lacks a capability: unavailable");

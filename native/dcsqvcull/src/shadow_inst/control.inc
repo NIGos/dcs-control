@@ -583,6 +583,8 @@ void Shutdown(bool release = true) {
   g_prewarm.clear();
   if (g_device) g_device->Release();
   g_device = nullptr;
+  if (g_underDevice) g_underDevice->Release();
+  g_underDevice = nullptr;
   g_gbInstalled = false;
   g_state = -2;  // never re-installed by this payload (it is being unloaded)
   Log("shadow inst: unloaded (%u VS objects released)", released);

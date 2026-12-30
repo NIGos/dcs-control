@@ -1,6 +1,6 @@
 # DCS Control — User Guide
 
-**Version 0.8.3-preview (early beta).** This guide is for pilots. It explains what the app does, how to set it up and how to get help. Developers: see [Building DCS Control](BUILDING.md). A printable book with a Quick Start and numbered screenshots: **[User Manual (PDF)](https://github.com/NIGos/dcs-control/releases/download/v0.8.3-preview/DcsControl-0.8.3-User-Manual.pdf)**.
+**Version 0.8.4-preview (early beta).** This guide is for pilots. It explains what the app does, how to set it up and how to get help. Developers: see [Building DCS Control](BUILDING.md). A printable book with a Quick Start and numbered screenshots: **[User Manual (PDF)](https://github.com/NIGos/dcs-control/releases/download/v0.8.4-preview/DcsControl-0.8.4-User-Manual.pdf)**.
 
 > **Early beta.** Every file DCS Control changes is backed up and can be put back with one click (**Back to stock DCS**), so trying it is safe. The gains in this guide are a guide only: they depend on your PC, the mission and the view. Please read [Requirements](#requirements) and [Launch DCS](#launch-dcs) before your first flight.
 
@@ -8,7 +8,7 @@
 
 ## Contents
 
-- [New in 0.8.3](#new-in-083), [0.8.2](#new-in-082) and [0.8.1](#new-in-081)
+- [New in 0.8.4](#new-in-084), [0.8.3](#new-in-083) and [0.8.2](#new-in-082)
 - [What the app does](#what-the-app-does)
 - [Requirements](#requirements)
 - [Install](#install), [Updates](#updates) and [DCS versions and notices](#dcs-versions-and-notices)
@@ -30,6 +30,15 @@
 - [Reporting a problem](#reporting-a-problem)
 - [Support](#support)
 
+## New in 0.8.4
+
+- **DLSS 5 in flight.** Turn it on and off with its key or in the app, even when DCS started with it off. It also keeps DLAA if you chose it in DCS. See [DLSS 5](#dlss-5).
+- **Turn off Color Grading.** Your DCS preset is off while you fly from DCS Control and comes back afterwards. See [Color](#color).
+- **ReShade.** The largest optimizations now run with it, and Checks lists the parts that stay off. See [ReShade](#reshade-or-another-dxgidll-mod-with-dlss-5).
+- **DCS frame rate.** Last flight shows the frames DCS itself drew, on any headset and on a monitor. See [Last flight](#last-flight).
+- **Tips for your headset.** Home suggests turning Quad Views on or off when that suits it better. See [Quad Views](#quad-views).
+- **More natural picture.** Light glare has a more natural size, and Far depth reaches its full strength with DLAA. See [Night vision and glare](#night-vision-and-glare) and [Far depth](#far-depth).
+
 ## New in 0.8.3
 
 - **Less video memory.** **Low-memory frame generation** is on by default and saves up to about 4 GB with normal frame generation. See [Flight helpers](#flight-helpers).
@@ -49,11 +58,6 @@
 - **Fast head-turn compensation** reduces the black edges you see when you turn your head quickly. See [Fast head-turn compensation](#fast-head-turn-compensation).
 - **Focus area.** **Move focus with head angle** shifts a fixed focus area as you turn or tilt your head, on a Quest 3, a Quest with Link and SteamVR headsets, and **From Pimax Play** also takes over the position you set there. See [Quad Views](#quad-views).
 - **The manual in the app.** The **?** next to a page's title opens it at the section about that page.
-
-## New in 0.8.1
-
-- **Holiday snow.** Until 6 January, snow falls over the app and settles on a few buttons. It stops while DCS runs. To turn it off, open **Help** and look under **Updates and notices**.
-- **Video tour.** The new 10-minute video is on the Help page.
 
 What changed in earlier versions is in the [release notes](RELEASE_NOTES.md).
 
@@ -106,7 +110,7 @@ What it does **not** do: it does not change Windows settings (apart from the mon
 
 ## Install
 
-**With the setup (recommended):** download `DcsControl-0.8.3-preview-Setup.exe` from the [Releases page](https://github.com/NIGos/dcs-control/releases) and double-click it. Its first page lets you choose:
+**With the setup (recommended):** download `DcsControl-0.8.4-preview-Setup.exe` from the [Releases page](https://github.com/NIGos/dcs-control/releases) and double-click it. Its first page lets you choose:
 
 - the **install folder**: `%LOCALAPPDATA%\Programs\DcsControl` unless you pick another one with **Browse...** (it shows the space needed and free). Any folder your Windows user can write to works, for example `D:\Games\DcsControl`; `Program Files` needs administrator rights, so it is refused. A folder that already holds other files gets a `DcsControl` folder inside it;
 - whether DCS Control goes in the **Start menu** and on the **desktop**.
@@ -115,7 +119,7 @@ What it does **not** do: it does not change Windows settings (apart from the mon
 
 It waits until DCS and DCS Control are closed (the page says which one is still open). Running it again over an installed copy updates it in place; if anything goes wrong the installation is rolled back to the version you had. Its log is `%TEMP%\DcsControl-Setup.log`.
 
-**Portable, from the ZIP:** download `DcsControl-0.8.3-preview-win-x64.zip` and extract it to a folder of your choice. Then either:
+**Portable, from the ZIP:** download `DcsControl-0.8.4-preview-win-x64.zip` and extract it to a folder of your choice. Then either:
 
 - **Run it directly:** double-click `DcsControl.exe` in the extracted folder (.NET is included), or
 - **Install it:** double-click `Install DCS Control.cmd`. It does what the setup does, in a console window, with the Start menu entry but no desktop shortcut.
@@ -346,6 +350,15 @@ Changes at launch, undone when DCS exits. All off by default except **Low-memory
 
 Full detail in the focus area, less in the periphery. How much it saves depends on how few pixels DCS has to draw.
 
+| Your headset | Where to start |
+| --- | --- |
+| **Pimax** with eye tracking, **Meta Quest Pro** | Quad Views on, **Eye tracked**. The focus area can be small, so it saves the most. |
+| **Pimax** without eye tracking | Quad Views on, **Fixed**. The picture is large, so there is still much to save. Compare it with Quad Views off. |
+| **Meta Quest 3** and other headsets without eye tracking | Quad Views off. The focus area has to be large, so it saves less and can even lower the frame rate. Try it on when you run a high resolution and the graphics card is the slower one. With Quad Views off, an RTX card and DLSS on in DCS, try [Foveated Super Resolution](#foveated-super-resolution): it helps most with a heavy DLSS preset. |
+| **SteamVR headset**, **PICO Connect** or **Meta Quest (Link)** with working eye tracking | Quad Views on, **Eye tracked**. |
+
+Home shows a tip in two cases: Quad Views with a fixed focus on a headset other than Pimax, and a Quest Pro without Quad Views when the graphics card was at its limit in the last flight. Nothing changes until you press its button; × hides it for good.
+
 - **Quad Views**: **Bundled** works with every feature. **Pimax native** is Pimax Play's own and does not work with DLSS 5. **Off** gives one resolution everywhere.
 - **Keep Quad Views on in Pimax Play**, with eye tracking. The bundled one takes over from it for DCS and uses the values you set there.
 - **Focus movement**: **Eye tracked** follows your eyes and needs working eye tracking. **Fixed** does not: the focus area stays in the center, or where Pimax Play puts it. With Pimax's own Quad Views, Pimax Play decides how the focus area moves.
@@ -477,6 +490,10 @@ The presets need the bundled Quad Views. Another letter chosen in flight applies
 
 NVIDIA's neural rendering of light and materials. With Quad Views it works on the focus area; DCS's own DLSS keeps running as usual.
 
+**On and off in flight.** Use the switch here or the DLSS 5 key (**Ctrl+Shift+F12**). It also works when DCS started with DLSS 5 off, once you have chosen the DLSS 5 file and DCS uses DLSS or DLAA. While DLSS 5 is off it does no work, and until you turn it on for the first time it takes no video memory of its own. The first time can give a short hitch.
+
+**DLSS or DLAA.** DLSS 5 works with either. With **Anti-aliasing** set to **DLAA** in DCS, DCS draws the full resolution: a cleaner picture, at a higher cost for the graphics card. With neither, Launch DCS sets **Upscaling** to **DLSS** and puts your setting back when you turn DLSS 5 off.
+
 **The DLSS 5 file: bring your own.** You need NVIDIA's `nvngx_dlssnr.dll`, version **310.8** or **310.9**. It is not included, NVIDIA does not offer it for download on its own, and DCS Control cannot provide it or point you to one. It is not `nvngx_dlss.dll`, the DLSS file games ship. While it is missing, the page shows its name with **Copy**, to search the web for it. Choose it once with **Browse**, or let **Read settings from this PC** find it: the app checks it and keeps a copy for all presets. A file that does not fit is refused with the reason.
 
 **RTX 20, 30 and 40 cards.** NVIDIA's file runs on RTX 50 cards only. Community patches make it run on older RTX cards, and DCS Control accepts such a file when you choose it with **Browse**. It is not NVIDIA's release and DCS Control cannot check that it is safe: use only a source you trust, at your own risk. You need a `.dll` file, never an installer. On an RTX 50 card use NVIDIA's original file.
@@ -512,7 +529,7 @@ Color correction in the headset. Off by default, about 0.05–0.1 ms per frame.
 - **Panel color correction**: for oversaturated colors on Crystal Super panels. Use this correction or Pimax's, not both.
 - The **Color mode key** (none set; Alt+Shift+F9 is free) goes through Off, Fix and Enhanced.
 
-Turn off **Color Grading** in DCS's graphics settings to use Fix or Enhanced. The effects under Color and vision, Far depth, Helmet symbols and Sharp HUD don't work with **MSAA**: set Anti-aliasing in DCS to DLAA, DLSS or off.
+Fix, Enhanced, G vision, Eye-focus blur, Helmet symbols and Sharp HUD don't work while a **Color Grading** preset is on in DCS. If you use one, turn on **Turn off Color Grading** under Color: the preset is off when you launch DCS from DCS Control and comes back about 30 seconds after DCS closes, so DCS started any other way looks as before. Leave DCS Control open for that; if you close it during the flight, the preset comes back the next time you open it. The effects under Color and vision, Far depth, Helmet symbols and Sharp HUD don't work with **MSAA**: set Anti-aliasing in DCS to DLAA, DLSS or off.
 
 ### Light fixes
 
@@ -619,7 +636,8 @@ The settings you can change while you fly, and the keys that work in the headset
 
 After DCS exits, this page shows how the flight went, from the logs of that session:
 
-- the frame rate in the headset and the **smoothness**: the share of the time the headset got its frames on time;
+- the frame rate in the headset and the **smoothness**: the share of the time the headset got its frames on time (Pimax headsets: other headset software doesn't log it);
+- **DCS frame rate**: the frames DCS itself drew, without generated ones, on any headset or a monitor. It needs Engine Optimizations;
 - **Generated frames**: how long the flight ran with none, 2× and 3×;
 - what turned itself off, and what you changed while flying, with **Keep** or **Put back** for each change;
 - **Details**: DCS's frame times, DLSS 5, CPU Boost and each part of Engine Optimizations.
@@ -690,7 +708,7 @@ Good to know:
 - **A dedicated server on the same PC** does not count as DCS running. If Launch DCS has to change files in DCS's `bin` folder, it asks you to close the server first.
 - **Steam edition: keep Steam running.**
 - **Don't run DCS or the app as administrator.** The VR features cannot start then, and the app refuses to launch.
-- Only DLSS 5 and Foveated Super Resolution put files in DCS's `bin` folder.
+- Only DLSS 5 and Foveated Super Resolution put files in DCS's `bin` folder. With a DLSS 5 file chosen, that can be so with DLSS 5 off too.
 
 ### Live changes while DCS runs
 
@@ -703,7 +721,7 @@ While DCS runs, settings marked **Live** change within about a second. **Change 
 | Frame generation, NVIDIA | Generated frames, Motion resolution | everything else |
 | Fast head-turn compensation | on or off, when DCS started with frame generation or the headset panel | the soft edge, when DCS started without it |
 | DLSS | DLSS improvements | another preset letter and auto exposure: the next mission. A preset on or off: the next launch |
-| DLSS 5 | Model, Intensity, Style and the corrections | the area, the working scale |
+| DLSS 5 | on or off, Model, Intensity, Style and the corrections | the area, the working scale; on or off, when DCS started without DLSS 5 loaded |
 | Color and vision | everything | turning on what follows your eyes, when DCS started without eye tracking for it |
 | Depth | Pupil shift, Depth boost, the strength of Far depth, Eye distance while Pupil shift or Depth boost runs | turning Far depth on or off, Eye distance without them |
 | Sound | everything else | turning it on or off when DCS's speaker setting changes with it, Head tracking between frames, an ear profile imported after the launch |
@@ -729,7 +747,7 @@ Engine Optimizations and the other features for every pilot work with any headse
 
 Many pilots report that DCS Control passes the server's Integrity Check. It is built and tested in single player, and servers set their own rules, so use it online **at your own risk**.
 
-With DLSS 5 or Foveated Super Resolution the app adds files to DCS's `bin` folder (`dxgi.dll`, Cheeky's files) and, with Engine Optimizations on, a hook and a module in `Saved Games\DCS\Scripts`. The same hook and module are also installed, with none of the optimizations running, for the light fixes (on by default with Quad Views), Move focus with head angle, frame generation in VR, Depth boost, Far depth, the effects under Color and vision, DLSS improvements, the DLSS presets and 3D headphone audio. While DCS runs, that module changes some of DCS's functions in memory; none of DCS's own files are changed. If a server refuses you, use **Back to stock DCS** before joining it, and please [report](#reporting-a-problem) what happened.
+With DLSS 5 or Foveated Super Resolution the app adds files to DCS's `bin` folder (`dxgi.dll`, Cheeky's files). They can be there with DLSS 5 off too, so you can turn it on in flight; **Forget** next to the DLSS 5 file keeps them out from the next launch. The app also installs, with Engine Optimizations on, a hook and a module in `Saved Games\DCS\Scripts`. The same hook and module are also installed, with none of the optimizations running, for the light fixes (on by default with Quad Views), Move focus with head angle, frame generation in VR, Depth boost, Far depth, the effects under Color and vision, DLSS improvements, the DLSS presets and 3D headphone audio. While DCS runs, that module changes some of DCS's functions in memory; none of DCS's own files are changed. If a server refuses you, use **Back to stock DCS** before joining it, and please [report](#reporting-a-problem) what happened.
 
 ### Can I use Process Lasso with CPU Boost?
 
@@ -779,6 +797,7 @@ With frame generation at 2×, DCS renders every second frame and the other one i
 Quad Views saves graphics card work and adds processor work, because DCS then draws four views instead of two. It costs more than it saves when:
 
 - **the processor sets your frame rate**, as in busy missions. Turn on Engine Optimizations first;
+- **the focus area does not follow your eyes**, as on a Meta Quest 3: it has to be large, so it saves less;
 - **the focus area is large or very sharp.** **Coverage preview** says how many pixels DCS renders compared with normal stereo: the closer to 100%, the less you gain. Lower **Focus width**, **Focus height** or **Focus resolution**.
 
 To compare, turn frame generation off, fly the same mission from the same spot once with Quad Views on and once with it off, and start both with Launch DCS. If off is faster, leave it off.
@@ -834,6 +853,12 @@ On AMD cards the driver usually does not offer command lists. Everything else in
 DLSS 5 and Foveated Super Resolution need the file name `dxgi.dll` in DCS's `bin` folder. When another program already has one there (ReShade, an overlay), Checks says so and Launch DCS asks once: **Keep it working** loads it after the DLSS 5 loader (as `dxgi2.dll`), **Set it aside** keeps it off while the profile is applied. It is backed up either way, and **Back to stock DCS** puts it back. If DCS misbehaves with both, turn off *Keep existing dxgi.dll* under DLSS 5.
 
 Checks also names ReShade (or another `dxgi.dll` / `d3d11.dll` add-on) in `bin` whatever the profile. It can run with DCS Control, but DLSS 5, Foveated Super Resolution, Quad Views and Engine Optimizations change how DCS draws, so its effects may cover only part of the image or look different. If they do, turn those off once to find which one it is.
+
+Engine Optimizations works with ReShade, but not every part. Checks says what stays off:
+
+- **ReShade alone:** Faster distant trees, Packed distant trees, Cull hidden distant trees, Redundant state filter, Skip unused effects, Leave out empty terrain items, Fix stars, Fix sun glare, and the DLSS fixes for lights, vapor and canopy glass. The largest optimizations run.
+- **With VREM:** also Multi-threaded G-buffer. VREM has its own colors and sharpening, which add to those of DCS Control: use one or the other.
+- **With other ReShade add-ons** (`.addon64` files): also Multi-threaded shadows and Multi-threaded G-buffer, the two largest.
 
 ### Framegen 3× feels laggy
 

@@ -59,10 +59,11 @@ public static partial class LastFlight
         if (written < start.AddMinutes(-1) || written > end.AddMinutes(10)) return null;
         return Cached(path, () => ReadLines(path, Binaural.AudioLogWindow, IsModuleLine));
     }
-    private static bool IsModuleLine(string l) => l.Contains(" perf: fps=", StringComparison.Ordinal) || l.Contains("governor: capped at", StringComparison.Ordinal)
+    internal static bool IsModuleLine(string l) => l.Contains(" perf: fps=", StringComparison.Ordinal) || l.Contains("governor: capped at", StringComparison.Ordinal)
         || l.Contains("loader started", StringComparison.Ordinal) || l.Contains(" features: ", StringComparison.Ordinal)
         || l.Contains(" hotkey: engine optimizations ", StringComparison.Ordinal) || l.Contains(" warmup: ", StringComparison.Ordinal)
-        || l.Contains("DriverCommandLists=0", StringComparison.Ordinal) || l.Contains(" audio: ", StringComparison.Ordinal)
+        || l.Contains("DriverCommandLists=0", StringComparison.Ordinal) || l.Contains(" d3d proxy: ", StringComparison.Ordinal)
+        || l.Contains(" shadow inst: device rejected", StringComparison.Ordinal) || l.Contains("; unavailable", StringComparison.Ordinal) || l.Contains(" audio: ", StringComparison.Ordinal)
         || l.Contains(" ==== DcsQvCull test suite ", StringComparison.Ordinal) || l.Contains(" ==== suite ", StringComparison.Ordinal)
         || l.Contains(" dlss repair: summary (", StringComparison.Ordinal) || l.Contains("; create flags 0x", StringComparison.Ordinal);
 
@@ -95,6 +96,22 @@ public static partial class LastFlight
     [GeneratedRegex(@" perf: fps=\S+ .* verdict=([A-Za-z]+)(?: (\d+(?:[.,]\d+)?) fps = (\d+(?:[.,]\d+)?)/(\d+))?")] private static partial Regex PerfRegex();
     [GeneratedRegex(@"governor: capped at (\d+(?:[.,]\d+)?) fps \((\d+(?:[.,]\d+)?) Hz / (\d+)\)")] private static partial Regex GovernorCapRegex();
 
+    /// <summary>DCS's own frame rate from the same reports, after the last loader start; "verdict=none" (menus, loading)
+    /// is left out. Null with fewer than three reports.</summary>
+    public static DcsFrameRate? ParseDcsRate(IEnumerable<string> lines)
+    {
+        var rates = new List<double>();
+        foreach (var line in lines)
+        {
+            if (line.Contains("loader started", StringComparison.Ordinal)) { rates.Clear(); continue; }
+            if (RateRegex().Match(line) is { Success: true } m && m.Groups[2].Value != "none" && Number(m.Groups[1].Value.Replace(',', '.')) is > 0 and var fps) rates.Add(fps);
+        }
+        if (rates.Count < 3) return null;
+        rates.Sort();
+        return new(rates[rates.Count / 2], rates[rates.Count / 10], rates.Count);
+    }
+    [GeneratedRegex(@" perf: fps=(\d+(?:[.,]\d+)?) .* verdict=([A-Za-z]+)")] private static partial Regex RateRegex();
+
     // ---- Engine optimizations in the flight -----------------------------------------------------------------------
 
     /// <summary>The app's names for the features line's keys (perf_mon.h kFeatName), lower case for a sentence.</summary>
@@ -120,14 +137,14 @@ public static partial class LastFlight
     {
         var everOn = new HashSet<string>(StringComparer.Ordinal); var latched = new HashSet<string>(StringComparer.Ordinal);
         var configured = new HashSet<string>(StringComparer.Ordinal); var order = new List<string>();
-        int conf = -1, toggles = 0, warm = 0; bool warming = false, warmed = false, noLists = false, emulated = false, off = false, suite = false;
+        int conf = -1, toggles = 0, warm = 0; bool warming = false, warmed = false, noLists = false, emulated = false, refused = false, off = false, suite = false; string? wrapper = null;
         double offSeconds = 0; TimeSpan? first = null, last = null, offSince = null, previous = null; var day = TimeSpan.Zero;
         foreach (var line in lines)
         {
             if (line.Contains("loader started", StringComparison.Ordinal))
             {
                 everOn.Clear(); latched.Clear(); configured.Clear(); order.Clear();
-                conf = -1; toggles = warm = 0; warming = warmed = noLists = emulated = off = suite = false; offSeconds = 0; first = last = offSince = previous = null; day = TimeSpan.Zero;
+                conf = -1; toggles = warm = 0; warming = warmed = noLists = emulated = refused = off = suite = false; wrapper = null; offSeconds = 0; first = last = offSince = previous = null; day = TimeSpan.Zero;
                 continue;
             }
             var m = ModuleStampRegex().Match(line);
@@ -174,6 +191,13 @@ public static partial class LastFlight
                 if (Number(w.Groups[1].Value) is { } seconds && seconds is >= 0 and < 86400) { warm += (int)Math.Round(seconds); warmed = true; }
                 continue;
             }
+            if (WrapperRegex().Match(text) is { Success: true } x)
+            {
+                wrapper = x.Groups[2].Value.Contains("ReShade", StringComparison.Ordinal) ? GraphicsAddons.ReShade : Path.GetFileName(x.Groups[1].Value);
+                continue;
+            }
+            // What the module says when it does not take a wrapped device (shadow_inst CheckDevice, gb_rec Init).
+            if (WrapperRefusedRegex().IsMatch(text)) refused = true;
             // The GPU line with RecordersEmulatedLists on (automatic on AMD-only graphics): the device has no driver lists, but the recorders
             // run on the ones Windows emulates. A recorder's own "lacks what the recorder needs" line still means they could not.
             if (text.Contains("DriverCommandLists=0 (recorders on emulated lists)", StringComparison.Ordinal)) emulated = true;
@@ -189,12 +213,15 @@ public static partial class LastFlight
         var notStarted = order.Where(n => configured.Contains(n) && !everOn.Contains(n) && !latched.Contains(n) && Counted(n)).Select(Name).ToArray();
         var on = Math.Min(conf, everOn.Count(n => !latched.Contains(n) && Counted(n)));
         return new(on, conf, turnedOff, notStarted, unavailable, (int)Math.Round(offSeconds), (int)Math.Round((to - from).TotalSeconds), off, toggles,
-            warmed ? warm : null, warming, emulated && !unavailable && configured.Any(Recorders.Contains));
+            warmed ? warm : null, warming, emulated && !unavailable && configured.Any(Recorders.Contains),
+            refused && Recorders.Any(n => configured.Contains(n) && !everOn.Contains(n)) ? wrapper : null);
     }
     [GeneratedRegex(@"^(\d\d:\d\d:\d\d\.\d{3}) (.*)$")] private static partial Regex ModuleStampRegex();
     [GeneratedRegex(@"^features: (\d+) of (\d+) configured on;(.*)$")] private static partial Regex FeaturesRegex();
     [GeneratedRegex(@"(\w+)=(on|off|latched|idle)(?:\(([^)]*)\))?")] private static partial Regex FeatureStateRegex();
     [GeneratedRegex(@"^hotkey: engine optimizations (?:back )?(ON|OFF)\b")] private static partial Regex EngineHotkeyRegex();
+    [GeneratedRegex(@"^d3d proxy: DCS's D3D11 \S+ \S+ is wrapped by (.+?\.dll)( \([^)]*\))?, found by ", RegexOptions.IgnoreCase)] private static partial Regex WrapperRegex();
+    [GeneratedRegex(@"^(?:shadow inst: device rejected|gbuffer recorder: .*\b(?:wrapper|ReShade)\b)")] private static partial Regex WrapperRefusedRegex();
     [GeneratedRegex(@"^warmup: done after (\d+(?:\.\d+)?) s\b")] private static partial Regex WarmupDoneRegex();
 
     // ---- DLSS improvements in the flight ---------------------------------------------------------------------------

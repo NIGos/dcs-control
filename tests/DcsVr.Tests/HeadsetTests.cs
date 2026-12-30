@@ -687,6 +687,19 @@ static class HeadsetTests
             Require(new ActiveRouteState(RuntimeKind.Pimax, "Pimax Play runs.", TrackingKind.Unknown).Contradicts(pico), "a Pimax is another headset");
             var sources = new DetectionSources { SteamVrServerLog = Path.Combine(root, "missing.txt"), PimaxPlaySettings = Path.Combine(root, "missing.json"), NeuralRuntimeFolders = [], ProcessRunning = _ => false, ActiveOpenXrRuntime = () => manifest };
             Require(SetupDetection.DetectActiveRoute(sources) is { Route: null } found && found.Summary.Contains("choose PICO Connect under Headset"), "Read settings names it");
+            // PICO Connect running: found by its program, whatever the active runtime is.
+            var running = sources with { ProcessRunning = name => name == "PICO Connect", ActiveOpenXrRuntime = () => null };
+            var state = SetupDetection.DetectActiveRoute(running);
+            Require(state is { Id: "Pico", Route: RuntimeKind.SboysSteamVr } && state.Runs(pico) && !state.Runs(pico with { PicoConnect = false }) && !state.Contradicts(pico with { PicoConnect = false }) && state.Contradicts(new VrProfile()), "PICO Connect runs");
+            Require(SetupDetection.Detect(new VrProfile { QuadViews = QuadProvider.QuadViewsFoveated }, pc, running).Profile is { OnPicoConnect: true, Gaze: GazeMode.Fixed, FoveaWidth: .55 }, "Read settings chooses it");
+            Require(SetupDetection.Detect(pico with { FoveaWidth = .6 }, pc, running).Profile is { OnPicoConnect: true, FoveaWidth: .6 }, "a tuned focus survives");
+            Require(SetupDetection.Detect(new VrProfile { Desktop = true }, pc, running) is { Profile.Desktop: true } kept && kept.Notes.Any(n => n.Contains("choose PICO Connect")), "Optimizations only stays");
+            Require(SetupDetection.DetectActiveRoute(running with { ProcessRunning = name => name is "PICO Connect" or "VirtualDesktop.Streamer" }) is { Route: null } both && both.Summary.Contains("both running"), "with Virtual Desktop the pilot chooses");
+            var steamLog = Make("pico-steamvr/vrserver.txt", "[Info] - Active HMD set to pico.123\n");
+            Require(SetupDetection.DetectActiveRoute(running with { SteamVrServerLog = steamLog, ProcessRunning = name => name is "PICO Connect" or "vrserver" }).Id == "SteamVr", "a Pico through SteamVR");
+            var ownFile = pico with { RuntimeManifestPath = manifest };
+            Require(SetupDetection.Detect(ownFile, pc, running with { SteamVrServerLog = steamLog, ProcessRunning = name => name == "vrserver" }).Profile is { OnPicoConnect: true } beside && beside.RuntimeManifestPath == manifest, "SteamVR beside it leaves the profile's runtime file");
+            Require(SetupDetection.Detect(ownFile with { PicoConnect = false }, pc, running).Profile is { OnPicoConnect: true, RuntimeManifestPath: null }, "SteamVR's file does not come along to PICO Connect");
         });
         Test("SteamVR headset and Meta Link: Checks and Read settings from this PC", () =>
         {

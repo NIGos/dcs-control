@@ -512,6 +512,48 @@ static class LaunchTests
             service.PrepareMonitorStart();
             Require(get("graphics.width") == "1920" && get("graphics.height") == "1080", File.ReadAllText(options));
         });
+        Test("Turn off Color Grading: off for the flight, the pilot's preset back once DCS has closed (GitHub #117)", () =>
+        {
+            const string key = ControlService.ColorGradingSetting;
+            var (service, inventory, options, get, set) = MonitorChanges("grading", MonitorGraphics + " ColorGradingLUT=3,");
+            var flag = Path.Combine(service.Originals.Directory, "flight-only.flag");
+            void Closed() { if (File.Exists(flag)) File.SetLastWriteTimeUtc(flag, DateTime.UtcNow - ControlService.FlightOnlyGrace - TimeSpan.FromSeconds(1)); service.ReturnFlightOnlySettings(); }
+            var profile = service.ReadAppliedProfile()!.Profile;
+            var before = File.ReadAllText(options);
+            service.SyncApplied(profile, inventory); Closed();
+            Require(get(key) == "3" && !File.Exists(flag), "option off: the preset is never touched");
+            profile = profile with { ColorGradingOff = true };
+            service.SyncApplied(profile, inventory);
+            Require(get(key) == "0", "off for the flight"); service.PrepareLaunchApplied();
+            Require(service.ReturnFlightOnlySettings().Count == 0 && get(key) == "0", "not while the launch is still starting DCS");
+            Closed();
+            Require(get(key) == "3" && get("graphics.width") == "1280", "the preset is back, the rest of the profile stays: " + File.ReadAllText(options));
+            Closed(); Require(get(key) == "3", "once");
+            var again = service.SyncApplied(profile, inventory);
+            Require(again.Kind == LaunchSyncKind.SettingsRealigned && again.Message == "DCS's Color Grading is off for VR flights." && get(key) == "0", again.Kind + ": " + again.Message);
+            // Another preset chosen in that flight, then one in a DCS started without DCS Control: both are the pilot's.
+            set(key, "5"); Closed(); Require(get(key) == "5", "chosen in the flight");
+            set(key, "7"); service.SyncApplied(profile, inventory); Require(get(key) == "0"); Closed(); Require(get(key) == "7", "chosen between two flights");
+            // Launch in 2D: nothing there needs it off.
+            service.SyncApplied(profile, inventory); service.PrepareMonitorStart(); Require(get(key) == "7", "on the monitor");
+            // A change of the draft, the option off, Back to stock DCS.
+            service.SyncApplied(profile with { DisableDcsVSync = false }, inventory); Require(get(key) == "0"); Closed(); Require(get(key) == "7", "after another apply");
+            service.SyncApplied(profile, inventory); service.SyncApplied(profile with { ColorGradingOff = false }, inventory);
+            Require(get(key) == "7" && !File.Exists(flag), "option off again");
+            service.SyncApplied(profile, inventory); Require(get(key) == "0" && service.RestoreOriginals().Complete && get(key) == "7" && !File.Exists(flag), "Back to stock DCS");
+            // Turned off by the pilot in DCS between two flights: it stays off.
+            service.SyncApplied(profile, inventory); Closed(); set(key, "0"); service.SyncApplied(profile, inventory); Closed();
+            Require(get(key) == "0", "the pilot's own off");
+            // Off already when the profile is applied, a preset picked afterwards: off again at the next launch.
+            set(key, "6"); service.SyncApplied(profile, inventory); Require(get(key) == "0", "a preset picked after an apply with none"); Closed(); Require(get(key) == "6", "and back");
+            set(key, "0"); service.SyncApplied(profile, inventory); Closed();
+            Require(service.RestoreOriginals().Complete && get(key) == "0" && get("graphics.width") == "2560", "stock: " + File.ReadAllText(options));
+            service.SyncApplied(profile, inventory); Closed(); set(key, "4"); service.SyncApplied(profile, inventory);
+            Require(get(key) == "0", "first applied with no preset"); Closed(); Require(get(key) == "4" && service.RestoreOriginals().Complete && get(key) == "4", "the later preset is the pilot's");
+            // The option written by DCS only after the profile was applied.
+            File.WriteAllText(options, new LuaOptions(File.ReadAllText(options)).Remove(key.Split('.'))); service.SyncApplied(profile, inventory); Require(get(key) is null, "no option, none written");
+            set(key, "2"); service.SyncApplied(profile, inventory); Require(get(key) == "0", "the option came later"); Closed(); Require(get(key) == "2", "its preset is back");
+        });
         Test("Launch applies a draft when nothing is applied, then changes nothing while the draft is unchanged", () =>
         {
             var f = SyncFixture("first");

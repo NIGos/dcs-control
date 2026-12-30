@@ -260,6 +260,21 @@ struct DevicePtr : std::atomic<ID3D11Device*> {
   ID3D11Device* operator->() const { return load(); }
 };
 DevicePtr g_device{nullptr};
+// The d3d11 device under g_device while that is ReShade's wrapper (d3d_proxy.h BehindReShadeWhy); a reference is held.
+DevicePtr g_underDevice{nullptr};
+// The device the recorders make their deferred contexts on and whose immediate context runs their lists: d3d11's own,
+// never a wrapper (d3d_proxy.h). Null: none known, or g_device is a wrapper with no known device under it.
+ID3D11Device* RecorderDevice() {
+  if (ID3D11Device* under = g_underDevice) return under;
+  ID3D11Device* dev = g_device;
+  return dev && d3dproxy::Classify(dev).kind != d3dproxy::kProxy ? dev : nullptr;
+}
+// Where the compile workers create their VS objects: under ReShade's wrapper, so that no add-on is called on them (the batchers' offset
+// buffers too).
+ID3D11Device* CreatingDevice() {
+  ID3D11Device* under = g_underDevice;
+  return under ? under : g_device.load();
+}
 std::atomic<bool> g_deviceSingleThreaded{false};
 std::atomic<bool> g_deviceChecked{false};
 std::atomic<uint32_t> g_seenShaders{0}, g_rejectedSnapshots{0}, g_keysDone{0}, g_keysOk{0}, g_vsCreated{0};
@@ -460,6 +475,11 @@ void CheckDevice(const Snapshot& s) {
   // Same device as DCS's own VS of this pass?
   ID3D11Device* vsDev = nullptr;
   void* dcsVs = s.dcsVs[0][0] ? s.dcsVs[0][0] : s.dcsVs[1][0];
+  if (!dcsVs && d3dproxy::Classify(dev).kind == d3dproxy::kProxy) {  // the device under it is known by a VS: the next snapshot
+    dev->Release();
+    g_deviceChecked = false;
+    return;
+  }
   if (dcsVs) static_cast<ID3D11VertexShader*>(dcsVs)->GetDevice(&vsDev);
   const UINT flags = dev->GetCreationFlags();
   const D3D_FEATURE_LEVEL fl = dev->GetFeatureLevel();
@@ -468,12 +488,23 @@ void CheckDevice(const Snapshot& s) {
       "belongs to %s",
       dev, static_cast<unsigned>(fl), flags, (flags & D3D11_CREATE_DEVICE_SINGLETHREADED) ? " SINGLETHREADED" : "",
       !dcsVs ? "(no global VS variable to check)" : match ? "the same device" : "ANOTHER device");
-  if (vsDev) vsDev->Release();
-  if (!match) d3dproxy::NoteDevice(dev);  // R146: a device proxy (ReShade) hands DCS a wrapper device
-  if (!match || fl < D3D_FEATURE_LEVEL_11_0) {
+  const char* refused = nullptr;
+  if (!match) {
+    d3dproxy::NoteDevice(dev);  // R146: a device proxy (ReShade) hands DCS a wrapper device
+    refused = d3dproxy::BehindReShadeWhy(dev, vsDev);
+  }
+  if (!refused && fl < D3D_FEATURE_LEVEL_11_0) refused = "its feature level is below 11.0";
+  if (refused) {
+    if (vsDev) vsDev->Release();
     dev->Release();
-    Log("shadow inst: device rejected; no VS objects will be created");
+    Log("shadow inst: device rejected (%s); no VS objects will be created", refused);
     return;
+  }
+  if (!match) {
+    Log("shadow inst: ReShade's device taken, as DCS does; the recorders work on d3d11's own device %p under it", vsDev);
+    g_underDevice = vsDev;  // the reference goes with it
+  } else if (vsDev) {
+    vsDev->Release();
   }
   std::lock_guard<std::mutex> lock(g_mutex);
   if (g_device == dev) {  // AdoptDevice had it already
@@ -513,7 +544,7 @@ void CreateVsOn(ID3D11Device* dev, KeyResult& r) {
   }
 }
 // Caller holds g_mutex; runs on a worker, or on the render thread for a single-threaded device.
-void CreateVsLocked(KeyResult& r) { CreateVsOn(g_device, r); }
+void CreateVsLocked(KeyResult& r) { CreateVsOn(CreatingDevice(), r); }
 
 // R90 H2: g_inbox into g_queue, oldest first. Caller holds g_mutex.
 void DrainInboxLocked() {

@@ -121,7 +121,7 @@ void ProcessStats(const RingMeta& m, const uint32_t* w) {
       Log("helmet sample frame=%llu view=%d flags=%u cut=%u class1=%u outside1=%u class2=%u outside2=%u strip=%u",
           static_cast<unsigned long long>(sm.frame), v, sm.diag, unsigned(sm.clip), d[0], d[1], d[2], d[3], sm.strip);
     }
-    if (g_veil.search && !m.veilSearch) {  // (the overlay is in this frame's helmet boxes: nothing of it is learnt)
+    if (g_veil.search && !m.veilSearch && !(g_testVeil & 8)) {  // (the overlay is in this frame's helmet boxes: nothing of it is learnt)
       win[v] = false;
       continue;
     }
@@ -135,7 +135,7 @@ void ProcessStats(const RingMeta& m, const uint32_t* w) {
   }
   g_voteWinOk = true;
   // GitHub #79: no vote while an overlay is looked for; one against, only for good when no overlay can be its cause.
-  const int vote = g_veil.search || m.veilSearch ? 0 : AlphaFrameVote(seen, win, verdict, same);
+  const int vote = (g_veil.search || m.veilSearch) && !(g_testVeil & 8) ? 0 : AlphaFrameVote(seen, win, verdict, same);
   g_alphaVotes[vote + 1]++;
   AlphaVote(g_alphaHold, vote, g_testNoVeil || (g_testVeil & 8) || !m.veilHel || veil.clean);
 }

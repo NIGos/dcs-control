@@ -58,8 +58,12 @@ void FxInputs(int v) {
   }
 }
 
+// With night vision goggles on DCS has a second ToneMappingPass in each view, right after the view's own: the goggles'
+// picture, in one colour with their gain (SceneRenderer.dll, ldrBuffer_NVD; PostEffects\NVD_HDR.fx). It is left to DCS.
+// Taken for the view's own it got our colours in place of its filter, and counted as a new frame in every view.
 void ColorBoundary(void* pass, bool begin, int k) {
   State& s = g_s;
+  if ((k == plod::kGBuffer && begin) || (k == plod::kHmd && !begin)) g_cpToned = false;  // the next view
   if (!s.ctx) return;
   const int v = ColorView(g_cpSynced, s.hmdOrd, begin);
   if (v < 0) return;
@@ -89,11 +93,12 @@ void ColorBoundary(void* pass, bool begin, int k) {
     if (g_cpTpAdded && g_armTable) DisarmTpExtended(g_armTable);  // R47
     g_cpTpAdded = false;
     const int tv = cpass::g_tp.v;
+    if (cpass::ToneOfView(cpass::g_tp)) g_cpToned = true;
     if (cpass::TonePassEnd() == cpass::kMissBypass) LogBypassOwners(tv);  // R46: a miss when a mode was on, not swapped
     ProbeDisarm(g_cpArmOwn);
     return;
   }
-  if (!cpass::Wanted()) return;
+  if (!cpass::Wanted() || g_cpToned) return;
   cpass::NoteDevice(s.dev);
   if (g_cpView >= 0) return;
   if (vrfx::Wanted()) FxInputs(v);  // R51

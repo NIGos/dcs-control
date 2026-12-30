@@ -542,6 +542,10 @@ public static class ProfileValidation
                 issues.Add(new("periphery-preset-dlss", IssueSeverity.Warning, (profile.UsesPeripheryDlssPreset ? "Periphery" : "Focus") + " DLSS preset does nothing now: " + dlssOff));
             if (profile.UsesAnyDlssImprovement && dlss == false)
                 issues.Add(new("dlss-improvements-dlss", IssueSeverity.Warning, "DLSS improvements do nothing now: " + dlssOff));
+            // Both leave the pilot's DLAA on (DeploymentPlanner): DCS then draws every pixel, where DLSS draws about half of them.
+            if ((profile.NeuralRendering || profile.UsesFoveatedDlss) && inventory.DcsSettings.TryGetValue("graphics.Upscaling", out var dcsUpscaling)
+                && !RunsDlss(dcsUpscaling, null) && RunsDlss(dcsUpscaling, inventory.DcsSettings.GetValueOrDefault("graphics.AA")))
+                issues.Add(new("dlaa-cost", IssueSeverity.Info, (profile.NeuralRendering ? "DLSS 5" : "Foveated Super Resolution") + " runs on DCS's DLAA, which draws the full resolution. For more fps, set Upscaling to DLSS in DCS."));
             // Frame generation builds its in-between frames from DCS's DLSS image: without DLSS improvements the trails DLSS
             // leaves behind canopy frames and aircraft are stretched into smearing (GitHub #79).
             if (Diagnostics.FrameGenSmearRisk(profile, dlss))
@@ -549,6 +553,8 @@ public static class ProfileValidation
             // DCS's MSAA (GitHub #53): one warning for every part of this profile it stops or changes (MsaaWarning).
             if (DcsUsesMsaa(inventory) == true && MsaaWarning(profile) is { } msaa)
                 issues.Add(new("dcs-msaa", IssueSeverity.Warning, msaa));
+            if (DcsUsesColorGrading(inventory) && ColorGradingWarning(profile) is { } grading)
+                issues.Add(new("dcs-color-grading", IssueSeverity.Warning, grading));
             // DCS's mirrors every other frame (GitHub #55): generated frames repeat them, so they step.
             if (!profile.Desktop && profile.FrameGen != FrameGeneration.Off && DcsMirrorsEveryOtherFrame(inventory))
                 issues.Add(new("dcs-mirrors-fg", IssueSeverity.Info, "DCS updates the mirrors every other frame, so with frame generation they look choppy. In DCS, turn on Mirrors every frame."));
@@ -560,15 +566,22 @@ public static class ProfileValidation
         return issues;
     }
 
-    /// <summary>DCS runs DLSS: options.lua's graphics.Upscaling = "DLSS", or graphics.AA = "DLAA" (the same DLSS at full
-    /// size, so the presets and the improvements work on it too), or DLSS 5 / Foveated SR (Launch DCS sets it for them);
-    /// null when options.lua does not say. The page's dlssOffInDcs (ui/panels.js) follows the same rule.</summary>
+    /// <summary>DCS runs DLSS with these two options: graphics.Upscaling = "DLSS", or graphics.AA = "DLAA" with no upscaling,
+    /// the same DLSS at full size. DCS writes DLAA into graphics.AA with Upscaling DLSS as well, and TAA with FSR and NIS.
+    /// The page's dcsRunsDlss (ui/panels.js) follows the same rule.</summary>
+    public static bool RunsDlss(string? upscaling, string? antiAliasing)
+    {
+        static bool Is(string? raw, string value) => raw?.Trim().Trim('"', '\'').Trim().Equals(value, StringComparison.OrdinalIgnoreCase) == true;
+        return Is(upscaling, "DLSS") || (upscaling is null || Is(upscaling, "OFF")) && Is(antiAliasing, "DLAA");
+    }
+
+    /// <summary>DCS runs DLSS (<see cref="RunsDlss"/>), or will for DLSS 5 / Foveated SR, which Launch DCS turns it on for;
+    /// null when options.lua does not say.</summary>
     public static bool? DcsUsesDlss(VrProfile profile, InventorySnapshot inventory)
     {
-        bool? Is(string key, string value) => inventory.DcsSettings.TryGetValue(key, out var raw) ? raw.Trim().Trim('"', '\'').Trim().Equals(value, StringComparison.OrdinalIgnoreCase) : null;
-        if (profile.UsesCheeky) return true;
-        var upscaling = Is("graphics.Upscaling", "DLSS");
-        return upscaling == true || Is("graphics.AA", "DLAA") == true ? true : upscaling;
+        var upscaling = inventory.DcsSettings.GetValueOrDefault("graphics.Upscaling");
+        if (profile.UsesCheeky || RunsDlss(upscaling, inventory.DcsSettings.GetValueOrDefault("graphics.AA"))) return true;
+        return upscaling is null ? null : false;
     }
 
     /// <summary>DCS renders with MSAA: options.lua's graphics.AA = "MSAA" with graphics.MSAA above 0, or, in the older
@@ -590,20 +603,42 @@ public static class ProfileValidation
     {
         var off = new List<string>();
         if (profile.UsesFarDepth) off.Add("Far depth");
+        AddToneMapFeatures(profile, off);
+        var text = off.Count > 0 ? DontWorkWith(off, "MSAA") + " " : "";
+        if (profile.UsesDepthBoost)
+            text += "With MSAA, Depth boost lights the world outside from your real eye position, so its shading can be slightly off. ";
+        return text.Length == 0 ? null : text + "In DCS, set Anti-aliasing to DLAA, DLSS or off.";
+    }
+
+    /// <summary>A Color Grading preset is chosen in DCS: options.lua's graphics.ColorGradingLUT above 0.</summary>
+    public static bool DcsUsesColorGrading(InventorySnapshot inventory) =>
+        double.TryParse(inventory.DcsSettings.GetValueOrDefault(ControlService.ColorGradingSetting)?.Trim(), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var preset) && preset > 0;
+
+    /// <summary>The Checks warning when DCS's Color Grading is on: which parts of this profile it stops; null when none, or
+    /// when the profile turns it off for the flight (<see cref="VrProfile.ColorGradingOff"/>). The engine module refuses
+    /// DCS's tone-map draw with a preset in it (color_pass/tone_draw.inc).</summary>
+    public static string? ColorGradingWarning(VrProfile profile)
+    {
+        var off = new List<string>();
+        AddToneMapFeatures(profile, off);
+        return off.Count == 0 || profile.UsesColorGradingOff ? null
+            : DontWorkWith(off, "DCS's Color Grading") + " Use \"Turn off Color Grading\" under Color, or turn it off in DCS.";
+    }
+
+    /// <summary>What works in DCS's tone-map draw.</summary>
+    private static void AddToneMapFeatures(VrProfile profile, List<string> off)
+    {
         if (profile.UsesColorMode) off.Add(off.Count == 0 ? "Color modes" : "color modes");
         if (profile.UsesGazeDof) off.Add("Eye-focus blur");
         if (profile.UsesGVision) off.Add("G vision");
         if (profile.UsesSymbologyLayer && profile.FrameGenHelmetSymbols != HelmetSymbols.Off) off.Add("Helmet symbols");
         if (profile.UsesHudSymbology) off.Add("Sharp HUD");
-        var text = "";
-        if (off.Count > 0)
-        {
-            var names = off.Count == 1 ? off[0] : string.Join(", ", off.Take(off.Count - 1)) + " and " + off[^1];
-            text = names + (off.Count == 1 && off[0] is not ("Color modes" or "Helmet symbols") ? " doesn't" : " don't") + " work with MSAA. ";
-        }
-        if (profile.UsesDepthBoost)
-            text += "With MSAA, Depth boost lights the world outside from your real eye position, so its shading can be slightly off. ";
-        return text.Length == 0 ? null : text + "In DCS, set Anti-aliasing to DLAA, DLSS or off.";
+    }
+
+    private static string DontWorkWith(List<string> features, string what)
+    {
+        var names = features.Count == 1 ? features[0] : string.Join(", ", features.Take(features.Count - 1)) + " and " + features[^1];
+        return names + (features.Count == 1 && features[0] is not ("Color modes" or "Helmet symbols") ? " doesn't" : " don't") + " work with " + what + ".";
     }
 
     /// <summary>DCS draws the cockpit mirrors every other frame: options.lua's views.cockpit.mirrors true with

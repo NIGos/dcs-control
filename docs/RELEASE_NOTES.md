@@ -1,3 +1,30 @@
+# 0.8.4 preview
+
+Turn DLSS 5 on and off in flight, fly with ReShade and the largest optimizations, and see a more natural glare around lights.
+
+## New
+
+- **DLSS 5** can be turned on and off in flight, even when you started DCS with it off.
+- **Turn off Color Grading**, under Color: your DCS preset is off while you fly from DCS Control and comes back afterwards (GitHub #117).
+- The largest **Engine Optimizations** now run with ReShade, and Checks lists the parts that stay off (GitHub #119).
+- **Last flight** shows the frame rate of DCS itself, on any headset and on a monitor (GitHub #121).
+- Home suggests turning Quad Views on or off when that suits your headset better.
+
+## Improved
+
+- **Light glare** has a more natural size: small cockpit lamps no longer glow like landing lights.
+- **Far depth** reaches its full strength on high-resolution headsets with DLAA, also away from the center.
+- **DLSS 5** and **Foveated Super Resolution** keep DLAA if you chose it in DCS (GitHub #114).
+- **Helmet symbols** need less graphics card time with frame generation.
+- **Read settings from this PC** finds a Pico connected with PICO Connect (GitHub #80).
+
+## Fixed
+
+- A crash after using a VR controller in the DCS menu, with **Unload the menu hangar** on (GitHub #120).
+- Black surroundings on Virtual Desktop when you switch foveated frame generation to **Native** (GitHub #113).
+- Cockpit displays that looked double with **Depth boost** (GitHub #114).
+- Wrong colors through night vision goggles with **Fix** or **Enhanced**.
+
 # 0.8.3 preview
 
 Frame generation needs much less video memory, Depth boost and Pupil shift are steadier, and Pico headsets get the VR features.

@@ -177,6 +177,11 @@ constexpr int kOvlProbeBudget = 20000;
 constexpr int kOvlDrawProbe = 3000;
 int g_ovlDrawProbeLeft = 0;
 bool t_ovlProbe = false;  // the open overlay pass has the draw entries armed for the probe
+// The overlay passes before the tone map: OverlayHDRPass, and OverlayHDRPassDLSS, where DCS draws the cockpit displays
+// ahead of DLSS while autoexec.cfg does not set HUD_MFD_after_DLSS (GitHub #114).
+inline bool IsHdrOverlayName(const char* n) {
+  return strcmp(n, "OverlayHDRPass") == 0 || strcmp(n, "OverlayHDRPassDLSS") == 0;
+}
 bool t_ovlLdr = false;    // the open overlay pass is OverlayLDRPass / GUIPass (the post-tonemap target)
 struct OvlRestored {
   ID3D11Resource* res = nullptr;  // identity

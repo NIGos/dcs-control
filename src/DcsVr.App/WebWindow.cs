@@ -42,6 +42,7 @@ internal sealed class WebWindow : Window
                 // While DCS runs the app and its browser run below normal priority, normal again once DCS has exited
                 // (FlightPriority; audit 2026-12-14). The watch tells also while the window is minimised.
                 _bridge.DcsRunningWatched += running => FlightPriority.App.Set(running);
+                _bridge.DcsRunningWatched += _bridge.ReturnFlightOnlySettings;
                 _bridge.DcsRunningChanged += running => Dispatcher.InvokeAsync(() => _browser.DcsRunning(running));
                 await _browser.Show(_bridge);
             }
@@ -69,7 +70,7 @@ internal sealed class WebWindow : Window
             _closeFlushing = true;
             _ = FlushThenClose(core);
         };
-        Closed += (_, _) => { _closed = true; ManualWindow.CloseOpen(); _browser.Close(); };
+        Closed += (_, _) => { _closed = true; ManualWindow.CloseOpen(); _browser.Close(); _bridge?.ReturnFlightOnlySettingsOnClose(); };
     }
 
     /// <summary>A message in place of the page, with Windows' own title bar: the page draws the window's buttons.</summary>

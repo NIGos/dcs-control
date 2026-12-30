@@ -288,8 +288,17 @@ function foveatedFgOffer(p) {
   const flown = flight?.running ? null : flight?.flight, cap = flown?.framegen ? flown.cap : null;
   return Boolean(cap && !(state?.appliedDraft && usesFoveatedFg(state.appliedDraft)) && cap.reports >= 6 && cap.gpuReports / cap.reports >= .5 && foveatedFgCan(p) && !p.frameGenFoveated && p.gaze === 'EyeTracked' && !largeFocus(p));
 }
+/** Quad Views draws four views for two, so it has to save enough pixels. A focus area that follows the eyes can be small; a
+ *  fixed one has to be large: the Quest 3's leaves 57 % of the pixels, and flew slower than no Quad Views (GitHub #119). Not
+ *  offered on a Pimax, whose picture is large enough either way, nor where something chosen runs on the focus area. */
+const quadFixedTip = p => !p.desktop && noPimax(p) && quad(p) && p.gaze === 'Fixed' && !p.quadViewsLayerDirectory && !p.neuralRendering && !usesFoveatedFg(p) && !p.farDepth && !p.quadHeadFocus;
+/** The other way round: a Quest Pro without Quad Views, and the graphics card the limit in at least half of a last flight of a minute or more. */
+function quadTrackedTip(p) {
+  const cap = flight?.running ? null : flight?.flight?.cap;
+  return Boolean(cap && cap.reports >= 6 && cap.gpuReports / cap.reports >= .5 && !p.desktop && headsetOf(p) === 'QuestPro' && !quad(p));
+}
 const OPENXR_TOOLKIT = 'XR_APILAYER_MBUCCHIA_toolkit';
-/** What Home offers about the VR add-ons and other programs found (C# AddOnOffers) and about the last flight, each until it is done or closed for good. */
+/** What Home offers about the VR add-ons and other programs found (C# AddOnOffers), about the last flight and for the headset, each until it is done or closed for good. One without an action only tells. */
 const ADDON_OFFERS = {
   toolkitOff:{title:'OpenXR Toolkit found', text:'It does not work with Quad Views. Other games keep it.', action:'Turn off for DCS', done:'OpenXR Toolkit is off for DCS from the next launch.', open:['addons','addOnList'],
     path:'layersOffForDcs', isDone:p => p.desktop || layerOffForDcs(p, OPENXR_TOOLKIT), apply:() => setLayerOffForDcs(OPENXR_TOOLKIT, true)},
@@ -297,14 +306,21 @@ const ADDON_OFFERS = {
     path:'cpuBoost', isDone:p => !p.cpuBoost, apply:() => { profile.cpuBoost = false; boostChanged(); }},
   headRotation:{title:'VectorXR found', text:'To use its head rotation in DCS, turn it on here.', action:'Turn on', done:'VectorXR head rotation is on from the next launch.', open:['addons','group-rotation'],
     path:'keepVectorXrHeadRotation', isDone:p => p.desktop || Boolean(p.keepVectorXrHeadRotation), apply:() => { profile.keepVectorXrHeadRotation = true; }},
+  reShade:{title:'ReShade found', text:'The largest optimizations run with it. Some smaller ones, Fix stars and Fix sun glare stay off: Checks lists them.', open:['engine'], isDone:p => !p.engineOptimizations},
+  reShadeVrem:{title:'ReShade with VREM found', text:'Multi-threaded G-buffer, one of the largest optimizations, stays off with VREM. Its colors and sharpening add to those of DCS Control: use one or the other.', open:['engine'], isDone:p => !p.engineOptimizations},
+  reShadeAddOn:{title:'ReShade add-on found', text:'With it, the largest optimizations stay off: multi-threaded shadows and G-buffer. For their gain, remove the add-on from DCS.', open:['engine'], isDone:p => !p.engineOptimizations},
   foveatedFg:{title:'Graphics card at its limit', text:'It was in your last flight. Foveated frame generation takes less of its time.', action:'Turn on', done:'Foveated frame generation is on from the next launch.', open:['framegen','setting-frameGenFoveated'],
-    path:'frameGenFoveated', isDone:p => !foveatedFgOffer(p), apply:() => { profile.frameGenFoveated = true; }}
+    path:'frameGenFoveated', isDone:p => !foveatedFgOffer(p), apply:() => { profile.frameGenFoveated = true; }},
+  quadFixed:{title:'Tip: try without Quad Views', text:'Without eye tracking it saves less, and it needs more from the processor. With eye tracking, choose Eye tracked instead.', action:'Turn off Quad Views', done:'Quad Views is off from the next launch.', open:['foveation'],
+    path:'quadViews', isDone:p => !quadFixedTip(p), apply:() => setFeature(profile, 'quad', false)},
+  quadTracked:{title:'Tip: try Quad Views', text:'The graphics card was at its limit in your last flight. Your headset has eye tracking: Quad Views draws full detail only where you look.', action:'Turn on Quad Views', done:'Quad Views is on from the next launch.', open:['foveation'],
+    path:'quadViews', isDone:p => !quadTrackedTip(p), apply:() => { setFeature(profile, 'quad', true); profile.gaze = 'EyeTracked'; showProfile(['gaze']); }}
 };
 const offerClosedKey = id => 'addOnOfferClosed:'+id;
 const offerClosed = id => { try { return localStorage.getItem(offerClosedKey(id)) === '1'; } catch { return false; } };
 function renderAddOnOffers() {
-  const open = !profile ? [] : [...(state?.addOnOffers ?? []), 'foveatedFg'].filter(id => ADDON_OFFERS[id] && !ADDON_OFFERS[id].isDone(profile) && !offerClosed(id));
-  const html = open.map(id => { const o = ADDON_OFFERS[id]; return `<section class="notice" id="offer-${id}" aria-label="${o.title}"><button type="button" class="icon-button home-card-close" data-offer-close="${id}" aria-label="Don't show again" title="Don't show again">×</button><b>${o.title}</b><p>${o.text}</p><div class="banner-links"><button type="button" class="link-button" data-offer-apply="${id}">${o.action}</button><button type="button" class="link-button" data-offer-open="${id}">Open settings</button></div></section>`; }).join('');
+  const open = !profile ? [] : [...(state?.addOnOffers ?? []), 'foveatedFg', 'quadFixed', 'quadTracked'].filter(id => ADDON_OFFERS[id] && !ADDON_OFFERS[id].isDone(profile) && !offerClosed(id));
+  const html = open.map(id => { const o = ADDON_OFFERS[id]; return `<section class="notice" id="offer-${id}" aria-label="${o.title}"><button type="button" class="icon-button home-card-close" data-offer-close="${id}" aria-label="Don't show again" title="Don't show again">×</button><b>${o.title}</b><p>${o.text}</p><div class="banner-links">${o.action ? `<button type="button" class="link-button" data-offer-apply="${id}">${o.action}</button>` : ''}<button type="button" class="link-button" data-offer-open="${id}">Open settings</button></div></section>`; }).join('');
   const box = $('addOnOffers'); if (box.dataset.html !== html) { box.dataset.html = html; box.innerHTML = html; } box.hidden = !open.length;
 }
 function initializeAddOnOffers() {

@@ -19,7 +19,7 @@ static class ProfileMigrationTests
                 "frameGenSkyOcclusion", "frameGenEdgeChoice", "frameGenMaskBand", "frameGenHudGuard", "frameGenCover", "frameGenHelmetSymbologyOff", "frameGenHelmetSymbols", "neuralModel", "headTurnCompensation",
                 "engineTreeCull", "engineEmptyItemSkip", "engineComputeCull", "frameGenTripleDepthKeep", // new in 0.8: 0.7.8 refuses them too
                 "dlssImprovements", "dlssAutoExposure", "dlssEdgeRepair", "dlssLightMotion", "dlssEdgeRepairEffects", "dlssEdgeRepairGlass", "dlssEdgeRepairLight", "keepVectorXrHeadRotation",
-                "frameGenModeKey", "layersOffForDcs"]; // 0.7.7 (#68): every saved profile carried it until the 2026-12-13 review, and 0.7.6 refused them all
+                "colorGradingOff", "frameGenModeKey", "layersOffForDcs"]; // 0.7.7 (#68): every saved profile carried it until the 2026-12-13 review, and 0.7.6 refused them all
             var strict070 = new System.Text.Json.JsonSerializerOptions
             {
                 PropertyNamingPolicy = System.Text.Json.JsonNamingPolicy.CamelCase,
@@ -41,12 +41,12 @@ static class ProfileMigrationTests
             // Each one changed is written, and round-trips; at its default again it is gone.
             var changed = new VrProfile { BinauralAudio = true, BinauralHrtf = "My ears", HeadCircumferenceCm = 60, BinauralLateHeadTracking = false, BinauralNearField = false,
                 BinauralMaxObjects = 16, BinauralLevelTrimDb = -3, BinauralCpuBudgetPercent = 40, BinauralExcludeContexts = "3", BinauralLogVoices = true, AudioToggleKey = "Off", EngineRecordersEmulatedLists = false,
-                DlssImprovements = true, DlssAutoExposure = true, DlssEdgeRepair = false, DlssLightMotion = false, DlssEdgeRepairEffects = false, DlssEdgeRepairGlass = false,
+                ColorGradingOff = true, DlssImprovements = true, DlssAutoExposure = true, DlssEdgeRepair = false, DlssLightMotion = false, DlssEdgeRepairEffects = false, DlssEdgeRepairGlass = false,
                 QuadHorizontalOffset = 0.1, EngineBillboardSpread = false, EngineBillboardPack = false, EngineAsubGpuGrid = false, FrameGenHelmetSymbologyOff = true,
                 DlssEdgeRepairLight = DlssRepairLight.Always, KeepVectorXrHeadRotation = true, FrameGenModeKey = "120:0", FrameGenHudFix = true, LayersOffForDcs = ["XR_APILAYER_MBUCCHIA_toolkit"] };
             var written = JsonData.Serialize(changed);
             var writtenKeys = System.Text.Json.Nodes.JsonNode.Parse(written)!.AsObject().Select(k => k.Key).ToHashSet();
-            Require(newSince070.Take(15).All(writtenKeys.Contains) && newSince070.TakeLast(8).All(writtenKeys.Contains) && writtenKeys.Contains("engineRecordersEmulatedLists")
+            Require(newSince070.Take(15).All(writtenKeys.Contains) && newSince070.TakeLast(9).All(writtenKeys.Contains) && writtenKeys.Contains("engineRecordersEmulatedLists")
                 && writtenKeys.Contains("frameGenHelmetSymbologyOff") && writtenKeys.Contains("frameGenHudFix"), "changed: written");
             Require(JsonData.Serialize(JsonData.Deserialize<VrProfile>(written)) == written, "changed: round-trips");
             Require(JsonData.Serialize(new VrProfile { HeadCircumferenceCm = Binaural.HeadCircumferenceDefault, BinauralNearField = true, BinauralHrtf = "DEFAULT" }) == JsonData.Serialize(new VrProfile()), "57 cm, on by default and any case of default: unchanged, not written");

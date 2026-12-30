@@ -6,7 +6,7 @@ the builds it knows. This file explains each way the levers find DCS and lists e
 address or a stamp, with a plan for each. Every lever's method is in its row of [LEVERS.md](LEVERS.md) (column
 "Finds DCS").
 
-State: `integ/refactor-1225` (b5230e3a), 2026-12-28, DCS 2.9.34.31370. S7 is merged (48387e98). One shipped lever of the
+State: `feat/glare-scale` (06478b36), 2026-12-30, DCS 2.9.34.31370. S7 is merged (48387e98). One shipped lever of the
 engine module looks for DCS's classes at fixed addresses: Leave out empty terrain items (the open list below). Outside
 the engine module, dcs-cpu-opt still also accepts 2.9.32 builds by PE identity as a fast path (section 5); on any other
 build its content checks decide.

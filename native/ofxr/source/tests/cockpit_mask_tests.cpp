@@ -26,6 +26,7 @@
 #include "xrfg/dcsvr_motion.h" // DCS Control (0036)
 #include "xrfg/dcsvr_pupil_fov.h" // DCS Control (0132)
 #include "xrfg/dcsvr_symbology.h" // DCS Control (0049)
+#include "xrfg/head_mesh_pass.hpp" // DCS Control (0282)
 #include "xrfg/hud_symbology.hpp"
 #include "xrfg/helmet_head_lock.hpp" // DCS Control (0230)
 #include "xrfg/implicit_layer.hpp"
@@ -37,6 +38,8 @@
 #include <wrl/client.h>
 
 #include "cockpit_mask_resample_shader.hpp" // DCS Control (0049): the synthesizer's resample
+#include "fullscreen_vertex_shader.hpp" // DCS Control (0282): the head-mesh pass over a whole view
+#include "head_mesh_pixel_shader.hpp"
 
 #include <algorithm>
 #include <array>
@@ -3119,6 +3122,7 @@ void test_pupil_fov_relabel(Gpu& gpu) {
 
 #include "hud_symbology_tests.inc" // DCS Control (0049)
 #include "head_mesh_tests.inc" // DCS Control (0282)
+#include "head_mesh_tiles.inc"
 
 }  // namespace
 
@@ -3134,12 +3138,19 @@ int main() {
                 return run_hud_helmet_bench();
             }
         }
-        // DCS Control (0282): the head-mesh tests alone: 1 on the NVIDIA card, 0 on WARP.
+        // DCS Control (0282): the head-mesh pass's bench, and its tests alone: 1 on the NVIDIA card and its flow, 0 on WARP.
+        if (char one[8]{}; getenv_s(&bench_length, one, "XRFG_TEST_HEAD_MESH_BENCH") == 0 && one[0] == '1') {
+            return head_mesh_on_nvidia(bench_head_mesh);
+        }
         if (char one[8]{}; getenv_s(&bench_length, one, "XRFG_TEST_HEAD_MESH_NVIDIA") == 0 && bench_length != 0) {
             if (one[0] == '1') {
-                return run_head_mesh_nvidia();
+                return head_mesh_on_nvidia([](Gpu& card) {
+                    test_head_mesh_tiles(card);
+                    test_head_mesh_with(card, xrfg::D3D12OpticalFlowBackend::nvidia, "NVIDIA");
+                });
             }
             Gpu alone;
+            test_head_mesh_tiles(alone);
             test_head_mesh(alone);
             return 0;
         }
@@ -3150,7 +3161,8 @@ int main() {
         test_rects_and_motion_backoff(); // DCS Control (0040)
         test_foveated_cursor_positions(); // foveated layers, round 4
         Gpu gpu;
-        test_head_mesh(gpu); // DCS Control (0282)
+        test_head_mesh_tiles(gpu); // DCS Control (0282)
+        test_head_mesh(gpu);
         test_missing_block_retries_once_a_second(gpu);
         test_open_failure_backs_off(gpu); // DCS Control (0097)
         test_pairing_gpu_wait_release_and_heartbeat(gpu);

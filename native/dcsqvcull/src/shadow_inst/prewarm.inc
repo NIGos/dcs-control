@@ -428,7 +428,7 @@ DWORD WINAPI Worker(void*) {
     {
       std::lock_guard<std::mutex> lock(g_mutex);
       if (!g_deviceSingleThreaded && g_device) {
-        dev = g_device;
+        dev = CreatingDevice();
         dev->AddRef();
       }
     }

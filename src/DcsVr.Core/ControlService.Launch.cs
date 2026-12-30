@@ -68,6 +68,7 @@ public sealed partial class ControlService
         // Launch in 2D set the pilot's own window and frame settings for its start (SyncAndLaunch): whatever this sync does,
         // the profile's values are what is installed afterwards. What the pilot changed in that flight is recorded first.
         var afterMonitor = KeepMonitorChanges();
+        KeepFlightOnlyChanges(draft.UsesColorGradingOff);
         // A lost record of originals: DCS Control's own unrecorded files go first (the pilot's dxgi.dll back from
         // dxgi2.dll), so this apply backs up what is really the pilot's instead of taking leftovers for originals.
         if (leftovers.Count > 0)
@@ -102,8 +103,14 @@ public sealed partial class ControlService
             else if (preview is not null && InstalledComparison.LayerChange(InstalledComparison.InstalledEnvironment(applied.Journal), preview.LaunchEnvironment, [.. InstalledComparison.OwnQuadViewsVariables(inventory), .. OtherLayers.AllDisableVariables(inventory)]) is { } layers) { planned = preview; reason = layers; }
             // Who gives DCS its quad views changed outside the app (VectorXR's Quadviews module turned on or off, GitHub
             // #82): the layers can stay the same, and only DCS's own option differs.
-            else if (preview is not null && InstalledComparison.QuadViewOption(preview.Files.Select(f => f.LuaChanges)) != InstalledComparison.QuadViewOption(applied.Journal.Entries.Select(e => e.LuaChanges)))
+            else if (preview is not null && InstalledComparison.OptionDiffers("VR.openxr_quadView", preview, applied.Journal))
             { planned = preview; reason = "DCS's quad views option follows your Quad Views layers"; }
+            // DLSS turned off or on in DCS, or DLAA chosen there, since the last launch: DLSS 5 and Foveated SR need one of them.
+            else if (preview is not null && InstalledComparison.OptionDiffers("graphics.Upscaling", preview, applied.Journal))
+            { planned = preview; reason = "DCS's upscaling was changed in DCS"; }
+            // DCS wrote its Color Grading option only after the profile was applied.
+            else if (preview is not null && InstalledComparison.OptionDiffers(ColorGradingSetting, preview, applied.Journal))
+            { planned = preview; reason = "DCS's Color Grading was changed in DCS"; }
             else if (InstalledComparison.FrameCapOutOfDate(draft, applied.Journal, inventory) is { } cap) reason = cap;
             else
             {
@@ -125,9 +132,11 @@ public sealed partial class ControlService
                             journal = originals.ReadCurrent() ?? journal;
                             InstalledComparison.VerifyInstalled(journal);
                             var keys = realigned.Select(r => r[(r.IndexOf(": ", StringComparison.Ordinal) + 2)..]).ToArray();
-                            var settings = afterMonitor && keys.All(MonitorSettings.Contains)
+                            var changed = keys.Where(k => !FlightOnlySettings.Contains(k)).ToArray();
+                            var settings = changed.Length == 0 ? "DCS's Color Grading is off for VR flights."
+                                : afterMonitor && changed.All(MonitorSettings.Contains)
                                 ? "The profile's window and frame settings are back in options.lua (Launch in 2D had set yours for the monitor)."
-                                : $"DCS had changed the profile's settings in options.lua ({string.Join(", ", keys)}); they were set back.";
+                                : $"DCS had changed the profile's settings in options.lua ({string.Join(", ", changed)}); they were set back.";
                             return new(LaunchSyncKind.SettingsRealigned, fovea is null ? settings : fovea + " " + settings, journal);
                         }
                         catch (IOException again) { reason = again.Message.TrimEnd('.'); }
@@ -163,14 +172,14 @@ public sealed partial class ControlService
     /// <summary>The options.lua settings a VR profile writes for the headset that would spoil a flight on the monitor:
     /// the small DCS window (<see cref="VrProfile.UsesSmallDcsWindow"/>: 1280×720, windowed, its aspect), the frame cap
     /// matched to the headset's refresh rate and vertical sync off. Launch in 2D starts DCS with the pilot's own values
-    /// of these (<see cref="OriginalsStore.SetOriginalsForMonitor"/>).</summary>
+    /// of these (<see cref="OriginalsStore.SetPilotsValues"/>).</summary>
     public static readonly IReadOnlySet<string> MonitorSettings = new HashSet<string>(StringComparer.Ordinal)
         { "graphics.width", "graphics.height", "graphics.fullScreen", "graphics.aspect", "graphics.maxFPS", "graphics.sync" };
     /// <summary>Written by every Launch in 2D whose profile owns one of <see cref="MonitorSettings"/>, with the ones that hold
     /// the pilot's own value for that start.</summary>
     private string MonitorFlagPath => Path.Combine(Originals.Directory, "monitor-start.flag");
     /// <summary>The first write after a Launch in 2D (DCS is closed): window and frame settings the pilot changed in that
-    /// flight become the recorded originals (<see cref="OriginalsStore.KeepMonitorChanges"/>), then the flag goes. It stays
+    /// flight become the recorded originals (<see cref="OriginalsStore.KeepPilotsChanges"/>), then the flag goes. It stays
     /// when options.lua cannot be parsed, and when it cannot be deleted nothing else is written: a flag left behind would
     /// take the profile's values for the pilot's. Returns whether there was a flag.</summary>
     private bool KeepMonitorChanges()
@@ -178,7 +187,7 @@ public sealed partial class ControlService
         if (!File.Exists(MonitorFlagPath)) return false;
         string[] own = [];
         AtomicFile.Retry(() => own = File.ReadAllLines(MonitorFlagPath));
-        if (Originals.KeepMonitorChanges(MonitorSettings, own)) AtomicFile.Retry(() => File.Delete(MonitorFlagPath));
+        if (Originals.KeepPilotsChanges(MonitorSettings, own, "during a Launch in 2D")) AtomicFile.Retry(() => File.Delete(MonitorFlagPath));
         return true;
     }
 
@@ -205,12 +214,12 @@ public sealed partial class ControlService
     /// values for these settings, like any other change DCS makes to them. Returns the "file: key" pairs written.</summary>
     internal IReadOnlyList<string> PrepareMonitorStart()
     {
-        var written = Originals.SetOriginalsForMonitor(MonitorSettings, out var own);
+        var written = Originals.SetPilotsValues(MonitorSettings, "Launch in 2D", out var own);
         // Also when nothing had to be written (the pilot's values are the profile's): a change made in this flight counts.
         if (own.Count > 0)
             try { AtomicFile.WriteText(MonitorFlagPath, string.Join("\n", own)); }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException) { Originals.AppendLog("Launch in 2D: settings changed in this flight will not be kept (" + e.Message + ")."); }
-        return written;
+        return [.. written, .. SetFlightOnlyBack("Launch in 2D")];
     }
 
     private (string Key, bool Pending) _updatePending = ("", false);
@@ -283,10 +292,10 @@ public sealed partial class ControlService
             : change + " after the last launch. Launch DCS applies the profile again with it.";
     }
 
-    /// <summary>The draft uses the app's saved DLSS 5 runtime copy and that copy is no longer the installed one.</summary>
+    /// <summary>The draft uses the app's saved DLSS 5 runtime copy (or has it loaded, off) and that copy is no longer the installed one.</summary>
     private bool SavedRuntimeReplaced(VrProfile draft, TransactionJournal journal)
     {
-        if (!UsesSavedRuntime(draft) || SavedRuntime.Current() is not { } saved) return false;
+        if (!NamesNoRuntime(draft) || SavedRuntime.Current() is not { } saved) return false;
         var installed = journal.Entries.FirstOrDefault(e => Path.GetFileName(e.Path).Equals(NeuralRuntimeStore.FileName, StringComparison.OrdinalIgnoreCase));
         return installed is not null && installed.InstalledSha256 != saved.Sha256;
     }

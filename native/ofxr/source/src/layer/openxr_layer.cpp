@@ -2129,6 +2129,10 @@ struct SessionState {
     // at the last multiplier poll; the controllers start over when it ends.
     // The application's xrEndFrame thread only.
     bool native_held{};
+    // DCS Control (GitHub #113): Native's start or end was put off by one frame
+    // (frame_made_for_other_mode). The application's xrEndFrame thread only.
+    bool mode_put_off{};
+    bool native_held_generation{}; // the control last applied was Native
     // When the once-per-pair hold last released the application; the start
     // of its work. The application's xrEndFrame thread only.
     // DCS Control (0210): under free cadence also a frame's xrWaitFrame
@@ -21690,11 +21694,35 @@ void consume_application_frame(
     state->pending_frames.erase(state->pending_frames.begin(), std::next(frame));
 }
 
+// DCS Control (GitHub #113): under `[ofxr] foveated_layers` Quad Views sends one
+// picture while Native pauses generation (OFXR_FgModeV1) and two layers
+// otherwise. When Native begins or ends between Quad Views' look and this one,
+// the frame still carries what the other mode wants: two layers nobody joins, or
+// one picture that generation would be armed for, with all its video memory, and
+// that is not used again. The change is put off by that one frame, whatever the
+// next one carries.
+[[nodiscard]] bool frame_made_for_other_mode(
+    SessionState& state, const XrFrameEndInfo* end_info, bool native) noexcept {
+    if (!state.foveated_layers || native == state.native_held_generation || end_info == nullptr) {
+        state.mode_put_off = false;
+        return false;
+    }
+    std::uint32_t projections = 0;
+    for (std::uint32_t i = 0; end_info->layers != nullptr && i < end_info->layerCount; ++i) {
+        projections += end_info->layers[i] != nullptr &&
+            end_info->layers[i]->type == XR_TYPE_COMPOSITION_LAYER_PROJECTION;
+    }
+    state.mode_put_off = (native ? projections > 1 : projections == 1) && !state.mode_put_off;
+    return state.mode_put_off;
+}
+
 // Called with frame ownership and presenter content excluded. No GUI thread
 // touches GPU objects; no new captures may enter during this transaction.
-void apply_embedded_control(const std::shared_ptr<SessionState>& state) {
+void apply_embedded_control(
+    const std::shared_ptr<SessionState>& state, const XrFrameEndInfo* end_info) {
     const auto control = xrfg::embedded::snapshot();
     if (state->control_revision == control.revision) return;
+    if (frame_made_for_other_mode(*state, end_info, control.native)) return;
     // DCS Control (0232): a change whose GPU wait ran out is tried again once
     // its delay has passed (xrfg::ControlRetry), generation bypassed meanwhile.
     if (!state->control_retry.may_attempt(steady_nanoseconds(std::chrono::steady_clock::now()))) return;
@@ -21754,6 +21782,7 @@ void apply_embedded_control(const std::shared_ptr<SessionState>& state) {
     // (the ini's `enabled`, start-only for DCS Control) is left as it is.
     const bool wanted_enabled = control.desired.enabled && !control.native;
     const bool settings_only = !changed && was_enabled && wanted_enabled;
+    state->native_held_generation = control.native;
     // Enumeration is excluded by frame_call_mutex, so newly created contexts
     // also see this tuple. A partial failure remains bypass, never mixed flow.
     state->optical_flow_backend = backend;
@@ -24260,7 +24289,7 @@ XrResult layer_end_frame_impl(
     }
     apply_scene_change(state); // DCS VR Control (0009)
     apply_live_frame_multiplier(state, use_continuous_presenter);
-    apply_embedded_control(state);
+    apply_embedded_control(state, end_info);
     apply_live_diag_vram(*state); // DCS Control (0095)
     apply_vram_demand(*state); // DCS Control (0153)
     log_vram_status(*state); // DCS VR Control (0011)

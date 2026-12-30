@@ -623,7 +623,13 @@ static class PerceptionTests
             Require(Msg(symbols with { FarDepth = true }).StartsWith("Far depth and Helmet symbols don't work with MSAA.", StringComparison.Ordinal), "beside another: " + Msg(symbols with { FarDepth = true }));
             foreach (var none in new[] { symbols with { FrameGenHelmetSymbols = HelmetSymbols.Off }, symbols with { FrameGenHelmetSymbologyOff = true }, hud with { FrameGen = FrameGeneration.Off }, hud with { Desktop = true } })
                 Require(ProfileValidation.MsaaWarning(none) is null, "neither runs: " + Msg(none));
-            // DCS's Color Grading stops them as well, which the app does not read: said above the two options.
+            // DCS's Color Grading stops what works in that draw too (GitHub #117), Far depth not.
+            InventorySnapshot Preset(string? value) => new() { OptionsPath = msaa.OptionsPath, DcsSettings = value is null ? new Dictionary<string, string>() : new Dictionary<string, string> { [ControlService.ColorGradingSetting] = value } };
+            string? Grading(VrProfile p, string? value) => ProfileValidation.Validate(p, Preset(value)).SingleOrDefault(i => i.Code == "dcs-color-grading")?.Message;
+            Require(Grading(three, "3") == "Color modes and G vision don't work with DCS's Color Grading. Use \"Turn off Color Grading\" under Color, or turn it off in DCS.", "named: " + Grading(three, "3"));
+            Require(Grading(hud, "3")?.StartsWith("Helmet symbols and Sharp HUD don't", StringComparison.Ordinal) == true, "the symbols: " + Grading(hud, "3"));
+            Require(Grading(three, "0") is null && Grading(three, null) is null && Grading(on, "3") is null && Grading(three with { ColorGradingOff = true }, "3") is null && Grading(three with { Desktop = true }, "3") is null, "no preset, nothing affected, or turned off for the flight: no warning");
+            // Said above the two options as well.
             Require(File.ReadAllText(Path.Combine(workspace, "src/DcsVr.App/ui/catalog.js")).Contains("Helmet symbols and Sharp HUD need Color Grading and MSAA off in DCS.", StringComparison.Ordinal), "the page says what both need");
         });
         Test("Far depth and Periphery stability run only with the bundled Quad Views provider, never an alternative one", () =>

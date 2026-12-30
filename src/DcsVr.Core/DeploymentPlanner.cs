@@ -113,6 +113,8 @@ public sealed class DeploymentPlanner(ComponentLocations components)
         try { text = utf8.GetString(optionsBytes); }
         // Hand-edited and saved in another encoding: nothing is written into it, and the pilot reads how to fix it.
         catch (DecoderFallbackException) { throw new InvalidDataException(optionsPath + " is not saved as UTF-8 (it was probably edited and saved in another encoding). Open it in Notepad, choose Save as → Encoding UTF-8, and launch again; DCS reads it either way."); }
+        // DLSS set by an earlier profile and still on: DCS writes DLAA into graphics.AA beside it, which is no choice of the pilot's.
+        var ownDlss = ownedSettings?.ContainsKey("graphics.Upscaling") == true && LuaOptions.NormalizeLiteral(new LuaOptions(text).Get("graphics", "Upscaling")) == LuaOptions.NormalizeLiteral("\"DLSS\"");
         // Settings an earlier profile changed start from the user's own values.
         foreach (var (key, original) in ownedSettings ?? new Dictionary<string, string?>())
         {
@@ -146,8 +148,8 @@ public sealed class DeploymentPlanner(ComponentLocations components)
         if (profile.QuadViews != QuadProvider.None || VectorXr.RunsQuadViews(profile, inventory)) Require("VR.openxr_quadView", true);
         else if ((profile.UsesCheeky || OwnQuadViewsOff(profile, inventory, perceptionPresent))
                  && current.Get("VR", "openxr_quadView") is not null) Require("VR.openxr_quadView", false);
-        // Cheeky and DLSS 5 work on DCS's DLSS Super Resolution.
-        if (profile.UsesCheeky) Require("graphics.Upscaling", "DLSS");
+        // Cheeky and DLSS 5 work on DCS's DLSS, at any size: the pilot's DLAA stays (GitHub #114).
+        if (profile.UsesCheeky && (ownDlss || !ProfileValidation.RunsDlss(current.Get("graphics", "Upscaling"), current.Get("graphics", "AA")))) Require("graphics.Upscaling", "DLSS");
         // Frame pacing is set for the headset; on a monitor DCS keeps the user's own frame cap and vertical sync.
         if (!profile.Desktop && FramePacing.RequestedCap(profile) is { } fpsCap) optionChanges["graphics.maxFPS"] = fpsCap;
         if (!profile.Desktop && profile.DisableDcsVSync) optionChanges["graphics.sync"] = false;
@@ -201,6 +203,10 @@ public sealed class DeploymentPlanner(ComponentLocations components)
         // a Windows surround or spatial setup). Owned like every key here: Back to stock DCS, or 3D audio off, puts the
         // pilot's layout back. DCS's sound driver (Windows spatial sound) is never written.
         if (profile.UsesBinauralAudio && current.Get("sound") is not null) Require("sound.main_layout", Binaural.StereoLayout);
+        // DCS's Color Grading replaces the tone map the color effects and the symbols work in. Off for the flight; the pilot's
+        // preset is back once DCS has closed (ControlService.ReturnFlightOnlySettings). Owned even when it is off already, so a
+        // preset picked later is seen at the next launch.
+        if (profile.UsesColorGradingOff && current.Get("graphics", "ColorGradingLUT") is not null) optionChanges[ControlService.ColorGradingSetting] = 0;
         // Existing autoexec commands remain untouched, but edits invalidate the saved launch contract.
         var autoexec = Path.Combine(Path.GetDirectoryName(optionsPath)!, "autoexec.cfg");
         if (File.Exists(autoexec)) dependencies[autoexec] = Hashing.FileSha256Cached(autoexec);
@@ -227,7 +233,7 @@ public sealed class DeploymentPlanner(ComponentLocations components)
             AddText(PathPolicy.UnderRoot(layersRoot, "cheeky.json"), ConfigurationWriters.LayerManifest("XR_APILAYER_CHEEKY_foveated_dlss", deployedDll, 1, "DCS Control · Cheeky gaze"), "Profile Cheeky manifest");
             layerNames.Add("XR_APILAYER_CHEEKY_foveated_dlss");
             environment["CHEEKY_OPENXR_LAYER_DISABLE"] = "1";
-            if (profile.NeuralRendering)
+            if (profile.LoadsNeural)
             {
                 var neural = Path.GetFullPath(profile.NeuralRuntimePath!);
                 if (!Path.GetFileName(neural).Equals("nvngx_dlssnr.dll", StringComparison.OrdinalIgnoreCase)) throw new InvalidDataException("The DLSS 5 runtime must be named nvngx_dlssnr.dll.");

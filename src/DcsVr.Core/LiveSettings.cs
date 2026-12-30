@@ -127,7 +127,7 @@ public static class LiveSettings
         // Fast head-turn compensation: OFXR reads its keys again while DCS runs, and Quad Views theirs. Without Quad Views' file the switch
         // is OFXR's alone, so it goes by that one.
         new("headTurnCompensation", Kind.Edges, FlowFile),
-        N("neuralIntensity"), N("neuralLocalTone"), N("neuralLocalStructure"), N("neuralSkinStructure"), N("neuralStyle"), N("neuralModel"), N("neuralAutomaticMask"),
+        N("neuralRendering"), N("neuralIntensity"), N("neuralLocalTone"), N("neuralLocalStructure"), N("neuralSkinStructure"), N("neuralStyle"), N("neuralModel"), N("neuralAutomaticMask"),
         N("neuralUiCorrection"), N("neuralColorStrength"), N("neuralTransferStrength"), N("neuralPaperWhiteScale"), N("neuralBrightnessMatch"), N("neuralDepth"),
         N("neuralMotionScaleX"), N("neuralMotionScaleY"),
         // 3D headphone audio: every [Audio] key and its in-flight key (binaural_config.h: all Live; a new HRTF set is loaded
@@ -309,6 +309,11 @@ public static class LiveSettings
     /// <summary>The installed Cheeky runtime takes the DLSS 5 model (NrPreset) while DCS runs. An earlier one reads it only
     /// at start; NrGameExposure is the key that came with it.</summary>
     public static bool NeuralModelInstalled(TransactionJournal? journal) => LayerHas(journal, "CheekyFoveatedDLSSRuntime.dll", "NrGameExposure"u8, NeuralModelCache);
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, (long Length, DateTime Written, bool Has)> NeuralSwitchCache = new(StringComparer.OrdinalIgnoreCase);
+    /// <summary>DLSS 5 can be turned on and off while DCS runs: it was loaded with DCS, on or off, by a Cheeky runtime that
+    /// takes NrEnabled and CenterPreset live (by its log line).</summary>
+    public static bool NeuralSwitches(VrProfile applied, TransactionJournal journal) => applied.ForLaunch().LoadsNeural && Reloads(NeuralFile, applied, journal)
+        && LayerHas(journal, "CheekyFoveatedDLSSRuntime.dll", "DCS Control turned DLSS 5"u8, NeuralSwitchCache);
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, (long Length, DateTime Written, bool Has)> EdgeLeadCache = new(StringComparer.OrdinalIgnoreCase);
     /// <summary>The installed OFXR layer has Fast head-turn compensation: the name of its key is in it (docs/EDGE_LEAD.md).</summary>
     public static bool EdgeLeadInstalled(TransactionJournal? journal) => LayerHas(journal, OfxrLayerFile, System.Runtime.InteropServices.MemoryMarshal.AsBytes("edge_lead".AsSpan()), EdgeLeadCache);
@@ -435,6 +440,7 @@ public static class LiveSettings
         var dlssFixes = DlssFixesInstalled(journal);
         var fgMode = FgModeInstalled(journal) && FgModeSwitchable(launch) && !FgMultiplierHeld();
         var edges = !launch.Desktop && EdgeLeadInstalled(journal);
+        var neuralSwitch = NeuralSwitches(applied, journal);
         // What the launch changed in options.lua, or would have to: a switch that needs the other value waits.
         bool Wrote(string setting) => journal.Entries.Any(e => e.LuaChanges?.Any(c => c.Path == setting) == true);
         var customIpd = Wrote("VR.custom_IPD_enable") || dcsSettings?.GetValueOrDefault("VR.custom_IPD_enable")?.Trim() == "true";
@@ -449,8 +455,8 @@ public static class LiveSettings
             && (depthRuns || !(f.Name.StartsWith("depthBoost", StringComparison.Ordinal) || f.Name == "ownAircraftTrueDepth"))
             // Set here: the layer has it while it moves the eyes; otherwise it is DCS's own setting.
             && (f.Name != "eyeDistanceMm" || launch.UsesLayerEyeDistance)
-            // With DLSS 5 on the focus area the focus preset is Cheeky's, read at start.
-            && (f.Name != "focusDlssPreset" || !launch.UsesQuadFocus)
+            // With DLSS 5 on the focus area the focus preset is Cheeky's, which an earlier one reads only at start.
+            && (f.Name != "focusDlssPreset" || !launch.UsesQuadFocus || neuralSwitch)
             && f.Kind switch
         {
             Kind.Audio => audio && (f.Name != "binauralAudio" || !launch.UsesCpuOptSoundCull)
@@ -472,7 +478,7 @@ public static class LiveSettings
             Kind.FgMode => fgMode,
             Kind.Edges => edges,
             Kind.Quad when f.Name.StartsWith("quadHead", StringComparison.Ordinal) => headFocus,
-            Kind.Neural => f.Name != "neuralModel" || NeuralModelInstalled(journal),
+            Kind.Neural => f.Name switch { "neuralModel" => NeuralModelInstalled(journal), "neuralRendering" => neuralSwitch, _ => true },
             // With Soft focus edge on, Hide the focus edge also switches dcsvr_edge_match, which Quad Views reads at start.
             Kind.Quad => f.Name != "quadHideFocusEdge" || !launch.QuadEdgeMatch,
             _ => true
@@ -642,7 +648,7 @@ public static class LiveSettings
     /// control), so a live write keeps their installed values (ControlService.ApplyLive).</summary>
     public static IReadOnlyList<string> CadenceStartKeys { get; } = ["ofxr.adaptive_cadence", "ofxr.cadence_preference"];
     // CheekyFoveatedDLSS.ini keys Cheeky applies while it runs (native/cheeky/source/uevr/dcs_live_reload.hpp, dcs_live_keys). The first
-    // nine without a hitch; the rest recreate the DLSS-NR feature (a short hitch).
+    // nine without a hitch; the rest create a DLSS or DLSS-NR feature (a short hitch).
     private static readonly HashSet<string> NeuralKeys = new(StringComparer.OrdinalIgnoreCase)
     {
         "CheekyFoveatedDLSS.NrPaperWhiteScale", "CheekyFoveatedDLSS.NrHdrTransferStrength", "CheekyFoveatedDLSS.NrColorStrength",
@@ -651,6 +657,7 @@ public static class LiveSettings
         "CheekyFoveatedDLSS.NrMotionScaleYMultiplier", "CheekyFoveatedDLSS.NrDepthConvention",
         "CheekyFoveatedDLSS.NrIntensity", "CheekyFoveatedDLSS.NrLocalToneStrength", "CheekyFoveatedDLSS.NrLocalStructureStrength",
         "CheekyFoveatedDLSS.NrSkinStructureStrength", "CheekyFoveatedDLSS.NrStyle", "CheekyFoveatedDLSS.NrPreset", "CheekyFoveatedDLSS.NrAutomaticMask", "CheekyFoveatedDLSS.NrUiCorrection",
+        NeuralSwitchKey, CenterPresetKey,
     };
 
     /// <summary>True when the component applies this key (section-qualified, as <see cref="IniFile.Parse"/> names it) while
@@ -702,6 +709,8 @@ public static class LiveSettings
     /// change, in the file as it is now.</summary>
     public static bool SelfWritten(string file) => file.Equals(NeuralFile, StringComparison.OrdinalIgnoreCase);
 
+    /// <summary>DLSS 5 on or off, and the focus preset of the DLSS it runs with (<see cref="NeuralSwitches"/>).</summary>
+    public const string NeuralSwitchKey = "CheekyFoveatedDLSS.NrEnabled", CenterPresetKey = "CheekyFoveatedDLSS.CenterPreset";
     /// <summary>The model key: the only one of Cheeky's INI the profile writes just for a value of its own.</summary>
     public const string NeuralModelKey = "CheekyFoveatedDLSS.NrPreset";
     /// <summary>Set back to Faster in flight, the model is written as Cheeky's default (0): Cheeky keeps the running value

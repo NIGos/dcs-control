@@ -111,10 +111,10 @@ bool PassBegin(void* pass) {
   }
   return false;
 }
-// The per-HMD-view overlay passes that draw the cockpit's symbology after DLSS
-// (HUD_MFD_after_DLSS). Exact names: MFDOverlayPass (the MFD render) is not one.
+// The per-HMD-view overlay passes that draw the cockpit's symbology. Exact names: MFDOverlayPass (the MFD render) is
+// not one.
 bool IsOverlayName(const char* n) {
-  return strcmp(n, "OverlayHDRPass") == 0 || strcmp(n, "OverlayLDRPass") == 0 || strcmp(n, "GUIPass") == 0;
+  return IsHdrOverlayName(n) || strcmp(n, "OverlayLDRPass") == 0 || strcmp(n, "GUIPass") == 0;
 }
 // An overlay pass begins (after far depth's own begin work for it, so a far
 // depth arm is already held and ours nests in it): true when its upload
@@ -148,7 +148,7 @@ bool OvlBegin(void* pass) {
   const bool eligible = PathCpu() && t >= 0 && t <= 3 && !g_f.observe && g_f.h == 0 && !NonZero(g_f.v[t].dw) &&
                         !g_f.v[t].failed;
   const bool learnArm = eligible && LearnFrameH0(g_frame);
-  const bool extra = trace && eligible && !learnArm && strcmp(n, "OverlayHDRPass") == 0;
+  const bool extra = trace && eligible && !learnArm && IsHdrOverlayName(n);
   if (g_cfgOverlays.load(std::memory_order_relaxed) && !g_ovlInert.load(std::memory_order_relaxed) && !g_f.off &&
       (moveArm || learnArm || extra) && (!PathCpu() || ocpu::Installed())) {
     ocpu::t_traceOnly = extra;
@@ -159,7 +159,7 @@ bool OvlBegin(void* pass) {
     t_ovlProbe = false;
     t_ovlStaleDraws = 0;
     t_ovlUpN = 0;
-    t_ovlLdr = strcmp(n, "OverlayHDRPass") != 0;
+    t_ovlLdr = !IsHdrOverlayName(n);
     if (g_ovlRestView != t || g_ovlRestFrame != g_frame) {
       g_ovlRestN = 0;
       g_ovlRestView = t;

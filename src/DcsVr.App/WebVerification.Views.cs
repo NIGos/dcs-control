@@ -226,6 +226,15 @@ internal static partial class WebVerification
         // The side cards hold this fixture's own placeholder texts: closed with their × as a user would.
         foreach (var card in new[] { "news", "video", "tip" }) await core.ExecuteScriptAsync("document.querySelector('[data-hide-card=" + card + "]')?.click();");
         await Shot("p-home-0-off", "home");
+        await core.ExecuteScriptAsync("document.getElementById('routeButton').click();"); await Shot("p-headset-menu", null, ""); await core.ExecuteScriptAsync("document.getElementById('routeButton').click();");
+        // What SetupDetection reports with Pimax Play running, in its own words (nothing is read from this PC here).
+        await core.ExecuteScriptAsync("""
+            document.getElementById('detectActive').textContent='Pimax Play is running and SteamVR is not.';
+            document.getElementById('detectList').innerHTML=[['Headset','Pimax headset','Pimax Play is running'],['Focus movement','Eye tracked','Pimax eye-tracking service is running'],
+              ['Focus area source','Pimax Play (read again at every launch)','Pimax Play'],['Horizontal FOV','33%','Pimax Play Quick mode'],['Vertical FOV','33%','Pimax Play Quick mode']]
+              .map(([l,v,s])=>`<div class="detect-row"><b>${l}</b><span>${v}</span><small>${s}</small></div>`).join('');
+            document.getElementById('confirmDetect').disabled=false;document.getElementById('detectDialog').showModal();
+            """); await Shot("p-detect", null, ""); await core.ExecuteScriptAsync("document.getElementById('detectDialog').close();");
         string[] order = ["engine:true", "boost:true", "quad:true", "dlss:true", "framegen:true"];
         string[] names = ["engine", "boost", "quad", "dlss5", "framegen"];
         for (var step = 0; step < order.Length; step++) { await Features("Pimax", string.Join(",", order[..(step + 1)])); await Shot($"p-home-{step + 1}-{names[step]}", "overview"); }
@@ -259,12 +268,13 @@ internal static partial class WebVerification
         await Edits("edit('depthBoost',false);edit('farDepth',false);");
         await Shot("p-audio-off", "audio"); await Edits("edit('binauralAudio',true);"); await Shot("p-audio-on", "audio"); await Edits("edit('binauralAudio',false);");
         await Shot("p-keys", "keys");
+        await Edits("edit('keepVectorXrHeadRotation',true);"); await Shot("p-vectorxr", "addons"); await Edits("edit('keepVectorXrHeadRotation',false);");
         await Step("(()=>{const ui=window.dcsUi,d=ui.draft();ui.adoptDraft({profile:{...(d.profile??d),frameGenModeKey:'joy:1234:5678:5'}});})()"); await Shot("p-keys-stick", "keys"); await Features("Pimax", string.Join(",", order));
         await Edits("edit('freeVram',true);edit('freeVramApps','browser\\nmusic player\\nscreen recorder');"); await Shot("p-boost", "boost");
         await Edits("edit('freeVram',false);");
         // As while DCS flies: the test suite's buttons available (no DCS runs here).
         await Shot("p-engine-suite", "engine", "document.getElementById('engineSuiteNote').hidden=true;document.querySelectorAll('#engineSuiteNote ~ * button, #engineSuiteNote ~ button').forEach(b=>b.disabled=false);");
-        await Features("VirtualDesktop", "engine:true,boost:true,quad:true,framegen:true"); await Shot("p-quest-home", "home"); await Shot("p-quest-quad", "quad", CloseFolds() + "document.getElementById('scrollArea').scrollTop=0;");
+        await Features("VirtualDesktop", "engine:true,boost:true,quad:true,framegen:true"); await Shot("p-quest-home", "home"); await Shot("p-quest-quad", "quad", CloseFolds() + "document.getElementById('scrollArea').scrollTop=0;"); await Edits("edit('quadViews','None');edit('foveatedDlss',true);"); await Shot("p-quest-fsr", "fsr");
         await Features("Pimax", string.Join(",", order));
         await core.ExecuteScriptAsync("window.setupWizard.open(); window.setupWizard.choose({route:'Desktop',features:{boost:true}});"); await Shot("p-guided-monitor", null);
         Readiness.ActiveRouteProvider = () => new(RuntimeKind.VirtualDesktop, "Virtual Desktop is running and VDXR is the active OpenXR runtime.", TrackingKind.Unknown); await Step("window.dcsUi.run('refresh',window.dcsUi.draft())");

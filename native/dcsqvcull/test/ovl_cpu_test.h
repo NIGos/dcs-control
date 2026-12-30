@@ -535,7 +535,7 @@ struct Harness {
   Handler handler;
   VisLambda visHdr, visLdr, unk;
   FnObj fnHdr, fnLdr, fnNull, fnUnk;
-  fdtest::FakePass hdr = fdtest::MakePass("OverlayHDRPass"),
+  fdtest::FakePass hdr = fdtest::MakePass("OverlayHDRPass"), hdrDlss = fdtest::MakePass("OverlayHDRPassDLSS"),
                            ldr = fdtest::MakePass("OverlayLDRPass"), gui = fdtest::MakePass("GUIPass");
   bool ok = false;
 };
@@ -571,6 +571,7 @@ struct FrameOpts {
   bool patched = true;       // the cockpit G-buffer passes were moved this frame
   bool scale1 = false;       // Depth boost at scale 1: the frame's h 0, no view shifted or patched
   bool alias = false;        // the DED shares the HUD DED repeater's identity (pointers, c9, c8), placed first
+  bool beforeDlss = false;   // HUD_MFD_after_DLSS not set: the displays in OverlayHDRPassDLSS (GitHub #114)
   bool dropDed = false;      // the DED is not recorded this frame (any view)
   int missKind = -1;         // this kind's MVP builder does not read the context
   void (*edit)(int t, std::vector<Rec>& list) = nullptr;  // per-view list edit (the scan tests)
@@ -717,7 +718,7 @@ void RunFrame(const FrameOpts& o) {
     SetViewState(t, o.patched && !o.scale1, gb);
     ck::g_f.h = h;
     for (int pass = 0; pass < 3; ++pass) {
-      fdtest::FakePass& p = pass == 0 ? g_h->hdr : pass == 1 ? g_h->ldr : g_h->gui;
+      fdtest::FakePass& p = pass == 0 ? (o.beforeDlss ? g_h->hdrDlss : g_h->hdr) : pass == 1 ? g_h->ldr : g_h->gui;
       fixdepth::CockpitIpdGate(&p, true, plod::kOther);  // (OnBoundaryInner's call)
       fixdepth::CockpitIpdOverlayBegin(&p);
       // updateBuffers: the pass's cPerView (b7) from the context (one upload per pass).
@@ -2071,6 +2072,33 @@ void TestReplica() {
           "frame end (one arriving mid-frame: that frame keeps its decision, latched; one between frames: the next "
           "frame moves nothing); no class learned before applies afterwards (displays at DCS's eye until "
           "relearned), then moved again");
+  }
+  {
+    // GitHub #114: without HUD_MFD_after_DLSS in autoexec.cfg DCS draws the cockpit displays in OverlayHDRPassDLSS. They
+    // are learned and moved there as in OverlayHDRPass (the pass was unknown: every display stayed at DCS's boosted eye).
+    ClearFailHistory();
+    ck::g_ovlInert = false;
+    FrameOpts n;
+    n.toggles = false;
+    n.beforeDlss = true;
+    oc::OnMissionEvent();
+    RunFrame(n);
+    for (int i = 0; i < 120 && !AllTCommitted(); ++i) RunFrame(n);
+    const uint64_t out0 = oc::g_os.natNotHmd.load();
+    RunFrame(n);
+    std::vector<int> st;
+    bool all[4] = {true, true, true, true};
+    Tally ta;
+    Analyse(ta, true, all, -1, &st);
+    int moved = 0, left = 0;
+    for (size_t k = 0; k < g_log.size(); ++k)
+      if (g_log[k].kind >= 0 && KindT(g_log[k].kind)) (st[k] == 1 ? moved : left)++;
+    printf("     (displays before DLSS: %d at the true eye, %d not)\n", moved, left);
+    Check(AllTCommitted() && moved > 20 && left == 0 && ta.hudBad == 0 && ta.eyeDisagree == 0 &&
+              oc::g_os.natNotHmd.load() == out0,
+          "ovl cpu (#114): displays drawn before DLSS (OverlayHDRPassDLSS) are learned and drawn at the true eye, the HUD "
+          "at DCS's");
+    ClearFailHistory();
   }
   {
     // One identity (pointers, c9, c8) shared by the HUD DED repeater (B) and the DED (T), the DED first: the
