@@ -182,7 +182,7 @@ struct ModeParams {
   double nvPhotopic = 5.0;   // cd/m2: at and above which it is fully photopic
   // R50 realistic glare (Enhanced only): veiling halo + optional streak from genuinely bright sources.
   int glare = 0;             // 1: on
-  double glareStrength = 0.35;    // 0..1 share of the above-threshold light scattered into the glare
+  double glareStrength = 0.35;    // 0..1 x kGlareGain: the share of the light scattered into the glare (0.35 = the eye's own)
   double glareThresholdEv = 3.5;  // 0..8 EV above the adapted mid-grey where a source starts to glare
   double glareRadiusDeg = 5.0;    // 1..20: radius (deg) of the wide halo (the PSF's widest Gaussian, sigma)
   double glareStreak = 0.3;       // 0..1 share of the glare drawn as a 6-spike radial streak (0 = halo only)

@@ -230,8 +230,9 @@ inline Addons AddonOf(const std::wstring& path) {
   return name.find(L"VREM") != std::wstring::npos ? kVrem : kOtherAddon;
 }
 inline Addons LoadedAddons() {
-  Addons all = kNoAddon;
-  for (HMODULE m : LoadedModules()) all = std::max(all, AddonOf(PathOf(m)));
+  const std::vector<HMODULE> mods = LoadedModules();
+  Addons all = mods.empty() ? kOtherAddon : kNoAddon;  // no list (it failed): refused rather than guessed
+  for (HMODULE m : mods) all = std::max(all, AddonOf(PathOf(m)));
   return all;
 }
 

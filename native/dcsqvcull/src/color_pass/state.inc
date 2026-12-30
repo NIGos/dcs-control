@@ -212,6 +212,9 @@ struct TonePass {
   int mode = 0;  // R83: the mode the decision was made with (logged with a miss)
 };
 inline TonePass g_tp;
+// The open pass was the view's own tone map (ToneDrawPre took its image), or may have been: its draw went past our hook.
+// The goggles' pass, next in the same view, is then DCS's in either case.
+inline bool ToneOfView(const TonePass& p) { return p.open && (p.image || !p.reached); }
 inline bool FxActive();  // R51, below
 inline void TonePassBegin(int v) {
   g_tp.open = true;

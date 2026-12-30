@@ -1366,7 +1366,7 @@ bool Install() {
   if (!gbpass::Install()) return false;
   SetupEnv(ng, dx, md);
   shadowinst::g_device->GetImmediateContext(&g_ctx);
-  if (!shadowbatch::CreateOffsetBuffer(shadowinst::g_device, kMaxOffsets, &g_buf, &g_srv)) return false;
+  if (!shadowbatch::CreateOffsetBuffer(shadowinst::CreatingDevice(), kMaxOffsets, &g_buf, &g_srv)) return false;
   // A3: taken only if still free (the recorder may have chained in meanwhile); else given back, tried again later.
   gbcount::OverrideFn freeO = nullptr;
   gbpass::WrapFn freeW = nullptr;

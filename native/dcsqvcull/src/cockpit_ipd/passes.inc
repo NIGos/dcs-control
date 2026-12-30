@@ -148,7 +148,7 @@ bool OvlBegin(void* pass) {
   const bool eligible = PathCpu() && t >= 0 && t <= 3 && !g_f.observe && g_f.h == 0 && !NonZero(g_f.v[t].dw) &&
                         !g_f.v[t].failed;
   const bool learnArm = eligible && LearnFrameH0(g_frame);
-  const bool extra = trace && eligible && !learnArm && strcmp(n, "OverlayHDRPass") == 0;
+  const bool extra = trace && eligible && !learnArm && IsHdrOverlayName(n);
   if (g_cfgOverlays.load(std::memory_order_relaxed) && !g_ovlInert.load(std::memory_order_relaxed) && !g_f.off &&
       (moveArm || learnArm || extra) && (!PathCpu() || ocpu::Installed())) {
     ocpu::t_traceOnly = extra;

@@ -269,7 +269,8 @@ ID3D11Device* RecorderDevice() {
   ID3D11Device* dev = g_device;
   return dev && d3dproxy::Classify(dev).kind != d3dproxy::kProxy ? dev : nullptr;
 }
-// Where the compile workers create their VS objects: under ReShade's wrapper, so that no add-on is called on them.
+// Where the compile workers create their VS objects: under ReShade's wrapper, so that no add-on is called on them (the batchers' offset
+// buffers too).
 ID3D11Device* CreatingDevice() {
   ID3D11Device* under = g_underDevice;
   return under ? under : g_device.load();
@@ -474,6 +475,11 @@ void CheckDevice(const Snapshot& s) {
   // Same device as DCS's own VS of this pass?
   ID3D11Device* vsDev = nullptr;
   void* dcsVs = s.dcsVs[0][0] ? s.dcsVs[0][0] : s.dcsVs[1][0];
+  if (!dcsVs && d3dproxy::Classify(dev).kind == d3dproxy::kProxy) {  // the device under it is known by a VS: the next snapshot
+    dev->Release();
+    g_deviceChecked = false;
+    return;
+  }
   if (dcsVs) static_cast<ID3D11VertexShader*>(dcsVs)->GetDevice(&vsDev);
   const UINT flags = dev->GetCreationFlags();
   const D3D_FEATURE_LEVEL fl = dev->GetFeatureLevel();

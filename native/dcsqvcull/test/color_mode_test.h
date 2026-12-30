@@ -1529,6 +1529,20 @@ inline void GpuTests() {
     Check(ok == 12 && !other && cpass::g_missTotal.load() == m0 && cpass::g_rt.frame - f0 == 3 && cpass::g_rejects[cpass::kRjTarget].load() == rt + 3,
           "colour pass: a tone map into another format is DCS's own: counted as such, no missed view and no frame of its own");
   }
+  // The goggles' pass after it is DCS's: after the view's own tone map, and after one whose draw went past the hook.
+  {
+    cpass::g_mode = 1;
+    const auto own = [&](int draw, DXGI_FORMAT f) {
+      cpass::TonePassBegin(0);
+      cpass::TonePassArmed(true);
+      if (draw) DrawView(r, 0, f);
+      const bool toned = cpass::ToneOfView(cpass::g_tp);
+      cpass::TonePassEnd();
+      return toned;
+    };
+    Check(own(1, DXGI_FORMAT_UNKNOWN) && own(0, DXGI_FORMAT_UNKNOWN) && !own(1, DXGI_FORMAT_R8G8B8A8_UNORM_SRGB) && !cpass::ToneOfView(cpass::g_tp),
+          "colour pass: the view's own tone map is known, also when its draw went past the hook");
+  }
   // R46: the unknown view (first partial frame after fixation depth installs): swapped, no per-view extras.
   {
     cpass::g_mode = 2;
