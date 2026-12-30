@@ -446,12 +446,17 @@ inline void SetCoverageHdr(CoverageConstants& k) {
     k.misc[3] = 0.01f;
 }
 
+// The gamma the curve travels with: the Near preset's world-IPD curve is a negative one (-(k - 1)).
+inline float CurveGamma(const DisparitySettings& s) {
+    return s.worldIpdScale > 1.f ? -std::min(s.worldIpdScale - 1.f, 1.f) : s.gamma;
+}
+
 // The field's step: how many depth texels (per axis) one field texel spans. The shift clamp counts field texels, so on
 // a dense focus view (DLAA, a high-resolution headset) a step of 1 would cut the curve short: Strong needs 1.1 texels
 // at 43 pixels per degree, and half as much again 35 degrees off the headset's axis, where a flat view has more pixels per
 // degree. 2 when the curve's peak would pass the clamp there, so the choice does not depend on where the pilot looks.
 inline int FieldStep(const DisparitySettings& s, float ipdM, float sx, float viewportW) {
-    const float gamma = s.worldIpdScale > 1.f ? -std::min(s.worldIpdScale - 1.f, 1.f) : s.gamma;
+    const float gamma = CurveGamma(s);
     float peak = 0.f;
     for (float range = std::max(s.nearGuardM, 1.f); range < s.fadeEndM; range *= 1.1f) {
         peak = std::max(peak, DcsvrExtraDisparityRad(range, ipdM, s.z0M, gamma, s.fadeStartM, s.fadeEndM, s.nearGuardM));
@@ -506,8 +511,7 @@ inline void FieldConstants(const FieldInputs& in, const DisparitySettings& s, Di
     out.field[3] = 1.f / fh;
     out.curve[0] = in.ipdM;
     out.curve[1] = s.z0M;
-    // The Near preset's world-IPD curve travels as a negative gamma (-(k - 1)).
-    out.curve[2] = s.worldIpdScale > 1.f ? -std::min(s.worldIpdScale - 1.f, 1.f) : s.gamma;
+    out.curve[2] = CurveGamma(s);
     out.curve[3] = s.nearGuardM;
     const float scale = s.debug == 3 ? std::max(s.debugScale, 1.f) : 1.f;
     out.fade[0] = s.fadeStartM;

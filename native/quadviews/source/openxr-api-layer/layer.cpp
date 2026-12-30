@@ -928,7 +928,7 @@ namespace openxr_api_layer {
                     }
                     m_dcsvrFarControl = dcsvr::DisparityController{};
                     m_dcsvrFarDecision = {};
-                    m_dcsvrFarStep = 1;
+                    m_dcsvrFarStepWidth = 0.f;
                     m_dcsvrFarTime = 0;
                     m_dcsvrFarFrameWarp = m_dcsvrFarWarp = false;
                     m_dcsvrFieldCS.Reset();
@@ -1970,7 +1970,8 @@ namespace openxr_api_layer {
                             // DCSVR two layers: both eyes' output swapchains before either eye is drawn, so a runtime
                             // that refuses one leaves the whole frame on the composed path. So does paused frame generation.
                             bool dcsvrPeripheryPass = false;
-                            const bool dcsvrTwoLayers = m_dcsvrTwoLayers && !dcsvr::FrameGenerationPaused() &&
+                            const bool dcsvrTwoLayers = m_dcsvrTwoLayers &&
+                                                        !(dcsvr::FrameGenerationPaused() && dcsvrComposedReady(session, proj)) &&
                                                         dcsvrTwoLayerPrepare(session, proj, dcsvrPeripheryPass);
                             m_dcsvrTwoLayerFrame = dcsvrTwoLayers;
                             m_dcsvrRimShown = dcsvrRimWanted(*proj);
@@ -2014,45 +2015,7 @@ namespace openxr_api_layer {
 
                                 // Allocate a destination swapchain.
                                 if (!dcsvrTwoLayers && swapchainForStereoView.fullFovSwapchain[viewIndex] == XR_NULL_HANDLE) {
-                                    XrSwapchainCreateInfo createInfo = swapchainForStereoView.createInfo;
-                                    createInfo.arraySize = 1;
-                                    createInfo.mipCount = 1;
-                                    createInfo.sampleCount = 1;
-                                    createInfo.width = m_fullFovResolution.width;
-                                    createInfo.height = m_fullFovResolution.height;
-                                    TraceLoggingWrite(g_traceProvider,
-                                                      "xrEndFrame_CreateSwapchain",
-                                                      TLArg(m_fullFovResolution.width, "Width"),
-                                                      TLArg(m_fullFovResolution.height, "Height"));
-                                    // DCSVR edge rim: wider by its columns; not taken by the runtime, the picture alone.
-                                    dcsvr::rim::Pixels& dcsvrRim = swapchainForStereoView.dcsvrRim[viewIndex];
-                                    const auto dcsvrCreate = [&] {
-                                        dcsvrRim = m_dcsvrRim[viewIndex];
-                                        createInfo.width = m_fullFovResolution.width + dcsvrRim.Both();
-                                        createInfo.height = m_fullFovResolution.height;
-                                        XrResult made = OpenXrApi::xrCreateSwapchain(
-                                            session, &createInfo, &swapchainForStereoView.fullFovSwapchain[viewIndex]);
-                                        if (XR_FAILED(made) && dcsvrRim.Both()) {
-                                            createInfo.width -= dcsvrRim.Both();
-                                            dcsvrRim = {};
-                                            made = OpenXrApi::xrCreateSwapchain(
-                                                session, &createInfo, &swapchainForStereoView.fullFovSwapchain[viewIndex]);
-                                        }
-                                        return made;
-                                    };
-                                    XrResult dcsvrCreated = dcsvrCreate();
-                                    // DCSVR: a larger picture than the runtime asks for, refused (video memory, say): from here on
-                                    // the size it asks for. Images made before stay: they show that part of themselves.
-                                    if (XR_FAILED(dcsvrCreated) && (m_fullFovResolution.width > m_dcsvrRecommendedOutput.width ||
-                                                                         m_fullFovResolution.height > m_dcsvrRecommendedOutput.height)) {
-                                        Log(fmt::format("Composited stereo resolution: {}x{} refused ({}), {}x{} instead\n",
-                                                        m_fullFovResolution.width, m_fullFovResolution.height, xr::ToCString(dcsvrCreated),
-                                                        m_dcsvrRecommendedOutput.width, m_dcsvrRecommendedOutput.height));
-                                        dcsvrSetOutput(m_dcsvrRecommendedOutput);
-                                        dcsvrCreated = dcsvrCreate();
-                                    }
-                                    CHECK_XRCMD(dcsvrCreated);
-                                    dcsvrNoteSwapchain(swapchainForStereoView.fullFovSwapchain[viewIndex], createInfo);
+                                    CHECK_XRCMD(dcsvrComposedCreate(session, swapchainForStereoView, viewIndex));
                                 }
 
                                 XrCompositionLayerProjectionView focusView = proj->views[focusViewIndex];
@@ -3155,7 +3118,7 @@ namespace openxr_api_layer {
             return true;
         }
 
-        // DCSVR Far depth: an eye's field texture at the depth viewport's size, recreated when that changes. Without the
+        // DCSVR Far depth: an eye's field texture at FieldSize of the depth viewport, recreated when that changes. Without the
         // memory for it (VRAM at its limit) the frame goes on without the warp: never an error returned to DCS.
         bool dcsvrFieldTexture(uint32_t eye, UINT width, UINT height) {
             DcsvrField& field = m_dcsvrField[eye];
@@ -3545,7 +3508,9 @@ namespace openxr_api_layer {
                 }
             }
 
-            int nextStep = m_dcsvrFarStep;  // both eyes' grid from the next frame; it only grows until the curve changes
+            // Both eyes' grid from the next frame. It only grows until the curve or the depth's size changes.
+            const float stepWidth = depth.view[xr::StereoView::Left]->desc.viewport[2];
+            int nextStep = m_dcsvrFarStepWidth == stepWidth ? m_dcsvrFarStep : 1;
             for (uint32_t eye = 0; eye < xr::StereoView::Count; eye++) {
                 const DcsVrDepthView& view = depth.view[eye]->desc;
                 dcsvr::FieldInputs in;
@@ -3605,6 +3570,7 @@ namespace openxr_api_layer {
                 field.focus = focus[eye];
             }
             m_dcsvrFarStep = nextStep;
+            m_dcsvrFarStepWidth = stepWidth;
         }
 
         void compositeViewContent(uint32_t viewIndex,
@@ -4398,6 +4364,69 @@ namespace openxr_api_layer {
                 }
             }
             return &picture;
+        }
+
+        // An eye's output swapchain of the composed picture, on its stereo swapchain's entry (m_swapchainsMutex held).
+        XrResult dcsvrComposedCreate(XrSession session, Swapchain& stereo, uint32_t viewIndex) {
+            XrSwapchainCreateInfo createInfo = stereo.createInfo;
+            createInfo.arraySize = 1;
+            createInfo.mipCount = 1;
+            createInfo.sampleCount = 1;
+            createInfo.width = m_fullFovResolution.width;
+            createInfo.height = m_fullFovResolution.height;
+            TraceLoggingWrite(g_traceProvider,
+                              "xrEndFrame_CreateSwapchain",
+                              TLArg(m_fullFovResolution.width, "Width"),
+                              TLArg(m_fullFovResolution.height, "Height"));
+            // DCSVR edge rim: wider by its columns; not taken by the runtime, the picture alone.
+            dcsvr::rim::Pixels& dcsvrRim = stereo.dcsvrRim[viewIndex];
+            const auto dcsvrCreate = [&] {
+                dcsvrRim = m_dcsvrRim[viewIndex];
+                createInfo.width = m_fullFovResolution.width + dcsvrRim.Both();
+                createInfo.height = m_fullFovResolution.height;
+                XrResult made = OpenXrApi::xrCreateSwapchain(
+                    session, &createInfo, &stereo.fullFovSwapchain[viewIndex]);
+                if (XR_FAILED(made) && dcsvrRim.Both()) {
+                    createInfo.width -= dcsvrRim.Both();
+                    dcsvrRim = {};
+                    made = OpenXrApi::xrCreateSwapchain(
+                        session, &createInfo, &stereo.fullFovSwapchain[viewIndex]);
+                }
+                return made;
+            };
+            XrResult dcsvrCreated = dcsvrCreate();
+            // DCSVR: a larger picture than the runtime asks for, refused (video memory, say): from here on
+            // the size it asks for. Images made before stay: they show that part of themselves.
+            if (XR_FAILED(dcsvrCreated) && (m_fullFovResolution.width > m_dcsvrRecommendedOutput.width ||
+                                                 m_fullFovResolution.height > m_dcsvrRecommendedOutput.height)) {
+                Log(fmt::format("Composited stereo resolution: {}x{} refused ({}), {}x{} instead\n",
+                                m_fullFovResolution.width, m_fullFovResolution.height, xr::ToCString(dcsvrCreated),
+                                m_dcsvrRecommendedOutput.width, m_dcsvrRecommendedOutput.height));
+                dcsvrSetOutput(m_dcsvrRecommendedOutput);
+                dcsvrCreated = dcsvrCreate();
+            }
+            if (XR_FAILED(dcsvrCreated)) return dcsvrCreated;
+            dcsvrNoteSwapchain(stereo.fullFovSwapchain[viewIndex], createInfo);
+            return XR_SUCCESS;
+        }
+
+        // DCSVR two layers, frame generation paused: both eyes' composed swapchains, made at the first pause. Refused (video
+        // memory), the session goes on with two layers: never an error returned to DCS for this.
+        bool dcsvrComposedReady(XrSession session, const XrCompositionLayerProjection* proj) {
+            if (m_dcsvrComposedRefused) return false;
+            std::unique_lock lock(m_swapchainsMutex);
+            for (uint32_t eye = 0; eye < xr::StereoView::Count; eye++) {
+                const auto it = m_swapchains.find(proj->views[eye].subImage.swapchain);
+                if (it == m_swapchains.end()) return true;  // the frame fails on this handle, either way
+                if (it->second.fullFovSwapchain[eye] != XR_NULL_HANDLE) continue;
+                if (const XrResult made = dcsvrComposedCreate(session, it->second, eye); XR_FAILED(made)) {
+                    it->second.fullFovSwapchain[eye] = XR_NULL_HANDLE;
+                    m_dcsvrComposedRefused = true;
+                    Log(fmt::format("DCSVR two layers: no composed picture while frame generation is paused ({})\n", xr::ToCString(made)));
+                    return false;
+                }
+            }
+            return true;
         }
 
         // DCSVR two layers: both eyes' output swapchains for this projection layer. False (and the mode off for the
@@ -5486,7 +5515,7 @@ namespace openxr_api_layer {
             // the gain controller keeps its gain), and its "on" line again.
             if (!dcsvr::live::SameFarCurve(before, values)) {
                 dcsvr::live::FarCurve<dcsvr::DisparitySettings, dcsvr::FarDepthPreset>(values, m_dcsvrFarDepth);
-                m_dcsvrFarStep = 1;
+                m_dcsvrFarStepWidth = 0.f;
                 m_dcsvrFarLogged = false;
             }
             // 0026: Far depth's key, polled by this thread; counted as held until released, so the press that set it in
@@ -6165,6 +6194,7 @@ namespace openxr_api_layer {
         // swapchain.
         int m_dcsvrTwoLayers{0};
         bool m_dcsvrTwoLayerFrame{false};  // this frame goes out as two layers
+        bool m_dcsvrComposedRefused{false};  // no composed swapchains this session (dcsvrComposedReady)
         // DCSVR two layers (dcsvr_two_layers_alpha): the focus layer's alpha convention. 0 colour not premultiplied
         // (SOURCE_ALPHA | UNPREMULTIPLIED, UNORM swapchain); 1 premultiplied on the encoded values (SOURCE_ALPHA alone,
         // UNORM); 2 the same bytes in an R8G8B8A8_UNORM_SRGB swapchain; 3 opaque focus (0024: no blend flags, the focus
@@ -6257,6 +6287,7 @@ namespace openxr_api_layer {
         dcsvr::DisparityController m_dcsvrFarControl;
         dcsvr::DisparityDecision m_dcsvrFarDecision{};
         int m_dcsvrFarStep{1};  // dcsvr::FieldStep: depth texels per field texel
+        float m_dcsvrFarStepWidth{0.f};  // the depth width it was chosen for; 0 = choose again
         dcsvr::JitterCentreEstimator m_dcsvrFarJitter[xr::StereoView::Count];
         XrTime m_dcsvrFarTime{0};
         bool m_dcsvrFarFrameWarp{false};  // this display time's fields are valid for both eyes
