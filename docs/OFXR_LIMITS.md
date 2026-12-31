@@ -312,7 +312,7 @@ cadence over from the multiplier the session holds, as at a scene change. The ap
 when the installed layer has 0228's `OFXR_FgModeV1` export (`LiveSettings.FgNativeInstalled`), on top of the
 conditions above; a session that holds its multiplier makes the change wait for the next launch. The key
 (`DCSVR_FG_HOTKEY`, a keyboard combination or a joystick button as 0227 reads `DCSVR_DIAG_HOTKEY`, read at launch)
-cycles Native → Auto → 2X → Native, 3X → Native; a session that is not `triple_switchable` only pauses and resumes its
+cycles Native → Auto → 2X → 3X → Native; a session that is not `triple_switchable` only pauses and resumes its
 fixed multiplier. Each press logs adaptive_switch result=228 (a new mode, b old: 1 Native, 2 Auto, 3 2X, 4 3X; c 1
 when switchable) and the panel shows the new mode for 2.5 s, alone in a 32-pixel strip while the panel is hidden (0232:
 a visible panel gets no extra line, its Framegen line shows the mode, so a full panel keeps its last line). A pause or

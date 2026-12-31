@@ -1,5 +1,6 @@
 // DCS VR Control diagnostic panel through the real OpenXrFpsOverlay on WARP:
 // lazy second swapchain, layer budget, live Cheeky status block, GPU pixels.
+#include "xrfg/dcsvr_flight_keys.h"
 #include "xrfg/openxr_fps_overlay.hpp"
 #include <openxr/openxr_platform.h>
 #include <windows.h>
@@ -209,7 +210,7 @@ void test_drawn_while_presenting(XrFrameEndInfo& info, const std::filesystem::pa
     {
         xrfg::OpenXrFpsOverlay overlay(handle<XrInstance>(1), session, 1, get, end,
             device.Get(), queue.Get(), device11.Get(), ini, nullptr);
-        overlay.set_fg_mode_key_handler([] { return std::string("Frame generation: 2X"); });
+        overlay.set_fg_mode_key_handler([] { return xrfg::FgMode::fixed2; });
         const auto frame = [&](unsigned key) {
             key_held = key;
             overlay.application_frame(&info);
@@ -337,6 +338,48 @@ int main(int argc, char** argv) {
             overlay.application_frame(&info);
             check(overlay.end_frame(&info, false) == XR_SUCCESS && observed_count == 2, "counter missing");
             check(chains.size() == 1 && !overlay.diagnostic_visible(), "hidden panel created a swapchain");
+        }
+        // DCS Control: presses handed over without the keyboard. This test never owns the foreground window: each
+        // one is taken, as DCS's own frame would, under its key's rule (dcsvr_keys::ForDcs): the panel's Alt+Shift+F12 works
+        // from anywhere, a key without modifiers only with DCS in front.
+        {
+            namespace fk = dcsvr_flight_keys;
+            wchar_t block_name[64]; fk::BlockName(GetCurrentProcessId(), block_name);
+            const HANDLE keys = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, sizeof(fk::Block), block_name);
+            check(keys != nullptr, "flight keys mapping");
+            auto* block = static_cast<fk::Block*>(MapViewOfFile(keys, FILE_MAP_READ | FILE_MAP_WRITE, 0, 0, sizeof(fk::Block)));
+            check(block != nullptr, "flight keys view");
+            const auto press = [block](fk::Action action) {
+                block->pressedAt[action] = static_cast<LONG>(GetTickCount());
+                InterlockedIncrement(&block->presses[action]);
+            };
+            SetEnvironmentVariableW(L"DCSVR_FG_HOTKEY", L"128:0");
+            int cycled = 0;
+            const auto make = [&] { return std::make_unique<xrfg::OpenXrFpsOverlay>(handle<XrInstance>(1), session, 1, get, end,
+                device.Get(), queue.Get(), device11.Get(), ini, nullptr); };
+            auto overlay = make();
+            check(block->listening[fk::kPanel] == 1 && block->listening[fk::kFrameGen] == 0, "the panel listens, frame generation only with a handler");
+            overlay->set_fg_mode_key_handler([&cycled] { ++cycled; return xrfg::FgMode::automatic; });
+            check(block->listening[fk::kFrameGen] == 1, "frame generation does not listen");
+            press(fk::kPanel); press(fk::kFrameGen);
+            overlay->application_frame(&info);
+            check(block->taken[fk::kPanel] == block->presses[fk::kPanel] && block->taken[fk::kFrameGen] == block->presses[fk::kFrameGen], "a press was not taken by the next frame");
+            check(overlay->diagnostic_visible() && cycled == 0, "a press handed over does not follow its key's foreground rule");
+            const auto stands = [block](fk::Action action) { return static_cast<std::uint32_t>(block->state[action]); };
+            check(stands(fk::kPanel) == 0x10202 && stands(fk::kFrameGen) == 0, "the panel says it is on, by one press; a press not meant for DCS switches nothing");
+            xrfg::GenerationStatus generation; generation.known = generation.enabled = generation.adaptive = true;
+            overlay->set_generation_status(generation);
+            check(stands(fk::kFrameGen) == fk::kFgAuto + 1, "frame generation says its mode without a press");
+            // A new session's overlay is made before the old one goes.
+            overlay = make();
+            check(block->listening[fk::kPanel] == 1 && block->listening[fk::kFrameGen] == 0, "after a new session");
+            press(fk::kPanel); overlay->application_frame(&info);
+            check(block->taken[fk::kPanel] == block->presses[fk::kPanel], "the new session does not take presses");
+            overlay.reset();
+            check(block->listening[fk::kPanel] == 0, "still listening without an overlay");
+            check((stands(fk::kPanel) & 0xFF) == 0 && stands(fk::kPanel) >> 16 == 2, "a state is left behind without an overlay");
+            SetEnvironmentVariableW(L"DCSVR_FG_HOTKEY", nullptr);
+            UnmapViewOfFile(block); CloseHandle(keys);
         }
         chains.clear();
         destroyed = 0;

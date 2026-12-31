@@ -3,6 +3,7 @@
 #include "runtime_host_api.hpp"
 #include "overlay.hpp"
 #include "dcs_nr_hotkey.hpp"
+#include "dcsvr_flight_press.h"
 #include "../src/dcs_log_roll.hpp"
 #include "../src/dcs_menu_env.hpp"
 #include <d3d11.h>
@@ -131,7 +132,10 @@ void present_frame(IDXGISwapChain* chain, UINT flags) noexcept {
             if (length > 0 && length < sizeof(text)) cheeky::standalone::dcs_nr_parse_hotkey(text, spec);
             return spec;
         }();
-        nr_hotkey.poll(cheeky::standalone::dcs_nr_hotkey_down(nr_key, dcsvr_keys::KeyDown),
+        // The same key pressed by the app's reader of the joystick combinations, without the keyboard.
+        static dcsvr_flight_keys::Press nr_press;
+        const bool nr_handed = nr_press.Take(nr_key.virtual_key != 0, dcsvr_flight_keys::kNeural);
+        const auto nr_result = nr_hotkey.poll(cheeky::standalone::dcs_nr_hotkey_down(nr_key, dcsvr_keys::KeyDown),
             cheeky::standalone::dcs_nr_hotkey_for_dcs(nr_key, dcsvr_keys::DcsInFront),
             [](std::string& json) {
                 std::vector<char> buffer(32768);
@@ -140,7 +144,10 @@ void present_frame(IDXGISwapChain* chain, UINT flags) noexcept {
                 return true;
             },
             [](const char* text) { return runtime_command && runtime_command(attachment, text); },
-            [](const char* message) { log_host(message); });
+            [](const char* message) { log_host(message); }, nr_handed);
+        // Told only as the key makes it: asking the runtime for its settings at every frame costs too much.
+        if (nr_result == cheeky::standalone::DcsNrHotkey::Result::toggled)
+            nr_press.Switched(nr_hotkey.enabled_now ? dcsvr_flight_keys::kOn : dcsvr_flight_keys::kOff);
         // DCS VR Control: the first presentation subclasses the game's window and hooks GetAsyncKeyState.
         if (!cheeky::dcsvr::dcs_cheeky_menu()) return;
         cheeky::standalone::overlay_present(chain, queue.Get(), ui);

@@ -59,7 +59,7 @@ function renderFlight() {
   // that turned themselves off for safety, time off with the in-flight key, the shader warm-up. Green, amber when one
   // turned itself off, grey when the in-flight key had them off for most of the flight.
   if (f.engine && f.engine.configured) {
-    const e = f.engine, span = s => s < 60 ? `${s} s` : `${Math.round(s/60)} min`, key = keyLabel(parseKey(profile?.engineToggleKey) || parseKey(HOTKEYS.engineToggleKey.fallback));
+    const e = f.engine, span = s => s < 60 ? `${s} s` : `${Math.round(s/60)} min`, key = hotkeyText(profile?.engineToggleKey, HOTKEYS.engineToggleKey.fallback);
     const mostlyOff = e.offSeconds > 0 && e.offSeconds >= e.seconds / 2, count = `${e.on} of ${e.configured} parts running`;
     const notes = [
       mostlyOff ? `with ${key} for ${span(e.offSeconds)}${e.seconds ? ` of ${span(e.seconds)}` : ''} · otherwise ${count}` : e.offSeconds ? `off ${span(e.offSeconds)} with ${key}` : null,

@@ -100,6 +100,11 @@ public:
         visible_ = !visible_;
         return true;
     }
+    // DCS Control: a whole press that came without the keyboard. The key's own state is left as it is.
+    bool press(bool foreground) noexcept {
+        if (foreground) visible_ = !visible_;
+        return foreground;
+    }
     [[nodiscard]] bool visible() const noexcept { return visible_; }
 private:
     bool visible_{};

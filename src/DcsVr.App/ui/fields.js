@@ -1,6 +1,6 @@
 'use strict';
-/* The catalogue of the settings, with the key recorder, and the Pimax focus, DLSS 5 and engine parts. */
-// ---- In-flight keys: recorded from the keyboard as "virtual-key:modifiers" (Ctrl 1, Alt 2, Shift 4) -----------------
+/* The catalogue of the settings, with the in-flight keys, and the Pimax focus, DLSS 5 and engine parts. */
+// ---- In-flight keys: assigned in Bind & Sound (bindings.js); a plain key is "virtual-key:modifiers" (Ctrl 1, Alt 2, Shift 4) -----------------
 // Profiles of earlier versions hold one of the labels the old menu offered; they keep working (NeuralHotkeys.cs).
 // <uses-rules>
 const LEGACY_KEYS = {'Off':[0,0],'Ctrl+Shift+F12':[123,5],'Alt+Shift+F12':[123,6],'Ctrl+Alt+Shift+F10':[121,7],'Ctrl+Alt+Shift+F12':[123,7],'Ctrl+Alt+Shift+Home':[36,7],'Ctrl+Alt+Shift+End':[35,7],'Ctrl+Alt+Shift+Insert':[45,7]};
@@ -18,14 +18,6 @@ function parseJoy(value) {
 }
 /** A key or a joystick button is set (NeuralHotkeys.Bound). */
 const keyBound = (value, fallback) => Boolean(parseJoy(value ?? fallback) || parseKey(value ?? fallback)?.[0]);
-/** AltGr is held, held being the e.code of the keys down: Windows sends Right Alt with a Left Ctrl of its own, and the browser
- *  says Ctrl and Alt with a key that types nothing, only AltGraph with one that does. */
-const altGrHeld = (e, held) => (e.getModifierState('AltGraph') || (e.ctrlKey && e.altKey && held.has('AltRight'))) && !held.has('ControlRight') && !held.has('AltLeft');
-/** The modifiers of a recorded key. AltGr counts as Alt, as for every part that reads the keys (dcsvr_keys.h). */
-function heldModifiers(e, held) {
-  const graph = e.getModifierState('AltGraph'), ctrl = (e.ctrlKey || graph) && !altGrHeld(e, held);
-  return (ctrl ? 1 : 0) | (e.altKey || graph ? 2 : 0) | (e.shiftKey ? 4 : 0);
-}
 /** AltGr works both keys at once: the same key, one with Alt and one with Ctrl and Alt (NeuralHotkeys.AltGrWorksBoth). */
 const altGrWorksBoth = (a, b) => Boolean(a?.[0] && b && a[0] === b[0] && (a[1] ^ b[1]) === 1 && (a[1] & 2));
 // </uses-rules>
@@ -37,7 +29,7 @@ const keyCode = k => k[0]+':'+k[1];
 /** The label of a stored key or joystick button ("Joystick button 5"), with the field's default when it is unset. */
 const hex4 = n => n.toString(16).toUpperCase().padStart(4,'0');
 const joyCode = j => `joy:${hex4(j[0])}:${hex4(j[1])}:${j[2]}`;
-const hotkeyText = (value, fallback) => (j => j ? 'Joystick button '+j[2] : keyLabel(parseKey(value ?? fallback) ?? parseKey(fallback)))(parseJoy(value ?? fallback));
+const hotkeyText = (value, fallback, list) => combinationText(value ?? fallback, list) || (j => j ? 'Joystick button '+j[2] : (k => k?.[0] ? keyLabel(k) : 'Not assigned')(parseKey(value ?? fallback) ?? parseKey(fallback)))(parseJoy(value ?? fallback));
 /** The same key or button (NeuralHotkeys.Same). */
 const sameKey = (a, b) => { const ja = parseJoy(a), jb = parseJoy(b); if (ja || jb) return Boolean(ja && jb && joyCode(ja) === joyCode(jb)); const ka = parseKey(a), kb = parseKey(b); return Boolean(ka && kb && ka[0] && keyCode(ka) === keyCode(kb)); };
 const worksAlone = vk => (vk >= 0x70 && vk <= 0x87) || [19,145,45,36,35,33,34].includes(vk);
@@ -58,24 +50,27 @@ const HOTKEYS = {
   depthBoostToggleKey:{others:['neuralToggleKey','diagnosticOverlayKey','engineToggleKey','pupilShiftToggleKey','farDepthToggleKey','colorModeKey'],used:p => usesDepthBoost(p),name:'Depth boost',fallback:'121:6'},
   farDepthToggleKey:{others:['neuralToggleKey','diagnosticOverlayKey','engineToggleKey','pupilShiftToggleKey','depthBoostToggleKey','colorModeKey'],used:p => usesFarDepth(p),name:'Far depth',fallback:'119:6'},
   colorModeKey:{others:['neuralToggleKey','diagnosticOverlayKey','engineToggleKey','pupilShiftToggleKey','depthBoostToggleKey','farDepthToggleKey'],used:p => !p.desktop,name:'Color mode',fallback:'Off'},
-  // GitHub #68 and #71: cycles Native, Auto and 2× in flight; this key and the headset panel's also take a joystick button.
-  frameGenModeKey:{others:['neuralToggleKey','diagnosticOverlayKey','engineToggleKey','pupilShiftToggleKey','depthBoostToggleKey','farDepthToggleKey','colorModeKey'],used:p => !p.desktop && p.frameGen !== 'Off',name:'frame generation',fallback:'Off',joystick:true},
+  // GitHub #68: cycles Native, Auto, 2× and 3× in flight.
+  frameGenModeKey:{others:['neuralToggleKey','diagnosticOverlayKey','engineToggleKey','pupilShiftToggleKey','depthBoostToggleKey','farDepthToggleKey','colorModeKey'],used:p => !p.desktop && p.frameGen !== 'Off',name:'frame generation',fallback:'Off'},
   audioToggleKey:{others:['neuralToggleKey','diagnosticOverlayKey','engineToggleKey','pupilShiftToggleKey','depthBoostToggleKey','farDepthToggleKey','colorModeKey'],used:p => Boolean(p.binauralAudio),name:'3D audio',fallback:'117:6'}
 };
 // 3D audio's key is a key of its own for every other in-flight key too, and so is the frame generation key.
 Object.keys(HOTKEYS).filter(k => k !== 'audioToggleKey').forEach(k => HOTKEYS[k].others.push('audioToggleKey'));
 Object.keys(HOTKEYS).filter(k => k !== 'frameGenModeKey').forEach(k => HOTKEYS[k].others.push('frameGenModeKey'));
-HOTKEYS.diagnosticOverlayKey.joystick = true;
 /** Ctrl+Alt+F8 to F12 and Ctrl+Alt+Page Up/Down, with or without Shift, belong to the engine optimizations module itself. */
 const engineReserved = ([vk,mods]) => (mods & 3) === 3 && ((vk >= 0x77 && vk <= 0x7B) || vk === 33 || vk === 34);
 const isDcsDefault = k => Boolean(k && k[0] && state?.dcsDefaultKeys?.includes(keyCode(k)));
-/** The recorded key, and a note when DCS binds it by default (it still works; DCS reacts too) or AltGr works another key with it. */
+/** The key as it is assigned, and a note when DCS binds it by default (it still works; DCS reacts too) or AltGr works another key with it. */
 function showHotkey(f, message, kind) {
-  if (!f.input.classList.contains('capturing')) f.input.innerHTML = `<kbd>${escape(hotkeyText(f.input.value || null, HOTKEYS[f.path].fallback))}</kbd>`;
+  const bound = keyBound(f.input.value || null, HOTKEYS[f.path].fallback);
+  f.input.innerHTML = `<kbd>${escape(hotkeyText(f.input.value || null, HOTKEYS[f.path].fallback))}</kbd>`;
+  f.input.classList.toggle('unset',!bound); f.input.classList.toggle('off',f.input.disabled);
   const joy = parseJoy(f.input.value), k = parseKey(f.input.value), note = $('keynote-'+f.path), fallback = parseKey(HOTKEYS[f.path].fallback), reset = $('default-'+f.path);
   // Default shows only while the key differs from its default (an earlier version's spelling of the same key does not).
-  if (reset) { reset.hidden = (!k && !joy) || (k && keyCode(k) === keyCode(fallback)) || f.input.classList.contains('capturing'); reset.disabled = f.input.disabled; reset.title = 'Back to '+keyLabel(fallback); }
+  if (reset) { reset.hidden = (!k && !joy) || (k && keyCode(k) === keyCode(fallback)); reset.disabled = f.input.disabled; reset.title = 'Back to '+keyLabel(fallback); }
   if (!message && isDcsDefault(k)) { message = `DCS also uses ${keyLabel(k)} by default.`; kind = 'warn'; }
+  const combo = $('combo-'+f.path); if (combo) combo.disabled = f.input.disabled;
+  if (!message) message = combinationNote(f.path, f.input.value);
   const both = !message && HOTKEYS[f.path].others.find(o => HOTKEYS[o].used(profile) && altGrWorksBoth(k, parseKey(profile[o] ?? HOTKEYS[o].fallback)));
   if (both) { message = `${keyLabel([k[0],k[1] & 6]).replace('Alt','AltGr')} works the ${HOTKEYS[both].name} key too.`; kind = 'warn'; }
   // Shift with Ctrl or Alt works whatever window is in front, a simpler key or a joystick button only while DCS is (dcsvr_keys.h).
@@ -83,84 +78,20 @@ function showHotkey(f, message, kind) {
   if (!message && k?.[0] && k[1] <= 4) message = 'Works while DCS is in front.';
   note.textContent = message || ''; note.className = 'hotkey-note' + (kind ? ' '+kind : '');
 }
-/** Click, then press the combination: Esc cancels, Backspace clears (Off). Keys used by Windows, keys without a
- *  modifier (other than F-keys and the like) and the other in-flight key are refused; a DCS default is accepted with a note. */
-function captureHotkey(f) {
-  const button = f.input, info = HOTKEYS[f.path];
-  let joyTimer = null, joyHeld = null;
-  const held = new Set(); // the keys down since capture began, by e.code: they tell AltGr from Ctrl+Alt
-  const stop = message => { button.classList.remove('capturing'); button.removeAttribute('aria-pressed'); window.removeEventListener('keydown',onKey,true); window.removeEventListener('keyup',onUp,true); clearTimeout(joyTimer); joyTimer = null; showHotkey(f,message,message ? 'error' : null); };
-  const prompt = mods => { button.innerHTML = `<kbd>${escape(mods ? modifierNames(mods).join('+')+'+…' : info.joystick ? 'Press keys or a button…' : 'Press keys…')}</kbd>`; };
-  /** A joystick button pressed since capture began (GitHub #71): the buttons held at the start are ignored until released. */
-  function pollJoysticks() {
-    request('joystickButtons').then(devices => {
-      if (!button.classList.contains('capturing')) return;
-      // Keyed by the device (winmm id): two identical sticks share vendor and product (review 2026-12-13).
-      const dev = d => (d.id ?? -1) >= 0 ? 'id'+d.id : hex4(d.vendor)+':'+hex4(d.product);
-      const held = new Map((devices || []).map(d => [dev(d), d.buttons >>> 0]));
-      if (joyHeld === null) joyHeld = held;
-      else for (const d of devices || []) {
-        const id = dev(d), before = joyHeld.get(id) ?? 0, pressed = (d.buttons >>> 0) & ~before;
-        joyHeld.set(id, before & (d.buttons >>> 0));
-        if (pressed) {
-          const next = joyCode([d.vendor, d.product, 31 - Math.clz32(pressed & -pressed) + 1]);
-          const taken = info.others.find(o => HOTKEYS[o].used(profile) && sameKey(profile[o] ?? HOTKEYS[o].fallback, next));
-          if (taken) { showHotkey(f,`Joystick button ${parseJoy(next)[2]} is already the ${HOTKEYS[taken].name} key.`,'error'); prompt(0); break; }
-          const changed = !sameKey(button.value, next);
-          stop();
-          if (changed) { button.value = next; button.dispatchEvent(new Event('change',{bubbles:true})); }
-          showHotkey(f);
-          return;
-        }
-      }
-      joyTimer = setTimeout(pollJoysticks, 100);
-    }).catch(() => { if (button.classList.contains('capturing')) joyTimer = setTimeout(pollJoysticks, 1000); });
-  }
-  function onUp(e) { e.preventDefault(); e.stopPropagation(); held.delete(e.code); prompt(heldModifiers(e,held)); }
-  function onKey(e) {
-    e.preventDefault(); e.stopPropagation();
-    held.add(e.code);
-    const mods = heldModifiers(e,held), vk = e.keyCode;
-    if ([16,17,18].includes(vk)) { prompt(mods); return; }
-    // The native parsers read virtual keys 1-254 with Ctrl, Alt and Shift only: the Windows key, IME and media keys
-    // (no key code, 229 or 255) cannot be recorded.
-    const refused = e.metaKey || vk === 91 || vk === 92 ? 'The Windows key cannot be part of an in-flight key.'
-      : !vk || vk >= 255 || vk === 229 ? 'This key has no usable key code. Choose another key.' : null;
-    if (refused) { showHotkey(f,refused,'error'); prompt(0); return; }
-    if (vk === 27 && !mods) { stop(); return; }
-    let next = [vk,mods];
-    if ((vk === 8 || vk === 46) && !mods) next = [0,0];
-    const problem = keyProblem(next);
-    if (problem) { showHotkey(f,problem,'error'); prompt(0); return; }
-    // AltGr also works a key saved with Ctrl+Alt, so it cannot be recorded beside one.
-    const alike = altGrHeld(e,held) ? [next,[vk,mods | 1]] : [next];
-    for (const one of next[0] ? alike : []) {
-      const taken = info.others.find(o => HOTKEYS[o].used(profile) && (k => k && keyCode(k) === keyCode(one))(parseKey(profile[o] ?? HOTKEYS[o].fallback)));
-      if (taken) { showHotkey(f,`${keyLabel(one)} is already the ${HOTKEYS[taken].name} key.`,'error'); prompt(0); return; }
-    }
-    if (next[0] && engineReserved(next)) { showHotkey(f,`${keyLabel(next)} is reserved by Engine Optimizations.`,'error'); prompt(0); return; }
-    const current = parseKey(button.value);
-    stop();
-    // The same combination keeps the profile's own spelling (an earlier version's label stays as it is).
-    if (!current || keyCode(current) !== keyCode(next)) { button.value = next[0] ? keyCode(next) : 'Off'; button.dispatchEvent(new Event('change',{bubbles:true})); }
-    showHotkey(f);
-  }
+/** Default, beside the key: back to the key it has out of the box. */
+function wireDefaultKey(f) {
+  const info = HOTKEYS[f.path];
   $('default-'+f.path).addEventListener('click',() => {
-    if (busy || button.disabled) return;
-    const next = parseKey(info.fallback), taken = next[0] && info.others.find(o => HOTKEYS[o].used(profile) && (k => k && keyCode(k) === keyCode(next))(parseKey(profile[o] ?? HOTKEYS[o].fallback)));
-    if (taken) { showHotkey(f,`${keyLabel(next)} is already the ${HOTKEYS[taken].name} key.`,'error'); return; }
-    button.value = info.fallback; button.dispatchEvent(new Event('change',{bubbles:true})); showHotkey(f);
+    if (busy || f.input.disabled) return;
+    const taken = keyTaken(f.path, info.fallback);
+    if (taken) { showHotkey(f,takenText(keyLabel(parseKey(info.fallback)), taken),'error'); return; }
+    f.input.value = info.fallback; f.input.dispatchEvent(new Event('change',{bubbles:true})); showHotkey(f);
   });
-  button.addEventListener('click',() => {
-    if (busy || button.disabled) return;
-    if (button.classList.contains('capturing')) { stop(); return; }
-    button.classList.add('capturing'); button.setAttribute('aria-pressed','true'); prompt(0); $('default-'+f.path).hidden = true;
-    $('keynote-'+f.path).textContent = 'Esc cancels · Backspace clears'; $('keynote-'+f.path).className = 'hotkey-note';
-    held.clear(); window.addEventListener('keydown',onKey,true); window.addEventListener('keyup',onUp,true);
-    if (info.joystick) { joyHeld = null; pollJoysticks(); }
-  });
-  button.addEventListener('blur',() => { if (button.classList.contains('capturing')) stop(); });
 }
+/** Who has the key or combination, and what to do about it. */
+const takenText = (keys, by) => `${keys} is already used by the ${HOTKEYS[by].name} key. Change or remove it there first.`;
+/** The other in-flight key in use that is this key already. */
+const keyTaken = (path, value) => HOTKEYS[path].others.find(o => HOTKEYS[o].used(profile) && sameKey(profile[o] ?? HOTKEYS[o].fallback, value));
 // <uses-rules>
 /** quad: the bundled Quad Views (VrProfile.UsesBundledQuadViews); a blank layer folder is no folder. */
 /** The DLSS 5 file holds two models: version 310.9 does, 310.8 has one. A file the profile names itself has no version here. */

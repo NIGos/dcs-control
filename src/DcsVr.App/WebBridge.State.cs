@@ -80,6 +80,8 @@ internal sealed partial class WebBridge
             launchReady = applied is not null, appliedProfile = applied?.Journal.ProfileId, appliedName = applied?.Profile?.Name ?? applied?.Journal.ProfileId,
             // The applied profile.json content, so the page labels a draft "Applied" only when it matches it.
             appliedDraft = applied?.Profile is not null ? JsonData.ProfileNode(ProfileMigrations.Shown(applied)) : null, appliedDcs = applied?.Executable, appliedOptions = applied?.OptionsPath, foveaChanged = FoveaChanged(applied), updateNotInstalled = service.UpdateNotInstalled(applied, CurrentInventory with { DcsRunning = dcsNow }), dcsRunning = dcsNow, launchNotice = LaunchNoticeNow(dcsNow), dcsStuck = DcsStuckLast(dcsNow), dcsStuckIds = DcsStuckIds(DcsStuckLast(dcsNow)), vramLine = dcsNow ? null : _vramLine,
+            // The combinations of the last apply: the page tells by them what was changed since.
+            appliedCombinations = applied is null ? null : AppliedCombinations(),
             // The settings Live mode writes while DCS runs (LiveSettings): the page tags them.
             liveFields = LiveSettings.AvailableFields(applied?.Profile, applied?.Journal, CurrentInventory.DcsSettings), livePartly = LiveSettings.PartlyFields(applied?.Profile),
             savedRuntime = SavedRuntimeView(), retainedRuntime = RetainedRuntime(), sboysReady = _sboys is not null, launcherBlocked, launcherUnknown = LaunchSafety.LauncherRestartUnknown, dcsDefaultKeys, keyNames, readiness,

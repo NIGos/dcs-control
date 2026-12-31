@@ -43,7 +43,7 @@ static class Notes077Tests
             var app = App();
             var layout = File.ReadAllText(Path.Combine(workspace, "src/DcsVr.App/ui/layout.js")).Replace("\r\n", "\n");
             // The page's own rule and texts; the state as WebBridge sends it (updateNotInstalled, checked below).
-            var script = "const invalid = new Set(), canonical = x => x, samePath = (a, b) => a === b, onNow = ''; let state, profile, dcs = 'd', options = 'o';\n"
+            var script = "const invalid = new Set(), canonical = x => x, samePath = (a, b) => a === b, pendingCombinations = () => [], onNow = ''; let state, profile, dcs = 'd', options = 'o';\n"
                 + Function(app, "matchesApplied") + Function(app, "launchState")
                 + "const home = (set, extra) => { profile = set; state = {launchReady:true, appliedDraft:{a:1}, appliedDcs:'d', appliedOptions:'o', ...extra}; const mode = launchState();\n"
                 + Between(layout, "  const applied = state.updateNotInstalled", "  const applied = state.updateNotInstalled") + "\nreturn [mode, applied]; };\n"

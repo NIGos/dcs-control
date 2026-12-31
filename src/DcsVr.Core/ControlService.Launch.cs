@@ -36,11 +36,13 @@ public sealed partial class ControlService
         // A boost helper of the flight before that still waits for its DCS (or for DCS to restart itself, 30 s) stands down
         // before this DCS starts: it would otherwise take it for its own restart and boost it with the last profile.
         BoostRuntime.RequestStandDown();
+        Bindings.BindingsRuntime.RequestStandDown(); // the reader of the combinations, for the same reason
         // At normal priority even when the app is still lowered from a flight that has just ended (FlightPriority): DCS
         // would otherwise inherit below normal.
         var process = FlightPriority.App.Start(start) ?? throw new IOException("DCS could not be launched.");
         if (start.ArgumentList.Count > 0) Originals.AppendLog("DCS started with " + string.Join(' ', start.ArgumentList) + (in2D ? " (on the monitor)." : " (its Saved Games folder)."));
         boostNote = TryStartCpuBoost(process.Id, in2D);
+        TryStartBindings(process.Id);
         return process;
     }
 
@@ -53,6 +55,15 @@ public sealed partial class ControlService
     /// conflicts (originals are backed up the first time a path is written; another program's files are reported).
     /// </summary>
     public LaunchSync SyncApplied(VrProfile? draft, InventorySnapshot inventory)
+    {
+        var sync = SyncFiles(draft, inventory);
+        // The combinations go with the draft: a launch of the applied profile (the command line) keeps the applied ones.
+        if (draft is not null)
+            try { Bindings.BindingsFile.Apply(StateRoot); }
+            catch (Exception e) when (e is IOException or InvalidDataException or UnauthorizedAccessException) { Originals.AppendLog("The in-flight combinations were not applied: " + e.Message); }
+        return sync;
+    }
+    private LaunchSync SyncFiles(VrProfile? draft, InventorySnapshot inventory)
     {
         using var hashes = Hashing.Scope();
         var originals = Originals;
@@ -339,6 +350,19 @@ public sealed partial class ControlService
         }
         catch (Exception e) when (e is IOException or InvalidOperationException or InvalidDataException or UnauthorizedAccessException) { return false; }
         return true;
+    }
+
+    /// <summary>Starts the reader of the joystick and keyboard combinations when the applied profile uses one. Failure
+    /// never fails the launch; it goes to app.log.</summary>
+    private void TryStartBindings(int dcsPid)
+    {
+        try
+        {
+            if (ReadAppliedProfile() is not { } applied || Bindings.BindingsRuntime.BuildStart(StateRoot, applied.Profile, dcsPid, applied.Executable) is not { } start) return;
+            FlightPriority.App.Start(start)?.Dispose();
+            AppendAppLog("Reader of the in-flight combinations started.");
+        }
+        catch (Exception e) when (e is IOException or InvalidDataException or UnauthorizedAccessException or System.ComponentModel.Win32Exception) { AppendAppLog("Reader of the in-flight combinations not started: " + e.Message); }
     }
 
     /// <summary>Starts the CPU Boost helper as its own process (so it survives the app closing) when the applied

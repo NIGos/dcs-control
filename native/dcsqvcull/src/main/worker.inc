@@ -437,6 +437,10 @@ DWORD WINAPI WorkerThread(void*) {
   ULONGLONG lastStats = GetTickCount64();
   ULONGLONG lastCfg = lastStats;
   g_statusSink.Publish(StatusWordNow());  // hooks installed: running (PerceptionOnly: running + bit 38 only)
+  // The engine toggle pressed by a joystick combination, from the app's reader. Beside the key, never instead of it.
+  dcsvr_flight_keys::Listener engineKey;
+  if (!po) Log("flight keys: engine toggle %s", engineKey.Start(dcsvr_flight_keys::kEngine) ? "listening" : "by the keyboard only");
+  dcsvr_flight_keys::Press colorPress;
   while (!g_stop.load() && !qvexit::Exiting()) {
     Sleep(50);
     eilever::Fast(g_tscHz);  // [D3D] EmptyItemSkip: its recordings and the steps around its checks do not wait for the second
@@ -451,7 +455,9 @@ DWORD WINAPI WorkerThread(void*) {
     bool k11 = keys.f11;
     bool kT = keys.toggle;
     static bool fT = false;
-    if (kT && !fT && ToggleEngine()) {
+    const bool pressed = engineKey.Take() && g_cfg.toggleVk > 0;  // Toggle=0:0 is off for both
+    if (((kT && !fT) || pressed) && ToggleEngine()) {
+      engineKey.Switched(g_engineOff.load() ? dcsvr_flight_keys::kOff : dcsvr_flight_keys::kOn);
       if (g_engineOff.load()) {
         Chime(500, 120);
       } else {
@@ -460,6 +466,7 @@ DWORD WINAPI WorkerThread(void*) {
       }
     }
     fT = kT;
+    engineKey.Tell(g_engineOff.load() ? dcsvr_flight_keys::kOff : dcsvr_flight_keys::kOn);
     bool kC = keys.cockpit;
     static bool fC = false;
     static ULONGLONG lastC = 0;
@@ -490,15 +497,18 @@ DWORD WINAPI WorkerThread(void*) {
     {  // R42: [Color] ModeKey (default off, e.g. 120:6 = Alt+Shift+F9) cycles the colour mode: off -> Fix -> Enhanced -> off
       static bool fK = false;
       const bool kK = SavedKeyHeld(g_colorKeyVk, g_colorKeyMods);
-      if (kK && !fK) {
+      const bool handed = colorPress.Take(g_colorKeyVk > 0, dcsvr_flight_keys::kColor);
+      if ((kK && !fK) || handed) {
         const int cur = g_colorKeyMode.load() >= 0 ? g_colorKeyMode.load() : g_colorCfg.mode;
         const int next = (cur + 1) % 3;
         g_colorKeyMode = next;
         Log("hotkey: colour mode %d (%s)", next, cpass::ModeName(next));
         for (int i = 0; i <= next; ++i) Chime(next ? 900 : 400, 70);  // 1 low beep off, 2 beeps Fix, 3 Enhanced
         ColorTick();
+        colorPress.Switched(static_cast<uint32_t>(next));  // 0 off, 1 Fix, 2 Enhanced
       }
       fK = kK;
+      colorPress.Tell(static_cast<uint32_t>(g_colorKeyMode.load() >= 0 ? g_colorKeyMode.load() : g_colorCfg.mode));
     }
     if (k11 && !f11) {
       if (g_benchRunningFlag.load()) {
@@ -894,6 +904,7 @@ DWORD WINAPI WorkerThread(void*) {
           q ? double(fr) / q : 0.0, q ? double(shRend) / q : 0.0, classifyFaults);
     }
   }
+  engineKey.Stop();
   Log("payload: worker stopped");
   return 0;
 }

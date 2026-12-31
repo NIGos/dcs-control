@@ -148,7 +148,7 @@ public sealed record VrProfile
     /// Native, so Auto after the key or a live switch is the one chosen.</summary>
     [JsonIgnore] public bool CadenceConfigured => UsesAdaptiveCadence || (StartsNative && FrameGenAdaptiveCadence);
     /// <summary>The in-flight frame generation key (GitHub #68): "Off" (default), a keyboard key as the other keys, or a
-    /// joystick button (<see cref="JoystickButton"/>). OFXR cycles Native, Auto and 2× with it (DCSVR_FG_HOTKEY, read at launch).</summary>
+    /// joystick button (<see cref="JoystickButton"/>). OFXR cycles Native, Auto, 2× and 3× with it (DCSVR_FG_HOTKEY, read at launch).</summary>
     /// <remarks>Written only when set ([WrittenWhenChanged]): 0.7.6 refuses a key it does not know (review 2026-12-13).</remarks>
     [WrittenWhenChanged] public string FrameGenModeKey { get; init; } = NeuralHotkeys.FrameGenModeDefault;
     /// <summary>The frame generation key works in this flight: frame generation in the headset and a key or button bound.</summary>

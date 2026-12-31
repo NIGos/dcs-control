@@ -414,22 +414,6 @@ static class InterfaceTests
                 Require(output.Result == "[\"\",\"\",\"\",\"\",\"\"]", output.Result);
             }
         });
-        Test("A recorded key: the page takes AltGr as Alt, as every part that reads the keys does (Node)", () =>
-        {
-            // native/dcsqvcull/src/dcsvr_keys.h: AltGr is Right Alt with a Left Ctrl of Windows' own, and counts as Alt alone.
-            // What the browser says with it: Ctrl and Alt with a key that types nothing, only AltGraph with one that does.
-            (string What, string Flags, string Held, int Modifiers)[] table =
-            [
-                ("AltGr+F9", "ca", "ControlLeft AltRight", 2), ("AltGr+Shift+F9", "cas", "ControlLeft AltRight ShiftLeft", 6), ("AltGr+E", "g", "ControlLeft AltRight", 2), ("AltGr+E, held before the recording began", "g", "", 2),
-                ("Ctrl+Alt+F9", "ca", "ControlLeft AltLeft", 3), ("Ctrl+Alt+E", "g", "ControlLeft AltLeft", 3), ("Ctrl+Alt+K, the sides unknown", "ca", "", 3), ("Right Ctrl+AltGr+F9", "ca", "ControlRight ControlLeft AltRight", 3), ("Alt+AltGr+F9", "ca", "ControlLeft AltRight AltLeft", 3),
-                ("Right Alt+F9 without AltGr", "a", "AltRight", 2), ("Ctrl+Shift+F12", "cs", "ControlRight ShiftLeft", 5), ("Shift+F9", "s", "ShiftRight", 4), ("F9", "", "", 0),
-            ];
-            var calls = string.Join(",", table.Select(t => $"heldModifiers({{ctrlKey:{(t.Flags.Contains('c') ? "true" : "false")},altKey:{(t.Flags.Contains('a') ? "true" : "false")},shiftKey:{(t.Flags.Contains('s') ? "true" : "false")},getModifierState:k => k === 'AltGraph' && {(t.Flags.Contains('g') ? "true" : "false")}}},new Set('{t.Held}'.split(' ')))"));
-            if (InPageRules("let state, profile;", "[" + calls + "]") is not { } output) { Skip("node is not on PATH"); return; }
-            var got = System.Text.Json.JsonDocument.Parse(output).RootElement.EnumerateArray().Select(e => e.GetInt32()).ToArray();
-            var wrong = table.Zip(got).Where(x => x.First.Modifiers != x.Second).Select(x => $"{x.First.What}: {x.Second}, not {x.First.Modifiers}").ToArray();
-            Require(got.Length == table.Length && wrong.Length == 0, string.Join("; ", wrong));
-        });
         Test("Last flight: the focus area followed the eyes only when the log says a gaze came (Node)", () =>
         {
             // The page's own renderFlight on a flight that has nothing but the eye tracking line.

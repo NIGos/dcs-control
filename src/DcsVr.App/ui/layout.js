@@ -207,8 +207,9 @@ function ask(title, html, ok, cancel = 'Cancel') {
 /** The settings before each edit, the last one last. Dragging a slider is one edit. */
 let undoSteps = [], shownProfile = null;
 function rememberEdit() {
-  const now = {profile:clone(profile), dcs, options}, before = shownProfile; shownProfile = now; if (!before) return;
+  const now = {profile:clone(profile), dcs, options, combinations:clone(combinations)}, before = shownProfile; shownProfile = now; if (!before) return;
   const props = changedProps(before.profile, now.profile); if (before.dcs !== dcs) props.push('dcs'); if (before.options !== options) props.push('options');
+  changedCombinations(before.combinations, now.combinations).forEach(p => { if (!props.includes(p)) props.push(p); });
   if (!props.length) return;
   const last = undoSteps.at(-1), key = props.join();
   if (last && last.key === key && Date.now() - last.at < 1500) { last.at = Date.now(); return; }
@@ -216,11 +217,12 @@ function rememberEdit() {
 }
 /** Settings that came from elsewhere (a preset, a file, a launch): earlier edits belong to what was there before. */
 function forgetEdits() {
-  const now = {profile:clone(profile), dcs, options};
+  const now = {profile:clone(profile), dcs, options, combinations:clone(combinations)};
   if (shownProfile && (changedProps(shownProfile.profile, now.profile).length || shownProfile.dcs !== dcs || shownProfile.options !== options)) undoSteps = [];
   shownProfile = now;
 }
 function takeSettings(next, note, undo = null) {
+  if (next.combinations && next.profile) setCombinations(next.combinations);
   profile = clone(next.profile ?? next); if ('dcs' in next && next.profile) { dcs = next.dcs; options = next.options; }
   invalid.clear(); rememberProvider(profile); fields.forEach(f => { if (f.path === 'dcs') setFieldValue(f, dcs); else if (f.path === 'options') setFieldValue(f, options); });
   showProfile(); change(); boostChanged(); if (note) say(note, undo);
@@ -233,9 +235,9 @@ function undoLast() {
 const listNames = props => [...new Set(props.map(p => describeProp(p)?.name).filter(Boolean))].join(', ');
 /** Puts single settings back to what they are in `base`. */
 function putBack(props, base) {
-  if (busy || !base) return; const before = {profile:clone(profile), dcs, options}, next = clone(profile);
+  if (busy || !base) return; const before = {profile:clone(profile), dcs, options, combinations:clone(combinations)}, next = clone(profile);
   props.forEach(p => { if (p === 'dcs' || p === 'options') return; if (base[p] === undefined) delete next[p]; else next[p] = clone(base[p]); });
-  takeSettings(next, `${listNames(props)} put back.`, () => { undoSteps.pop(); shownProfile = null; takeSettings(before); });
+  takeSettings({profile:next, dcs, options, combinations:appliedCombinations(props)}, `${listNames(props)} put back.`, () => { undoSteps.pop(); shownProfile = null; takeSettings(before); });
 }
 /** The properties that together say which headset: one line, and put back together. */
 const ROUTE_PROPS = ['desktop','runtime','questPro','steamVrHeadset','picoConnect','metaLink'];
@@ -254,8 +256,22 @@ function describeProp(prop) {
 function changesBetween(a, b) {
   if (!a || !b) return []; const out = new Map();
   for (const prop of changedProps(a, b)) { const d = describeProp(prop); if (d && !out.has(d.key)) out.set(d.key, {...d, from:d.text(a), to:d.text(b)}); }
+  return inPageOrder([...out.values()]);
+}
+function inPageOrder(list) {
   const order = Object.keys(UI.groups);
-  return [...out.values()].sort((x, y) => order.indexOf(x.group) - order.indexOf(y.group) || (UI.groupOf[x.path]?.order ?? 0) - (UI.groupOf[y.path]?.order ?? 0));
+  return list.sort((x, y) => order.indexOf(x.group) - order.indexOf(y.group) || (UI.groupOf[x.path]?.order ?? 0) - (UI.groupOf[y.path]?.order ?? 0));
+}
+/** What the draft changes of `base`, with the combinations: they are no part of a profile, and always wait for the next launch. */
+function changesSince(base) {
+  const list = changesBetween(base, profile), waiting = pendingCombinations();
+  for (const c of list) if (c.props[0] in BRIDGE_KEYS) c.from = appliedKeyText(base, c.props[0]);
+  for (const p of waiting) {
+    const there = list.find(c => c.props[0] === p); if (there) { there.combination = true; continue; }
+    const from = appliedKeyText(base, p), d = describeProp(p), to = d.text(profile);
+    list.push({...d, from, to:to === from ? 'Other sounds' : to, combination:true});
+  }
+  return inPageOrder(list);
 }
 const placeName = group => group ? (UI.groups[group].name) : '';
 
@@ -266,14 +282,14 @@ const launchBase = () => (state?.dcsRunning && flightLog?.open ? flightLog.takeo
  *  (liveWaits), what was edited since by its tag. */
 function waitingChanges() {
   const start = state?.appliedDraft; if (!start || !profile) return [];
-  if (!state.dcsRunning) return changesBetween(start, profile);
-  const live = liveSet(), held = changesBetween(start, profile).filter(c => c.props.some(p => liveWaits.has(p)));
+  if (!state.dcsRunning) return changesSince(start);
+  const live = liveSet(), held = changesSince(start).filter(c => c.combination || c.props.some(p => liveWaits.has(p)));
   return [...held, ...changesBetween(liveBase || start, profile).filter(c => !held.some(h => h.key === c.key) && !(liveMode() && c.props.every(p => live.has(p))))];
 }
 function renderChanges() {
   if (!profile || !state) return;
   const waiting = waitingChanges(), flying = Boolean(state.dcsRunning), base = launchBase();
-  const total = flying && base ? changesBetween(base, profile).length : waiting.length;
+  const total = flying && base ? changesSince(base).length : waiting.length;
   $('changedCount').textContent = total ? total+' changed' : ''; $('changedCount').hidden = !total;
   const live = total - waiting.length, tray = $('tray');
   tray.hidden = !total || page === 'live'; tray.classList.toggle('lv', flying && !waiting.length);
@@ -282,17 +298,19 @@ function renderChanges() {
     : (flying && live ? `${live} live in DCS. ` : '')+`${waiting.length} ${waiting.length === 1 ? 'change' : 'changes'} for the next launch: ${names(waiting)}`;
   $('trayText').title = $('trayText').textContent; $('trayUndo').disabled = busy || !undoSteps.length;
   // Under each setting: what it was at the last launch.
+  const waitingCombinations = pendingCombinations();
   fields.forEach(f => {
     const line = $('was-'+f.path); if (!line) return; const isPath = f.path === 'dcs' || f.path === 'options';
-    const changed = base && !isPath && !invalid.has(f.path) && changedProps(base, profile).includes(f.prop) || base && f.path === 'flightDisplayMode' && displayModeKey(base) !== displayModeKey(profile);
-    const text = changed ? `${flying ? 'At launch' : 'Last launch'}: ${valueText(f, base)}` : '', key = text; line.hidden = !changed;
+    const combination = f.path in BRIDGE_KEYS && base && waitingCombinations.includes(f.path);
+    const changed = combination || base && !isPath && !invalid.has(f.path) && changedProps(base, profile).includes(f.prop) || base && f.path === 'flightDisplayMode' && displayModeKey(base) !== displayModeKey(profile);
+    const text = changed ? `${flying ? 'At launch' : 'Last launch'}: ${f.path in BRIDGE_KEYS ? appliedKeyText(base, f.path) : valueText(f, base)}` : '', key = text; line.hidden = !changed;
     if (line.dataset.key !== key) { line.dataset.key = key; line.innerHTML = changed ? `${escape(text)} · <button type="button" class="link-button" data-putback="${f.path}" aria-label="Put back ${escape(f.title)}">Put back</button>` : ''; }
   });
   if ($('changesDialog').open) renderChangesDialog();
 }
 const changeRow = (c, act) => `<li><span class="cn"><b>${escape(c.name)}</b>${c.group ? `<small>${escape(placeName(c.group))}</small>` : ''}</span><span class="ft"><s>${escape(c.from)}</s> <i aria-hidden="true">→</i><span class="sr"> to </span> <b>${escape(c.to)}</b></span>${act ? `<button type="button" class="link-button" data-${act}="${escape(c.props.join())}" aria-label="Put back ${escape(c.name)}">Put back</button>` : ''}</li>`;
 function renderChangesDialog() {
-  const base = launchBase(), list = changesBetween(base, profile), waiting = new Set(waitingChanges().map(c => c.key)), flying = state?.dcsRunning;
+  const base = launchBase(), list = changesSince(base), waiting = new Set(waitingChanges().map(c => c.key)), flying = state?.dcsRunning;
   const live = list.filter(c => !waiting.has(c.key)), next = list.filter(c => waiting.has(c.key));
   $('changesList').innerHTML = !list.length ? '<p class="fine">No changes since the last launch.</p>'
     : (flying && live.length ? `<h3>Live in DCS</h3><ul class="chg">${live.map(c => changeRow(c,'back')).join('')}</ul>` : '')
@@ -332,9 +350,9 @@ function undoLive(id) {
   putBack(Object.keys(entry.from), {...profile, ...entry.from}); renderLivePage(); renderFlightChanges();
 }
 function backToTakeoff() {
-  if (!flightLog?.takeoff || busy) return; const before = {profile:clone(profile), dcs, options}, entries = flightLog.entries;
+  if (!flightLog?.takeoff || busy) return; const before = {profile:clone(profile), dcs, options, combinations:clone(combinations)}, entries = flightLog.entries;
   changedProps(flightLog.takeoff, profile).forEach(p => logSkip.add(p)); flightLog.entries = []; saveFlightLog();
-  takeSettings(flightLog.takeoff, 'Back to the take-off settings.', () => { logSkip = new Set(changedProps(flightLog.takeoff, before.profile)); flightLog.entries = entries; saveFlightLog(); takeSettings(before); });
+  takeSettings({profile:flightLog.takeoff, dcs, options, combinations:appliedCombinations()}, 'Back to the take-off settings.', () => { logSkip = new Set(changedProps(flightLog.takeoff, before.profile)); flightLog.entries = entries; saveFlightLog(); takeSettings(before); });
   renderLivePage(); renderFlightChanges();
 }
 const LIVE_TABS = {
@@ -369,7 +387,7 @@ function renderLivePage() {
   $('livePageToggle').checked = liveOn;
   const time = at => new Date(at).toLocaleTimeString('en-GB',{hour:'2-digit',minute:'2-digit'}), log = [...(flightLog?.entries ?? [])].reverse();
   $('liveLog').innerHTML = log.map(e => liveEntry(e, time(e.at))).join('') + `<li class="st0"><small>Take-off</small>${escape(state.presets?.active ? 'Preset '+state.presets.active : 'Settings at launch')}</li>`;
-  $('takeoffBack').disabled = busy || !flightLog?.takeoff || !changedProps(flightLog.takeoff, profile).length;
+  $('takeoffBack').disabled = busy || !flightLog?.takeoff || !changedProps(flightLog.takeoff, profile).length && !pendingCombinations().length;
   const waiting = waitingChanges(); $('liveWaiting').hidden = !waiting.length; $('liveWaitingList').innerHTML = waiting.map(c => changeRow(c,'back')).join('');
   $('liveKeysTitle').textContent = profile.desktop ? 'Keys in DCS' : 'Keys in the headset';
   $('liveKeys').innerHTML = LIVE_KEYS.filter(k => HOTKEYS[k].used(profile)).map(k => `<li><span>${escape(HOTKEYS[k].name[0].toUpperCase()+HOTKEYS[k].name.slice(1))}</span><b>${escape(hotkeyText(profile[k], HOTKEYS[k].fallback))}</b></li>`).join('');

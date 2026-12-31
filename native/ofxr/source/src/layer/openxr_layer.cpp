@@ -8511,12 +8511,12 @@ XrResult layer_destroy_instance_impl(XrInstance instance) {
 // pressed with the game in front. The overlay calls it on the application's
 // xrEndFrame thread, under its own lock (nothing here takes it): the next mode
 // (xrfg::next_fg_mode) goes to the control, which pauses or resumes generation
-// on the next xrEndFrame (apply_embedded_control) and hands Auto or 2x to the
+// on the next xrEndFrame (apply_embedded_control) and hands Auto, 2x or 3x to the
 // multiplier poll (apply_live_frame_multiplier). adaptive_switch result=228:
 // a= the new mode, b= the one before (xrfg::FgMode: 1 Native, 2 Auto, 3 2x,
-// 4 3x), c= 1 when the session can change its multiplier. Returns the line the
-// panel shows for a moment.
-std::string fg_mode_key_pressed(SessionState& state) {
+// 4 3x), c= 1 when the session can change its multiplier. Returns the new
+// mode: the panel shows its line for a moment.
+xrfg::FgMode fg_mode_key_pressed(SessionState& state) {
     const bool native = xrfg::embedded::native_requested();
     const bool adaptive = state.adaptive_active.load();
     const std::uint32_t multiplier = state.frames_per_application_frame.load();
@@ -8528,7 +8528,7 @@ std::string fg_mode_key_pressed(SessionState& state) {
     xrfg::bridge_flight_logger().event(
         xrfg::BridgeFlightOperation::adaptive_switch, 228,
         static_cast<std::uint64_t>(next), static_cast<std::uint64_t>(current), switchable ? 1U : 0U);
-    return xrfg::fg_mode_label(next);
+    return next;
 }
 
 XrResult layer_create_session_impl(
@@ -23133,7 +23133,7 @@ void apply_scene_change(const std::shared_ptr<SessionState>& state) noexcept {
     if (file_read != nullptr) {
         *file_read = !from_watcher;
     }
-    // DCS Control (0228): the frame generation key's Auto or 2x, until the
+    // DCS Control (0228): the frame generation key's Auto, 2x or 3x, until the
     // app writes the mode keys again (the watcher then drops it).
     const xrfg::FgMode key = xrfg::embedded::key_multiplier_override();
     if (key != xrfg::FgMode::none) {

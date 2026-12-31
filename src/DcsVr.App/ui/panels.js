@@ -118,7 +118,7 @@ function renderPerceptionNotes() {
   ipd.hidden = !shifted || (!mm && (!p.eyeDistance || p.eyeDistance === 'DcsCustom'));
   ipd.textContent = mm ? `DCS renders with ${mm} mm${boosted ? `, the world outside with up to ${(mm * depthMaxAt(p, mm)).toFixed(1)} mm` : ''}. DCS's own custom IPD is off while these settings are applied.`
     : `DCS renders with the headset's own eye distance${boosted ? '; Depth boost raises it while you look far' : ''}.${state?.dcsCustomIpd ? ` DCS's custom IPD (${state.dcsCustomIpd} mm) is off while these settings are applied.` : ''}`;
-  const key = path => { const k = parseKey(p[path] ?? HOTKEYS[path].fallback); return k && k[0] ? keyLabel(k) : 'no key set'; };
+  const key = path => { const k = parseKey(p[path] ?? HOTKEYS[path].fallback); return k && k[0] ? hotkeyText(p[path], HOTKEYS[path].fallback) : 'no key set'; };
   const lines = [['Pupil shift','pupilShiftToggleKey','look at a switch and move only your eyes. The cockpit stays still. It does not fix lens blur or edge distortion.'],
     ['Depth boost','depthBoostToggleKey','look at a distant aircraft. The world gains depth, the cockpit does not.'],
     ['Far depth','farDepthToggleKey','look at distant terrain or ships. They gain depth, the cockpit does not.']];
@@ -269,7 +269,7 @@ function renderAudio() {
   const pendingText = profile && Boolean(profile.binauralAudio) !== Boolean(r.applied) ? (profile.binauralAudio ? 'Launch DCS turns it on with this profile.' : 'Launch DCS turns it off with this profile.') : '';
   const asSummary = pendingText && (!s || ['not-installed','disabled','waiting'].includes(s.state));
   const pending = pendingText && !asSummary ? `<p class="fine">${pendingText}</p>` : '';
-  const key = parseKey(profile?.audioToggleKey ?? HOTKEYS.audioToggleKey.fallback), keyText = key && key[0] ? keyLabel(key) : null;
+  const key = parseKey(profile?.audioToggleKey ?? HOTKEYS.audioToggleKey.fallback), keyText = key && key[0] ? hotkeyText(profile?.audioToggleKey, HOTKEYS.audioToggleKey.fallback) : null;
   const layout = state?.inventory?.dcsSettings?.['sound.main_layout'], layoutValue = String(layout ?? '').replace(/"/g,'').trim().toLowerCase();
   const rows = s && ['running','switched-off'].includes(s.state) ? [
     ['Sounds in 3D', s.sounds != null ? String(s.sounds) : '—'], ['CPU per sound update, slowest 1%', s.costMs != null ? s.costMs.toFixed(2)+' ms' : '—'],

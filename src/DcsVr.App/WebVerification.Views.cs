@@ -72,8 +72,8 @@ internal static partial class WebVerification
         await Step("(()=>{" + EditField + "edit('binauralAudio',false);})()");
         await Step("window.dcsUi.run('checkReadiness')");
         await Shot("checks", "checks");
-        await Shot("framegen-hotkey-capture", "keys", "(()=>{const key=document.getElementById('input-diagnosticOverlayKey');key.click();window.dispatchEvent(new KeyboardEvent('keydown',{keyCode:17,ctrlKey:true,shiftKey:true,bubbles:true,cancelable:true}));document.getElementById('setting-diagnosticOverlayKey').scrollIntoView({block:'center'});})()");
-        await core.ExecuteScriptAsync("window.dispatchEvent(new KeyboardEvent('keydown',{keyCode:27,bubbles:true,cancelable:true}));");
+        await Shot("framegen-bind-and-sound", "keys", "window.comboEditor.open(window.dcsUi.fields.find(f=>f.path==='diagnosticOverlayKey'))");
+        await core.ExecuteScriptAsync("document.getElementById('comboCancel').click();");
         await core.ExecuteScriptAsync("window.dcsUi.navigate('home');window.setupWizard.open(); window.setupWizard.choose({route:'Pimax',features:{quad:true,dlss:true,framegen:true,boost:true}});");
         await Shot("guided-setup-choose", null);
         await Step("window.setupWizard.next()");

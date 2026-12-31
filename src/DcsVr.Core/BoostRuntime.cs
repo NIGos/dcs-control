@@ -733,7 +733,7 @@ public sealed class BoostRuntime
         return null;
     }
 
-    private static IReadOnlyList<DcsCandidate> DcsCandidates()
+    internal static IReadOnlyList<DcsCandidate> DcsCandidates()
     {
         var result = new List<DcsCandidate>();
         foreach (var process in ProcessList.ByName(BoostPlanner.DcsProcessName))

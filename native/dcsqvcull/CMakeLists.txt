@@ -261,6 +261,14 @@ target_compile_options(DcsQvKeysTests PRIVATE /W4 /WX /O2 /EHsc)
 add_test(NAME DcsQvKeysTests COMMAND DcsQvKeysTests WORKING_DIRECTORY ${DCSQV_TEST_DIR})
 set_tests_properties(DcsQvKeysTests PROPERTIES PASS_REGULAR_EXPRESSION "\n0 failure\\(s\\)" TIMEOUT 60)
 
+# The in-flight keys the app presses without the keyboard (src/dcsvr_flight_keys.h): one press is taken once, by the DCS it
+# is for, and a stale one never.
+add_executable(DcsQvFlightKeysTests test/flight_keys_test.cpp)
+target_compile_options(DcsQvFlightKeysTests PRIVATE /W4 /WX /O2 /EHsc)
+target_compile_definitions(DcsQvFlightKeysTests PRIVATE NOMINMAX)
+add_test(NAME DcsQvFlightKeysTests COMMAND DcsQvFlightKeysTests WORKING_DIRECTORY ${DCSQV_TEST_DIR})
+set_tests_properties(DcsQvFlightKeysTests PROPERTIES PASS_REGULAR_EXPRESSION "\n0 failure\\(s\\)" TIMEOUT 60)
+
 # The detour stub's code and pointer pages: a hot reload must never leave the stub without execute rights (the shipped
 # page builder, src/detour_page.h, rewritten by the loader's own WriteSlot while six threads run through it).
 add_executable(DcsQvCullDetourTests test/detour_test.cpp)

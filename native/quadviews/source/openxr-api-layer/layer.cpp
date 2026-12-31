@@ -47,6 +47,7 @@
 #include "dcsvr_framegen.h"
 #include "dcsvr_bandmatch.h"
 #include "dcsvr_paths.h"
+#include "dcsvr_flight_press.h"
 
 #include <ProjectionVS.h>
 #include <ProjectionPS.h>
@@ -2990,6 +2991,8 @@ namespace openxr_api_layer {
         // DCSVR Far depth: the in-flight switch, polled once per frame while Far depth is enabled: one low beep off, two
         // high on (Beep blocks: on its own thread, as the pupil shift layer does).
         void dcsvrFarDepthKey() {
+            // Or pressed by the app's reader of the joystick combinations, without the keyboard: beside the key.
+            const bool handed = m_dcsvrFarPress.Take(m_dcsvrFarKeyVk != 0, dcsvr_flight_keys::kFarDepth);
             if (!m_dcsvrFarKeyVk) {
                 m_dcsvrFarKeyDown = false;
                 return;
@@ -3000,8 +3003,9 @@ namespace openxr_api_layer {
             // state, which used to read as a second press and switched straight back.
             const bool down = dcsvr_keys::KeyDown(m_dcsvrFarKeyVk);
             const auto now = std::chrono::steady_clock::now();
-            if (down && !m_dcsvrFarKeyDown && dcsvr_keys::Match(mods, m_dcsvrFarKeyMods) && now - m_dcsvrFarKeyAt >= std::chrono::milliseconds(300) &&
-                dcsvr_keys::ForDcs(m_dcsvrFarKeyMods, dcsvr_keys::DcsInFront)) {
+            const bool pressed = down && !m_dcsvrFarKeyDown && dcsvr_keys::Match(mods, m_dcsvrFarKeyMods) &&
+                                 dcsvr_keys::ForDcs(m_dcsvrFarKeyMods, dcsvr_keys::DcsInFront);
+            if ((pressed || handed) && now - m_dcsvrFarKeyAt >= std::chrono::milliseconds(300)) {
                 m_dcsvrFarKeyAt = now;
                 m_dcsvrFarKeyOff = !m_dcsvrFarKeyOff;
                 if (!m_dcsvrFarKeyOff) {
@@ -3014,6 +3018,7 @@ namespace openxr_api_layer {
                     }
                 }
                 Log(fmt::format("DCSVR Far depth: switched {} by the key\n", m_dcsvrFarKeyOff ? "off" : "on"));
+                m_dcsvrFarPress.Switched(m_dcsvrFarKeyOff ? dcsvr_flight_keys::kOff : dcsvr_flight_keys::kOn);
                 const uintptr_t tone = m_dcsvrFarKeyOff ? (500u | (1u << 16)) : (1100u | (2u << 16));
                 // The thread holds a reference to this DLL (taken here, dropped as it ends): the loader unloading the
                 // layer while it beeps can't remove its code first.
@@ -3027,6 +3032,7 @@ namespace openxr_api_layer {
                 }
             }
             m_dcsvrFarKeyDown = down;
+            m_dcsvrFarPress.Tell(m_dcsvrFarKeyOff ? dcsvr_flight_keys::kOff : dcsvr_flight_keys::kOn);
         }
 
         // DCSVR Far depth: the key's beeps, frequency in the low 16 bits, the count above. Ends by dropping the DLL
@@ -6340,6 +6346,7 @@ namespace openxr_api_layer {
         // full effect back at once (counted as a scene cut). The engine keeps exporting either way.
         int m_dcsvrFarKeyVk{0};
         int m_dcsvrFarKeyMods{0};
+        dcsvr_flight_keys::Press m_dcsvrFarPress;
         bool m_dcsvrFarKeyOff{false};
         bool m_dcsvrFarKeyDown{false};
 

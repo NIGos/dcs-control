@@ -58,6 +58,7 @@ namespace {
 #endif
 #include "cost_timing.h"  // [Log] CostTiming: the render thread's measure-only cost timers and counters (default off)
 #include "loader_api.h"
+#include "dcsvr_flight_press.h"  // in-flight keys the app presses without the keyboard
 #include "log_utf8.h"
 #include "dev_path.h"  // R62: [Dev] IniPath read whole, an unusable one logged
 #include "shader_cache_dir.h"  // [Model] ShaderCacheDir / ShaderCompileWorkers / ShaderCachePrewarm (pure)

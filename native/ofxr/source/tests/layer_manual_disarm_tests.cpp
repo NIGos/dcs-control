@@ -457,6 +457,7 @@ int main(int argc, char** argv) {
                     replace(with_free("native_frame_gen=1\n"));
                     require(fg_reads(1), "live ini: native_frame_gen=1 pauses generation (0228)");
                     require(fg_key(2) == 1 && fg_mode() == (2 << 8), "live ini: the key's Auto resumes, overriding the multiplier keys (0228)");
+                    require(fg_key(4) == 1 && fg_mode() == (4 << 8), "live ini: the key's 3x");
                     require(fg_key(3) == 1 && fg_mode() == (3 << 8), "live ini: the key's 2x (0228)");
                     require(fg_key(1) == 1 && fg_mode() == (1 | (3 << 8)), "live ini: the key's Native keeps the 2x for its resume (0228)");
                     require(fg_key(0) == 0 && fg_key(5) == 0, "live ini: no mode outside 1-4 (0228)");

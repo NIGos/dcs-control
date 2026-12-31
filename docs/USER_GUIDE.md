@@ -603,7 +603,7 @@ Launch DCS sets DCS's **Speaker layout** to **Stereo** while it is on. Don't use
 | Key (default) | What it does |
 | --- | --- |
 | **Alt+Shift+F12** | Headset panel on or off |
-| *(none)* | Frame generation: Native, Auto, 2× in turn |
+| *(none)* | Frame generation: Native, Auto, 2×, 3× in turn |
 | **Alt+Shift+F11** | Engine Optimizations: one beep for off, two for on |
 | **Ctrl+Shift+F12** | DLSS 5 |
 | **Ctrl+Shift+F10** | Pupil shift: a low beep for off, a high one for on |
@@ -613,9 +613,22 @@ Launch DCS sets DCS's **Speaker layout** to **Stereo** while it is on. Don't use
 | **Alt+Shift+F6** | 3D headphone audio |
 | **Ctrl+Alt+F11** | Starts or stops the test suite (fixed) |
 
-Click a key, then press the new one. Esc cancels, Backspace clears. Keys need Ctrl, Alt or Shift, except F-keys, Pause, Scroll Lock, Insert, Home, End, Page Up and Page Down. A combination DCS uses by default is accepted with a note. Ctrl+Alt with F8 to F12, Page Up or Page Down is reserved.
+**Bind & Sound** beside a key assigns it. While this page is open, a key or combination lights up when you hold it, so you can check it without DCS. This shows that DCS Control reads it, not that DCS answered. A key alone needs Ctrl, Alt or Shift, except F-keys, Pause, Scroll Lock, Insert, Home, End, Page Up and Page Down. A combination DCS uses by default is accepted with a note. Ctrl+Alt with F8 to F12, Page Up or Page Down is reserved.
 
-The **headset panel key** and the **frame generation key** can be a joystick or HOTAS button. Of two identical sticks, the first one works.
+**Bind & Sound** takes one key or button, or up to four joystick buttons, hat directions and keys held together, from one device or several. It works when the last one goes down, in any order, but not while another of Ctrl, Alt and Shift is held.
+
+- **Record all together**: hold everything, then let go.
+- **Record last only**: the same, but only what you pressed last is kept. For a controller whose own modifier already changes the button.
+- **Or build it one by one**: choose the device and its button, or the keyboard and its key, and press **Add**. **Show what I press** names the button, hat direction or key you press and picks it in the lists; nothing is added until you press **Add**.
+- **On / Off**, beside the title: Off leaves the function without a key, and the page says **Not assigned**. What you had is kept for when you turn it on again.
+
+**Sound** gives the combination a sound, none by default. Choose one from the list, or **Browse** for a WAV file of your own: DCS Control keeps a copy. **Test** plays it.
+
+- Each key has one for **On** and one for **Off**; Color mode has one for Off, Fix and Enhanced, and Frame generation one for Native, Auto, 2× and 3×. It plays only when that part confirms the change inside DCS, so it always tells the real state.
+
+Sounds play on Windows' default sound device and belong to this PC, as the combinations do. The beeps the features have of their own stay: **Key beeps** turns off those of Engine Optimizations and Color mode.
+
+× takes one out, and **Remove combination** brings back the default key. The sounds belong to the key, not to its buttons: they stay when you change the combination, and come back with the next one after you remove it. If another in-flight key already has what you press, the window says which one. When one combination is part of a longer one, the longer one wins. A combination belongs to this PC, not to the preset: on another PC the preset shows the key alone (F16 to F24), which works there too. What you change here waits for **Launch DCS** or **Apply only**, as every setting does, also while DCS runs. A combination works in a DCS launched from DCS Control or its command line. While DCS runs a small program reads the devices and presses that key; it ends with DCS. Its log is `%LOCALAPPDATA%\DcsControl\bindings\reader.log`; it names the combinations used, never what is typed.
 
 **AltGr** counts as Alt. A key with Shift and Ctrl or Alt also works while another window, such as a kneeboard, is in front of DCS. Any other key you choose, and a joystick button, work only with DCS in front.
 

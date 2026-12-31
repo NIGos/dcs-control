@@ -41,6 +41,10 @@ internal sealed partial class WebBridge(ControlService service, Window? owner = 
     /// <summary>Keeps the running programs and video memory read before DCS started: while DCS runs they are not read again.</summary>
     private readonly BoostPlanReader _boostReader = new();
     private readonly IHrtfConverter _hrtfConverter = hrtfConverter ?? new CliHrtfConverter();
+    /// <summary>The offline verification shows these devices, never the build machine's, and presses their buttons itself.</summary>
+    private static readonly DcsVr.Core.Bindings.InputDevice[] OfflineDevices =
+        [new("{0A0A0A0A-0000-0000-0000-000000000001}", "Demo Stick", 40, 1), new("{0A0A0A0A-0000-0000-0000-000000000002}", "Demo Throttle", 64, 0)];
+    private readonly DcsVr.Core.Bindings.BindingRecorder _recorder = new(offline ? OfflineDevices : null);
     private string _status = "Ready. Launch DCS applies these settings, then starts DCS.";
     private string _report = "Files Launch DCS writes lists what Launch DCS will write.";
     /// <summary>Folders whose permission change was declined or did not help in this session: not asked again.</summary>
@@ -86,6 +90,7 @@ internal sealed partial class WebBridge(ControlService service, Window? owner = 
             if (UpdateRequest(json) is { } update) return await update;
             if (NoticesRequest(json) is { } noticesReply) return await noticesReply;
             if (JoystickRequest(json) is { } joystick) return joystick;
+            if (BindingsRequest(json) is { } bindings) return await bindings;
             if (StatusRequest(json) is { } status) return await status;
             if (LiveApplyRequest(json) is { } live) return await live;
             if (await DcsStatusRequest(json) is { } dcsStatus) return dcsStatus;

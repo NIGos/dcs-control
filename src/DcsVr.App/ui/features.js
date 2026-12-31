@@ -337,6 +337,7 @@ function renderFeatures() { if (!profile) return; renderHomeRows(); renderPreset
 /** Back to the applied profile's settings, exactly as Launch DCS would use them. */
 function resetToApplied() {
   if (busy || !state?.appliedDraft) return;
+  setCombinations(appliedCombinations());
   profile = clone(state.appliedDraft); invalid.clear(); rememberProvider(profile);
   // The DCS install and options.lua the applied profile was written to.
   if (state.appliedDcs) dcs = state.appliedDcs; if (state.appliedOptions) options = state.appliedOptions;

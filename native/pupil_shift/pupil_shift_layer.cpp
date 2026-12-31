@@ -46,6 +46,7 @@
 #include "dcsvr_keys.h"
 #include "dcsvr_pupil_fov.h"
 #include "dcsvr_edge_lead.h"
+#include "dcsvr_flight_press.h"  // in-flight keys the app presses without the keyboard
 #include "gaze_ring.hpp"
 #include "head_pose_publisher.hpp"
 #include "pupil_follow.hpp"
@@ -108,9 +109,10 @@ struct Hotkey {
 // A switch is the key's own press with its modifiers held at that moment (dcsvr_keys.h), at most once per 300 ms. Modifier
 // changes while the key is held never count: Windows' Alt+Shift (input language) flickers the modifier state, which
 // read as a second press and switched straight back.
-bool hotkey_pressed(Hotkey& key, bool held, const dcsvr_keys::Modifiers& mods) {
-    const bool pressed = held && !key.down && dcsvr_keys::Match(mods, key.mods) && GetTickCount64() - key.at >= 300 &&
-        dcsvr_keys::ForDcs(key.mods, dcsvr_keys::DcsInFront);
+// handed: a press from the app's reader of the joystick combinations, without the keyboard, under the same 300 ms.
+bool hotkey_pressed(Hotkey& key, bool held, const dcsvr_keys::Modifiers& mods, bool handed = false) {
+    const bool pressed = ((held && !key.down && dcsvr_keys::Match(mods, key.mods) &&
+        dcsvr_keys::ForDcs(key.mods, dcsvr_keys::DcsInFront)) || handed) && GetTickCount64() - key.at >= 300;
     if (pressed) key.at = GetTickCount64();
     key.down = held;
     return pressed;
@@ -459,21 +461,27 @@ void beep(unsigned frequency, unsigned count = 1) {
         FreeLibrary(self);
 }
 
-void poll_hotkey_locked(Hotkey& key, const dcsvr_keys::Modifiers& mods) {
+dcsvr_flight_keys::Press pupil_press, depth_press;
+
+void poll_hotkey_locked(Hotkey& key, const dcsvr_keys::Modifiers& mods, dcsvr_flight_keys::Press& press, bool handed) {
     if (key.vk == 0) { key.down = false; return; }
-    if (hotkey_pressed(key, dcsvr_keys::KeyDown(key.vk), mods)) {
+    if (hotkey_pressed(key, dcsvr_keys::KeyDown(key.vk), mods, handed)) {
         key.off = !key.off;
         log("hotkey: %s %s\n", key.name, key.off ? "OFF" : "ON");
         beep(key.off ? key.off_tone : key.on_tone);
+        press.Switched(key.off ? dcsvr_flight_keys::kOff : dcsvr_flight_keys::kOn);
     }
+    press.Tell(key.off ? dcsvr_flight_keys::kOff : dcsvr_flight_keys::kOn);
 }
 
 void poll_hotkeys_locked() {
     const auto mods = dcsvr_keys::ReadModifiers(dcsvr_keys::KeyDown);
     // A feature's keys only while it is on: a profile without it neither switches nor beeps on them (its keys are not
     // checked against DCS's bindings then).
-    if (settings.enabled) poll_hotkey_locked(pupil_key, mods); else pupil_key.down = false;
-    if (depth_settings.enabled) poll_hotkey_locked(depth_key, mods); else depth_key.down = false;
+    const bool pupil_handed = pupil_press.Take(settings.enabled && pupil_key.vk != 0, dcsvr_flight_keys::kPupilShift);
+    const bool depth_handed = depth_press.Take(depth_settings.enabled && depth_key.vk != 0, dcsvr_flight_keys::kDepthBoost);
+    if (settings.enabled) poll_hotkey_locked(pupil_key, mods, pupil_press, pupil_handed); else pupil_key.down = false;
+    if (depth_settings.enabled) poll_hotkey_locked(depth_key, mods, depth_press, depth_handed); else depth_key.down = false;
     // The transition key: gradual <-> predictive, one beep gradual, two beeps predictive.
     if (transition_key.vk == 0 || !depth_settings.enabled) { transition_key.down = false; update_predict_wanted_locked(); return; }
     if (hotkey_pressed(transition_key, dcsvr_keys::KeyDown(transition_key.vk), mods)) {

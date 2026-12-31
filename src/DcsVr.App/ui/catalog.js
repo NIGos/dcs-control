@@ -93,7 +93,7 @@ window.UI = (() => {
     audio: {name:'3D headphone audio', line:'Sounds come from their direction, in VR and on a monitor.', get:'You hear where aircraft, engines and cockpit sounds are.', cost:'A little processor time.', picture:'Same', needs:'Headphones.', key:'audioToggleKey', feature:'binauralAudio',
       main:['binauralAudio','headCircumferenceCm','binauralHrtf','binauralLateHeadTracking','cockpitSpace'], adv:['binauralNearField','cockpitSpaceFamily','cockpitSpaceCanopy','binauralMaxObjects','binauralLevelTrimDb','binauralCpuBudgetPercent','binauralLogVoices'], dev:[]},
 
-    keys: {name:'In-flight keys', line:'Click a key, then press the new one. Esc cancels, Backspace clears.',
+    keys: {name:'In-flight keys', line:'Bind & Sound assigns a key. A key you hold lights up here.',
       main:['diagnosticOverlayKey','frameGenModeKey','engineToggleKey','colorModeKey','neuralToggleKey','farDepthToggleKey','depthBoostToggleKey','pupilShiftToggleKey','audioToggleKey'], adv:[], dev:[]},
     panel: {name:'Headset panel', line:'FPS and active features, shown in the headset. Only when DCS is started with Launch DCS.', vr:true,
       main:['headsetPanel','diagnosticOverlayAtStart','diagnosticVram','headsetPanelPosition'], adv:[], dev:[]},
@@ -359,8 +359,8 @@ window.UI = (() => {
     binauralLogVoices: {name:'Sound log', lead:'Logs each sound source.'},
 
     /* ---- Keys and panel ---- */
-    diagnosticOverlayKey: {name:'Headset panel key', was:'Headset panel', lead:'Keyboard or joystick.', words:'hotkey shortcut osd'},
-    frameGenModeKey: {name:'Frame generation key', was:'Frame generation', lead:'Native, Auto, 2×. Keyboard or joystick.', more:'Only the modes the flight allows. A flight that cannot change its multiplier has Native and its fixed one. Of two identical sticks the first one works. A new key applies at the next DCS start; Match refresh then sets the frame limit to the full refresh rate, so Native is not held at half.', words:'hotkey shortcut fps'},
+    diagnosticOverlayKey: {name:'Headset panel key', was:'Headset panel', words:'hotkey shortcut osd'},
+    frameGenModeKey: {name:'Frame generation key', was:'Frame generation', lead:'Native, Auto, 2×, 3×.', more:'Only the modes the flight allows. A flight that cannot change its multiplier has Native and its fixed one. Of two identical sticks the first one works. A new key applies at the next DCS start; Match refresh then sets the frame limit to the full refresh rate, so Native is not held at half.', words:'hotkey shortcut fps'},
     engineToggleKey: {name:'Engine Optimizations key', was:'Engine Optimizations', lead:'One beep for off, two for on.', words:'hotkey shortcut'},
     colorModeKey: {name:'Color mode key', was:'Color mode', lead:'Off, Fix, Enhanced. One, two or three beeps.', words:'hotkey shortcut colour'},
     neuralToggleKey: {name:'DLSS 5 key', was:'DLSS 5', lead:'Turns DLSS 5 on and off in flight.', words:'hotkey shortcut'},

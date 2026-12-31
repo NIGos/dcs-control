@@ -1507,6 +1507,7 @@ struct Loop {
   std::string passText;  // the "audio: off" reason logged for blocks too long (empty: none)
 };
 Loop g_loop;
+dcsvr_flight_keys::Press g_audioPress;  // the same key, pressed by the app's reader without the keyboard; not in Loop, which is copied
 
 void ToggleUser(const char* by) {
   const bool off = !g_userOff.load();
@@ -1662,10 +1663,16 @@ void ControlTick() {
       }
     }
   }
+  const bool handed = g_audioPress.Take(g_cfgRead.toggleVk > 0, dcsvr_flight_keys::kAudio);
   if (g_cfgRead.toggleVk > 0) {
     const bool k = SavedKeyHeld(g_cfgRead.toggleVk, g_cfgRead.toggleMods);
-    if (k && !L.keyWas) ToggleUser("[Hotkeys] AudioToggle");
+    const auto state = [] { return g_userOff.load() ? dcsvr_flight_keys::kOff : dcsvr_flight_keys::kOn; };
+    if ((k && !L.keyWas) || handed) {
+      ToggleUser("[Hotkeys] AudioToggle");
+      g_audioPress.Switched(state());
+    }
     L.keyWas = k;
+    g_audioPress.Tell(state());
   }
   if (g_installed.load() && now - L.lastCtx >= 5000) {
     L.lastCtx = now;

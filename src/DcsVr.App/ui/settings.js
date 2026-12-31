@@ -126,13 +126,14 @@ function field(path,type,values = null,condition = null,unit = '',hide = null,ma
     path: () => `<div class="path-row"><input id="${id}" type="text" spellcheck="false" aria-describedby="${described}"><button class="button secondary" id="browse-${path}" aria-label="Browse: ${title}">Browse</button></div>`,
     // A list starts folded into a one-line summary; Edit opens the textarea.
     list: () => `<button type="button" class="list-summary" id="listsum-${path}" aria-expanded="false" aria-controls="${id}" aria-labelledby="label-${path} listsum-${path}"><span class="list-summary-text"></span><span class="list-summary-action">Edit</span></button><textarea id="${id}" class="list-input" rows="5" spellcheck="false" aria-describedby="${described}" hidden></textarea>`,
-    hotkey: () => `<div class="hotkey-row"><div class="hotkey-line"><button type="button" id="${id}" class="hotkey-capture" aria-labelledby="label-${path} ${id}" aria-describedby="${described} keynote-${path}"></button><button type="button" id="default-${path}" class="button quiet hotkey-default" hidden>Default</button></div><span id="keynote-${path}" class="hotkey-note" role="status"></span></div>`
+    hotkey: () => `<div class="hotkey-row"><div class="hotkey-line"><data id="${id}" class="hotkey-value" role="group" aria-labelledby="label-${path} ${id}" aria-describedby="${described} keynote-${path}"></data><button type="button" id="combo-${path}" class="button secondary hotkey-combo" aria-label="Bind &amp; Sound: ${title}" title="Assign keys, joystick buttons or both, and a sound">Bind &amp; Sound</button><button type="button" id="default-${path}" class="button quiet hotkey-default" hidden>Default</button></div><span id="keynote-${path}" class="hotkey-note" role="status"></span></div>`
   }[type]();
   element.innerHTML = text + `<div class="setting-control">${control}</div>`;
   $((place.level === 'main' ? 'rows-' : place.level+'-')+place.group).append(element);
   const input = $(id), range = $('range-'+path), error = $('error-'+path);
   const f = {path,prop:map?.prop ?? path,title,description:lead,detail,type,values,choices,condition,unit,element,input,range,error,hide,map,why,whyElement:$('why-'+path),group:place.group,level:place.level,page:tabOf(place.group)}; fields.push(f);
-  if (type === 'hotkey') captureHotkey(f);
+  // The key is only shown here: what would focus it goes to the button that assigns it.
+  if (type === 'hotkey') { input.disabled = false; input.focus = options => $('combo-'+path).focus(options); wireDefaultKey(f); }
   if (type === 'list') { element.classList.add('has-list'); f.listSummary = $('listsum-'+path); f.listSummary.addEventListener('click',() => openList(f, f.input.hidden)); }
   input.addEventListener(type === 'toggle' || type === 'select' || type === 'hotkey' ? 'change' : 'input', () => {
     let value = type === 'toggle' ? input.checked : input.value;
