@@ -24959,6 +24959,9 @@ XrResult layer_end_frame_impl(
         ? begin_capture_epoch(state, &capture_epoch_pass_through)
         : 0;
     if (capture_epoch_pass_through) {
+        // That wait trips no latch, so bypass_stalled clears nothing: the next
+        // frame would pair across this one, be refused and pause generation.
+        clear_generation_continuity(state);
         return bypass_stalled(false);
     }
     // The presenter shows this frame's two layers as one image
